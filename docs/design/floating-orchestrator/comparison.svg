@@ -1,0 +1,138 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1440 820" width="1440" height="820" font-family="DM Sans, system-ui, sans-serif" fill="#181a18">
+  <rect width="1440" height="820" fill="#edeae1"/>
+  <text x="24" y="36" font-family="Newsreader, Georgia, serif" font-size="24" font-weight="600">Floating Orchestrator Window · Side-by-Side Comparison</text>
+  <text x="24" y="58" font-size="13" fill="#595c53">Consistent scale across Desktop (1440 px) and Phone (390 px) · Warm Editorial Palette (#faf9f5, #f3f1ea, #181a18, #2f4f3e, #b5692c, #b3402f)</text>
+
+  <!-- Column A -->
+  <g transform="translate(24 78)">
+    <rect width="450" height="718" rx="10" fill="#faf9f5" stroke="#939d84" stroke-width="1.4"/>
+    <text x="20" y="34" font-family="Newsreader, Georgia, serif" font-size="19" font-weight="600">Option A · In-App PiP</text>
+    <text x="20" y="54" font-size="12" fill="#595c53">Floating overlay inside the Board tab</text>
+
+    <!-- Mini desktop -->
+    <text x="20" y="82" font-family="JetBrains Mono, monospace" font-size="10.5" fill="#595c53">1440 px DESKTOP</text>
+    <rect x="20" y="90" width="410" height="190" rx="6" fill="#f3f1ea" stroke="#d9d9cd"/>
+    <rect x="30" y="100" width="390" height="22" rx="4" fill="#faf9f5"/>
+    <rect x="30" y="130" width="390" height="140" rx="4" fill="#faf9f5"/>
+    <rect x="256" y="138" width="154" height="126" rx="6" fill="#faf9f5" stroke="#2f4f3e" stroke-width="1.8"/>
+    <rect x="257" y="139" width="152" height="20" rx="5" fill="#e7ecdf"/>
+    <text x="264" y="153" font-family="JetBrains Mono, monospace" font-size="9.5" fill="#2f4f3e">⋮⋮ ORCH  — ◰</text>
+    <rect x="38" y="242" width="108" height="20" rx="10" fill="#faf9f5" stroke="#2f4f3e"/>
+    <text x="92" y="255" text-anchor="middle" font-family="JetBrains Mono, monospace" font-size="9" fill="#2f4f3e">ORCH pill</text>
+
+    <!-- Mini phone -->
+    <text x="20" y="308" font-family="JetBrains Mono, monospace" font-size="10.5" fill="#595c53">390 px PHONE</text>
+    <rect x="20" y="316" width="120" height="170" rx="8" fill="#f3f1ea" stroke="#d9d9cd"/>
+    <rect x="26" y="324" width="108" height="62" rx="4" fill="#faf9f5"/>
+    <rect x="24" y="392" width="112" height="88" rx="6" fill="#faf9f5" stroke="#2f4f3e" stroke-width="1.4"/>
+    <text x="80" y="414" text-anchor="middle" font-family="JetBrains Mono, monospace" font-size="9" fill="#2f4f3e">Bottom Sheet</text>
+
+    <g transform="translate(154 322)">
+      <text x="0" y="14" font-size="12" font-weight="600">Capabilities</text>
+      <text x="0" y="36" font-size="11.5">• Drag &amp; corner resize</text>
+      <text x="0" y="56" font-size="11.5">• Snap to 4 corners</text>
+      <text x="0" y="76" font-size="11.5">• Minimize to corner pill</text>
+      <text x="0" y="96" font-size="11.5">• Persists in localStorage</text>
+      <text x="0" y="126" font-size="11.5" fill="#b3402f">✕ No 2nd-monitor pop-out</text>
+    </g>
+
+    <line x1="20" y1="510" x2="430" y2="510" stroke="#d9d9cd"/>
+    <text x="20" y="534" font-size="12.5" font-weight="600" fill="#2f4f3e">Best for</text>
+    <text x="20" y="554" font-size="12">Single-screen users wanting a fast, zero-friction</text>
+    <text x="20" y="572" font-size="12">overlay over the full-width thread table.</text>
+    <text x="20" y="610" font-size="12.5" font-weight="600" fill="#b3402f">Trade-off</text>
+    <text x="20" y="630" font-size="12">Trapped inside the Board browser tab; cannot sit</text>
+    <text x="20" y="648" font-size="12">next to an IDE or on a second display.</text>
+  </g>
+
+  <!-- Column B -->
+  <g transform="translate(495 78)">
+    <rect width="450" height="718" rx="10" fill="#faf9f5" stroke="#939d84" stroke-width="1.4"/>
+    <text x="20" y="34" font-family="Newsreader, Georgia, serif" font-size="19" font-weight="600">Option B · OS Pop-Out</text>
+    <text x="20" y="54" font-size="12" fill="#595c53">Dedicated /?floating_orch=1 window + BroadcastChannel</text>
+
+    <!-- Mini desktop -->
+    <text x="20" y="82" font-family="JetBrains Mono, monospace" font-size="10.5" fill="#595c53">1440 px DESKTOP</text>
+    <rect x="20" y="90" width="266" height="190" rx="6" fill="#f3f1ea" stroke="#d9d9cd"/>
+    <rect x="28" y="100" width="250" height="22" rx="4" fill="#e7ecdf"/>
+    <text x="36" y="114" font-family="JetBrains Mono, monospace" font-size="9" fill="#2f4f3e">ORCH popped out · focus · dock</text>
+    <rect x="28" y="130" width="250" height="140" rx="4" fill="#faf9f5"/>
+    <line x1="288" y1="185" x2="306" y2="185" stroke="#2f4f3e" stroke-width="1.5" stroke-dasharray="3 2"/>
+    <rect x="308" y="100" width="122" height="172" rx="6" fill="#faf9f5" stroke="#2f4f3e" stroke-width="1.8"/>
+    <rect x="309" y="101" width="120" height="20" rx="5" fill="#f3f1ea"/>
+    <text x="315" y="115" font-family="JetBrains Mono, monospace" font-size="8.5" fill="#2f4f3e">/?floating_orch=1</text>
+
+    <!-- Mini phone -->
+    <text x="20" y="308" font-family="JetBrains Mono, monospace" font-size="10.5" fill="#595c53">390 px PHONE</text>
+    <rect x="20" y="316" width="120" height="170" rx="8" fill="#f3f1ea" stroke="#d9d9cd"/>
+    <rect x="26" y="324" width="108" height="154" rx="4" fill="#faf9f5" stroke="#879277"/>
+    <text x="80" y="400" text-anchor="middle" font-family="JetBrains Mono, monospace" font-size="9" fill="#595c53">Docked Only</text>
+
+    <g transform="translate(154 322)">
+      <text x="0" y="14" font-size="12" font-weight="600">Capabilities</text>
+      <text x="0" y="36" font-size="11.5">• Separate OS window</text>
+      <text x="0" y="56" font-size="11.5">• Multi-monitor ready</text>
+      <text x="0" y="76" font-size="11.5">• BroadcastChannel sync</text>
+      <text x="0" y="96" font-size="11.5">• Blocked-popup fallback</text>
+      <text x="0" y="126" font-size="11.5" fill="#b3402f">✕ Heavy for quick glances</text>
+    </g>
+
+    <line x1="20" y1="510" x2="430" y2="510" stroke="#d9d9cd"/>
+    <text x="20" y="534" font-size="12.5" font-weight="600" fill="#2f4f3e">Best for</text>
+    <text x="20" y="554" font-size="12">Multi-monitor setups where ORCH lives beside</text>
+    <text x="20" y="572" font-size="12">your editor or terminal all day.</text>
+    <text x="20" y="610" font-size="12.5" font-weight="600" fill="#b3402f">Trade-off</text>
+    <text x="20" y="630" font-size="12">Popup blockers can interrupt flow; single-screen</text>
+    <text x="20" y="648" font-size="12">users lose quick in-tab floating convenience.</text>
+  </g>
+
+  <!-- Column C (Selected) -->
+  <g transform="translate(966 78)">
+    <rect width="450" height="718" rx="10" fill="#faf9f5" stroke="#2f4f3e" stroke-width="2.2"/>
+    <rect x="348" y="14" width="84" height="22" rx="11" fill="#2f4f3e"/>
+    <text x="390" y="29" text-anchor="middle" font-family="JetBrains Mono, monospace" font-size="10" fill="#faf9f5">SELECTED</text>
+    <text x="20" y="34" font-family="Newsreader, Georgia, serif" font-size="19" font-weight="600">Option C · Hybrid</text>
+    <text x="20" y="54" font-size="12" fill="#2f4f3e">Docked ↔ Floating ↔ Pop-Out (1-click toggle)</text>
+
+    <!-- Mini desktop -->
+    <text x="20" y="82" font-family="JetBrains Mono, monospace" font-size="10.5" fill="#595c53">1440 px DESKTOP · ALL 3 MODES</text>
+    <rect x="20" y="90" width="128" height="190" rx="6" fill="#f3f1ea" stroke="#d9d9cd"/>
+    <rect x="26" y="100" width="44" height="170" rx="4" fill="#faf9f5" stroke="#2f4f3e"/>
+    <rect x="76" y="100" width="66" height="170" rx="4" fill="#faf9f5"/>
+    <text x="84" y="264" text-anchor="middle" font-family="JetBrains Mono, monospace" font-size="9" fill="#595c53">Docked</text>
+
+    <rect x="160" y="90" width="128" height="190" rx="6" fill="#f3f1ea" stroke="#2f4f3e"/>
+    <rect x="166" y="100" width="116" height="170" rx="4" fill="#faf9f5"/>
+    <rect x="214" y="146" width="64" height="118" rx="5" fill="#faf9f5" stroke="#2f4f3e" stroke-width="1.5"/>
+    <text x="224" y="264" text-anchor="middle" font-family="JetBrains Mono, monospace" font-size="9" fill="#2f4f3e">Floating</text>
+
+    <rect x="300" y="90" width="130" height="190" rx="6" fill="#f3f1ea" stroke="#b5692c"/>
+    <rect x="306" y="100" width="62" height="170" rx="4" fill="#faf9f5"/>
+    <rect x="374" y="114" width="50" height="148" rx="4" fill="#faf9f5" stroke="#b5692c" stroke-width="1.5"/>
+    <text x="365" y="264" text-anchor="middle" font-family="JetBrains Mono, monospace" font-size="9" fill="#b5692c">Pop-out</text>
+
+    <!-- Mini phone -->
+    <text x="20" y="308" font-family="JetBrains Mono, monospace" font-size="10.5" fill="#595c53">390 px PHONE</text>
+    <rect x="20" y="316" width="120" height="170" rx="8" fill="#f3f1ea" stroke="#2f4f3e"/>
+    <rect x="26" y="324" width="108" height="62" rx="4" fill="#faf9f5"/>
+    <rect x="24" y="392" width="112" height="88" rx="6" fill="#faf9f5" stroke="#2f4f3e" stroke-width="1.5"/>
+    <text x="80" y="414" text-anchor="middle" font-family="JetBrains Mono, monospace" font-size="9" fill="#2f4f3e">Sheet ↔ Dock</text>
+
+    <g transform="translate(154 322)">
+      <text x="0" y="14" font-size="12" font-weight="600">Capabilities</text>
+      <text x="0" y="36" font-size="11.5">• Default Docked (zero drift)</text>
+      <text x="0" y="56" font-size="11.5">• Float + drag/resize/pill</text>
+      <text x="0" y="76" font-size="11.5">• Pop-out /?floating_orch=1</text>
+      <text x="0" y="96" font-size="11.5">• Alt+O keyboard toggle</text>
+      <text x="0" y="116" font-size="11.5">• Auto fallback on block</text>
+      <text x="0" y="136" font-size="11.5">• Mobile bottom sheet</text>
+    </g>
+
+    <line x1="20" y1="510" x2="430" y2="510" stroke="#d9d9cd"/>
+    <text x="20" y="534" font-size="12.5" font-weight="600" fill="#2f4f3e">Why selected</text>
+    <text x="20" y="554" font-size="12">Supports both single-monitor PiP and dual-monitor</text>
+    <text x="20" y="572" font-size="12">pop-out with 1 click, clean BroadcastChannel sync,</text>
+    <text x="20" y="590" font-size="12">persisted localStorage geometry, and zero breakage</text>
+    <text x="20" y="608" font-size="12">when popups are blocked or viewed at 390 px.</text>
+  </g>
+</svg>

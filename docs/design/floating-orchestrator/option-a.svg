@@ -1,0 +1,194 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1440 1120" width="1440" height="1120" font-family="DM Sans, system-ui, sans-serif" fill="#181a18">
+  <rect width="1440" height="1120" fill="#edeae1"/>
+  <text x="24" y="34" font-family="Newsreader, Georgia, serif" font-size="22" font-weight="600">Option A · In-App Floating Panel (PiP Overlay)</text>
+  <text x="24" y="54" font-size="13" fill="#595c53">Draggable/resizable overlay inside the Board tab with snap-to-corner + minimize pill. Full-width thread table underneath.</text>
+
+  <!-- Desktop 1440x620 -->
+  <text x="24" y="84" font-family="JetBrains Mono, monospace" font-size="12" fill="#595c53">DESKTOP · 1440 px</text>
+  <g transform="translate(24 94)">
+    <rect width="1392" height="580" rx="10" fill="#faf9f5" stroke="#939d84" stroke-width="1.5"/>
+    <!-- Full-width workspace toolbar -->
+    <rect x="20" y="18" width="112" height="40" rx="6" fill="#2f4f3e"/>
+    <text x="76" y="43" text-anchor="middle" font-size="14" font-weight="600" fill="#faf9f5">needs you 3</text>
+    <rect x="140" y="18" width="96" height="40" rx="6" fill="#f3f1ea"/>
+    <text x="188" y="43" text-anchor="middle" font-size="13" fill="#595c53">working 4</text>
+    <rect x="244" y="18" width="90" height="40" rx="6" fill="#f3f1ea"/>
+    <text x="289" y="43" text-anchor="middle" font-size="13" fill="#595c53">paused 1</text>
+    <rect x="342" y="18" width="94" height="40" rx="6" fill="#f3f1ea"/>
+    <text x="389" y="43" text-anchor="middle" font-size="13" fill="#595c53">waiting 6</text>
+    <rect x="444" y="18" width="80" height="40" rx="6" fill="#f3f1ea"/>
+    <text x="484" y="43" text-anchor="middle" font-size="13" fill="#595c53">done 12</text>
+    <rect x="532" y="18" width="66" height="40" rx="6" fill="#f3f1ea"/>
+    <text x="565" y="43" text-anchor="middle" font-size="13" fill="#595c53">all 26</text>
+
+    <!-- Toolbar right actions -->
+    <rect x="1030" y="20" width="76" height="36" rx="6" fill="#b5692c"/>
+    <text x="1068" y="42" text-anchor="middle" font-size="12" fill="#faf9f5">accept</text>
+    <rect x="1114" y="20" width="64" height="36" rx="6" fill="#f3f1ea" stroke="#879277"/>
+    <text x="1146" y="42" text-anchor="middle" font-size="12">stats</text>
+    <rect x="1186" y="20" width="98" height="36" rx="6" fill="#f3f1ea" stroke="#879277"/>
+    <text x="1235" y="42" text-anchor="middle" font-size="12">new thread</text>
+    <rect x="1292" y="20" width="36" height="36" rx="6" fill="#f3f1ea" stroke="#879277"/>
+    <text x="1310" y="43" text-anchor="middle" font-size="14">☾</text>
+    <rect x="1336" y="20" width="36" height="36" rx="6" fill="#f3f1ea" stroke="#879277"/>
+    <text x="1354" y="43" text-anchor="middle" font-size="15">⚙</text>
+
+    <!-- Full-width table -->
+    <line x1="20" y1="74" x2="1372" y2="74" stroke="#939d84"/>
+    <text x="32" y="96" font-family="JetBrains Mono, monospace" font-size="11" fill="#555f49">THREAD</text>
+    <text x="120" y="96" font-family="JetBrains Mono, monospace" font-size="11" fill="#555f49">GOAL · WHERE IT STANDS</text>
+    <text x="720" y="96" font-family="JetBrains Mono, monospace" font-size="11" fill="#555f49">NEXT</text>
+    <text x="1040" y="96" font-family="JetBrains Mono, monospace" font-size="11" fill="#555f49">ACTION</text>
+    <text x="1356" y="96" text-anchor="end" font-family="JetBrains Mono, monospace" font-size="11" fill="#555f49">UPDATED</text>
+    <line x1="20" y1="108" x2="1372" y2="108" stroke="#d9d9cd"/>
+
+    <!-- Row ORCH -->
+    <rect x="20" y="109" width="1352" height="58" fill="#eef0e6"/>
+    <rect x="20" y="109" width="3" height="58" fill="#2f4f3e"/>
+    <text x="32" y="134" font-family="JetBrains Mono, monospace" font-size="12" font-weight="600" fill="#2f4f3e">ORCH</text>
+    <text x="120" y="134" font-size="13" font-weight="600">orchestrator · watching 26 threads</text>
+    <text x="120" y="153" font-size="12" fill="#595c53">review round every 15 min · floating overlay open</text>
+    <text x="720" y="134" font-size="12" fill="#595c53">3 threads ask for your choice</text>
+    <text x="1356" y="134" text-anchor="end" font-family="JetBrains Mono, monospace" font-size="11" fill="#595c53">just now</text>
+
+    <!-- Row T42 -->
+    <line x1="20" y1="167" x2="1372" y2="167" stroke="#e0e3d6"/>
+    <text x="32" y="196" font-family="JetBrains Mono, monospace" font-size="12" font-weight="600">T42</text>
+    <text x="120" y="196" font-size="13" font-weight="600">refactor queue backoff retries</text>
+    <text x="120" y="216" font-size="12" fill="#595c53">all 42 tests green · ready for review acceptance</text>
+    <rect x="120" y="226" width="68" height="20" rx="4" fill="#f5e8df" stroke="#b5692c"/>
+    <text x="154" y="240" text-anchor="middle" font-family="JetBrains Mono, monospace" font-size="10" fill="#b5692c">needs you</text>
+    <text x="720" y="196" font-size="12" fill="#b5692c">accept or request changes</text>
+    <rect x="1040" y="182" width="66" height="26" rx="4" fill="#2f4f3e"/>
+    <text x="1073" y="199" text-anchor="middle" font-size="11" fill="#faf9f5">accept</text>
+    <text x="1356" y="196" text-anchor="end" font-family="JetBrains Mono, monospace" font-size="11" fill="#595c53">2m ago</text>
+
+    <!-- Row T51 -->
+    <line x1="20" y1="262" x2="1372" y2="262" stroke="#e0e3d6"/>
+    <text x="32" y="292" font-family="JetBrains Mono, monospace" font-size="12" font-weight="600">T51</text>
+    <text x="120" y="292" font-size="13" font-weight="600">quota reset horizon table polish</text>
+    <text x="120" y="312" font-size="12" fill="#595c53">waiting for permission on git push</text>
+    <text x="720" y="292" font-size="12" fill="#b3402f">permission needed: Bash</text>
+    <text x="1356" y="292" text-anchor="end" font-family="JetBrains Mono, monospace" font-size="11" fill="#595c53">7m ago</text>
+
+    <!-- Row T68 -->
+    <line x1="20" y1="340" x2="1372" y2="340" stroke="#e0e3d6"/>
+    <text x="32" y="370" font-family="JetBrains Mono, monospace" font-size="12" font-weight="600">T68</text>
+    <text x="120" y="370" font-size="13" font-weight="600">windows staging launcher checks</text>
+    <text x="120" y="390" font-size="12" fill="#595c53">running pytest on cloud runner</text>
+    <text x="720" y="370" font-size="12" fill="#2f4f3e">working</text>
+
+    <!-- Minimized pill preview (bottom-left callout) -->
+    <rect x="32" y="514" width="290" height="44" rx="22" fill="#faf9f5" stroke="#2f4f3e" stroke-width="1.6"/>
+    <circle cx="54" cy="536" r="5" fill="#2f4f3e"/>
+    <text x="68" y="540" font-family="JetBrains Mono, monospace" font-size="12" font-weight="600">ORCH</text>
+    <text x="114" y="540" font-size="12" fill="#595c53">3 need you · expand</text>
+    <rect x="252" y="523" width="58" height="26" rx="13" fill="#f3f1ea" stroke="#879277"/>
+    <text x="281" y="540" text-anchor="middle" font-size="11">dock</text>
+    <text x="336" y="540" font-size="11" fill="#595c53">← minimized pill state</text>
+
+    <!-- Floating PiP Panel (bottom-right) -->
+    <g transform="translate(954 112)">
+      <rect x="4" y="6" width="414" height="448" rx="11" fill="#181a18" opacity="0.14"/>
+      <rect width="414" height="448" rx="11" fill="#faf9f5" stroke="#565c4b" stroke-width="1.8"/>
+      <rect x="3" y="3" width="408" height="442" rx="8" fill="none" stroke="#565c4b" stroke-opacity="0.22"/>
+      <!-- Draggable header -->
+      <rect x="1" y="1" width="412" height="52" rx="10" fill="#f3f1ea"/>
+      <line x1="1" y1="53" x2="413" y2="53" stroke="#d9d9cd"/>
+      <text x="16" y="32" font-family="JetBrains Mono, monospace" font-size="14" fill="#595c53">⋮⋮</text>
+      <text x="36" y="32" font-family="JetBrains Mono, monospace" font-size="16" font-weight="700">board</text>
+      <circle cx="96" cy="27" r="4" fill="#2f4f3e"/>
+      <text x="108" y="31" font-family="JetBrains Mono, monospace" font-size="11" fill="#2f4f3e">ORCH</text>
+      <!-- Snap + Minimize + Dock controls -->
+      <rect x="242" y="13" width="28" height="26" rx="4" fill="#faf9f5" stroke="#879277"/>
+      <text x="256" y="30" text-anchor="middle" font-size="11" title="snap corner">◰</text>
+      <rect x="276" y="13" width="28" height="26" rx="4" fill="#faf9f5" stroke="#879277"/>
+      <text x="290" y="30" text-anchor="middle" font-size="12">—</text>
+      <rect x="310" y="13" width="88" height="26" rx="4" fill="#2f4f3e"/>
+      <text x="354" y="30" text-anchor="middle" font-size="11" fill="#faf9f5">dock back</text>
+
+      <!-- Conversation content -->
+      <rect x="16" y="68" width="382" height="94" rx="6" fill="#f3f1ea" stroke="#d9d9cd"/>
+      <text x="28" y="90" font-family="JetBrains Mono, monospace" font-size="10" fill="#2f4f3e">ORCHESTRATOR · 12:14</text>
+      <text x="28" y="110" font-size="12.5">T42 passed all checks and is ready to accept.</text>
+      <text x="28" y="128" font-size="12.5">T51 waits on permission to push its branch.</text>
+      <rect x="28" y="136" width="98" height="20" rx="4" fill="#2f4f3e"/>
+      <text x="77" y="150" text-anchor="middle" font-size="10.5" fill="#faf9f5">accept T42</text>
+      <rect x="132" y="136" width="98" height="20" rx="4" fill="#faf9f5" stroke="#879277"/>
+      <text x="181" y="150" text-anchor="middle" font-size="10.5">open T51</text>
+
+      <text x="18" y="192" font-family="JetBrains Mono, monospace" font-size="10" fill="#595c53">YOU · 12:15</text>
+      <text x="18" y="210" font-size="12.5" fill="#5c6653">Hold T68 until T42 lands, then run full suite.</text>
+
+      <!-- Composer -->
+      <line x1="16" y1="364" x2="398" y2="364" stroke="#d9d9cd"/>
+      <rect x="16" y="374" width="320" height="54" rx="5" fill="#f3f1ea" stroke="#d8dacf"/>
+      <text x="28" y="404" font-size="12" fill="#595c53">write to the orchestrator</text>
+      <circle cx="372" cy="401" r="23" fill="#ecefdf" stroke="#2f4f3e" stroke-width="1.8"/>
+      <circle cx="372" cy="401" r="7" fill="#2f4f3e"/>
+
+      <!-- Resize corner grip -->
+      <path d="M398 442 L408 432 M403 442 L408 437" stroke="#565c4b" stroke-width="1.6" stroke-linecap="round"/>
+    </g>
+  </g>
+
+  <!-- Phone 390x360 -->
+  <text x="24" y="710" font-family="JetBrains Mono, monospace" font-size="12" fill="#595c53">PHONE · 390 px (Bottom Sheet Fallback)</text>
+  <g transform="translate(24 722)">
+    <rect width="390" height="370" rx="12" fill="#faf9f5" stroke="#939d84" stroke-width="1.5"/>
+    <!-- Compact tabs -->
+    <rect x="12" y="12" width="96" height="34" rx="5" fill="#2f4f3e"/>
+    <text x="60" y="33" text-anchor="middle" font-size="12" font-weight="600" fill="#faf9f5">needs you 3</text>
+    <rect x="114" y="12" width="76" height="34" rx="5" fill="#f3f1ea"/>
+    <text x="152" y="33" text-anchor="middle" font-size="12" fill="#595c53">working 4</text>
+    <rect x="196" y="12" width="74" height="34" rx="5" fill="#f3f1ea"/>
+    <text x="233" y="33" text-anchor="middle" font-size="12" fill="#595c53">waiting 6</text>
+    <rect x="342" y="12" width="36" height="34" rx="5" fill="#f3f1ea" stroke="#879277"/>
+    <text x="360" y="34" text-anchor="middle" font-size="14">⚙</text>
+
+    <!-- Thread rows above sheet -->
+    <line x1="12" y1="58" x2="378" y2="58" stroke="#d9d9cd"/>
+    <text x="16" y="80" font-family="JetBrains Mono, monospace" font-size="11" font-weight="600">T42</text>
+    <text x="58" y="80" font-size="12" font-weight="600">refactor queue backoff retries</text>
+    <text x="58" y="96" font-size="11" fill="#b5692c">accept or request changes</text>
+
+    <line x1="12" y1="108" x2="378" y2="108" stroke="#e0e3d6"/>
+    <text x="16" y="128" font-family="JetBrains Mono, monospace" font-size="11" font-weight="600">T51</text>
+    <text x="58" y="128" font-size="12" font-weight="600">quota reset horizon table polish</text>
+
+    <!-- Bottom sheet overlay -->
+    <g transform="translate(8 152)">
+      <rect width="374" height="210" rx="12" fill="#faf9f5" stroke="#565c4b" stroke-width="1.6"/>
+      <rect x="165" y="8" width="44" height="4" rx="2" fill="#939d84"/>
+      <text x="16" y="32" font-family="JetBrains Mono, monospace" font-size="12" font-weight="700" fill="#2f4f3e">ORCH · floating sheet</text>
+      <rect x="242" y="16" width="54" height="24" rx="4" fill="#f3f1ea" stroke="#879277"/>
+      <text x="269" y="32" text-anchor="middle" font-size="11">pill</text>
+      <rect x="302" y="16" width="58" height="24" rx="4" fill="#2f4f3e"/>
+      <text x="331" y="32" text-anchor="middle" font-size="11" fill="#faf9f5">dock</text>
+      <line x1="12" y1="48" x2="362" y2="48" stroke="#d9d9cd"/>
+      <text x="16" y="70" font-size="12">T42 passed all checks · T51 waits on Bash.</text>
+      <rect x="16" y="82" width="88" height="24" rx="4" fill="#2f4f3e"/>
+      <text x="60" y="98" text-anchor="middle" font-size="11" fill="#faf9f5">accept T42</text>
+      <!-- Composer -->
+      <rect x="14" y="150" width="292" height="44" rx="5" fill="#f3f1ea" stroke="#d8dacf"/>
+      <text x="24" y="176" font-size="12" fill="#595c53">write to the orchestrator</text>
+      <circle cx="338" cy="172" r="20" fill="#ecefdf" stroke="#2f4f3e" stroke-width="1.6"/>
+      <circle cx="338" cy="172" r="6" fill="#2f4f3e"/>
+    </g>
+  </g>
+
+  <!-- Tradeoff box on phone row -->
+  <g transform="translate(450 722)">
+    <rect width="966" height="370" rx="10" fill="#faf9f5" stroke="#d9d9cd"/>
+    <text x="24" y="38" font-family="Newsreader, Georgia, serif" font-size="19" font-weight="600">Option A · Trade-offs</text>
+    <text x="24" y="72" font-size="14" font-weight="600" fill="#2f4f3e">Strengths</text>
+    <text x="24" y="96" font-size="13">• Zero popup-blocker friction; works immediately inside the same Board tab.</text>
+    <text x="24" y="118" font-size="13">• Shared live DOM &amp; SSE stream — no multi-window synchronization edge cases.</text>
+    <text x="24" y="140" font-size="13">• Snap-to-corner + minimize pill keeps the 1440 px thread table unobstructed.</text>
+    <text x="24" y="182" font-size="14" font-weight="600" fill="#b3402f">Limitations</text>
+    <text x="24" y="206" font-size="13">• Cannot move the orchestrator onto a second monitor or alongside an external IDE window.</text>
+    <text x="24" y="228" font-size="13">• Always overlaps a slice of the thread table when expanded.</text>
+    <text x="24" y="270" font-size="14" font-weight="600" fill="#595c53">Phone (390 px)</text>
+    <text x="24" y="294" font-size="13">• Clamps cleanly to a bottom sheet so the thread list stays scannable above without horizontal overflow.</text>
+  </g>
+</svg>

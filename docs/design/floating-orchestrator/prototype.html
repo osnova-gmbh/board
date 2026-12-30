@@ -1,0 +1,376 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Board · Floating Orchestrator Prototype (Options A / B / C)</title>
+<style>
+:root{
+  --bg:#faf9f5; --surface:#f3f1ea; --ink:#181a18; --muted:#595c53; --line:#d9d9cd; --rule:#939d84;
+  --accent:#2f4f3e; --accent-dark:#243e30; --wash:#e7ecdf; --amber:#b5692c; --red:#b3402f;
+  --btn:#eceee2; --btn-hover:#dfe6d3; --btn-line:#879277; --mark:#565c4b;
+  --sans:"DM Sans",system-ui,-apple-system,sans-serif;
+  --mono:"JetBrains Mono",ui-monospace,Consolas,monospace;
+  --serif:"Newsreader",Georgia,serif;
+}
+*{box-sizing:border-box}
+body{margin:0;background:#e6e3d8;color:var(--ink);font:14px/1.45 var(--sans)}
+/* Presentation chrome — strictly outside the proposed Board UI */
+.proto-bar{
+  position:sticky;top:0;z-index:200;display:flex;flex-wrap:wrap;align-items:center;gap:12px;
+  padding:10px 18px;background:#181a18;color:#faf9f5;border-bottom:1px solid #353835;
+}
+.proto-bar strong{font:600 15px/1 var(--serif);letter-spacing:-.2px;margin-right:6px}
+.proto-group{display:inline-flex;align-items:center;gap:4px;background:#262926;padding:3px;border-radius:7px}
+.proto-btn{
+  border:0;background:transparent;color:#d6d4cb;font:500 12px/1 var(--mono);
+  padding:7px 11px;border-radius:5px;cursor:pointer;
+}
+.proto-btn[aria-pressed="true"]{background:#2f4f3e;color:#faf9f5}
+.proto-btn:hover:not([aria-pressed="true"]){background:#343834}
+.proto-note{margin-left:auto;font:400 11.5px var(--mono);color:#c3c2b8}
+.stage-wrap{padding:18px;display:flex;justify-content:center;overflow-x:auto}
+.stage{
+  position:relative;background:var(--bg);border:1px solid var(--rule);border-radius:10px;
+  box-shadow:0 12px 32px rgba(24,26,24,.12);overflow:hidden;min-height:680px;
+}
+.stage[data-vp="desktop"]{width:1440px}
+.stage[data-vp="phone"]{width:390px}
+
+/* Proposed Board UI */
+.b-frame{display:grid;grid-template-columns:342px minmax(0,1fr);gap:20px;padding:20px;min-height:680px}
+.stage.is-detached .b-frame,.stage[data-vp="phone"] .b-frame{grid-template-columns:minmax(0,1fr)}
+.b-panel{
+  background:var(--bg);border:1.7px solid var(--mark);border-radius:11px 7px 13px 6px/6px 13px 7px 10px;
+  padding:18px 18px 12px;display:flex;flex-direction:column;min-height:620px;position:relative;
+}
+.b-panel.floating{
+  position:absolute;z-index:60;min-height:300px;
+  box-shadow:0 18px 42px rgba(24,26,24,.22),0 2px 8px rgba(24,26,24,.1);
+}
+.b-panel.floating .b-drag{cursor:grab;user-select:none}
+.b-panel.floating.dragging .b-drag{cursor:grabbing}
+.stage[data-vp="phone"] .b-panel.floating{
+  left:8px!important;right:8px!important;top:auto!important;bottom:8px!important;
+  width:auto!important;height:360px!important;border-radius:14px;
+}
+.b-head{display:flex;align-items:center;justify-content:space-between;gap:8px;padding-bottom:8px;border-bottom:1px solid var(--line)}
+.b-brand{display:flex;align-items:center;gap:8px;min-width:0}
+.b-brand strong{font:700 20px/1 var(--mono);letter-spacing:-.6px}
+.b-dot{width:8px;height:8px;border-radius:50%;background:var(--accent);display:inline-block}
+.b-tag{font:500 11px var(--mono);color:var(--accent)}
+.b-grip{font:500 13px var(--mono);color:var(--muted);letter-spacing:-1px;display:none}
+.b-panel.floating .b-grip{display:inline}
+.b-controls{display:flex;align-items:center;gap:4px;flex-wrap:nowrap;flex:none}
+.b-btn{
+  border:1px solid var(--btn-line);background:var(--btn);color:var(--ink);
+  font:500 11px/1.2 var(--sans);padding:5px 8px;border-radius:5px;cursor:pointer;white-space:nowrap;
+}
+.b-btn:hover{background:var(--btn-hover)}
+.b-btn.primary{background:var(--accent);border-color:var(--accent-dark);color:#faf9f5}
+.b-btn.primary:hover{background:var(--accent-dark)}
+.b-sub{margin:8px 0;font:400 11.5px var(--mono);color:var(--muted)}
+.b-conv{flex:1;overflow-y:auto;display:flex;flex-direction:column;gap:12px;padding:6px 0}
+.b-msg{padding:10px 12px;border-radius:6px;background:var(--surface);border:1px solid var(--line);font-size:12.5px}
+.b-msg.user{background:var(--bg);border-style:dashed}
+.b-who{font:500 10px var(--mono);color:var(--accent);margin-bottom:4px;letter-spacing:.4px}
+.b-msg.user .b-who{color:var(--muted)}
+.b-acts{display:flex;flex-wrap:wrap;gap:6px;margin-top:8px}
+.b-comp{display:grid;grid-template-columns:1fr auto;gap:8px;padding-top:8px;border-top:1px solid var(--line)}
+.b-comp textarea{
+  resize:none;height:52px;padding:9px 10px;border-radius:5px;border:1px solid var(--line);
+  background:var(--surface);font:12px/1.4 var(--sans);color:var(--ink);
+}
+.b-orb{
+  width:46px;height:46px;border-radius:50%;border:2px solid var(--accent);background:#ecefdf;
+  display:grid;place-items:center;cursor:pointer;
+}
+.b-orb span{width:14px;height:14px;border-radius:50%;background:var(--accent);display:block}
+.b-resize{
+  position:absolute;right:4px;bottom:4px;width:16px;height:16px;cursor:nwse-resize;display:none;
+}
+.b-panel.floating .b-resize{display:block}
+.stage[data-vp="phone"] .b-panel.floating .b-resize{display:none}
+.b-resize::after{
+  content:"";position:absolute;right:3px;bottom:3px;width:8px;height:8px;
+  border-right:2px solid var(--mark);border-bottom:2px solid var(--mark);
+}
+
+/* Minimized pill */
+.b-pill{
+  position:absolute;right:20px;bottom:20px;z-index:70;display:flex;align-items:center;gap:8px;
+  padding:8px 12px;border-radius:999px;background:var(--bg);border:1.6px solid var(--accent);
+  box-shadow:0 8px 22px rgba(24,26,24,.18);
+}
+.b-pill[hidden]{display:none}
+
+/* Pop-out status banner & simulated pop-out window */
+.b-popbanner{
+  display:flex;align-items:center;gap:8px;flex-wrap:wrap;padding:8px 12px;margin-bottom:12px;
+  border-radius:6px;background:var(--wash);border:1px solid var(--accent);font:400 12px var(--mono);
+}
+.b-popbanner[hidden]{display:none}
+.b-popwin{
+  position:absolute;right:24px;top:76px;width:380px;height:520px;z-index:80;
+  background:var(--bg);border:2px solid var(--accent);border-radius:10px;
+  box-shadow:0 22px 48px rgba(24,26,24,.28);display:flex;flex-direction:column;overflow:hidden;
+}
+.b-popwin[hidden]{display:none}
+.b-popchrome{
+  display:flex;align-items:center;justify-content:space-between;padding:7px 12px;
+  background:var(--surface);border-bottom:1px solid var(--line);font:400 11px var(--mono);color:var(--muted);
+}
+
+/* Workspace */
+.b-work{min-width:0}
+.b-tabs{display:flex;align-items:center;gap:6px;flex-wrap:wrap;margin-bottom:12px}
+.b-tab{padding:8px 12px;border-radius:6px;background:var(--surface);border:0;font:500 13px var(--sans);color:var(--muted);cursor:pointer}
+.b-tab[aria-selected="true"]{background:var(--accent);color:#faf9f5;font-weight:600}
+.b-table{width:100%;border-collapse:collapse;border-top:1px solid var(--rule);background:var(--bg)}
+.b-table th{text-align:left;padding:10px;font:500 10.5px var(--mono);color:var(--muted);border-bottom:1px solid var(--line)}
+.b-table td{padding:11px 10px;border-bottom:1px solid var(--surface);font-size:12px;vertical-align:top}
+.b-table tr{cursor:pointer}
+.b-table tr:hover{background:#eef0e6}
+.b-table tr.orch{background:#eef0e6}
+.b-table tr[aria-selected="true"] td:first-child{box-shadow:inset 3px 0 var(--accent)}
+.pill-need{display:inline-block;padding:1px 6px;border-radius:4px;font:500 10px var(--mono);color:var(--amber);background:#f5e8df;border:1px solid var(--amber)}
+.pill-warn{display:inline-block;padding:1px 6px;border-radius:4px;font:500 10px var(--mono);color:var(--red);background:#fae9e6;border:1px solid var(--red)}
+.stage[data-vp="phone"] .col-next{display:none}
+.stage[data-vp="phone"] .b-frame{padding:12px;gap:12px}
+.stage[data-vp="phone"] .b-panel{min-height:360px}
+</style>
+</head>
+<body>
+<div class="proto-bar" role="region" aria-label="Prototype controls">
+  <strong>Floating Orchestrator Prototype</strong>
+  <div class="proto-group" role="group" aria-label="Design Option">
+    <button class="proto-btn" data-opt="A" aria-pressed="false">Option A · PiP</button>
+    <button class="proto-btn" data-opt="B" aria-pressed="false">Option B · Pop-out</button>
+    <button class="proto-btn" data-opt="C" aria-pressed="true">Option C · Hybrid</button>
+  </div>
+  <div class="proto-group" role="group" aria-label="Viewport">
+    <button class="proto-btn" data-vp-btn="desktop" aria-pressed="true">Desktop 1440px</button>
+    <button class="proto-btn" data-vp-btn="phone" aria-pressed="false">Phone 390px</button>
+  </div>
+  <span class="proto-note" id="proto-status">Simulated UI only · Alt+O toggles float · no live API calls</span>
+</div>
+
+<div class="stage-wrap">
+  <div class="stage" id="stage" data-vp="desktop">
+    <div class="b-frame">
+      <aside class="b-panel" id="panel" aria-label="Orchestrator panel">
+        <div class="b-head b-drag" id="panel-head">
+          <div class="b-brand">
+            <span class="b-grip" aria-hidden="true">⋮⋮</span>
+            <strong>board</strong>
+            <span class="b-dot" aria-hidden="true"></span>
+            <span class="b-tag" id="panel-tag">ORCH</span>
+          </div>
+          <div class="b-controls" id="panel-controls"></div>
+        </div>
+        <div class="b-sub" id="panel-sub">simulated offline prototype · clicks update local state only</div>
+        <div class="b-conv" id="conv"></div>
+        <div class="b-comp">
+          <textarea id="msg" placeholder="write to the orchestrator (simulated)"></textarea>
+          <button class="b-orb" id="send" aria-label="send simulated message"><span></span></button>
+        </div>
+        <div class="b-resize" id="resize-grip" title="Drag to resize"></div>
+      </aside>
+
+      <main class="b-work">
+        <div class="b-popbanner" id="pop-banner" hidden>
+          <span class="b-dot"></span>
+          <span>ORCH is in a popped-out window (simulated BroadcastChannel sync)</span>
+          <button class="b-btn" id="banner-float">float here</button>
+          <button class="b-btn primary" id="banner-dock">dock back</button>
+        </div>
+        <div class="b-tabs" role="tablist">
+          <button class="b-tab" role="tab" aria-selected="true" data-tab="need">needs you 3</button>
+          <button class="b-tab" role="tab" aria-selected="false" data-tab="working">working 4</button>
+          <button class="b-tab" role="tab" aria-selected="false" data-tab="waiting">waiting 6</button>
+          <button class="b-tab" role="tab" aria-selected="false" data-tab="done">done 12</button>
+        </div>
+        <table class="b-table">
+          <thead><tr><th>thread</th><th>goal · where it stands</th><th class="col-next">next</th><th>action</th></tr></thead>
+          <tbody id="rows"></tbody>
+        </table>
+      </main>
+    </div>
+
+    <div class="b-pill" id="min-pill" hidden>
+      <span class="b-dot"></span>
+      <strong style="font:600 12px var(--mono)">ORCH</strong>
+      <span style="font-size:12px;color:var(--muted)">minimized</span>
+      <button class="b-btn primary" id="pill-expand">expand</button>
+      <button class="b-btn" id="pill-dock">dock</button>
+    </div>
+
+    <div class="b-popwin" id="sim-popout" hidden role="dialog" aria-label="Simulated pop-out window">
+      <div class="b-popchrome">
+        <span>/?floating_orch=1 · Simulated OS Window</span>
+        <button class="b-btn primary" id="pop-dock">dock back</button>
+      </div>
+      <div style="padding:14px;display:flex;flex-direction:column;flex:1;min-height:0">
+        <div class="b-conv" id="pop-conv"></div>
+        <div class="b-comp">
+          <textarea id="pop-msg" placeholder="write in popped-out ORCH (simulated)"></textarea>
+          <button class="b-orb" id="pop-send" aria-label="send from popout"><span></span></button>
+        </div>
+      </div>
+    </div>
+  </div>
+</div>
+
+<script>
+(function(){
+  const stage=document.getElementById("stage"), panel=document.getElementById("panel"),
+    head=document.getElementById("panel-head"), grip=document.getElementById("resize-grip"),
+    controls=document.getElementById("panel-controls"), conv=document.getElementById("conv"),
+    popConv=document.getElementById("pop-conv"), rows=document.getElementById("rows"),
+    pill=document.getElementById("min-pill"), popWin=document.getElementById("sim-popout"),
+    popBanner=document.getElementById("pop-banner"), sub=document.getElementById("panel-sub"),
+    tag=document.getElementById("panel-tag");
+
+  const THREADS=[
+    {id:"ORCH",title:"orchestrator · watching 26 threads",now:"review round every 15 min",next:"3 threads ask for your choice",tab:"need",orch:true},
+    {id:"T42",title:"refactor queue backoff retries",now:"all 42 tests green · ready to accept",next:"accept or request changes",tab:"need",pill:"needs you"},
+    {id:"T51",title:"quota reset horizon table polish",now:"waiting for permission on git push",next:"permission needed: Bash",tab:"need",warn:"permission"},
+    {id:"T68",title:"windows staging launcher checks",now:"running pytest on cloud runner",next:"working",tab:"working"}
+  ];
+  const MSGS=[
+    {who:"ORCHESTRATOR · 12:14",text:"T42 passed all checks and is ready to accept. T51 waits on permission to push its branch.",acts:["accept T42 (simulated)","open T51"]},
+    {who:"YOU · 12:15",text:"Hold T68 until T42 lands, then run full suite.",user:true}
+  ];
+  let opt="C", vp="desktop", mode="docked", minimized=false, sel="ORCH", filter="need";
+  let geo={x:952,y:96,w:456,h:520};
+
+  function clamp(){
+    const sw=stage.clientWidth||1440, sh=stage.clientHeight||680;
+    geo.w=Math.max(300,Math.min(geo.w,sw-24));
+    geo.h=Math.max(280,Math.min(geo.h,sh-24));
+    geo.x=Math.max(12,Math.min(geo.x,sw-geo.w-12));
+    geo.y=Math.max(12,Math.min(geo.y,sh-geo.h-12));
+  }
+
+  function renderMsgs(){
+    const html=MSGS.map(m=>`<div class="b-msg${m.user?" user":""}"><div class="b-who">${m.who}</div><div>${m.text}</div>${m.acts?`<div class="b-acts">${m.acts.map((a,i)=>`<button class="b-btn${i===0?" primary":""}" data-sim-act="${i}">${a}</button>`).join("")}</div>`:""}</div>`).join("");
+    conv.innerHTML=html; popConv.innerHTML=html;
+  }
+
+  function renderRows(){
+    const list=THREADS.filter(t=>t.orch||t.tab===filter);
+    rows.innerHTML=list.map(t=>`<tr class="${t.orch?"orch":""}" data-tid="${t.id}" aria-selected="${t.id===sel}">
+      <td style="font:600 12px var(--mono);color:${t.orch?"var(--accent)":"inherit"}">${t.id}</td>
+      <td><strong>${t.title}</strong><div style="color:var(--muted);margin-top:3px">${t.now}</div>${t.pill?`<span class="pill-need" style="margin-top:4px">${t.pill}</span>`:""}${t.warn?`<span class="pill-warn" style="margin-top:4px">${t.warn}</span>`:""}</td>
+      <td class="col-next" style="color:var(--muted)">${t.next}</td>
+      <td>${t.orch?"":`<button class="b-btn${t.pill?" primary":""}" data-row-open="${t.id}">${t.pill?"accept":"open"}</button>`}</td>
+    </tr>`).join("");
+  }
+
+  function renderMode(){
+    stage.dataset.vp=vp;
+    if(vp==="phone"&&mode==="popout") mode="floating";
+    const isFloat=mode==="floating"&&!minimized;
+    const isPop=mode==="popout"&&vp==="desktop";
+    stage.classList.toggle("is-detached",mode!=="docked");
+    panel.hidden=(mode==="floating"&&minimized)||isPop;
+    panel.classList.toggle("floating",isFloat);
+    pill.hidden=!(mode==="floating"&&minimized);
+    popWin.hidden=!isPop;
+    popBanner.hidden=!isPop;
+    if(isFloat){
+      clamp();
+      panel.style.left=geo.x+"px"; panel.style.top=geo.y+"px";
+      panel.style.width=geo.w+"px"; panel.style.height=geo.h+"px";
+    } else {
+      panel.style.left=""; panel.style.top=""; panel.style.width=""; panel.style.height="";
+    }
+    tag.textContent=sel;
+    const btns=[];
+    if(mode==="docked"){
+      if(opt==="A"||opt==="C") btns.push(`<button class="b-btn" data-act="float">float</button>`);
+      if((opt==="B"||opt==="C")&&vp==="desktop") btns.push(`<button class="b-btn" data-act="popout">pop out</button>`);
+    } else if(mode==="floating"){
+      if(vp==="desktop") btns.push(`<button class="b-btn" data-act="snap" title="Snap corner">◰</button>`);
+      btns.push(`<button class="b-btn" data-act="min" title="Minimize">—</button>`);
+      if(opt==="C"&&vp==="desktop") btns.push(`<button class="b-btn" data-act="popout">pop out</button>`);
+      btns.push(`<button class="b-btn primary" data-act="dock">dock back</button>`);
+    }
+    controls.innerHTML=btns.join("");
+    sub.textContent=`option ${opt} · ${vp} · mode: ${mode}${minimized?" (minimized)":""} · simulated only`;
+  }
+
+  function addSimMsg(inputEl){
+    const text=(inputEl.value||"").trim(); if(!text) return;
+    MSGS.push({who:"YOU · just now (simulated)",text,user:true});
+    inputEl.value=""; renderMsgs();
+  }
+
+  document.addEventListener("click",e=>{
+    const ob=e.target.closest("[data-opt]");
+    if(ob){ opt=ob.dataset.opt; document.querySelectorAll("[data-opt]").forEach(b=>b.setAttribute("aria-pressed",String(b===ob)));
+      if(opt==="A"&&mode==="popout") mode="floating";
+      if(opt==="B"&&mode==="floating") mode="docked";
+      minimized=false; renderMode(); return; }
+    const vb=e.target.closest("[data-vp-btn]");
+    if(vb){ vp=vb.dataset.vpBtn; document.querySelectorAll("[data-vp-btn]").forEach(b=>b.setAttribute("aria-pressed",String(b===vb))); renderMode(); return; }
+    const act=e.target.closest("[data-act]");
+    if(act){
+      const a=act.dataset.act;
+      if(a==="float"){ mode="floating"; minimized=false; }
+      else if(a==="popout"){ mode="popout"; minimized=false; }
+      else if(a==="dock"){ mode="docked"; minimized=false; }
+      else if(a==="min"){ minimized=true; }
+      else if(a==="snap"){ const corners=[[16,16],[stage.clientWidth-geo.w-16,16],[stage.clientWidth-geo.w-16,stage.clientHeight-geo.h-16],[16,stage.clientHeight-geo.h-16]];
+        const idx=(corners.findIndex(([x,y])=>Math.abs(x-geo.x)<24&&Math.abs(y-geo.y)<24)+1)%4; geo.x=corners[idx][0]; geo.y=corners[idx][1]; }
+      renderMode(); return;
+    }
+    const tb=e.target.closest("[data-tab]");
+    if(tb){ filter=tb.dataset.tab; document.querySelectorAll("[data-tab]").forEach(b=>b.setAttribute("aria-selected",String(b===tb))); renderRows(); return; }
+    const tr=e.target.closest("tr[data-tid]");
+    if(tr){ sel=tr.dataset.tid; renderRows(); renderMode(); return; }
+    const sa=e.target.closest("[data-sim-act]");
+    if(sa){ MSGS.push({who:"SIMULATED ACTION",text:"Clicked: "+sa.textContent,user:false}); renderMsgs(); return; }
+  });
+
+  document.getElementById("pill-expand").onclick=()=>{ minimized=false; renderMode(); };
+  document.getElementById("pill-dock").onclick=()=>{ mode="docked"; minimized=false; renderMode(); };
+  document.getElementById("pop-dock").onclick=()=>{ mode="docked"; minimized=false; renderMode(); };
+  document.getElementById("banner-dock").onclick=()=>{ mode="docked"; minimized=false; renderMode(); };
+  document.getElementById("banner-float").onclick=()=>{ mode="floating"; minimized=false; renderMode(); };
+  document.getElementById("send").onclick=()=>addSimMsg(document.getElementById("msg"));
+  document.getElementById("pop-send").onclick=()=>addSimMsg(document.getElementById("pop-msg"));
+
+  document.addEventListener("keydown",e=>{
+    if(e.altKey&&e.key.toLowerCase()==="o"){ e.preventDefault();
+      if(opt==="B") mode=mode==="popout"?"docked":"popout";
+      else mode=mode==="docked"?"floating":"docked";
+      minimized=false; renderMode();
+    }
+  });
+
+  // Dragging in floating mode
+  head.addEventListener("pointerdown",e=>{
+    if(mode!=="floating"||vp==="phone"||e.target.closest("button")) return;
+    e.preventDefault(); panel.classList.add("dragging"); head.setPointerCapture(e.pointerId);
+    const sx=e.clientX, sy=e.clientY, ox=geo.x, oy=geo.y;
+    const move=ev=>{ geo.x=ox+(ev.clientX-sx); geo.y=oy+(ev.clientY-sy); clamp(); panel.style.left=geo.x+"px"; panel.style.top=geo.y+"px"; };
+    const up=()=>{ panel.classList.remove("dragging"); head.removeEventListener("pointermove",move); head.removeEventListener("pointerup",up); };
+    head.addEventListener("pointermove",move); head.addEventListener("pointerup",up);
+  });
+
+  // Corner resizing
+  grip.addEventListener("pointerdown",e=>{
+    if(mode!=="floating"||vp==="phone") return;
+    e.preventDefault(); grip.setPointerCapture(e.pointerId);
+    const sx=e.clientX, sy=e.clientY, ow=geo.w, oh=geo.h;
+    const move=ev=>{ geo.w=ow+(ev.clientX-sx); geo.h=oh+(ev.clientY-sy); clamp(); panel.style.width=geo.w+"px"; panel.style.height=geo.h+"px"; };
+    const up=()=>{ grip.removeEventListener("pointermove",move); grip.removeEventListener("pointerup",up); };
+    grip.addEventListener("pointermove",move); grip.addEventListener("pointerup",up);
+  });
+
+  renderMsgs(); renderRows(); renderMode();
+})();
+</script>
+</body>
+</html>

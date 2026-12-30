@@ -5,11 +5,16 @@
 <script>
 // Academy's synchronous query override / saved preference pattern, before styles or first paint.
 (function(){
-  var theme=new URLSearchParams(location.search).get("theme");
+  var params=new URLSearchParams(location.search);
+  var theme=params.get("theme");
   if(theme!=="dark"&&theme!=="light") theme=null;
   try{if(theme) localStorage.setItem("theme",theme);else theme=localStorage.getItem("theme");}catch(e){}
   if(theme==="dark") document.documentElement.classList.add("dark");
   document.querySelector('meta[name="theme-color"]').content=theme==="dark"?"#090b09":"#f4f2eb";
+  if(params.get("floating_orch")==="1"){
+    document.documentElement.classList.add("floating-orch-popout");
+    document.title="board · orchestrator";
+  }
 })();
 </script>
 <link rel="icon" href="/static/favicon.ico" sizes="16x16 32x32 48x48">
@@ -19,9 +24,9 @@
 </head><body>
 
 <div class="frame">
-  <aside class="panel marked" aria-label="conversation with the selected thread">
-    <div class="brand"><strong>board</strong><span class="conn"><span class="live" id="live" title="board connection"><i></i></span><span id="data-t"></span><span id="relay-t"></span></span><button class="key" id="panel-view" data-view="screens" aria-pressed="false" aria-label="screens" title="screens"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="6" y="3.5" width="12" height="17" rx="1.6"/><path d="M8.5 7.2h7"/><circle class="key-dot" cx="12" cy="16.8" r="1.4"/></svg></button><button class="key" id="cleankey" aria-label="clean this thread's history" title="clean history: archive this thread's messages and start a fresh conversation" disabled><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13M10 11v6M14 11v6"/></svg></button><button class="key" id="compactkey" aria-label="compact the conversation" title="compact: shorten the agent's conversation so it uses less memory and fewer tokens (hard for the orchestrator, gentle for threads). While it works, the compact waits in the queue; you can also send /compact (with your own instructions after it) as a message" disabled><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 9h5V4M20 9h-5V4M4 15h5v5M20 15h-5v5"/></svg></button><button class="key" id="runkey" data-mode="play" aria-label="run" title="run" disabled><svg viewBox="0 0 24 24" aria-hidden="true"><path id="runkey-icon" d="M7 5l12 7-12 7z"/></svg></button></div>
-    <div class="panel-meta" id="panel-meta" hidden><span class="panel-thread" id="panel-thread"></span><button type="button" class="act panel-engine" id="enginekey" aria-haspopup="menu" aria-expanded="false" title="switch agent engine" disabled></button></div>
+  <aside class="panel marked" id="panel" aria-label="conversation with the selected thread">
+    <div class="brand" id="panel-brand"><span class="orch-drag-grip" aria-hidden="true" title="drag to move floating panel">⋮⋮</span><strong>board</strong><span class="conn"><span class="live" id="live" title="board connection"><i></i></span><span id="data-t"></span><span id="relay-t"></span></span><button class="key" id="panel-view" data-view="screens" aria-pressed="false" aria-label="screens" title="screens"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="6" y="3.5" width="12" height="17" rx="1.6"/><path d="M8.5 7.2h7"/><circle class="key-dot" cx="12" cy="16.8" r="1.4"/></svg></button><button class="key" id="cleankey" aria-label="clean this thread's history" title="clean history: archive this thread's messages and start a fresh conversation" disabled><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13M10 11v6M14 11v6"/></svg></button><button class="key" id="compactkey" aria-label="compact the conversation" title="compact: shorten the agent's conversation so it uses less memory and fewer tokens (hard for the orchestrator, gentle for threads). While it works, the compact waits in the queue; you can also send /compact (with your own instructions after it) as a message" disabled><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 9h5V4M20 9h-5V4M4 15h5v5M20 15h-5v5"/></svg></button><button class="key" id="runkey" data-mode="play" aria-label="run" title="run" disabled><svg viewBox="0 0 24 24" aria-hidden="true"><path id="runkey-icon" d="M7 5l12 7-12 7z"/></svg></button></div>
+    <div class="panel-meta" id="panel-meta" hidden><span class="panel-thread" id="panel-thread"></span><span class="panel-meta-right"><button type="button" class="act panel-engine" id="enginekey" aria-haspopup="menu" aria-expanded="false" title="switch agent engine" disabled></button><span class="orch-win-controls" id="orch-win-controls" aria-label="orchestrator window controls"></span></span></div>
     <p class="panel-sub" id="p-sub">click a row in the list. your messages go to that thread's agent word for word.</p>
     <div class="conversation" id="conv" role="log" tabindex="0"></div>
     <!-- screens: the panel as small cards, one at a time, in place of the chat (static/board.js, "screens") -->
@@ -40,10 +45,20 @@
       <button class="orb" id="orb" aria-label="send" data-state="idle" disabled><span class="orb-dot" id="orb-dot"></span></button>
     </div>
     </div>
+    <div class="orch-resize-handle" id="orch-resize-handle" aria-hidden="true" title="drag to resize"></div>
   </aside>
 
   <main class="workspace">
     <div class="notice" id="notice" hidden></div>
+    <div class="orch-popout-banner" id="orch-popout-banner" hidden role="status">
+      <span class="orch-popout-dot" aria-hidden="true"></span>
+      <span id="orch-popout-label">orchestrator is open in a separate window</span>
+      <span class="orch-popout-acts">
+        <button type="button" class="act" id="orch-pop-focus">focus</button>
+        <button type="button" class="act" id="orch-pop-float">float here</button>
+        <button type="button" class="act primary" id="orch-pop-dock">dock back</button>
+      </span>
+    </div>
     <div class="toolbar">
       <div class="tabs" role="tablist" aria-label="filter threads">
         <button class="tab" role="tab" data-f="need" aria-selected="true">needs you<span class="n" id="n-need">0</span></button>
@@ -90,8 +105,15 @@
       </table>
       <div id="thread-gap" aria-hidden="true" style="height:0;pointer-events:none"></div>
     </div>
-    <div class="table-footer"><span></span><span>enter sends · shift+enter new line</span></div>
+    <div class="table-footer"><span></span><span>enter sends · shift+enter new line · alt+o float</span></div>
   </main>
+</div>
+
+<div class="orch-min-pill marked" id="orch-min-pill" hidden role="region" aria-label="minimized orchestrator">
+  <span class="orch-popout-dot" aria-hidden="true"></span>
+  <span class="orch-min-title" id="orch-min-title">ORCH</span>
+  <button type="button" class="act primary" id="orch-min-expand" title="restore floating panel (Alt+O)">expand</button>
+  <button type="button" class="act" id="orch-min-dock" title="dock panel back into the board">dock</button>
 </div>
 
 <dialog class="who marked" id="who" aria-labelledby="who-h">

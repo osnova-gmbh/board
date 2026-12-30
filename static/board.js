@@ -2,19 +2,21 @@
   const $=id=>document.getElementById(id);
 
   // The head script applies the saved theme before paint; read the actual class, as Academy does.
+  let broadcastTheme=()=>{};
   {
     const button=$("theme-toggle"), root=document.documentElement;
     function syncTheme(){
       const dark=root.classList.contains("dark");
       const label=dark?"Switch to light version":"Switch to dark version";
-      button.setAttribute("aria-label",label);
-      button.title=label;
-      document.querySelector('meta[name="theme-color"]').content=dark?"#090b09":"#f4f2eb";
+      if(button){ button.setAttribute("aria-label",label); button.title=label; }
+      const metaTheme=document.querySelector('meta[name="theme-color"]');
+      if(metaTheme) metaTheme.content=dark?"#090b09":"#f4f2eb";
     }
-    button.addEventListener("click",()=>{
+    if(button) button.addEventListener("click",()=>{
       const dark=root.classList.toggle("dark");
       try{localStorage.setItem("theme",dark?"dark":"light");}catch(e){/* blocked storage: this page still switches */}
       syncTheme();
+      broadcastTheme(dark);
     });
     syncTheme();
   }
@@ -936,7 +938,7 @@
     // a cloud task's question takes only the user's written answer: the server refuses "continue" there
     key.disabled = !connected || !t || t.driver!=="board" || (!running && (!hasConv || cloudAsks(t)));
     const meta=$("panel-meta"), pth=$("panel-thread"), ek=$("enginekey");
-    if(!t){ if(meta) meta.hidden=true; if(ek){ ek.disabled=true; ek.textContent=""; } $("p-sub").textContent="pick a thread on the right."; $("conv").innerHTML=""; convDrawn=""; convSel=null; ta.disabled=true; orb.disabled=true; return; }
+    if(!t){ if(meta) meta.hidden=!IS_POPOUT_ORCH&&orchWin.mode==="docked"; if(ek){ ek.disabled=true; ek.textContent=""; } $("p-sub").textContent="pick a thread on the right."; $("conv").innerHTML=""; convDrawn=""; convSel=null; ta.disabled=true; orb.disabled=true; syncOrchWinUi(); return; }
     // a different thread: start again at its last PAGE messages and open at its latest answer
     const sw=t.id!==convSel;
     if(sw){
@@ -969,6 +971,7 @@
       ek.title=orchRow?"orchestrator engine ("+cur+") is set in Settings":t.kind==="probe"?"probe engine ("+cur+")":t.run==="running"?"running on "+cur+": switch engine when this run finishes":!onBoard?"not run from the board yet":"switch engine (currently "+cur+"; next run starts fresh)";
       ek.setAttribute("aria-label",canSwitch?"switch engine, currently "+cur:"engine "+cur);
     }
+    syncOrchWinUi();
     swapDraft(t.id);   // the text box holds what you typed for this thread, nothing typed for another one
     renderTo(t);   // who gets what you type: said at the text box
     // while the cards show, the chat is hidden: it is not built (an update used to rebuild it, unseen, several times a second);
@@ -1959,6 +1962,7 @@
       const ta=$("msg"); if(fromBox&&sel===tid&&draftFor===tid&&ta.value===typed){ ta.value=""; delete drafts[tid]; saveDrafts(); }
       if(sentAtts) clearAttachments(tid,atts); $("orb").dataset.state="sent"; $("orb-dot").textContent="✓";
       scrWritten(tid,text);
+      orchPostMessage({type:"message-sent",tid,at:Date.now()});
       render();
       if(backToOrch&&sel===tid&&S.threads.ORCH){ sel="ORCH"; render(); $("msg").focus({preventScroll:true}); }
       status(j.steered ? "sent into the running turn." : j.intake ? "taken by parallel intake." : (j.queued && S.threads[tid]?.run==="running") ? "it's busy; this starts as soon as the current run ends." : "started.");
@@ -3123,6 +3127,304 @@ ${note}${d.scorecard?"</details>":""}
     }catch(e){} finally{ checkPageBusy=false; }
   }
   let checkPageBusy=false;
+  // ---- Option C: Detachable Floating Orchestrator Window (Docked <-> Floating <-> Pop-Out)
+  // Persists {mode, x, y, w, h, minimized} in localStorage and synchronizes a dedicated
+  // /?floating_orch=1 pop-out window with the main Board tab via BroadcastChannel('board-floating-orch').
+  const FLOATING_ORCH_KEY="board.floatingOrch";
+  const FLOATING_ORCH_CHANNEL="board-floating-orch";
+  const IS_POPOUT_ORCH=new URLSearchParams(location.search).get("floating_orch")==="1";
+  const orchNarrow=()=>matchMedia("(max-width:820px)").matches;
+  const orchDefault=()=>({mode:"docked",x:null,y:null,w:410,h:560,minimized:false});
+  function loadOrchWin(){
+    const def=orchDefault();
+    try{
+      const raw=JSON.parse(localStorage.getItem(FLOATING_ORCH_KEY)||"null");
+      if(!raw||typeof raw!=="object") return def;
+      const mode=["docked","floating","popout"].includes(raw.mode)?raw.mode:"docked";
+      const numOr=(v,fb)=>typeof v==="number"&&Number.isFinite(v)?Math.round(v):fb;
+      return {mode,x:numOr(raw.x,null),y:numOr(raw.y,null),w:numOr(raw.w,def.w),h:numOr(raw.h,def.h),minimized:!!raw.minimized};
+    }catch(e){ return def; }
+  }
+  let orchWin=loadOrchWin();
+  let orchPopRef=null, orchPopWatch=null, orchDockingOut=false, orchPongWait=null;
+  let orchChan=null;
+  try{ if(typeof BroadcastChannel==="function") orchChan=new BroadcastChannel(FLOATING_ORCH_CHANNEL); }catch(e){ orchChan=null; }
+  function orchPostMessage(msg){
+    if(!orchChan||!msg||typeof msg!=="object") return;
+    try{ orchChan.postMessage({...msg,fromPopout:IS_POPOUT_ORCH}); }catch(e){}
+  }
+  broadcastTheme=dark=>orchPostMessage({type:"theme",dark:!!dark});
+  function saveOrchWin(){
+    try{
+      localStorage.setItem(FLOATING_ORCH_KEY,JSON.stringify({
+        mode:orchWin.mode,x:orchWin.x,y:orchWin.y,w:orchWin.w,h:orchWin.h,minimized:!!orchWin.minimized
+      }));
+    }catch(e){}
+  }
+  function clampOrchGeo(g){
+    const vw=Math.max(320,window.innerWidth||1440), vh=Math.max(320,window.innerHeight||900);
+    const minW=Math.min(310,vw-16), minH=Math.min(280,vh-16);
+    const maxW=Math.max(minW,vw-16), maxH=Math.max(minH,vh-16);
+    g.w=Math.max(minW,Math.min(Math.round(Number(g.w)||410),maxW));
+    g.h=Math.max(minH,Math.min(Math.round(Number(g.h)||560),maxH));
+    if(g.x==null||!Number.isFinite(g.x)) g.x=Math.max(8,vw-g.w-24);
+    if(g.y==null||!Number.isFinite(g.y)) g.y=Math.max(8,Math.min(72,vh-g.h-8));
+    g.x=Math.max(8,Math.min(Math.round(g.x),Math.max(8,vw-g.w-8)));
+    g.y=Math.max(8,Math.min(Math.round(g.y),Math.max(8,vh-g.h-8)));
+    return g;
+  }
+  function stopOrchPopWatch(){ if(orchPopWatch){ clearInterval(orchPopWatch); orchPopWatch=null; } }
+  function startOrchPopWatch(){
+    stopOrchPopWatch();
+    orchPopWatch=setInterval(()=>{
+      if(orchWin.mode!=="popout"){ stopOrchPopWatch(); return; }
+      if(orchPopRef&&orchPopRef.closed){
+        orchPopRef=null; stopOrchPopWatch();
+        setOrchMode("docked",{silent:true});
+      }
+    },600);
+  }
+  function syncOrchWinUi(){
+    const ctl=$("orch-win-controls"), minTitle=$("orch-min-title"), popLabel=$("orch-popout-label");
+    const t=S.threads[sel];
+    const activeLabel=t?(isOrch(t)?"ORCH":t.id):"ORCH";
+    if(minTitle) minTitle.textContent=activeLabel+(t&&t.run==="running"?" · running":"");
+    if(popLabel) popLabel.textContent=activeLabel+" is open in a separate window";
+    if(!ctl) return;
+    let html="";
+    if(IS_POPOUT_ORCH){
+      html=`<button type="button" class="act primary orch-win-btn" data-orch-mode="docked" title="Dock orchestrator back into the main Board window (Alt+O)">dock back</button>`;
+    } else if(orchWin.mode==="docked"){
+      html=`<button type="button" class="act orch-win-btn" data-orch-mode="floating" title="Detach into a floating panel (Alt+O)">float</button>`
+        +`<button type="button" class="act orch-win-btn" data-orch-mode="popout" title="Open orchestrator in a separate browser window">pop out</button>`;
+    } else if(orchWin.mode==="floating"){
+      html=`<button type="button" class="act orch-win-btn" data-orch-snap="1" aria-label="snap to corner" title="Snap floating panel to next corner">◰</button>`
+        +`<button type="button" class="act orch-win-btn" data-orch-min="1" aria-label="minimize floating panel" title="Minimize to floating pill">—</button>`
+        +`<button type="button" class="act orch-win-btn" data-orch-mode="popout" title="Move orchestrator to a separate browser window">pop out</button>`
+        +`<button type="button" class="act primary orch-win-btn" data-orch-mode="docked" title="Dock panel back into the left column (Alt+O)">dock back</button>`;
+    }
+    if(ctl.dataset.h!==html){ ctl.dataset.h=html; ctl.innerHTML=html; }
+  }
+  function applyOrchWin(){
+    const panel=$("panel"), pill=$("orch-min-pill"), banner=$("orch-popout-banner");
+    if(!panel) return;
+    if(IS_POPOUT_ORCH){
+      document.body.classList.remove("orch-floating","orch-minimized","orch-popped-out");
+      panel.style.left=""; panel.style.top=""; panel.style.width=""; panel.style.height="";
+      if(pill) pill.hidden=true;
+      if(banner) banner.hidden=true;
+      syncOrchWinUi();
+      return;
+    }
+    const narrow=orchNarrow();
+    const effMode=(orchWin.mode==="popout"&&narrow)?"floating":orchWin.mode;
+    const isFloat=effMode==="floating";
+    const isPop=effMode==="popout";
+    const isMin=isFloat&&!!orchWin.minimized;
+    document.body.classList.toggle("orch-floating",isFloat);
+    document.body.classList.toggle("orch-minimized",isMin);
+    document.body.classList.toggle("orch-popped-out",isPop);
+    if(pill) pill.hidden=!isMin;
+    if(banner) banner.hidden=!isPop;
+    if(isFloat&&!narrow){
+      clampOrchGeo(orchWin);
+      panel.style.left=orchWin.x+"px";
+      panel.style.top=orchWin.y+"px";
+      panel.style.width=orchWin.w+"px";
+      panel.style.height=orchWin.h+"px";
+    } else {
+      panel.style.left=""; panel.style.top=""; panel.style.width=""; panel.style.height="";
+    }
+    syncOrchWinUi();
+  }
+  function openOrchPopout(){
+    if(orchNarrow()){
+      orchWin.mode="floating"; orchWin.minimized=false; saveOrchWin(); applyOrchWin();
+      status("narrow screen: opened floating sheet instead of a pop-out window.");
+      return;
+    }
+    clampOrchGeo(orchWin);
+    const w=Math.max(360,Math.min(orchWin.w||420,760));
+    const h=Math.max(460,Math.min(orchWin.h||640,920));
+    const left=Math.max(0,Math.round((window.screenX||0)+Math.max(40,(window.outerWidth||1200)-w-40)));
+    const top=Math.max(0,Math.round((window.screenY||0)+60));
+    const targetUrl="/?floating_orch=1"+(sel?"#"+encodeURIComponent(sel):"#ORCH");
+    let win=null;
+    try{ win=window.open(targetUrl,"board-floating-orch",`popup=yes,width=${w},height=${h},left=${left},top=${top},resizable=yes,scrollbars=yes`); }catch(e){ win=null; }
+    if(!win||win.closed){
+      orchWin.mode="floating"; orchWin.minimized=false; saveOrchWin(); applyOrchWin();
+      status("pop-out was blocked by the browser: switched to floating panel.",true);
+      return;
+    }
+    orchPopRef=win;
+    orchWin.mode="popout"; orchWin.minimized=false;
+    saveOrchWin(); applyOrchWin(); startOrchPopWatch();
+    try{ win.focus(); }catch(e){}
+    status("orchestrator opened in a separate window.");
+  }
+  function dockOrchBackFromPopout(){
+    orchDockingOut=true;
+    orchWin.mode="docked"; orchWin.minimized=false;
+    saveOrchWin();
+    orchPostMessage({type:"dock",at:Date.now()});
+    try{ if(window.opener&&!window.opener.closed) window.opener.focus(); }catch(e){}
+    try{ window.close(); }catch(e){}
+    setTimeout(()=>{ if(!window.closed) location.href="/"+(sel?"#"+encodeURIComponent(sel):""); },220);
+  }
+  function setOrchMode(nextMode,opts={}){
+    if(IS_POPOUT_ORCH){
+      if(nextMode==="docked") dockOrchBackFromPopout();
+      return;
+    }
+    if(nextMode==="popout"){ openOrchPopout(); return; }
+    if(orchWin.mode==="popout"&&nextMode!=="popout"){
+      orchPostMessage({type:"dock",at:Date.now()});
+      if(orchPopRef&&!orchPopRef.closed){ try{ orchPopRef.close(); }catch(e){} }
+      orchPopRef=null; stopOrchPopWatch();
+    }
+    orchWin.mode=nextMode==="floating"?"floating":"docked";
+    orchWin.minimized=false;
+    if(orchWin.mode==="floating") clampOrchGeo(orchWin);
+    saveOrchWin(); applyOrchWin();
+    if(!opts.silent&&orchWin.mode==="floating"&&!orchNarrow()){
+      status("floating panel active · drag header to move, corner to resize, or press Alt+O to dock.");
+    }
+  }
+  function setOrchMinimized(min){
+    if(IS_POPOUT_ORCH||orchWin.mode!=="floating") return;
+    orchWin.minimized=!!min;
+    saveOrchWin(); applyOrchWin();
+  }
+  function snapOrchCorner(){
+    if(IS_POPOUT_ORCH||orchWin.mode!=="floating"||orchNarrow()) return;
+    clampOrchGeo(orchWin);
+    const pad=16, vw=window.innerWidth||1440, vh=window.innerHeight||900;
+    const corners=[[vw-orchWin.w-pad,pad],[vw-orchWin.w-pad,vh-orchWin.h-pad],[pad,vh-orchWin.h-pad],[pad,pad]];
+    const cur=corners.findIndex(([cx,cy])=>Math.abs(cx-orchWin.x)<28&&Math.abs(cy-orchWin.y)<28);
+    const [nx,ny]=corners[(cur+1)%corners.length];
+    orchWin.x=nx; orchWin.y=ny; clampOrchGeo(orchWin);
+    saveOrchWin(); applyOrchWin();
+  }
+
+  // Click bindings for orchestrator window controls, minimize pill, and pop-out banner
+  document.addEventListener("click",e=>{
+    const mb=e.target.closest("[data-orch-mode]");
+    if(mb){ e.preventDefault(); e.stopPropagation(); setOrchMode(mb.dataset.orchMode); return; }
+    const sn=e.target.closest("[data-orch-snap]");
+    if(sn){ e.preventDefault(); e.stopPropagation(); snapOrchCorner(); return; }
+    const mn=e.target.closest("[data-orch-min]");
+    if(mn){ e.preventDefault(); e.stopPropagation(); setOrchMinimized(true); return; }
+  });
+  { const ex=$("orch-min-expand"), dk=$("orch-min-dock"), pf=$("orch-pop-focus"), pfl=$("orch-pop-float"), pd=$("orch-pop-dock");
+    if(ex) ex.addEventListener("click",()=>setOrchMinimized(false));
+    if(dk) dk.addEventListener("click",()=>setOrchMode("docked"));
+    if(pf) pf.addEventListener("click",()=>{
+      if(orchPopRef&&!orchPopRef.closed){ try{ orchPopRef.focus(); }catch(e){} }
+      orchPostMessage({type:"focus",at:Date.now()});
+    });
+    if(pfl) pfl.addEventListener("click",()=>setOrchMode("floating"));
+    if(pd) pd.addEventListener("click",()=>setOrchMode("docked")); }
+
+  // Dragging floating panel via header (.brand or .panel-meta)
+  { const panel=$("panel"), handles=[$("panel-brand"),$("panel-meta")].filter(Boolean);
+    handles.forEach(h=>h.addEventListener("pointerdown",e=>{
+      if(IS_POPOUT_ORCH||orchWin.mode!=="floating"||orchWin.minimized||orchNarrow()||e.button!==0) return;
+      if(e.target.closest("button,a,input,textarea,select,[role='button']")) return;
+      e.preventDefault();
+      clampOrchGeo(orchWin);
+      const sx=e.clientX, sy=e.clientY, ox=orchWin.x, oy=orchWin.y;
+      document.body.classList.add("orch-dragging");
+      try{ h.setPointerCapture(e.pointerId); }catch(_){}
+      const move=ev=>{
+        orchWin.x=ox+(ev.clientX-sx); orchWin.y=oy+(ev.clientY-sy);
+        clampOrchGeo(orchWin);
+        panel.style.left=orchWin.x+"px"; panel.style.top=orchWin.y+"px";
+      };
+      const up=()=>{
+        document.body.classList.remove("orch-dragging");
+        h.removeEventListener("pointermove",move); h.removeEventListener("pointerup",up); h.removeEventListener("pointercancel",up);
+        saveOrchWin();
+      };
+      h.addEventListener("pointermove",move); h.addEventListener("pointerup",up); h.addEventListener("pointercancel",up);
+    })); }
+
+  // Resizing floating panel via bottom-right corner handle
+  { const panel=$("panel"), grip=$("orch-resize-handle");
+    if(panel&&grip) grip.addEventListener("pointerdown",e=>{
+      if(IS_POPOUT_ORCH||orchWin.mode!=="floating"||orchWin.minimized||orchNarrow()||e.button!==0) return;
+      e.preventDefault(); e.stopPropagation();
+      clampOrchGeo(orchWin);
+      const sx=e.clientX, sy=e.clientY, ow=orchWin.w, oh=orchWin.h;
+      document.body.classList.add("orch-resizing");
+      try{ grip.setPointerCapture(e.pointerId); }catch(_){}
+      const move=ev=>{
+        orchWin.w=ow+(ev.clientX-sx); orchWin.h=oh+(ev.clientY-sy);
+        clampOrchGeo(orchWin);
+        panel.style.width=orchWin.w+"px"; panel.style.height=orchWin.h+"px";
+      };
+      const up=()=>{
+        document.body.classList.remove("orch-resizing");
+        grip.removeEventListener("pointermove",move); grip.removeEventListener("pointerup",up); grip.removeEventListener("pointercancel",up);
+        saveOrchWin();
+      };
+      grip.addEventListener("pointermove",move); grip.addEventListener("pointerup",up); grip.addEventListener("pointercancel",up);
+    }); }
+
+  // Keyboard shortcut: Alt+O toggles Docked <-> Floating (or restores minimized / docks pop-out)
+  document.addEventListener("keydown",e=>{
+    if(e.defaultPrevented||!e.altKey||e.ctrlKey||e.metaKey||e.shiftKey||e.isComposing||e.repeat) return;
+    if(String(e.key||"").toLowerCase()!=="o") return;
+    if(document.querySelector&&document.querySelector("dialog[open]")) return;
+    e.preventDefault();
+    if(IS_POPOUT_ORCH){ dockOrchBackFromPopout(); return; }
+    if(orchWin.mode==="floating"&&orchWin.minimized){ setOrchMinimized(false); return; }
+    if(orchWin.mode==="docked") setOrchMode("floating");
+    else setOrchMode("docked");
+  });
+
+  // BroadcastChannel synchronization between main Board tab and /?floating_orch=1 pop-out
+  if(orchChan){
+    orchChan.onmessage=ev=>{
+      const d=ev&&ev.data; if(!d||typeof d!=="object") return;
+      if(d.type==="theme"){
+        const dark=!!d.dark;
+        document.documentElement.classList.toggle("dark",dark);
+        const mt=document.querySelector('meta[name="theme-color"]');
+        if(mt) mt.content=dark?"#090b09":"#f4f2eb";
+        return;
+      }
+      if(IS_POPOUT_ORCH){
+        if(d.type==="dock"&&!d.fromPopout){ orchDockingOut=true; try{ window.close(); }catch(e){} }
+        else if(d.type==="focus"&&!d.fromPopout){ try{ window.focus(); }catch(e){} }
+        else if(d.type==="ping"&&!d.fromPopout){ orchPostMessage({type:"pong",at:Date.now()}); }
+        else if(d.type==="select"&&!d.fromPopout&&d.tid&&S.threads[d.tid]){ selectThread(d.tid); }
+      } else {
+        if(d.type==="opened"&&d.fromPopout){
+          clearTimeout(orchPongWait); orchWin.mode="popout"; orchWin.minimized=false; saveOrchWin(); applyOrchWin();
+        } else if(d.type==="pong"&&d.fromPopout){
+          clearTimeout(orchPongWait);
+        } else if((d.type==="dock"||d.type==="closed")&&d.fromPopout){
+          orchPopRef=null; stopOrchPopWatch();
+          if(orchWin.mode==="popout"){ setOrchMode("docked",{silent:true}); }
+        }
+      }
+    };
+  }
+  window.addEventListener("resize",()=>{ if(!IS_POPOUT_ORCH) applyOrchWin(); });
+  if(IS_POPOUT_ORCH){
+    orchPostMessage({type:"opened",at:Date.now()});
+    window.addEventListener("beforeunload",()=>{ if(!orchDockingOut) orchPostMessage({type:"closed",at:Date.now()}); });
+  } else if(orchWin.mode==="popout"){
+    // On page reload, confirm a live pop-out window still exists; otherwise recover to floating mode.
+    orchPostMessage({type:"ping",at:Date.now()});
+    orchPongWait=setTimeout(()=>{
+      if(orchWin.mode==="popout"&&(!orchPopRef||orchPopRef.closed)){
+        orchWin.mode="floating"; orchWin.minimized=false; saveOrchWin(); applyOrchWin();
+      }
+    },450);
+  }
+  applyOrchWin();
+
   checkPage(); setInterval(checkPage,4000);
   const newsTimer=setInterval(()=>{ if(connected) showNews(); },3000);
   connect(); tick();

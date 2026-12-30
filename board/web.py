@@ -711,9 +711,15 @@ class H(BaseHTTPRequestHandler):
             self.send_response(303)
             secure = "; Secure" if self._tailnet() else ""          # over https from the owner's tailnet device
             self.send_header("Set-Cookie", f"{COOKIE}={config.SESSION}; HttpOnly; SameSite=Strict; Path=/; Max-Age={max(1, session_left())}{secure}")
-            # Keep only a validated theme override across the first-visit cookie handoff.
-            theme = (parse_qs(url.query).get("theme") or [""])[0]
-            self.send_header("Location", f"/?theme={theme}" if theme in {"dark", "light"} else "/")
+            # Keep only validated view overrides across the first-visit cookie handoff.
+            qs = parse_qs(url.query)
+            keep = []
+            theme = (qs.get("theme") or [""])[0]
+            if theme in {"dark", "light"}:
+                keep.append(f"theme={theme}")
+            if (qs.get("floating_orch") or [""])[0] == "1":
+                keep.append("floating_orch=1")
+            self.send_header("Location", "/?" + "&".join(keep) if keep else "/")
             self.send_header("Cache-Control", "no-store")
             self.send_header("Content-Length", "0")
             self.end_headers()

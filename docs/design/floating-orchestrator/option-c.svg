@@ -1,0 +1,169 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1440 1120" width="1440" height="1120" font-family="DM Sans, system-ui, sans-serif" fill="#181a18">
+  <rect width="1440" height="1120" fill="#edeae1"/>
+  <rect x="24" y="14" width="118" height="22" rx="11" fill="#2f4f3e"/>
+  <text x="83" y="29" text-anchor="middle" font-family="JetBrains Mono, monospace" font-size="10.5" fill="#faf9f5">SELECTED</text>
+  <text x="154" y="32" font-family="Newsreader, Georgia, serif" font-size="22" font-weight="600">Option C · Hybrid Docked ↔ Floating ↔ Pop-Out Window</text>
+  <text x="24" y="54" font-size="13" fill="#595c53">1-click mode toggle in the panel header + Alt+O shortcut. Persists {mode, x, y, w, h, minimized} in localStorage. Seamless fallback everywhere.</text>
+
+  <!-- Desktop 1440: showing the 3-mode cycle -->
+  <text x="24" y="84" font-family="JetBrains Mono, monospace" font-size="12" fill="#595c53">DESKTOP · 1440 px (3 Modes: Docked → Floating Overlay → Pop-Out Window)</text>
+  <g transform="translate(24 94)">
+    <!-- Mode 1: Docked -->
+    <g transform="translate(0 0)">
+      <rect width="446" height="580" rx="10" fill="#faf9f5" stroke="#939d84" stroke-width="1.5"/>
+      <rect x="12" y="12" width="122" height="24" rx="4" fill="#e7ecdf"/>
+      <text x="73" y="28" text-anchor="middle" font-family="JetBrains Mono, monospace" font-size="11" font-weight="600" fill="#2f4f3e">1 · DOCKED</text>
+
+      <!-- Left docked panel -->
+      <rect x="14" y="48" width="194" height="518" rx="9" fill="#faf9f5" stroke="#565c4b" stroke-width="1.5"/>
+      <text x="26" y="74" font-family="JetBrains Mono, monospace" font-size="15" font-weight="700">board</text>
+      <circle cx="80" cy="69" r="3.5" fill="#2f4f3e"/>
+      <!-- Panel-meta with detach buttons -->
+      <text x="26" y="96" font-family="JetBrains Mono, monospace" font-size="10.5" fill="#2f4f3e">ORCH</text>
+      <rect x="86" y="82" width="46" height="22" rx="4" fill="#f3f1ea" stroke="#879277"/>
+      <text x="109" y="97" text-anchor="middle" font-size="10">float</text>
+      <rect x="136" y="82" width="60" height="22" rx="4" fill="#f3f1ea" stroke="#879277"/>
+      <text x="166" y="97" text-anchor="middle" font-size="10">pop out</text>
+      <line x1="24" y1="112" x2="198" y2="112" stroke="#d9d9cd"/>
+      <rect x="24" y="124" width="174" height="82" rx="5" fill="#f3f1ea"/>
+      <text x="32" y="144" font-size="11">Standard 342 px</text>
+      <text x="32" y="162" font-size="11" fill="#595c53">left chat panel.</text>
+      <text x="32" y="180" font-size="11" fill="#595c53">Alt+O floats it.</text>
+      <rect x="24" y="502" width="132" height="48" rx="5" fill="#f3f1ea" stroke="#d8dacf"/>
+      <circle cx="178" cy="526" r="18" fill="#ecefdf" stroke="#2f4f3e" stroke-width="1.5"/>
+
+      <!-- Right table -->
+      <rect x="220" y="48" width="212" height="518" rx="6" fill="#f3f1ea"/>
+      <rect x="230" y="60" width="84" height="28" rx="5" fill="#2f4f3e"/>
+      <text x="272" y="78" text-anchor="middle" font-size="11" fill="#faf9f5">needs you 3</text>
+      <text x="232" y="114" font-family="JetBrains Mono, monospace" font-size="10.5" fill="#555f49">ORCH · T42 · T51 · T68</text>
+      <rect x="230" y="126" width="192" height="48" rx="4" fill="#faf9f5"/>
+      <rect x="230" y="182" width="192" height="48" rx="4" fill="#faf9f5"/>
+      <rect x="230" y="238" width="192" height="48" rx="4" fill="#faf9f5"/>
+    </g>
+
+    <!-- Mode 2: Floating -->
+    <g transform="translate(473 0)">
+      <rect width="446" height="580" rx="10" fill="#faf9f5" stroke="#2f4f3e" stroke-width="2"/>
+      <rect x="12" y="12" width="144" height="24" rx="4" fill="#2f4f3e"/>
+      <text x="84" y="28" text-anchor="middle" font-family="JetBrains Mono, monospace" font-size="11" font-weight="600" fill="#faf9f5">2 · FLOATING PiP</text>
+
+      <!-- Full-width table underneath -->
+      <rect x="14" y="48" width="418" height="518" rx="6" fill="#f3f1ea"/>
+      <rect x="24" y="60" width="90" height="28" rx="5" fill="#2f4f3e"/>
+      <text x="69" y="78" text-anchor="middle" font-size="11" fill="#faf9f5">needs you 3</text>
+      <text x="126" y="78" font-size="11" fill="#595c53">working 4 · waiting 6 · done 12</text>
+      <rect x="24" y="102" width="398" height="48" rx="4" fill="#faf9f5"/>
+      <text x="34" y="124" font-family="JetBrains Mono, monospace" font-size="11" font-weight="600">T42</text>
+      <text x="72" y="124" font-size="11.5">refactor queue backoff retries · full width</text>
+      <rect x="24" y="158" width="398" height="48" rx="4" fill="#faf9f5"/>
+      <text x="34" y="180" font-family="JetBrains Mono, monospace" font-size="11" font-weight="600">T51</text>
+      <text x="72" y="180" font-size="11.5">quota reset horizon table polish</text>
+
+      <!-- Floating resizable card -->
+      <g transform="translate(154 198)">
+        <rect x="4" y="6" width="268" height="352" rx="10" fill="#181a18" opacity="0.16"/>
+        <rect width="268" height="352" rx="10" fill="#faf9f5" stroke="#565c4b" stroke-width="1.8"/>
+        <rect x="1" y="1" width="266" height="42" rx="9" fill="#f3f1ea"/>
+        <text x="12" y="26" font-family="JetBrains Mono, monospace" font-size="11" fill="#595c53">⋮⋮ ORCH</text>
+        <rect x="108" y="9" width="24" height="22" rx="4" fill="#faf9f5" stroke="#879277"/>
+        <text x="120" y="24" text-anchor="middle" font-size="11">—</text>
+        <rect x="136" y="9" width="58" height="22" rx="4" fill="#faf9f5" stroke="#879277"/>
+        <text x="165" y="24" text-anchor="middle" font-size="10">pop out</text>
+        <rect x="198" y="9" width="58" height="22" rx="4" fill="#2f4f3e"/>
+        <text x="227" y="24" text-anchor="middle" font-size="10" fill="#faf9f5">dock</text>
+        <text x="14" y="72" font-size="11.5">Drag header · corner resize</text>
+        <text x="14" y="90" font-size="11" fill="#595c53">Clamped to viewport bounds.</text>
+        <text x="14" y="108" font-size="11" fill="#595c53">Saved to localStorage.</text>
+        <rect x="14" y="286" width="192" height="46" rx="5" fill="#f3f1ea" stroke="#d8dacf"/>
+        <circle cx="234" cy="309" r="18" fill="#ecefdf" stroke="#2f4f3e" stroke-width="1.5"/>
+        <path d="M254 346 L262 338 M258 346 L262 342" stroke="#565c4b" stroke-width="1.6"/>
+      </g>
+    </g>
+
+    <!-- Mode 3: Pop-out -->
+    <g transform="translate(946 0)">
+      <rect width="446" height="580" rx="10" fill="#faf9f5" stroke="#939d84" stroke-width="1.5"/>
+      <rect x="12" y="12" width="144" height="24" rx="4" fill="#f5e8df" stroke="#b5692c"/>
+      <text x="84" y="28" text-anchor="middle" font-family="JetBrains Mono, monospace" font-size="11" font-weight="600" fill="#b5692c">3 · POP-OUT</text>
+
+      <!-- Main tab strip -->
+      <rect x="14" y="48" width="418" height="218" rx="6" fill="#f3f1ea" stroke="#d9d9cd"/>
+      <text x="26" y="70" font-family="JetBrains Mono, monospace" font-size="10.5" fill="#595c53">MAIN TAB · full workspace</text>
+      <rect x="26" y="82" width="394" height="32" rx="6" fill="#e7ecdf" stroke="#2f4f3e"/>
+      <text x="38" y="102" font-family="JetBrains Mono, monospace" font-size="10.5" fill="#2f4f3e">ORCH popped out · focus · float · dock</text>
+      <rect x="26" y="124" width="394" height="40" rx="4" fill="#faf9f5"/>
+      <rect x="26" y="172" width="394" height="40" rx="4" fill="#faf9f5"/>
+
+      <!-- BroadcastChannel badge -->
+      <text x="223" y="294" text-anchor="middle" font-family="JetBrains Mono, monospace" font-size="10.5" fill="#2f4f3e">↕ BroadcastChannel('board-floating-orch') + SSE ↕</text>
+
+      <!-- Pop-out OS window -->
+      <rect x="44" y="310" width="358" height="254" rx="10" fill="#faf9f5" stroke="#2f4f3e" stroke-width="2"/>
+      <rect x="44" y="310" width="358" height="32" rx="10" fill="#f3f1ea"/>
+      <text x="58" y="330" font-family="JetBrains Mono, monospace" font-size="10.5" fill="#595c53">/?floating_orch=1 · Dedicated OS Window</text>
+      <rect x="294" y="352" width="94" height="26" rx="5" fill="#2f4f3e"/>
+      <text x="341" y="369" text-anchor="middle" font-size="11" fill="#faf9f5">dock back</text>
+      <text x="58" y="370" font-family="JetBrains Mono, monospace" font-size="13" font-weight="700">board · ORCH</text>
+      <rect x="58" y="390" width="330" height="86" rx="5" fill="#f3f1ea"/>
+      <text x="70" y="416" font-size="12">Full-bleed orchestrator pane.</text>
+      <text x="70" y="436" font-size="11.5" fill="#595c53">Popup blocked? Falls back to Mode 2.</text>
+      <text x="70" y="454" font-size="11.5" fill="#595c53">Window closed? Docks back in Mode 1.</text>
+      <rect x="58" y="492" width="272" height="52" rx="5" fill="#f3f1ea" stroke="#d8dacf"/>
+      <circle cx="364" cy="518" r="20" fill="#ecefdf" stroke="#2f4f3e" stroke-width="1.6"/>
+    </g>
+  </g>
+
+  <!-- Phone 390 -->
+  <text x="24" y="710" font-family="JetBrains Mono, monospace" font-size="12" fill="#595c53">PHONE · 390 px (Docked ↔ Collapsible Bottom Sheet, Zero Horizontal Overflow)</text>
+  <g transform="translate(24 722)">
+    <rect width="390" height="370" rx="12" fill="#faf9f5" stroke="#2f4f3e" stroke-width="1.8"/>
+    <rect x="12" y="12" width="96" height="32" rx="5" fill="#2f4f3e"/>
+    <text x="60" y="32" text-anchor="middle" font-size="12" font-weight="600" fill="#faf9f5">needs you 3</text>
+    <rect x="114" y="12" width="76" height="32" rx="5" fill="#f3f1ea"/>
+    <text x="152" y="32" text-anchor="middle" font-size="12" fill="#595c53">working 4</text>
+    <rect x="342" y="12" width="36" height="32" rx="5" fill="#f3f1ea" stroke="#879277"/>
+    <text x="360" y="33" text-anchor="middle" font-size="14">⚙</text>
+
+    <line x1="12" y1="56" x2="378" y2="56" stroke="#d9d9cd"/>
+    <text x="16" y="80" font-family="JetBrains Mono, monospace" font-size="11" font-weight="600">T42</text>
+    <text x="56" y="80" font-size="12" font-weight="600">refactor queue backoff retries</text>
+    <text x="16" y="114" font-family="JetBrains Mono, monospace" font-size="11" font-weight="600">T51</text>
+    <text x="56" y="114" font-size="12" font-weight="600">quota reset horizon table polish</text>
+
+    <!-- Bottom sheet -->
+    <g transform="translate(8 144)">
+      <rect width="374" height="218" rx="12" fill="#faf9f5" stroke="#565c4b" stroke-width="1.6"/>
+      <rect x="165" y="8" width="44" height="4" rx="2" fill="#939d84"/>
+      <text x="16" y="32" font-family="JetBrains Mono, monospace" font-size="12" font-weight="700" fill="#2f4f3e">ORCH · sheet</text>
+      <rect x="234" y="16" width="60" height="24" rx="4" fill="#f3f1ea" stroke="#879277"/>
+      <text x="264" y="32" text-anchor="middle" font-size="11">min</text>
+      <rect x="300" y="16" width="60" height="24" rx="4" fill="#2f4f3e"/>
+      <text x="330" y="32" text-anchor="middle" font-size="11" fill="#faf9f5">dock</text>
+      <line x1="12" y1="48" x2="362" y2="48" stroke="#d9d9cd"/>
+      <text x="16" y="72" font-size="12">T42 passed checks · T51 waits on Bash.</text>
+      <rect x="16" y="86" width="90" height="24" rx="4" fill="#2f4f3e"/>
+      <text x="61" y="102" text-anchor="middle" font-size="11" fill="#faf9f5">accept T42</text>
+      <rect x="14" y="156" width="292" height="46" rx="5" fill="#f3f1ea" stroke="#d8dacf"/>
+      <text x="24" y="183" font-size="12" fill="#595c53">write to the orchestrator</text>
+      <circle cx="338" cy="179" r="20" fill="#ecefdf" stroke="#2f4f3e" stroke-width="1.6"/>
+      <circle cx="338" cy="179" r="6" fill="#2f4f3e"/>
+    </g>
+  </g>
+
+  <g transform="translate(450 722)">
+    <rect width="966" height="370" rx="10" fill="#faf9f5" stroke="#2f4f3e" stroke-width="1.6"/>
+    <text x="24" y="38" font-family="Newsreader, Georgia, serif" font-size="19" font-weight="600">Option C · Why Selected</text>
+    <text x="24" y="72" font-size="14" font-weight="600" fill="#2f4f3e">Best of Both Worlds, Zero Dead Ends</text>
+    <text x="24" y="98" font-size="13">• Starts in familiar Docked mode — zero disruption to existing Board layout or workflows.</text>
+    <text x="24" y="122" font-size="13">• 1-click Float (or Alt+O) detaches the panel into a draggable, resizable PiP window with snap &amp; minimize pill.</text>
+    <text x="24" y="146" font-size="13">• 1-click Pop out opens /?floating_orch=1 for multi-monitor setups, synced over BroadcastChannel.</text>
+    <text x="24" y="170" font-size="13">• If a browser blocks pop-outs, it smoothly falls back to Floating mode with a clear notice.</text>
+    <text x="24" y="194" font-size="13">• Persists {mode, x, y, w, h, minimized} in localStorage and clamps geometry inside viewport bounds.</text>
+    <text x="24" y="218" font-size="13">• On 390 px phone viewports, gracefully adapts to a collapsible bottom sheet / docked flow.</text>
+    <rect x="24" y="254" width="918" height="90" rx="8" fill="#f3f1ea" stroke="#d9d9cd"/>
+    <text x="40" y="280" font-family="JetBrains Mono, monospace" font-size="11.5" font-weight="600" fill="#2f4f3e">STATE CONTRACT</text>
+    <text x="40" y="302" font-family="JetBrains Mono, monospace" font-size="11.5">localStorage["board.floatingOrch"] = { mode: "docked"|"floating"|"popout", x, y, w, h, minimized }</text>
+    <text x="40" y="324" font-family="JetBrains Mono, monospace" font-size="11.5">BroadcastChannel("board-floating-orch") · messages: opened | docked | closed | focus | select | theme</text>
+  </g>
+</svg>
