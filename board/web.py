@@ -863,7 +863,7 @@ class H(BaseHTTPRequestHandler):
             from . import federation
             self._json(200, federation.fleet_view())
         elif self.path == "/api/usage":
-            self._json(200, usage.summary())
+            self._json(200, {**usage.summary(), "compaction": usage.compaction_summary()})
         elif url.path == "/api/file":
             # a file link in an answer, read in the board's own reader: only from the thread's folder or repositories,
             # never a secret (board/filelinks.py)
