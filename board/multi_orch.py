@@ -24,6 +24,7 @@ STATUSES = ("active", "draining", "retired")
 MAX_ACTIVE_SCOPED = 32
 MAX_SCOPE_THREADS = 100
 MAX_PENDING_EVENTS = 200
+MAX_RETIRED_KEPT = 50
 _ORCH_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{1,47}$")
 
 OrchRole = Literal["base", "batch"]
@@ -412,6 +413,17 @@ def _hand_back_pending_locked(rec: dict[str, Any]) -> int:
     return n
 
 
+def _prune_retired_locked() -> int:
+    """Keep the registry small: only the MAX_RETIRED_KEPT most recently retired orchestrators stay listed."""
+    reg = _registry()
+    retired = sorted(((str(r.get("retired_at") or ""), oid) for oid, r in reg.items()
+                      if oid != BASE_ID and isinstance(r, dict) and r.get("status") == "retired"))
+    drop = retired[:-MAX_RETIRED_KEPT] if len(retired) > MAX_RETIRED_KEPT else []
+    for _stamp, oid in drop:
+        reg.pop(oid, None)
+    return len(drop)
+
+
 def retire(orch_id: str, *, reason: str = "", actor: str = "user", now: str | None = None) -> dict[str, Any]:
     """Retire a scoped orchestrator. Base orchestrator can never be retired."""
     if orch_id == BASE_ID:
@@ -432,6 +444,7 @@ def retire(orch_id: str, *, reason: str = "", actor: str = "user", now: str | No
                 t.pop("orchId", None)
         handed = _hand_back_pending_locked(rec)
         view = _view_locked(rec)
+        _prune_retired_locked()
     if handed:
         store.log_decision({
             "thread": BASE_THREAD, "decision": "orchestrator-events-handed-back", "source": actor,

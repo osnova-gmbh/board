@@ -19,6 +19,7 @@ import copy
 import hashlib
 import json
 import logging
+import threading
 import time
 import uuid
 from typing import Any, Literal
@@ -167,21 +168,31 @@ def _safe_open_cards() -> list[dict[str, Any]]:
     return cards[:OPEN_CARD_LIMIT]
 
 
-def _count_orch_noise() -> int:
-    """Count high-frequency ORCH chatter currently queued or recently logged (kept tucked away from human feed)."""
-    noise = 0
+def _ev_key(prefix: str, e: dict[str, Any]) -> str:
+    return f"{prefix}:{e.get('thread')}:{e.get('decision')}:{e.get('at')}:{e.get('line') or e.get('message') or ''}"
+
+
+def _orch_noise_keys() -> set[str]:
+    """Identities of the high-frequency ORCH chatter currently queued or recently logged (kept tucked away from the
+    human feed). The same item (also when it is mirrored into a scoped inbox) has one key, so it counts once."""
+    keys: set[str] = set()
     with store.lock:
         pending = (store.state.get("orchEvents") or {}).get("pending") or []
-        noise += sum(1 for e in pending if isinstance(e, dict) and str(e.get("decision") or "") in ("rest", "handoff", "waits"))
+        keys.update(_ev_key("ev", e) for e in pending
+                    if isinstance(e, dict) and str(e.get("decision") or "") in ("rest", "handoff", "waits"))
         for oid, rec in (store.state.get("orchestrators") or {}).items():
             if oid != multi_orch.BASE_ID and isinstance(rec, dict):
-                noise += len(rec.get("pending_events") or [])
+                keys.update(_ev_key("ev", e) for e in rec.get("pending_events") or [] if isinstance(e, dict))
     try:
         recent = store.recent_decisions("ORCH", 50)
-        noise += sum(1 for d in recent if isinstance(d, dict) and str(d.get("decision") or "") in ORCH_NOISE_DECISIONS)
+        keys.update(_ev_key("dec", d) for d in recent if isinstance(d, dict) and str(d.get("decision") or "") in ORCH_NOISE_DECISIONS)
     except Exception as exc:
         logging.getLogger(__name__).debug("could not inspect recent ORCH decisions: %s", type(exc).__name__)
-    return noise
+    return keys
+
+
+def _count_orch_noise() -> int:
+    return len(_orch_noise_keys())
 
 
 def aggregate_state() -> dict[str, Any]:
@@ -409,8 +420,31 @@ def _compose_digest(mode: str, snapshot: dict[str, Any], executed: list[dict[str
     return title, " ".join(parts)
 
 
+_tick_lock = threading.Lock()
+MAX_NOISE_COUNTED = 2000
+
+
 def tick(*, now: str | None = None, force_digest: bool = False) -> dict[str, Any]:
-    """Run one executive Super supervisor cycle."""
+    """Run one executive Super supervisor cycle (one at a time: a manual tick and the periodic one never overlap)."""
+    with _tick_lock:
+        return _tick(now=now, force_digest=force_digest)
+
+
+def _still_due(cand: dict[str, Any]) -> bool:
+    """The candidate was found before the board moved on: act only when it still holds, read under the lock."""
+    if cand["action"] == "retire_orchestrator":
+        return any(c["orch_id"] == cand["target"] for c in multi_orch.candidates_to_retire())
+    if cand["action"] == "settle_closed_thread_card":
+        card = result_cards.get_card(str(cand["target"]))
+        if not card or card.get("status") != "open":
+            return False
+        with store.lock:
+            t = store.state["threads"].get(card["thread_id"]) or {}
+            return t.get("status") == "done"
+    return True
+
+
+def _tick(*, now: str | None = None, force_digest: bool = False) -> dict[str, Any]:
     stamp = now or store.now()
     mode = get_mode()
     snapshot = aggregate_state()
@@ -425,6 +459,8 @@ def tick(*, now: str | None = None, force_digest: bool = False) -> dict[str, Any
             if cand["tier"] != 0 or not cand["would_execute"]:
                 continue
             act = cand["action"]
+            if not _still_due(cand):
+                continue
             if act == "retire_orchestrator":
                 try:
                     multi_orch.retire(
@@ -457,12 +493,17 @@ def tick(*, now: str | None = None, force_digest: bool = False) -> dict[str, Any
     digest_fp = _digest_fingerprint(mode, snapshot, len(executed))
     digest_title, digest_msg = _compose_digest(mode, snapshot, executed, len(tier2))
 
+    noise_keys = _orch_noise_keys()
     with store.lock:
         box = _box_locked()
         tick_num = int(box.get("tickCount") or 0) + 1
         box["tickCount"] = tick_num
         box["lastTickAt"] = stamp
-        box["noiseFilteredTotal"] = int(box.get("noiseFilteredTotal") or 0) + int(snapshot["noise_filtered"])
+        counted = [str(k) for k in box.get("noiseCounted") or []]
+        seen_keys = set(counted)
+        fresh = [k for k in sorted(noise_keys) if k not in seen_keys]
+        box["noiseFilteredTotal"] = int(box.get("noiseFilteredTotal") or 0) + len(fresh)
+        box["noiseCounted"] = (counted + fresh)[-MAX_NOISE_COUNTED:]
 
         if mode == "shadow":
             cf_list: list[dict[str, Any]] = box["counterfactuals"]
@@ -566,6 +607,14 @@ def tick(*, now: str | None = None, force_digest: bool = False) -> dict[str, Any
         "emitted": new_feed_items,
         "noise_filtered": snapshot["noise_filtered"],
     }
+
+
+def retire_watch() -> list[str]:
+    """The board's own auto-retire of finished scoped orchestrators, which Super's shadow mode must not bypass:
+    in shadow the retire is only a counterfactual, in active mode it is done."""
+    if get_mode() != "active":
+        return []
+    return multi_orch.watch()
 
 
 def periodic_tick() -> dict[str, Any] | None:
