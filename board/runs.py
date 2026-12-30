@@ -2981,6 +2981,95 @@ def _restart_board():
     os._exit(0)
 
 
+def _child_pids(pid: int) -> list[int]:
+    """Direct children of pid: /proc on Linux, `ps` on macOS/BSD."""
+    kids: set[int] = set()
+    task_dir = pathlib.Path(f"/proc/{pid}/task")
+    if task_dir.is_dir():
+        try:
+            for task in task_dir.iterdir():
+                try:
+                    kids.update(int(x) for x in (task / "children").read_text().split())
+                except (OSError, ValueError):
+                    continue
+        except OSError:
+            pass
+        return sorted(kids)
+    try:
+        out = subprocess.run(["ps", "-eo", "pid=,ppid="], capture_output=True, text=True, timeout=10).stdout
+    except (OSError, subprocess.TimeoutExpired):
+        return []
+    for line in out.splitlines():
+        parts = line.split()
+        if len(parts) == 2 and parts[1] == str(pid) and parts[0].isdigit():
+            kids.add(int(parts[0]))
+    return sorted(kids)
+
+
+def _descendant_pids(root: int) -> list[int]:
+    """Every live descendant of root (breadth first), whatever session or group it moved to."""
+    seen: set[int] = {root}
+    order: list[int] = []
+    queue = [root]
+    while queue:
+        for kid in _child_pids(queue.pop(0)):
+            if kid not in seen:
+                seen.add(kid)
+                order.append(kid)
+                queue.append(kid)
+    return order
+
+
+def _kill_posix_tree(root: int) -> bool:
+    """SIGKILL a runner and everything under it. A runner's child CLI owns its own session (steer_runner
+    start_new_session), so killing the runner's group alone would orphan it: kill each descendant's group and pid
+    first, then the runner, then sweep once more for anything that raced the first pass. Never our own group."""
+    mine, my_pid = os.getpgrp(), os.getpid()
+    try:
+        root_group = os.getpgid(root)
+    except OSError:
+        root_group = None
+    groups: set[int] = set()
+    pids: set[int] = set()
+
+    def sweep() -> None:
+        for pid in _descendant_pids(root):
+            if pid == my_pid:
+                continue
+            pids.add(pid)
+            try:
+                group = os.getpgid(pid)
+            except OSError:
+                continue
+            if group > 1 and group != mine:
+                groups.add(group)
+
+    def strike() -> None:
+        for group in groups:
+            try:
+                os.killpg(group, signal.SIGKILL)
+            except OSError:
+                pass
+        for pid in pids:
+            try:
+                os.kill(pid, signal.SIGKILL)
+            except OSError:
+                pass
+
+    sweep()
+    if root_group == root and root_group != mine:
+        groups.add(root_group)
+    strike()
+    pids.add(root)
+    try:
+        os.kill(root, signal.SIGKILL)
+    except OSError:
+        pass
+    sweep()                                    # a child forked while the first pass ran
+    strike()
+    return root_group is not None and (root_group == root and root_group != mine)
+
+
 def kill_tree(p):
     """Explicit stop/cancellation: kill the full tree, including jobs detached for restart."""
     if sys.platform == "win32":
@@ -2993,13 +3082,8 @@ def kill_tree(p):
         if contained:
             return
     else:
-        try:
-            group = os.getpgid(p.pid)
-            if group == p.pid and group != os.getpgrp():
-                os.killpg(group, signal.SIGKILL)
-                return
-        except OSError:
-            pass
+        if _kill_posix_tree(p.pid):
+            return
     try:
         p.kill()
     except AttributeError:                     # a run re-attached after a restart: only its process id is known

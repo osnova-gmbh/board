@@ -8,6 +8,7 @@ import pathlib
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from types import SimpleNamespace
 from unittest import mock
@@ -518,6 +519,66 @@ class ForceStopConsistencyHTTPTests(unittest.TestCase):
         p_tc.wait(timeout=5)
         self.assertIsNotNone(p_tc.poll())
         self.assertEqual(store.state["threads"]["T_TC"]["run"], "idle")
+
+
+@unittest.skipIf(os.name == "nt", "POSIX sessions and process groups")
+class ForceStopDescendantSessionTests(unittest.TestCase):
+    """steer_runner starts its CLI with start_new_session=True: a force stop must not orphan it."""
+
+    WRAPPER = (
+        "import subprocess, sys, time\n"
+        "child = subprocess.Popen([sys.executable, '-c', 'import time\\nwhile True: time.sleep(0.2)'],"
+        " start_new_session=True)\n"
+        "open(sys.argv[1], 'w').write(str(child.pid))\n"
+        "while True: time.sleep(0.2)\n"
+    )
+
+    @staticmethod
+    def _alive(pid):
+        try:
+            os.kill(pid, 0)
+        except OSError:
+            return False
+        try:
+            return pathlib.Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()[0] != "Z"
+        except OSError:
+            return True
+
+    def _run(self, use_stop_run):
+        pidfile = TMP / f"child-{use_stop_run}.pid"
+        pidfile.unlink(missing_ok=True)
+        wrapper = subprocess.Popen([sys.executable, "-c", self.WRAPPER, str(pidfile)], start_new_session=True)
+        self.addCleanup(lambda: wrapper.poll() is None and wrapper.kill())
+        deadline = time.time() + 10
+        while time.time() < deadline and not (pidfile.exists() and pidfile.read_text().strip()):
+            time.sleep(0.05)
+        child = int(pidfile.read_text())
+        self.addCleanup(lambda: os.kill(child, 9) if self._alive(child) else None)
+        self.assertNotEqual(os.getpgid(child), os.getpgid(wrapper.pid), "child must own its session")
+        if use_stop_run:
+            tid = "T_DESC"
+            with store.lock:
+                store.state["threads"][tid] = {
+                    "id": tid, "title": "desc", "cwd": str(TMP), "driver": "board", "status": "working",
+                    "run": "running", "pid": wrapper.pid, "runner": True, "stopFile": str(TMP / "desc.stop"),
+                }
+                store.state["messages"] = [{"id": "m-desc", "thread": tid, "state": "running", "text": "w", "at": PAST}]
+                store.procs[tid] = wrapper
+            runs.stop_run(tid, "user", force=True)
+        else:
+            runs.kill_tree(wrapper)
+        wrapper.wait(timeout=2)
+        end = time.time() + 2
+        while time.time() < end and self._alive(child):
+            time.sleep(0.05)
+        self.assertFalse(self._alive(child), "start_new_session child was orphaned and still runs")
+        self.assertIsNotNone(wrapper.poll())
+
+    def test_kill_tree_kills_new_session_child(self):
+        self._run(False)
+
+    def test_stop_run_force_kills_new_session_child(self):
+        self._run(True)
 
 
 if __name__ == "__main__":
