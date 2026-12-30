@@ -2197,3 +2197,90 @@ class FollowupsAndOrchFolding(unittest.TestCase):
         self.assertIn('lines.push(scrLine("Found: "+f.found))', PAGE)
         self.assertIn('lines.push(scrLine("Recommends: "+f.recommends))', PAGE)
         self.assertIn('lines.push(scrLine("Costs: "+f.costs))', PAGE)
+
+
+@unittest.skipUnless(NODE, "node is not installed")
+class AdditiveUiSurfacesAndDefectFixes(unittest.TestCase):
+    def test_safe_uri_allows_only_validated_schemes(self):
+        code = (
+            const("safeUri")
+            + "\nconsole.log(JSON.stringify(["
+            + "safeUri('claude://resume?session=abc', true),"
+            + "safeUri('codex://threads/abc', true),"
+            + "safeUri('claude://resume?session=abc', false),"
+            + "safeUri('https://example.com/a', false),"
+            + "safeUri('http://127.0.0.1:7820/', false),"
+            + "safeUri('javascript:alert(1)', true),"
+            + "safeUri('data:text/html,<h1>x</h1>', true),"
+            + "safeUri('file:///etc/passwd', true),"
+            + "safeUri('claude://bad space', true)"
+            + "]));"
+        )
+        self.assertEqual(
+            run(code),
+            [
+                "claude://resume?session=abc",
+                "codex://threads/abc",
+                "",
+                "https://example.com/a",
+                "http://127.0.0.1:7820/",
+                "",
+                "",
+                "",
+                "",
+            ],
+        )
+
+    def test_long_thread_title_is_ellipsized_in_composer_placeholder(self):
+        code = (
+            const("toLabel") + "\n" + const("toPlace") + "\n"
+            + "const longTitle = 'A very long thread title that used to wrap onto three lines and clip into the composer bottom border';\n"
+            + "console.log(JSON.stringify([toPlace({id:'T77',title:longTitle,driver:'board'}), toPlace({id:'T78',title:'short',driver:'board'})]));"
+        )
+        long_ph, short_ph = run(code)
+        self.assertTrue(long_ph.startswith("write to T77 · "))
+        self.assertTrue(long_ph.endswith("…"))
+        self.assertLessEqual(len(long_ph), 60)
+        self.assertEqual(short_ph, "write to T78 · short")
+
+    def test_usage_html_renders_and_escapes_compaction_telemetry(self):
+        data = {
+            "note": "Estimates",
+            "engines": [],
+            "compaction": {
+                "totals": {
+                    "compactions": 2,
+                    "ok": 2,
+                    "failed": 0,
+                    "warm": 1,
+                    "cold": 1,
+                    "overhead_tokens": {"total": 24000},
+                    "overhead_usd": 0.18,
+                    "compaction_token_share": 0.245,
+                    "compaction_output_share": 0.112,
+                },
+                "by_arm": [
+                    {
+                        "arm": "arm-<script>x</script>",
+                        "compactions": 2,
+                        "ok": 2,
+                        "overhead_tokens": {"total": 24000},
+                        "compaction_token_share": 0.245,
+                    }
+                ],
+            },
+        }
+        rendered = run(func("usageHtml") + "\nconsole.log(JSON.stringify(usageHtml(" + json.dumps(data) + ")));")
+        self.assertIn("data-compaction-telemetry", rendered)
+        self.assertIn("2 compactions (2 ok)", rendered)
+        self.assertIn("24.5%", rendered)
+        self.assertIn("arm-&lt;script&gt;x&lt;/script&gt;", rendered)
+        self.assertNotIn("<script>x</script>", rendered)
+
+    def test_welcome_and_done_cards_replace_raw_emojis_with_inline_svg(self):
+        for ch in ("\U0001F680", "\U0001F916", "\U0001F449", "\u2705"):
+            self.assertNotIn(ch, PAGE)
+        self.assertIn('<svg class="sc-ico"', PAGE)
+        self.assertIn('id="tab-plugins"', HTML)
+        self.assertIn('id="settings-plugins"', HTML)
+
