@@ -209,6 +209,7 @@ def test_cloud_vm_line_shows_the_daily_launches_the_measured_limit_and_where_wor
     for _ in range(3):
         vm.record_launch(path=usage)
     vm.record_limit_hit("Failed to send message: daily remote sandbox compute limit reached", path=usage)
+    vm.record_concurrent_hit("resource_exhausted: reached its running-environment limit", path=usage)
     with server(tmp_path, settings={"agy_cloud_vm": {"overflow_policy": "park"}}) as (url, _), sync_playwright() as pw:
         browser = pw.chromium.launch(executable_path=os.getenv("BOARD_CHROMIUM"))
         page = browser.new_page(base_url=url, viewport={"width": 390, "height": 844})
@@ -222,6 +223,10 @@ def test_cloud_vm_line_shows_the_daily_launches_the_measured_limit_and_where_wor
         expect(line).to_contain_text("limit hit at 3 launches")
         expect(line).to_contain_text("new work: parked until reset")
         expect(line).to_contain_text("resets " + agy["resetAt"][:16].replace("T", " ") + " UTC")
+        env = line.locator(".cy-vm-env")
+        expect(env).to_contain_text("Environment cap reached at " + agy["concurrentHitAt"][:16].replace("T", " ") + " UTC")
+        expect(env).to_contain_text("retry after " + agy["concurrentRetryAt"][:16].replace("T", " ") + " UTC")
+        expect(env).to_contain_text("clean up finished or cancelled Antigravity environments")
         assert page.evaluate("document.documentElement.scrollWidth") <= 390
         line.scroll_into_view_if_needed()
         page.screenshot(path=OUT / "stats-quota-cloud-vms.png", full_page=False, animations="disabled")

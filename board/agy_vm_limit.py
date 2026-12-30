@@ -8,6 +8,13 @@ limit, since the provider does not publish it), the last error and a short histo
 where new Antigravity cloud work goes: cloud_agy, local_agy (only with RAM and disk headroom), cloud_fallback (the next
 healthy cloud engine) or park_until_reset.
 
+Two VM limits, both apart from token quota, are told apart by classify_vm_limit:
+  daily_compute   the daily remote-sandbox compute allowance (AI credits do not lift it). It resets at 00:00 Pacific
+                  (09:00 CET in winter): limitHit holds until then.
+  concurrent_env  the cap on running environments ("reached its running-environment limit", 5 to 15 VMs). A finished or
+                  cancelled turn keeps its environment until it is cleaned up. It frees as soon as one is, so it holds
+                  only for a short cooldown (concurrentRetryAt), never until midnight.
+
 Standard library (and the pure engine table) only at module level: board/runners/antigravity_cloud_runner.py loads it in a separate process (-I)
 without the rest of the board, and passes the file path it got from the engine.
 """
@@ -28,7 +35,9 @@ PACIFIC = "America/Los_Angeles"
 FILE_NAME = "agy-vm-usage.json"
 HISTORY_DAYS = 14
 POLICIES = ("auto", "local_agy", "cloud_fallback", "park")
-TARGETS = ("cloud_agy", "local_agy", "cloud_fallback", "park_until_reset")
+TARGETS = ("cloud_agy", "local_agy", "cloud_fallback", "park_until_reset", "retry_after_cooldown")
+DAILY, CONCURRENT = "daily_compute", "concurrent_env"
+CONCURRENT_COOLDOWN_S = 10 * 60        # a running-environment refusal holds this long, then a launch is tried again
 DEFAULT_FALLBACKS = (CLAUDE, CODEX)
 DEFAULT_LOCAL_MIN_FREE_MB = 4096
 SETTINGS_KEY = "agy_cloud_vm"          # board-settings.json: {"vm_daily_limit", "overflow_policy", "fallbacks", "local_min_free_mb"}
@@ -48,6 +57,9 @@ _VM_PATTERNS = [
     re.compile(rf"\b{_VM}\b[^.\n]{{0,40}}\b(?:time|hours?|minutes?|usage)\b[^.\n]{{0,20}}\ballowance\b", re.I),
     re.compile(rf"\b{_VM}\b[^.\n]{{0,60}}\b{_LIMIT}\b[^.\n]{{0,60}}\b(?:reached|exceeded|exhausted|used up)\b[^.\n]{{0,60}}\b{_DAILY}\b", re.I),
 ]
+_CONCURRENT = re.compile(
+    r"running[- ]environments?[- ]limit|\b(?:concurrent|simultaneous|parallel)\b[^.\n]{0,40}\b(?:environments?|vms?|sandbox(?:es)?)\b"
+    r"[^.\n]{0,40}\b(?:limit|cap|quota)|\btoo many (?:running|active|concurrent) (?:environments|vms|sandboxes|remote agents)", re.I)
 _TOKEN_WORDS = re.compile(r"\btokens?\b|\b5[- ]?h(?:our)?s?\b|\bweekly\b|\brate[- ]?limit", re.I)
 _STRONG_VM = re.compile(r"\b(?:cloud[- ]?vms?|vms?|virtual[- ]machines?|remote[- ]?sandbox(?:es)?)\b", re.I)
 
@@ -99,9 +111,13 @@ def _path(path: str | os.PathLike[str] | None) -> pathlib.Path:
     return pathlib.Path(path) if path is not None else usage_file()
 
 
+CONCURRENT_FIELDS = ("concurrentHitAt", "concurrentRetryEpoch", "concurrentHitCount", "lastConcurrentError")
+
+
 def _blank(day: str) -> dict[str, Any]:
     return {"day": day, "launches": 0, "limitHit": False, "limitHitAt": None, "limitHitCount": None,
-            "lastError": "", "history": []}
+            "lastError": "", "history": [], "concurrentHitAt": None, "concurrentRetryEpoch": None,
+            "concurrentHitCount": 0, "lastConcurrentError": ""}
 
 
 def _read(p: pathlib.Path) -> dict[str, Any] | None:
@@ -124,11 +140,17 @@ def _clean(raw: Mapping[str, Any] | None, day: str) -> dict[str, Any]:
     state = {"day": str(raw.get("day") or day), "launches": _int(raw.get("launches")) or 0,
              "limitHit": raw.get("limitHit") is True, "limitHitAt": raw.get("limitHitAt") if isinstance(raw.get("limitHitAt"), str) else None,
              "limitHitCount": _int(raw.get("limitHitCount")), "lastError": str(raw.get("lastError") or "")[:ERROR_CHARS],
-             "history": history[-HISTORY_DAYS:]}
+             "history": history[-HISTORY_DAYS:],
+             "concurrentHitAt": raw.get("concurrentHitAt") if isinstance(raw.get("concurrentHitAt"), str) else None,
+             "concurrentRetryEpoch": _int(raw.get("concurrentRetryEpoch")),
+             "concurrentHitCount": _int(raw.get("concurrentHitCount")) or 0,
+             "lastConcurrentError": str(raw.get("lastConcurrentError") or "")[:ERROR_CHARS]}
     if state["day"] != day:
         past = {"day": state["day"], "launches": state["launches"], "limitHit": state["limitHit"],
                 "limitHitCount": state["limitHitCount"]}
-        state = {**_blank(day), "history": [*[h for h in history if h.get("day") != past["day"]], past][-HISTORY_DAYS:]}
+        # the running-environment cap is not a daily allowance: its cooldown carries over midnight, its count does not
+        state = {**_blank(day), "history": [*[h for h in history if h.get("day") != past["day"]], past][-HISTORY_DAYS:],
+                 **{k: state[k] for k in CONCURRENT_FIELDS if k != "concurrentHitCount"}}
     return state
 
 
@@ -172,8 +194,12 @@ def _decorate(state: dict[str, Any], now: float) -> dict[str, Any]:
     measured = [h["limitHitCount"] for h in state["history"] if _int(h.get("limitHitCount")) is not None]
     if state["limitHitCount"] is not None:
         measured.append(state["limitHitCount"])
+    retry = state.get("concurrentRetryEpoch")
+    active = retry is not None and now < retry
     return {**state, "pacificDay": info["pacificDay"], "resetAt": info["resetAt"], "resetEpoch": info["resetEpoch"],
-            "empiricalLimit": measured[-1] if measured else None}
+            "empiricalLimit": measured[-1] if measured else None, "concurrentLimitHit": active,
+            "concurrentRetryAt": iso(retry) if retry is not None else None,
+            "limitKind": DAILY if state["limitHit"] else CONCURRENT if active else ""}
 
 
 def load(now: float | None = None, path: str | os.PathLike[str] | None = None) -> dict[str, Any]:
@@ -210,19 +236,43 @@ def record_limit_hit(error: str = "", now: float | None = None, path: str | os.P
     return _update(change, now, path)
 
 
-def is_vm_limit_error(text: str) -> bool:
-    """True for the cloud VM daily limit (remote sandbox / daily compute / VM time allowance), False for token quota."""
+def record_concurrent_hit(error: str = "", now: float | None = None, path: str | os.PathLike[str] | None = None,
+                          cooldown_s: float = CONCURRENT_COOLDOWN_S) -> dict[str, Any]:
+    """The running-environment cap refused a launch: hold new cloud VMs for a short cooldown, not until midnight."""
+    def change(state: dict[str, Any], t: float) -> None:
+        state["concurrentHitAt"] = iso(t)
+        state["concurrentRetryEpoch"] = int(t + max(0.0, float(cooldown_s)))
+        state["concurrentHitCount"] += 1
+        state["lastConcurrentError"] = " ".join(str(error).split())[:ERROR_CHARS]
+    return _update(change, now, path)
+
+
+def classify_vm_limit(text: str) -> str:
+    """daily_compute (remote sandbox / daily compute / VM time allowance), concurrent_env (the running-environment
+    cap) or "" (anything else, token quota included)."""
     if not text:
-        return False
+        return ""
     s = str(text)
+    if _CONCURRENT.search(s):
+        return CONCURRENT
     if not any(p.search(s) for p in _VM_PATTERNS):
-        return False
-    return not (_TOKEN_WORDS.search(s) and not _STRONG_VM.search(s))
+        return ""
+    return "" if _TOKEN_WORDS.search(s) and not _STRONG_VM.search(s) else DAILY
+
+
+def is_vm_limit_error(text: str) -> bool:
+    """True for the daily cloud VM compute limit only; the running-environment cap and token quota are False."""
+    return classify_vm_limit(text) == DAILY
 
 
 def record_error(text: str, now: float | None = None, path: str | os.PathLike[str] | None = None) -> dict[str, Any] | None:
-    """Record the error as a VM limit hit when it is one; None when it is any other error."""
-    return record_limit_hit(text, now, path) if is_vm_limit_error(text) else None
+    """Record the error as the VM limit it is; None when it is neither."""
+    kind = classify_vm_limit(text)
+    if kind == DAILY:
+        return record_limit_hit(text, now, path)
+    if kind == CONCURRENT:
+        return record_concurrent_hit(text, now, path)
+    return None
 
 
 # ---- where work goes ----------------------------------------------------------------------------------------------------
@@ -266,22 +316,34 @@ def decide_overflow(state: Mapping[str, Any], *, vm_daily_limit: int | None = No
                     host: Mapping[str, Any] | None = None, fallbacks: Iterable[str] = (),
                     now: float | None = None) -> dict[str, Any]:
     """Where new Antigravity cloud work goes. Deterministic in its inputs:
-    cloud_agy        under the operator's limit (vm_daily_limit) and the limit not hit today;
+    cloud_agy        under the operator's limit (vm_daily_limit), the daily limit not hit today and no running-environment
+                     cooldown in force;
     local_agy        past it, and the host has RAM headroom AND no disk pressure (unknown health is unsafe);
     cloud_fallback   past it, to the first healthy engine in fallbacks (claude, then codex);
-    park_until_reset past it with nowhere to go, or policy park: until the next midnight Pacific."""
+    park_until_reset past the daily limit with nowhere to go, or policy park: until the next midnight Pacific;
+    retry_after_cooldown  the running-environment cap with nowhere to go, or policy park: until concurrentRetryAt
+                     (resetAt in the result), never until midnight."""
     t = _now(now)
     reset = reset_info(t)
     policy = policy if policy in POLICIES else "auto"
     launches = _int(state.get("launches")) or 0
     limit = _limit(vm_daily_limit)
     hit = state.get("limitHit") is True
-    reached = hit or (limit is not None and launches >= limit)
-    base = {"limitReached": reached, "launches": launches, "vmDailyLimit": limit, "policy": policy,
+    daily = hit or (limit is not None and launches >= limit)
+    retry = _int(state.get("concurrentRetryEpoch"))
+    concurrent = not daily and retry is not None and t < retry
+    reached = daily or concurrent
+    base = {"limitReached": reached, "limitKind": DAILY if daily else CONCURRENT if concurrent else "",
+            "launches": launches, "vmDailyLimit": limit, "policy": policy,
             "resetAt": reset["resetAt"], "resetEpoch": reset["resetEpoch"], "engine": None}
     if not reached:
         return {**base, "target": "cloud_agy", "engine": ANTIGRAVITY, "reason": "under the daily cloud VM limit"}
-    why = "the daily cloud VM limit was hit" if hit else f"{launches} of {limit} daily cloud VM launches used"
+    if concurrent:
+        why = ("the running-environment cap is reached (finished or cancelled Antigravity environments count until "
+               "they are cleaned up)")
+        base = {**base, "resetAt": iso(retry), "resetEpoch": retry}       # type: ignore[arg-type]
+    else:
+        why = "the daily cloud VM limit was hit" if hit else f"{launches} of {limit} daily cloud VM launches used"
     safe = bool(host) and host.get("ramOk") is True and host.get("diskOk") is True   # type: ignore[union-attr]
     engines = healthy_fallbacks(fallbacks)
     order = {"auto": ("local_agy", "cloud_fallback"), "local_agy": ("local_agy", "cloud_fallback"),
@@ -292,6 +354,9 @@ def decide_overflow(state: Mapping[str, Any], *, vm_daily_limit: int | None = No
         if target == "cloud_fallback" and engines:
             return {**base, "target": "cloud_fallback", "engine": engines[0], "reason": why + f"; moving to {engines[0]} in the cloud"}
     tail = "; policy park" if policy == "park" else "; no safe local host and no healthy cloud engine"
+    if concurrent:
+        return {**base, "target": "retry_after_cooldown",
+                "reason": why + tail + f"; a cloud launch is tried again after {base['resetAt']}"}
     return {**base, "target": "park_until_reset", "reason": why + tail + f"; parked until {reset['resetAt']}"}
 
 
@@ -332,7 +397,12 @@ def refusal(decision: Mapping[str, Any]) -> str:
     """The run's error text when a new Antigravity cloud VM must not launch."""
     where = {"local_agy": "run it with local Antigravity on this host",
              "cloud_fallback": f"move it to {decision.get('engine')} in the cloud",
-             "park_until_reset": "it waits for the reset"}.get(str(decision.get("target")), "it waits for the reset")
+             "park_until_reset": "it waits for the reset",
+             "retry_after_cooldown": "it waits for the cooldown"}.get(str(decision.get("target")), "it waits for the reset")
+    if decision.get("limitKind") == CONCURRENT:
+        return (f"Antigravity cloud running-environment limit: {decision.get('reason')}. No new cloud VM is launched; "
+                f"{where}. Clean up finished or cancelled Antigravity environments to free one; a launch is tried "
+                f"again after {decision.get('resetAt')}.")
     return (f"Antigravity cloud VM daily limit: {decision.get('reason')}. No new cloud VM is launched; {where}. "
             f"The allowance resets at midnight Pacific ({decision.get('resetAt')}).")
 
@@ -348,4 +418,7 @@ def view(now: float | None = None, path: str | os.PathLike[str] | None = None,
             "empiricalLimit": state["empiricalLimit"], "vmDailyLimit": d["vmDailyLimit"], "policy": d["policy"],
             "resetAt": state["resetAt"], "resetEpoch": state["resetEpoch"], "lastError": state["lastError"],
             "overflowTarget": d["target"], "overflowEngine": d["engine"], "overflowReason": d["reason"],
+            "limitKind": d["limitKind"], "concurrentLimitHit": state["concurrentLimitHit"],
+            "concurrentHitAt": state["concurrentHitAt"], "concurrentRetryAt": state["concurrentRetryAt"],
+            "concurrentHitCount": state["concurrentHitCount"], "lastConcurrentError": state["lastConcurrentError"],
             "history": state["history"]}

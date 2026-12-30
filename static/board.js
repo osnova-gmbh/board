@@ -2953,10 +2953,11 @@ ${grid}
     const n=Number(q.parkedWorkCount)||0, nxt=q.nextBuildReset;
     const parked=n>0?`<p class="cy-parked" data-cy-parked="${n}">${n} work thread${n===1?"":"s"} parked until a build subscription resets${nxt?` · next: ${esc(nxt.engine)} at ${cyUtc(nxt.at)} (${esc(nxt.source)})`:""}. The board wakes them by itself.</p>`:"";
     const vm=q.agyCloudVm, vmLine=vm&&!vm.error?(()=>{
-      const tgt={cloud_agy:"Antigravity cloud",local_agy:"local Antigravity",cloud_fallback:"cloud "+(vm.overflowEngine||"fallback"),park_until_reset:"parked until reset"}[vm.overflowTarget]||vm.overflowTarget;
+      const tgt={cloud_agy:"Antigravity cloud",local_agy:"local Antigravity",cloud_fallback:"cloud "+(vm.overflowEngine||"fallback"),park_until_reset:"parked until reset",retry_after_cooldown:"waits for a free environment"}[vm.overflowTarget]||vm.overflowTarget;
       const cap=vm.vmDailyLimit?` / ${esc(vm.vmDailyLimit)}`:"";
       const hit=vm.limitHit?` · <b>limit hit</b> at ${esc(vm.limitHitCount)} launch${vm.limitHitCount===1?"":"es"}`:(vm.empiricalLimit!=null?` · last measured limit ${esc(vm.empiricalLimit)}`:"");
-      return `<p class="cy-vm" data-cy-vm="${esc(vm.overflowTarget)}" title="${esc(vm.overflowReason)}"><b>Cloud VMs</b> (Antigravity, Pacific day ${esc(vm.pacificDay)}): ${esc(vm.launches)}${cap} launched${hit} · new work: ${esc(tgt)} · resets ${cyUtc(vm.resetAt)}</p>`; })():"";
+      const env=vm.concurrentLimitHit?`<br><span class="cy-vm-env" data-cy-vm-env="1"><b>Environment cap</b> reached at ${cyUtc(vm.concurrentHitAt)} · retry after ${cyUtc(vm.concurrentRetryAt)} · clean up finished or cancelled Antigravity environments to free one</span>`:"";
+      return `<p class="cy-vm" data-cy-vm="${esc(vm.overflowTarget)}" title="${esc(vm.overflowReason)}"><b>Cloud VMs</b> (Antigravity, Pacific day ${esc(vm.pacificDay)}): ${esc(vm.launches)}${cap} launched${hit} · new work: ${esc(tgt)} · resets ${cyUtc(vm.resetAt)}${env}</p>`; })():"";
     return `<section class="sc-engines cy" data-cy="quota">${head}${parked}${vmLine}
 ${accs.length?`<div class="sc-scroll"><table class="cy-quota"><thead><tr><th>Account</th><th>Level</th><th>Used</th><th>Next expected reset</th></tr></thead><tbody>${rows}</tbody></table></div>`:`<p><span class="cy-none">no subscription accounts measured yet</span></p>`}
 <p>Used is the fullest window that still counts. The reset source is live when a run or probe reported it, schedule when it comes from the reset calendar.${q.enforce===false?" Continuity routing is off.":""}</p></section>`; }

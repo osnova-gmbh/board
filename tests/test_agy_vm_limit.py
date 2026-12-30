@@ -234,18 +234,102 @@ class Overflow(unittest.TestCase):
         self.assertIn("midnight Pacific", vm.refusal(d))
 
 
+CONCURRENT_ERRORS = [
+    "resource_exhausted: Antigravity Remote Agents reached its running-environment limit",
+    "Antigravity Remote Agents reached its running-environment limit; stop an unused cloud environment and retry.",
+    "Too many running environments: stop one and retry",
+    "Concurrent remote sandbox limit reached (5 of 5)",
+]
+
+
+class Classification(unittest.TestCase):
+    def test_each_kind_is_told_apart_from_the_others_and_from_token_quota(self):
+        for text in VM_ERRORS:
+            with self.subTest(text=text):
+                self.assertEqual(vm.classify_vm_limit(text), "daily_compute")
+        for text in CONCURRENT_ERRORS:
+            with self.subTest(text=text):
+                self.assertEqual(vm.classify_vm_limit(text), "concurrent_env")
+                self.assertFalse(vm.is_vm_limit_error(text))
+        for text in [*TOKEN_ERRORS[:5], ""]:
+            with self.subTest(text=text):
+                self.assertEqual(vm.classify_vm_limit(text), "")
+
+
+class ConcurrentCap(unittest.TestCase):
+    now = at("2026-12-29T22:00:00")          # 14:00 PST
+
+    def setUp(self):
+        self.file = pathlib.Path(self.enterContext(tempfile.TemporaryDirectory(dir=TMP))) / "agy-vm-usage.json"
+
+    def test_a_cap_refusal_holds_for_the_cooldown_and_never_sets_the_daily_limit(self):
+        vm.record_launch(self.now - 60, self.file)
+        state = vm.record_error(CONCURRENT_ERRORS[0], self.now, self.file)
+        self.assertIsNotNone(state)
+        disk = json.loads(self.file.read_text(encoding="utf-8"))
+        self.assertEqual((disk["limitHit"], disk["limitHitCount"], disk["concurrentHitCount"]), (False, None, 1))
+        self.assertEqual(disk["concurrentHitAt"], "2026-12-29T22:00:00Z")
+        self.assertEqual(disk["concurrentRetryEpoch"], int(self.now + vm.CONCURRENT_COOLDOWN_S))
+        live = vm.load(self.now + 1, self.file)
+        self.assertEqual((live["concurrentLimitHit"], live["limitKind"], live["concurrentRetryAt"]),
+                         (True, "concurrent_env", "2026-12-29T22:10:00Z"))
+        later = vm.load(self.now + vm.CONCURRENT_COOLDOWN_S, self.file)
+        self.assertEqual((later["concurrentLimitHit"], later["limitKind"], later["limitHit"]), (False, "", False))
+        self.assertEqual(vm.decide_overflow(later, now=self.now + vm.CONCURRENT_COOLDOWN_S)["target"], "cloud_agy")
+
+    def test_the_cooldown_carries_over_midnight_but_the_day_count_starts_over(self):
+        late = at("2026-12-30T07:55:00")       # 23:55 PST
+        vm.record_concurrent_hit("running-environment limit", late, self.file)
+        after = vm.load(late + 6 * 60, self.file)   # 00:01 PST, next Pacific day
+        self.assertEqual((after["pacificDay"], after["concurrentLimitHit"], after["concurrentHitCount"]), ("2026-12-30", True, 0))
+        self.assertEqual(after["concurrentHitAt"], "2026-12-30T07:55:00Z")
+
+    def test_a_cap_overflows_or_waits_for_the_cooldown_never_until_midnight(self):
+        vm.record_concurrent_hit("running-environment limit", self.now, self.file)
+        state = vm.load(self.now + 1, self.file)
+        t1 = self.now + 1
+        local = vm.decide_overflow(state, host=SAFE, fallbacks=["claude"], now=t1)
+        self.assertEqual((local["target"], local["limitKind"]), ("local_agy", "concurrent_env"))
+        cloud = vm.decide_overflow(state, host={"ramOk": False, "diskOk": True}, fallbacks=["claude", "codex"], now=t1)
+        self.assertEqual((cloud["target"], cloud["engine"]), ("cloud_fallback", "claude"))
+        wait = vm.decide_overflow(state, host=None, fallbacks=[], now=t1)
+        self.assertEqual((wait["target"], wait["resetAt"]), ("retry_after_cooldown", "2026-12-29T22:10:00Z"))
+        self.assertIn("cleaned up", wait["reason"])
+        self.assertEqual(vm.decide_overflow(state, policy="park", host=SAFE, now=t1)["target"], "retry_after_cooldown")
+        text = vm.refusal(wait)
+        self.assertIn("running-environment limit", text)
+        self.assertIn("Clean up finished or cancelled", text)
+        self.assertNotIn("midnight", text)
+
+    def test_the_daily_limit_outranks_a_cap_cooldown(self):
+        vm.record_concurrent_hit("running-environment limit", self.now, self.file)
+        vm.record_limit_hit("daily cloud VM limit reached", self.now + 5, self.file)
+        state = vm.load(self.now + 6, self.file)
+        self.assertEqual((state["limitKind"], state["concurrentLimitHit"]), ("daily_compute", True))
+        d = vm.decide_overflow(state, host=None, fallbacks=[], now=self.now + 6)
+        self.assertEqual((d["target"], d["limitKind"], d["resetAt"]), ("park_until_reset", "daily_compute", "2026-12-30T08:00:00Z"))
+
+    def test_view_surfaces_both_kinds(self):
+        vm.record_concurrent_hit("running-environment limit", self.now, self.file)
+        v = vm.view(self.now + 1, self.file, settings={"overflow_policy": "park"})
+        self.assertEqual((v["concurrentLimitHit"], v["concurrentRetryAt"], v["concurrentHitCount"], v["limitHit"]),
+                         (True, "2026-12-29T22:10:00Z", 1, False))
+        self.assertEqual((v["overflowTarget"], v["limitKind"]), ("retry_after_cooldown", "concurrent_env"))
+
+
 class RunnerHitsTheLimit(unittest.TestCase):
-    def test_a_real_terminal_refusal_is_recorded_with_its_launch_count(self):
+    def run_refusal(self, line: str, launches: int) -> tuple[pathlib.Path, list[dict]]:
+        """A real runner subprocess whose agy prints `line` in its real terminal at startup."""
         if os.name == "nt":
             self.skipTest("POSIX PTY process test")
         folder = pathlib.Path(self.enterContext(tempfile.TemporaryDirectory(dir=TMP)))
         usage = folder / "agy-vm-usage.json"
-        vm.record_launch(path=usage)
-        vm.record_launch(path=usage)
+        for _ in range(launches):
+            vm.record_launch(path=usage)
         script = folder / "fake_agy.py"
         script.write_text("import sys, time\n"
                           "sys.stdout.write('Starting remote agent...\\r\\n')\n"
-                          "sys.stdout.write('Error: daily remote sandbox compute limit reached. Resets at midnight PT.\\r\\n')\n"
+                          f"sys.stdout.write({line + chr(13) + chr(10)!r})\n"
                           "sys.stdout.flush()\ntime.sleep(30)\n", encoding="utf-8")
         cfg = {"agy": make_python_cli(folder / "bin", script, name="agy"), "cwd": str(folder), "session": "", "model": "",
                "environment": "", "text": "hi", "effort": "", "read_only": True, "stop_file": str(folder / "stop"),
@@ -256,15 +340,33 @@ class RunnerHitsTheLimit(unittest.TestCase):
                               str(folder / "run.json")], capture_output=True, text=True, encoding="utf-8", timeout=90)
         self.assertLess(time.monotonic() - started, 30, "the refusal ends the run at once, not after the startup timeout")
         self.assertEqual(out.returncode, 1, out.stderr)
-        events = [json.loads(line) for line in out.stdout.splitlines() if line.strip()]
+        return usage, [json.loads(ln) for ln in out.stdout.splitlines() if ln.strip()]
+
+    def test_a_real_terminal_refusal_is_recorded_with_its_launch_count(self):
+        usage, events = self.run_refusal("Error: daily remote sandbox compute limit reached. Resets at midnight PT.", 2)
         flag = [e for e in events if e.get("type") == "board.agy-vm-limit"]
         self.assertEqual(len(flag), 1)
-        self.assertEqual((flag[0]["launches"], flag[0]["limitHitCount"]), (2, 2))
+        self.assertEqual((flag[0]["kind"], flag[0]["launches"], flag[0]["limitHitCount"]), ("daily_compute", 2, 2))
         self.assertTrue(events[-1]["is_error"])
         self.assertIn("daily cloud VM limit hit after 2 launches", events[-1]["result"])
         state = vm.load(path=usage)
         self.assertEqual((state["limitHit"], state["limitHitCount"], state["launches"]), (True, 2, 2))
         self.assertIn("remote sandbox compute limit", state["lastError"])
+        self.assertFalse(state["concurrentLimitHit"])
+
+    def test_a_real_running_environment_refusal_holds_only_a_cooldown_not_the_day(self):
+        before = time.time()
+        usage, events = self.run_refusal(
+            "resource_exhausted: Antigravity Remote Agents reached its running-environment limit", 1)
+        flag = [e for e in events if e.get("type") == "board.agy-vm-limit"]
+        self.assertEqual([e["kind"] for e in flag], ["concurrent_env"])
+        self.assertIn("cleaned up", events[-1]["result"])
+        state = vm.load(path=usage)
+        self.assertEqual((state["limitHit"], state["limitHitCount"], state["concurrentLimitHit"], state["limitKind"]),
+                         (False, None, True, "concurrent_env"))
+        retry = dt.datetime.fromisoformat(state["concurrentRetryAt"].replace("Z", "+00:00")).timestamp()
+        self.assertLessEqual(retry - before, vm.CONCURRENT_COOLDOWN_S + 30)
+        self.assertIn("running-environment limit", state["lastConcurrentError"])
 
     def test_the_engine_refuses_a_new_vm_past_the_limit_and_names_the_target(self):
         from board.engines import antigravity_cloud
@@ -299,6 +401,7 @@ class QuotaApi(unittest.TestCase):
         vm.record_launch()
         vm.record_launch()
         vm.record_limit_hit("daily remote sandbox limit reached")
+        vm.record_concurrent_hit("reached its running-environment limit")
         with ThreadingHTTPServer(("127.0.0.1", 0), web.H) as server:
             threading.Thread(target=server.serve_forever, daemon=True).start()
             try:
@@ -315,6 +418,8 @@ class QuotaApi(unittest.TestCase):
         self.assertEqual(agy["pacificDay"], vm.pacific_day())
         self.assertEqual((agy["launches"], agy["limitHit"], agy["limitHitCount"]), (2, True, 2))
         self.assertEqual((agy["overflowTarget"], agy["policy"]), ("park_until_reset", "park"))
+        self.assertEqual((agy["limitKind"], agy["concurrentLimitHit"], agy["concurrentHitCount"]), ("daily_compute", True, 1))
+        self.assertTrue(agy["concurrentRetryAt"].endswith("Z"))
         self.assertEqual(agy["resetAt"], vm.reset_info()["resetAt"])
         self.assertIsInstance(agy["history"], list)
         self.assertIn("accounts", body)
