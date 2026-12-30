@@ -16,7 +16,7 @@ import uuid
 from functools import wraps
 from typing import Any
 from . import retries
-from . import (agents, batches, brakes, buttons, cloud, cloudmerge, config, continuity, decisions, engines, grants, holds, intake, limits, orch, orders, ownbranches, peers, permissions, probes, prompts, reviewgate, reviews,
+from . import (agents, batches, brakes, buttons, cloud, cloudmerge, compaction, config, continuity, decisions, engines, grants, holds, intake, limits, orch, orders, ownbranches, peers, permissions, probes, prompts, reviewgate, reviews,
                status, steer, store, summaries, textrules, usage)
 from . import cloudend, cloudoverflow, local_worktree, quiet, quota, senders, skills_check, winverify
 from . import federation_guard
@@ -608,6 +608,10 @@ def start_run(tid, msg):
                             "reason": "its Codex Cloud turn waits for the user's answer: the message waits for it"})
         return
     with store.lock:
+        # A sweep or completion may have finished the message since the first check.
+        if (msg.get("state") == "stopped" or store.message_finished(msg) or retry_exhausted(msg)
+                or _closed_to(store.state["threads"].get(tid) or {}, msg)):
+            return
         owner = _starting.get(tid)
         mine = busy = False
         if owner == me or (side and owner is not None):
@@ -721,6 +725,28 @@ def _start_run(tid, msg):
         return
     if msg.get("compact"):                         # a "/compact" item: the engine's compaction, not a message
         return start_compact(tid, msg)
+    with store.lock:
+        _t_pend = store.state["threads"].get(tid) or {}
+        _pend = _t_pend.pop("pendingBoundaryCompact", None) if not msg.get("review") else None
+        _boundary_msg = None
+        if isinstance(_pend, dict):
+            _should, _why = compaction.should_compact_boundary(
+                tid, _t_pend,
+                context_tokens=int(_pend.get("ctx") or _t_pend.get("lastContextTokens") or 0),
+                now_s=time.time(),
+                has_queued=False,
+                compactable=not compact_blocked(_t_pend),
+            )
+            if _should:
+                _boundary_msg = compact_message(
+                    tid, principal="board", now=True, autoCompact=True,
+                    compactTrigger="boundary", compactReason=_why,
+                    preContextTokens=int(_pend.get("ctx") or _t_pend.get("lastContextTokens") or 0),
+                    cacheState=compaction.cache_state(_t_pend.get("lastRunEndedAt"), time.time(), compaction.settings(_t_pend)),
+                )
+                store.state["messages"].append(_boundary_msg)
+    if _boundary_msg is not None:
+        return start_compact(tid, _boundary_msg)
     reviewer = store.state["threads"][tid].get("kind") == "review"
     if reviewer and msg.get("review"):
         reviews.place_review(tid)
@@ -850,6 +876,7 @@ def _start_run(tid, msg):
         text += skills_check.link_text(engines.CLAUDE, msg["text"], agents.skill_refs(t, msg["text"]))
         plan = engines.get(engines.CLAUDE).plan_run(RunContext(tid, t, msg, run_id, text, host=host))      # board/engines/claude.py
         args, prompt, agent_exe, opus_plans = plan.args, plan.prompt, plan.exe, plan.planned
+        env.update(plan.env)
     with store.lock:
         if _closed_to(t, msg) or store.message_finished(msg) or retry_exhausted(msg):
             return
@@ -1672,9 +1699,21 @@ def _read_run(
         except ValueError:
             continue
         if isinstance(ev, dict):
-            if tid == "ORCH" and ((ev.get("type") == "system" and ev.get("subtype") == "compact_boundary")
-                                  or ev.get("type") in COMPACTED_EVENTS):
-                orch.reset_view()
+            if (ev.get("type") == "system" and ev.get("subtype") == "compact_boundary") or ev.get("type") in COMPACTED_EVENTS:
+                if tid == "ORCH":
+                    orch.reset_view()
+                if not quiet:
+                    with store.lock:
+                        _t_ac = store.state["threads"].get(tid) or {}
+                        _t_ac["lastCompactedAt"] = time.time()
+                        _cfg_ac = compaction.settings(_t_ac)
+                    usage.record_compaction(
+                        tid, run_id, engine=_start_eng, model=tokens.model_hint,
+                        trigger="engine_auto", mode=_cfg_ac.mode, ok=True, cache_state="warm",
+                        pre_context_tokens=tokens.context_tokens(),
+                        reason=str(ev.get("subtype") or ev.get("type") or "engine_auto"),
+                        experiment_arm=_cfg_ac.experiment_arm,
+                    )
             if local_codex and sandbox_failure(ev):
                 sandbox_down = True
             if expected:
@@ -2305,6 +2344,11 @@ def _read_run(
             t["run"], t["updated"] = "idle", store.now()
             t.pop("stopping", None)
             drop_place(tid)
+            if msg.get("state") == "answered" and not msg.get("review"):
+                _ctx_tok = tokens.context_tokens()
+                if _ctx_tok > 0:
+                    t["lastContextTokens"] = _ctx_tok
+                t["lastRunEndedAt"] = time.time()
         if (current and not closed and not unresolved and msg.get("answer")
                 and msg.get("state") == "answered" and not msg.get("review")):
             from . import rounds as _rounds
@@ -2354,6 +2398,24 @@ def _read_run(
             nxt = None                       # held with stop: the user's queued messages wait for the hold to end
         if paused:
             nxt = None                       # the remote thread waits for its question: a queued turn would be refused
+        if (current and not closed and not unresolved and not paused and not moved and not hands_back
+                and not t.get("limit") and not stop_held(t) and msg.get("state") == "answered"
+                and not msg.get("review") and not nxt):
+            _now_b = time.time()
+            _ctx_b = int(t.get("lastContextTokens") or 0)
+            _should_b, _why_b = compaction.should_compact_boundary(
+                tid, t, context_tokens=_ctx_b, now_s=_now_b, has_queued=False, compactable=not compact_blocked(t),
+            )
+            if _should_b:
+                if route:
+                    t["pendingBoundaryCompact"] = {"ctx": _ctx_b, "at": _now_b, "reason": _why_b}
+                else:
+                    _cmsg = compact_message(
+                        tid, principal="board", autoCompact=True, compactTrigger="boundary",
+                        compactReason=_why_b, preContextTokens=_ctx_b, cacheState="warm",
+                    )
+                    store.state["messages"].append(_cmsg)
+                    nxt = _cmsg
         # a run that broke off by itself (not the user's stop, no limit) is continued by the board, a few times with a
         # pause, before it is the user's (11 Dec: the user had to press "continue" on every one)
         retry = None
@@ -2544,6 +2606,9 @@ def _compact_wait(tid, msg, p, log_path, before, orch_row):
             continue
         if isinstance(ev, dict):
             tokens.see(ev)
+    overhead_tokens, overhead_usd = compaction.overhead_from_fields(tokens.fields())
+    post_ctx = tokens.context_tokens() or None
+    now_ts = time.time()
     with store.lock:
         store.procs.pop(tid, None)
         refresh_local_running()
@@ -2558,13 +2623,84 @@ def _compact_wait(tid, msg, p, log_path, before, orch_row):
         t["status"], t["needs"] = before["status"] or "need", before["needs"] or ""
         if orch_row and ok:
             orch.reset_view()
-        t.setdefault("compactions", []).append({"at": store.now(), "ok": ok, "hard": orch_row})
+        cfg_c = compaction.settings(t)
+        trigger = str(msg.get("compactTrigger") or ("auto" if msg.get("autoCompact") else "manual"))
+        pre_ctx = int(msg.get("preContextTokens") or t.get("lastContextTokens") or 0)
+        cstate = str(msg.get("cacheState") or compaction.cache_state(t.get("lastRunEndedAt"), now_ts, cfg_c))
+        if ok and not stopped:
+            t["lastCompactedAt"] = now_ts
+            t["lastContextTokens"] = post_ctx or 0
+            t.pop("pendingBoundaryCompact", None)
+        t.setdefault("compactions", []).append({
+            "at": store.now(), "ok": ok, "hard": orch_row, "trigger": trigger, "mode": cfg_c.mode,
+        })
+        c_engine = str(t.get("engine") or engines.CLAUDE)
+        c_model = tokens.model_hint or usage.model_of(t)
         nxt = _next_queued(tid)
     usage.record_end(rid, msg, tokens)
+    usage.record_compaction(
+        tid, rid, engine=c_engine, model=c_model, trigger=trigger, mode=cfg_c.mode,
+        ok=bool(ok and not stopped), cache_state=cstate, pre_context_tokens=pre_ctx,
+        post_context_tokens=post_ctx if (ok and not stopped) else None,
+        overhead_tokens=overhead_tokens, overhead_usd=overhead_usd,
+        reason=str(msg.get("compactReason") or ""), experiment_arm=cfg_c.experiment_arm,
+    )
     store.save_and_push()
     if nxt:
         start_run(tid, nxt)
     free_slots()
+
+
+def auto_compact_due(now_s: float | None = None) -> list[str]:
+    """Periodic watch: queue pre-idle compactions (and settled pending boundary compactions) for eligible idle threads."""
+    now = time.time() if now_s is None else float(now_s)
+    to_start: list[tuple[str, dict[str, Any]]] = []
+    with store.lock:
+        queued_threads = {
+            m["thread"] for m in store.state["messages"]
+            if m.get("state") in ("queued", "running", "steering", "pending", "intake")
+        }
+        for tid, t in store.state["threads"].items():
+            if tid in store.procs or t.get("run") == "running":
+                continue
+            has_q = tid in queued_threads
+            pend = t.get("pendingBoundaryCompact")
+            if isinstance(pend, dict) and not t.get("deciding"):
+                t.pop("pendingBoundaryCompact", None)
+                should_b, why_b = compaction.should_compact_boundary(
+                    tid, t,
+                    context_tokens=int(pend.get("ctx") or t.get("lastContextTokens") or 0),
+                    now_s=now, has_queued=has_q, compactable=not compact_blocked(t),
+                )
+                if should_b:
+                    cfg = compaction.settings(t)
+                    cmsg = compact_message(
+                        tid, principal="board", autoCompact=True, compactTrigger="boundary",
+                        compactReason=why_b,
+                        preContextTokens=int(pend.get("ctx") or t.get("lastContextTokens") or 0),
+                        cacheState=compaction.cache_state(t.get("lastRunEndedAt"), now, cfg),
+                    )
+                    store.state["messages"].append(cmsg)
+                    to_start.append((tid, cmsg))
+                    continue
+            should_i, why_i = compaction.should_compact_pre_idle(
+                tid, t, now_s=now, has_queued=has_q, busy=False, compactable=not compact_blocked(t),
+            )
+            if should_i:
+                cfg = compaction.settings(t)
+                cmsg = compact_message(
+                    tid, principal="board", autoCompact=True, compactTrigger="pre_idle",
+                    compactReason=why_i,
+                    preContextTokens=int(t.get("lastContextTokens") or 0),
+                    cacheState=compaction.cache_state(t.get("lastRunEndedAt"), now, cfg),
+                )
+                store.state["messages"].append(cmsg)
+                to_start.append((tid, cmsg))
+    if to_start:
+        store.save_and_push()
+        for tid, cmsg in to_start:
+            start_run(tid, cmsg)
+    return [tid for tid, _ in to_start]
 
 
 def compact_thread(tid):
