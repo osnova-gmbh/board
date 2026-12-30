@@ -391,9 +391,8 @@ def _is_credential_or_auth_name(name: str) -> bool:
 
 
 def _is_nested_credential_file(name: str) -> bool:
-    """True for exact known credential filenames or key/secret extensions nested inside a history folder."""
-    low = name.strip().casefold()
-    return low in _NESTED_EXACT_CRED_FILES or low.endswith(_CRED_SUFFIXES)
+    """True for any credential, token, key, secret or auth name nested at any depth inside a history folder."""
+    return _is_credential_or_auth_name(name)
 
 
 def _scan_bounded_budget(

@@ -302,8 +302,11 @@ def run(name: str, dry: bool, ctx: memjobs.Ctx | None = None) -> dict[str, Any]:
         res = {**memjobs.result(name, dry), "error": f"{type(e).__name__}: {e}"}
     res["summary"] = summary(res)
     if not dry:
-        record({"job": name, "run": True, "summary": res["summary"], "error": res.get("error") or "",
-                "left": len(res.get("left") or [])}, ctx.data)
+        entry = {"job": name, "run": True, "summary": res["summary"], "error": res.get("error") or "",
+                 "left": len(res.get("left") or [])}
+        if res.get("measured"):
+            entry["measured"] = res["measured"]
+        record(entry, ctx.data)
         if name == "kernel-memory" and res.get("notes") and any(a.get("ok") for a in res.get("actions") or []):
             record({"job": name, "note": res["notes"][0]}, ctx.data)       # the owner's note: once a day
         if job.kind == "files":
