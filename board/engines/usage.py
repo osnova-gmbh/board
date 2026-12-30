@@ -207,6 +207,7 @@ class TokenCount:
         self.since: dict[str, float] | None = None
         self.last_cum: dict[str, float] = {}
         self.agent_turns = 0
+        self.last_context_tokens = 0
         self.use: dict[str, dict[str, Any]] = {}
         self.use_ok = True               # false once a Claude result has no own share to add (see the class doc)
 
@@ -268,6 +269,12 @@ class TokenCount:
 
     def see(self, ev: dict[str, Any]) -> None:
         t = ev.get("type")
+        if t == "assistant" and isinstance(ev.get("message"), dict):
+            au = ev["message"].get("usage")
+            if isinstance(au, dict):
+                ctx = _n(au.get("input_tokens")) + _n(au.get("cache_creation_input_tokens")) + _n(au.get("cache_read_input_tokens"))
+                if ctx > 0:
+                    self.last_context_tokens = ctx
         if t in ("board.run", "board.usage") and ev.get("engine") == CODEX:
             self.provider = CODEX
         if self.engine() == CODEX and t in ("board.run", "board.usage") and ev.get("serviceTier") in pricing.TIERS:
@@ -289,6 +296,11 @@ class TokenCount:
             self.session_id = str(ev["session"])
         elif t == "thread.started" and ev.get("thread_id") and not self.session_id:
             self.session_id = str(ev["thread_id"])
+        if t == "result" and isinstance(ev.get("usage"), dict) and self.last_context_tokens == 0:
+            ru = ev["usage"]
+            rctx = _n(ru.get("input_tokens")) + _n(ru.get("cache_creation_input_tokens")) + _n(ru.get("cache_read_input_tokens") or ru.get("cache_read_tokens"))
+            if rctx > 0:
+                self.last_context_tokens = rctx
         if t == "result" and isinstance(ev.get("modelUsage"), dict):
             n = 0
             for v in ev["modelUsage"].values():
@@ -349,6 +361,15 @@ class TokenCount:
                     return  # native Cloud uses an all-zero placeholder
                 if self.engine() != CODEX or self.use or not any(pricing.reported(u.get(k)) for k in ("input_tokens", "inputTokens", "output_tokens", "outputTokens")):
                     return  # an empty completion must not erase a preceding token_count
+            last_u = info.get("last_token_usage") if isinstance(info.get("last_token_usage"), dict) else None
+            if isinstance(last_u, dict):
+                lctx = _n(last_u.get("input_tokens") or last_u.get("inputTokens"))
+                if lctx > 0:
+                    self.last_context_tokens = lctx
+            elif self.last_context_tokens == 0:
+                tctx = new_in + cached + cw
+                if tctx > 0:
+                    self.last_context_tokens = tctx
             self.session_id = str(ev.get("session") or self.session_id)
             if (self.resumed_codex or self.provider in (CODEX, ANTIGRAVITY)
                     or ev.get("session") or ev.get("cumulative") or t == "token_count") and ev.get("cumulative") is not False:
@@ -378,6 +399,10 @@ class TokenCount:
             self.add(str(ev.get("model") or self.model_hint or ""), ev.get("in") or 0, ev.get("cw") or 0, ev.get("out") or 0,
                      ev.get("cr") or 0, ev["usd"] if isinstance(ev.get("usd"), (int, float)) else None, ev.get("re") or 0,
                      single_call=ev.get("singleCall") is True and not self.codex_cum)
+            if ev.get("singleCall") is True or ev.get("engine") != CODEX:
+                bctx = _n(ev.get("in")) + _n(ev.get("cw")) + _n(ev.get("cr"))
+                if bctx > 0:
+                    self.last_context_tokens = bctx
         elif t == "message_end" and isinstance(ev.get("message"), dict) and ev["message"].get("role") == "assistant":
             m = ev["message"]                                                  # Pi's print mode (the decision engine)
             u = m.get("usage") if isinstance(m.get("usage"), dict) else {}
@@ -388,6 +413,10 @@ class TokenCount:
                          float(c) if isinstance(c, (int, float)) else None)
         if t == "result" and isinstance(ev.get("num_turns"), int):
             self.agent_turns += ev["num_turns"]          # each result line counts the turns since the one before
+
+    def context_tokens(self) -> int:
+        """Latest single-call active input context size (input + cache_write + cache_read) observed in this run."""
+        return self.last_context_tokens
 
     def spend(self) -> dict[str, Any]:
         by = self.since if self.since is not None else self.last_cum
