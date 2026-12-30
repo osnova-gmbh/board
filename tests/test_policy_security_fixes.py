@@ -438,3 +438,20 @@ def test_hook_process_with_a_warm_cache_asks_once_policy_json_breaks(tmp_path):
     assert got["before"] is None                           # valid strict policy: ls is the agent's own
     assert got["problems"]
     assert got["after"] is not None and got["after"]["hookSpecificOutput"]["permissionDecision"] == "ask", got
+
+
+def test_a_rewrite_of_the_same_size_under_an_unchanged_stat_is_still_read(tmp_path, policy_file, monkeypatch):
+    """Windows has no change time (st_ctime is the creation time there): the file's stat is the same after a rewrite of the
+    same size with the old modified time put back, so the content decides."""
+    text = json.dumps({"preset": "strict", "own_orgs": ["example-org"]}, indent=1)
+    policy_file.write_text(text, encoding="utf-8")
+    assert policy.command_verdict("ls", str(tmp_path)).action == "none"
+    frozen = policy_file.stat()
+    policy_file.write_text(text.replace("{", "[", 1), encoding="utf-8")
+    real_stat = pathlib.Path.stat
+    monkeypatch.setattr(policy.sys, "platform", "win32")
+    monkeypatch.setattr(pathlib.Path, "stat",
+                        lambda self, *a, **k: frozen if self == policy_file else real_stat(self, *a, **k))
+    assert policy.load()["problems"]
+    v = policy.command_verdict("ls", str(tmp_path))
+    assert v.action == "refuse" and v.classes == ["flagged-step"], v

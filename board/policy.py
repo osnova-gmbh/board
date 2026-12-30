@@ -259,6 +259,7 @@ def load() -> dict[str, Any]:
         seen = bool(_cache.get("seen"))
         gen = _cache.get("gen", 0)
         cached_key, cached = _cache.get("key"), _cache.get("built")
+        cached_text = _cache.get("text")
     text = ""
     source = path
     try:
@@ -275,9 +276,13 @@ def load() -> dict[str, Any]:
         else:
             seen = True
         key = (source, st.st_ino, st.st_mtime_ns, st.st_ctime_ns, st.st_size)
-        if cached_key == key and cached is not None:
+        if cached_key == key and cached is not None and sys.platform != "win32":
             return cached
         text = _read_regular(source)
+        if cached_key == key and cached is not None and text == cached_text:
+            # Windows has no change time to look at (st_ctime is the creation time there), so a rewrite of the same
+            # size with the old modified time put back can only be told by the content
+            return cached
         raw = json.loads(text)
     except (OSError, ValueError, RecursionError) as e:
         if seen:
@@ -295,7 +300,7 @@ def load() -> dict[str, Any]:
                 _cache["seen"] = True
             if not pol["problems"]:
                 _cache["valid"] = pol
-            _cache.update(key=key, built=pol, gen=gen + 1)
+            _cache.update(key=key, built=pol, text=text, gen=gen + 1)
     return pol
 
 
