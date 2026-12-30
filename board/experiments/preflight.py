@@ -108,10 +108,13 @@ def _iter_blocks(event: Any) -> Iterable[dict[str, Any]]:
     if isinstance(event, (tuple, list)) and len(event) == 3:
         _, kind, text = event
         if str(kind).startswith("tool_use "):
-            try:
-                args = json.loads(text)
-            except (TypeError, ValueError):
-                args = {}
+            if isinstance(text, dict):
+                args = text
+            else:
+                try:
+                    args = json.loads(text)
+                except (TypeError, ValueError):
+                    args = {}
             yield {"type": "tool_use", "name": kind[9:], "input": args}
         else:
             yield {"type": kind, "text": text}
@@ -173,6 +176,7 @@ def verify_turn1_events(
     skills_called: list[str] = []
     skills_succeeded: list[str] = []
     skills_errored: set[str] = set()
+    anon_pending: list[str] = []  # tuple-format Skill calls carry no id: results pair up in order
     terminal_seen = False
     fail_reason = ""
 
@@ -229,10 +233,17 @@ def verify_turn1_events(
                     sname = args["skill"].strip()
                     skills_called.append(sname)
                     cid = str(block.get("id") or "")
-                    if cid:
-                        called_by_id[cid] = sname
+                    if not cid:
+                        cid = f"anon-{len(skills_called)}"
+                        anon_pending.append(cid)
+                    called_by_id[cid] = sname
+                else:
+                    fail_reason = "Skill call without a readable skill name"
+                    break
             elif kind == "tool_result":
                 cid = str(block.get("tool_use_id") or "")
+                if not cid and anon_pending:
+                    cid = anon_pending.pop(0)
                 if cid in called_by_id:
                     sname = called_by_id[cid]
                     if _result_is_error(block):
@@ -291,8 +302,10 @@ def verify_turn1_events(
     if not fail_reason and expect.plugin_digest and observed_plugin_digest != expect.plugin_digest:
         fail_reason = f"plugin digest mismatch: got {observed_plugin_digest or 'missing'}, expected {expect.plugin_digest}"
 
-    if not fail_reason and expect.no_failover and observed_env is not None:
-        if str(observed_env.get("BOARD_NO_FAILOVER", "")).strip().lower() not in ("1", "true", "yes", "on"):
+    if not fail_reason and expect.no_failover:
+        if observed_env is None or "BOARD_NO_FAILOVER" not in observed_env:
+            fail_reason = "BOARD_NO_FAILOVER not observed for comparative arm (observed env omits it)"
+        elif str(observed_env.get("BOARD_NO_FAILOVER", "")).strip().lower() not in ("1", "true", "yes", "on"):
             fail_reason = "BOARD_NO_FAILOVER is not enabled for comparative arm"
 
     if not fail_reason and expect.compaction_mode == "off":

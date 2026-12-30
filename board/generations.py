@@ -13,7 +13,9 @@ from typing import Any
 from . import config
 
 LEDGER = config.DATA / "generations.jsonl"
-_NO_RESTART = ("static/", "docs/", "tests/", ".github/", ".worktrees/", "data/")
+_NO_RESTART = ("static/", "docs/", "tests/", ".github/", ".worktrees/", "data/", "board-data/")
+_SKIP_DIRS = frozenset({".venv", ".git", "node_modules", "__pycache__", "board-data", "data"})
+_LOCAL_FILES = frozenset({"policy.json", "board-settings.json", "authority.md", "data"})
 _NON_PORTABLE_KNOBS = frozenset({
     "BOARD_DATA",
     "BOARD_PORT",
@@ -63,14 +65,20 @@ def _behaviour_hash(root: pathlib.Path) -> str:
     if not root.is_dir():
         return h.hexdigest()
     files: list[pathlib.Path] = []
-    for path in root.rglob("*"):
-        if not path.is_file():
-            continue
-        rel = path.relative_to(root).as_posix()
-        if rel.startswith(_NO_RESTART) or "/__pycache__/" in f"/{rel}" or rel.endswith((".pyc", ".md")):
-            continue
-        if path.suffix in (".py", ".json", ".yaml", ".yml", ".toml", ".sh", ".ps1"):
-            files.append(path)
+    for dirpath, dirnames, filenames in os.walk(root):
+        here = pathlib.Path(dirpath)
+        at_root = here == root
+        # Prune before descending: a local .venv holds thousands of files that are not the board's behaviour.
+        dirnames[:] = [d for d in dirnames if d not in _SKIP_DIRS or (d == "data" and not at_root)]
+        for name in filenames:
+            path = here / name
+            rel = path.relative_to(root).as_posix()
+            if at_root and name in _LOCAL_FILES:
+                continue  # per-install settings, policy and authority are fingerprinted on their own
+            if rel.startswith(_NO_RESTART) or rel.endswith((".pyc", ".md")):
+                continue
+            if path.suffix in (".py", ".json", ".yaml", ".yml", ".toml", ".sh", ".ps1") and path.is_file():
+                files.append(path)
     for path in sorted(files):
         rel = path.relative_to(root).as_posix()
         try:

@@ -9,12 +9,13 @@ import sys
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
-from board.experiments import runner, spec  # noqa: E402
+from board.experiments import fleet, runner, spec  # noqa: E402
 
 
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__)
-    ap.add_argument("--data", default=str(ROOT / "data"))
+    ap.add_argument("--data", default=str(fleet.default_home("data")),
+                    help="experiment ledger folder; must not be the production data/ or a board-data folder")
     ap.add_argument("--repo-root", default=str(ROOT))
     sub = ap.add_subparsers(dest="command", required=True)
 
@@ -29,11 +30,11 @@ def main(argv: list[str] | None = None) -> int:
     sm.add_argument("--out", default="")
 
     args = ap.parse_args(argv)
-    data_dir = pathlib.Path(args.data)
-    ledger = data_dir / "experiments.jsonl"
     repo_root = pathlib.Path(args.repo_root)
 
     try:
+        data_dir = fleet.reject_production_data(pathlib.Path(args.data), repo_root)
+        ledger = data_dir / "experiments.jsonl"
         if args.command == "check":
             spec_path = pathlib.Path(args.spec)
             loaded = spec.load_spec(spec_path)
@@ -57,7 +58,7 @@ def main(argv: list[str] | None = None) -> int:
                 out_path.write_text(md, encoding="utf-8")
             else:
                 print(md, end="")
-    except (spec.SpecError, ValueError, OSError) as exc:
+    except (spec.SpecError, fleet.ExpFleetError, ValueError, OSError) as exc:
         print(f"experiment {args.command}: {exc}", file=sys.stderr)
         return 1
     return 0
