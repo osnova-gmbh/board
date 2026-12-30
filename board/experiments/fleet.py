@@ -18,7 +18,6 @@ import secrets
 import shutil
 import signal
 import socket
-import sqlite3
 import subprocess
 import sys
 import threading
@@ -32,7 +31,7 @@ if sys.platform == "win32":
 else:
     import fcntl
 
-from .. import compaction, config
+from .. import compaction, config, db
 
 DEFAULT_PORT_START = 7900
 DEFAULT_PORT_END = 7999
@@ -828,32 +827,8 @@ def _db_live_pids(entry: dict[str, Any]) -> list[int]:
         seen.add(raw_pid)
         found.append(raw_pid)
 
-    con: sqlite3.Connection | None = None
-    try:
-        con = sqlite3.connect(f"{db_path.resolve().as_uri()}?mode=ro", uri=True, timeout=2.0)
-        tables = {str(r[0]) for r in con.execute("SELECT name FROM sqlite_master WHERE type='table'")}
-        if "threads" in tables:
-            for (body_json,) in con.execute("SELECT body_json FROM threads"):
-                try:
-                    body = json.loads(body_json)
-                except (TypeError, ValueError):
-                    continue
-                if isinstance(body, dict):
-                    _maybe_add(body.get("pid"), body.get("pidStarted"))
-        if "runs" in tables:
-            for (payload_json,) in con.execute("SELECT payload_json FROM runs WHERE state = 'active'"):
-                try:
-                    payload = json.loads(payload_json)
-                except (TypeError, ValueError):
-                    continue
-                if isinstance(payload, dict):
-                    _maybe_add(payload.get("pid"), payload.get("pidStarted"))
-                    _maybe_add(payload.get("watcher_pid"), payload.get("watcher_started"))
-    except (OSError, sqlite3.Error):
-        return found
-    finally:
-        if con is not None:
-            con.close()
+    for raw_pid, raw_started in db.SqliteBoardStore.read_live_pids_readonly(db_path):
+        _maybe_add(raw_pid, raw_started)
     return found
 
 

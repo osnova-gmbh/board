@@ -3819,6 +3819,38 @@ class SqliteBoardStore:
         with self._transaction() as con:
             con.execute("DELETE FROM supervisor_handover WHERE id=?", (str(row_id),))
 
+    @staticmethod
+    def read_live_pids_readonly(db_path: Path) -> list[tuple[Any, Any]]:
+        """Read (pid, started_identity) pairs from threads and active runs using a read-only SQLite connection."""
+        pairs: list[tuple[Any, Any]] = []
+        con: sqlite3.Connection | None = None
+        try:
+            con = sqlite3.connect(f"{db_path.resolve().as_uri()}?mode=ro", uri=True, timeout=2.0)
+            tables = {str(r[0]) for r in con.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+            if "threads" in tables:
+                for (body_json,) in con.execute("SELECT body_json FROM threads"):
+                    try:
+                        body = json.loads(body_json)
+                    except (TypeError, ValueError):
+                        continue
+                    if isinstance(body, dict):
+                        pairs.append((body.get("pid"), body.get("pidStarted")))
+            if "runs" in tables:
+                for (payload_json,) in con.execute("SELECT payload_json FROM runs WHERE state = 'active'"):
+                    try:
+                        payload = json.loads(payload_json)
+                    except (TypeError, ValueError):
+                        continue
+                    if isinstance(payload, dict):
+                        pairs.append((payload.get("pid"), payload.get("pidStarted")))
+                        pairs.append((payload.get("watcher_pid"), payload.get("watcher_started")))
+        except (OSError, sqlite3.Error):
+            return pairs
+        finally:
+            if con is not None:
+                con.close()
+        return pairs
+
 
 def thread_rollup_summary(
     thread_id: str,
