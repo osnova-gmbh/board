@@ -433,6 +433,169 @@ class RunsIntegrationTests(unittest.TestCase):
         self.assertEqual(evs[0]["experimentArm"], "E-004:boundary")
 
 
+    def _idle_thread(self, tid, now, **extra):
+        t = {
+            "id": tid, "title": "idle thread", "cwd": str(TMP), "driver": "board",
+            "engine": "claude", "ccid": "cc-" + tid, "status": "need", "needs": "", "run": "idle",
+            "lastContextTokens": 260_000, "lastRunEndedAt": now - 3100.0,
+            "compaction": {"mode": "pre_idle", "pre_idle_threshold_tokens": 200_000, "cooldown_s": 0},
+        }
+        t.update(extra)
+        store.state["threads"][tid] = t
+        return t
+
+    def test_failed_compaction_backs_off_and_is_recorded_instead_of_retrying_forever(self):
+        now = time.time()
+        self._idle_thread("T4", now)
+        proc_lines = [{"type": "result", "is_error": True, "modelUsage": {}}]
+
+        def failing(args, cwd, log_path, env, prompt=None):
+            p = FakeCompactProc(log_path, proc_lines)
+            self.spawned.append((args, p))
+            return p
+
+        with mock.patch.object(runs, "spawn", side_effect=failing):
+            self.assertEqual(runs.auto_compact_due(now_s=now), ["T4"])
+            proc = self.spawned[-1][1]
+            proc.done.set()
+            self.assertTrue(proc.waiting.wait(5))
+            proc.worker.join(5)
+            t = store.state["threads"]["T4"]
+            self.assertGreater(t.get("lastCompactionAttemptAt", 0), 0)
+            self.assertNotIn("lastCompactedAt", t)
+            evs = usage.compaction_events(self.ledger)
+            self.assertEqual([e["ok"] for e in evs], [False])
+            # 15 minutes later, 1 hour later: still no new attempt (cooldown_s is 0, the failure back-off is not)
+            self.assertEqual(runs.auto_compact_due(now_s=now + 1), [])
+            self.assertEqual(runs.auto_compact_due(now_s=now + 600), [])
+            self.assertEqual(len(self.spawned), 1)
+
+    def test_unstartable_compaction_is_recorded_failed_and_backs_off(self):
+        now = time.time()
+        self._idle_thread("T5", now)
+        with mock.patch.object(runs, "spawn", side_effect=OSError("no such program")):
+            self.assertEqual(runs.auto_compact_due(now_s=now), ["T5"])
+            t = store.state["threads"]["T5"]
+            self.assertGreater(t.get("lastCompactionAttemptAt", 0), 0)
+            self.assertEqual(t["run"], "idle")
+            evs = usage.compaction_events(self.ledger)
+            self.assertEqual([(e["ok"], e.get("reason")) for e in evs], [(False, "spawn_failed")])
+            self.assertEqual(runs.auto_compact_due(now_s=now + 5), [])
+            self.assertEqual(len(usage.compaction_events(self.ledger)), 1)
+
+    def test_stopped_compaction_backs_off_too(self):
+        now = time.time()
+        self._idle_thread("T6", now)
+        self.assertEqual(runs.auto_compact_due(now_s=now), ["T6"])
+        with store.lock:
+            for m in store.state["messages"]:
+                if m["thread"] == "T6":
+                    m["state"] = "stopped"
+        proc = self.spawned[-1][1]
+        proc.done.set()
+        self.assertTrue(proc.waiting.wait(5))
+        proc.worker.join(5)
+        t = store.state["threads"]["T6"]
+        self.assertGreater(t.get("lastCompactionAttemptAt", 0), 0)
+        self.assertEqual([e["ok"] for e in usage.compaction_events(self.ledger)], [False])
+        self.assertEqual(runs.auto_compact_due(now_s=now + 5), [])
+
+    def test_post_compaction_context_is_not_the_pre_compaction_input(self):
+        now = time.time()
+        self._idle_thread("T7", now)
+        self.assertEqual(runs.auto_compact_due(now_s=now), ["T7"])
+        proc = self.spawned[-1][1]
+        proc.done.set()
+        self.assertTrue(proc.waiting.wait(5))
+        proc.worker.join(5)
+        ev = usage.compaction_events(self.ledger)[0]
+        pre_input = 500 + 35_000 + 260_000
+        self.assertNotEqual(ev["postContextTokens"], pre_input)
+        self.assertEqual(ev["postContextTokens"], 6000)                   # the summary the agent wrote
+        self.assertEqual(store.state["threads"]["T7"]["lastContextTokens"], 0)   # next turn measures the real one
+        ov = ev["overheadTokens"]
+        self.assertEqual(ov["total"], 500 + 35_000 + 6000)
+        self.assertEqual(ov["cr"], 260_000)
+        self.assertEqual(ov["total_with_cr"], ov["total"] + 260_000)
+        totals = usage.compaction_summary(self.ledger)["totals"]["overhead_tokens"]
+        self.assertEqual(totals["total_with_cr"], ov["total_with_cr"])
+
+    def test_pending_boundary_compact_survives_a_queued_followup(self):
+        now = 7000.0
+        store.state["threads"]["T8"] = {
+            "id": "T8", "title": "boundary", "cwd": str(TMP), "driver": "board",
+            "engine": "claude", "ccid": "cc-8", "status": "need", "needs": "", "run": "idle",
+            "lastContextTokens": 320_000, "lastRunEndedAt": now - 10.0,
+            "pendingBoundaryCompact": {"ctx": 320_000, "at": now - 10.0, "reason": "boundary"},
+            "compaction": {"mode": "boundary"},
+        }
+        store.state["messages"].append({"id": "q1", "thread": "T8", "state": "queued", "text": "next", "principal": "user"})
+        self.assertEqual(runs.auto_compact_due(now_s=now), [])
+        self.assertIn("pendingBoundaryCompact", store.state["threads"]["T8"])
+        store.state["messages"].clear()
+        self.assertEqual(runs.auto_compact_due(now_s=now + 1), ["T8"])
+        self.assertNotIn("pendingBoundaryCompact", store.state["threads"]["T8"])
+        proc = self.spawned[-1][1]
+        proc.done.set()
+        self.assertTrue(proc.waiting.wait(5))
+        proc.worker.join(5)
+
+    def test_threads_being_started_or_reserved_are_not_compacted(self):
+        now = time.time()
+        self._idle_thread("T9", now)
+        self._idle_thread("T10", now)
+        runs._reserved.add("T9")
+        runs._starting["T10"] = 1
+        self.addCleanup(runs._reserved.discard, "T9")
+        self.addCleanup(runs._starting.pop, "T10", None)
+        self.assertEqual(runs.auto_compact_due(now_s=now), [])
+
+    def test_mode_off_leaves_an_inherited_auto_compact_window_out_of_the_agents_environment(self):
+        with mock.patch.dict(os.environ, {"CLAUDE_CODE_AUTO_COMPACT_WINDOW": "123456"}):
+            self.assertNotIn("CLAUDE_CODE_AUTO_COMPACT_WINDOW", runs.agent_env())
+            t_off = {"id": "T1", "cwd": str(TMP), "engine": "claude", "ccid": "", "kind": "probe"}
+            self.assertEqual(compaction.claude_env(t_off), {})
+            t_on = dict(t_off, compaction={"mode": "boundary", "claude_auto_compact_window": 300_000})
+            self.assertEqual(compaction.claude_env(t_on), {"CLAUDE_CODE_AUTO_COMPACT_WINDOW": "300000"})
+
+
+class EngineAutoCompactionTests(unittest.TestCase):
+    """The engine compacts by itself in the middle of a run (compact_boundary): the board books its overhead."""
+
+    def test_engine_auto_compaction_records_non_zero_overhead(self):
+        tid, rid = "TA", "abcd0001"
+        log = config.LOGS / f"{tid}-{rid}.jsonl"
+        config.LOGS.mkdir(parents=True, exist_ok=True)
+        store.state.update(threads={}, messages=[], permissions=[])
+        store.state["threads"][tid] = {"id": tid, "title": "t", "cwd": str(TMP), "status": "working", "run": "running",
+                                       "driver": "board", "runId": rid, "pid": 2 ** 22 + 11, "log": str(log), "options": [],
+                                       "engine": "claude"}
+        m = {"id": "m-" + tid, "thread": tid, "text": "go", "state": "running", "at": store.now(), "startedAt": store.now()}
+        store.state["messages"].append(m)
+        lines = [
+            {"type": "system", "subtype": "init", "model": "claude-x"},
+            {"type": "system", "subtype": "compact_boundary", "compact_metadata": {"trigger": "auto", "pre_tokens": 180_000}},
+            {"type": "result", "is_error": False, "result": "DONE: x\nLEFT: y\nNEEDS YOU: nothing", "session_id": "s1",
+             "modelUsage": {"claude-x": {"inputTokens": 10, "outputTokens": 5}}},
+        ]
+        log.write_text("".join(json.dumps(x) + "\n" for x in lines), encoding="utf-8")
+        booked = []
+        with mock.patch.object(store, "save_and_push"), mock.patch.object(store, "save_soon"), \
+                mock.patch.object(store, "log_decision"), mock.patch.object(runs.summaries, "summarize_then_settle"), \
+                mock.patch.object(runs.decisions, "decide_next"), mock.patch.object(runs.buttons, "match_decision_buttons"), \
+                mock.patch.object(runs.reviewgate, "still_passed", return_value=set()), mock.patch.object(runs, "free_slots"), \
+                mock.patch.object(runs.usage, "record_end"), mock.patch.object(runs.usage, "seen"), \
+                mock.patch.object(runs.usage, "record_call"), \
+                mock.patch.object(runs.usage, "record_compaction", side_effect=lambda *a, **k: booked.append(k)):
+            runs._read_run(tid, m, 2 ** 22 + 11, log, runs.RunActivity(), runs.steer.ReplyWatch())
+        self.assertEqual(len(booked), 1)
+        self.assertEqual(booked[0]["trigger"], "engine_auto")
+        self.assertEqual(booked[0]["pre_context_tokens"], 180_000)
+        ov = booked[0]["overhead_tokens"]
+        self.assertGreater(ov["total"], 0)
+        self.assertEqual(ov["total_with_cr"], ov["total"] + ov["cr"])
+
+
 class RunSettingsTests(unittest.TestCase):
     def setUp(self):
         if config.SETTINGS_FILE.exists():

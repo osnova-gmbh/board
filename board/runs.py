@@ -99,7 +99,8 @@ def spawn(args, cwd, log_path, env, prompt=None, *, codex_config=None):
 
 def agent_env(**extra):
     env = config.agent_defaults(config.clean_env(strip_session=True, **extra))
-    env.pop("NOTIFY_SOCKET", None)          # systemd's line to the service manager is the board's, not its agents'
+    env.pop("NOTIFY_SOCKET", None)
+    env.pop("CLAUDE_CODE_AUTO_COMPACT_WINDOW", None)    # only the board's own compaction setting (plan env) sets it: mode off means unset          # systemd's line to the service manager is the board's, not its agents'
     return env
 
 
@@ -630,7 +631,8 @@ def start_run(tid, msg):
         if not busy and not side:
             # the user's own message starts (their answer after a Codex Cloud pause): the queue is free again, and
             # that answer goes first in the turn it starts (delivery.next_message)
-            asked = (store.state["threads"].get(tid) or {}).pop("cloudPaused", None)
+            _t_ans = store.state["threads"].get(tid) or {}
+            asked = _t_ans.pop("cloudPaused", None) if delivery.answers_question(_t_ans, msg) else None
             if asked:
                 msg["cloudAnswer"] = asked
     if busy:
@@ -1707,6 +1709,7 @@ def _read_run(
                 if tid == "ORCH":
                     orch.reset_view()
                 if not quiet:
+                    _pre_ac = max(int(((ev.get("compact_metadata") or {}).get("pre_tokens")) or 0), tokens.context_tokens())
                     with store.lock:
                         _t_ac = store.state["threads"].get(tid) or {}
                         _t_ac["lastCompactedAt"] = time.time()
@@ -1714,7 +1717,8 @@ def _read_run(
                     usage.record_compaction(
                         tid, run_id, engine=_start_eng, model=tokens.model_hint,
                         trigger="engine_auto", mode=_cfg_ac.mode, ok=True, cache_state="warm",
-                        pre_context_tokens=tokens.context_tokens(),
+                        pre_context_tokens=_pre_ac,
+                        overhead_tokens={"in": _pre_ac, "cw": 0, "out": 0, "cr": 0, "total": _pre_ac, "total_with_cr": _pre_ac},
                         reason=str(ev.get("subtype") or ev.get("type") or "engine_auto"),
                         experiment_arm=_cfg_ac.experiment_arm,
                     )
@@ -2565,8 +2569,17 @@ def start_compact(tid, msg):
             msg.update(state="failed", answer=f"compacting couldn't start: {str(e)[:300]}", answeredAt=store.now(), live="",
                        title="compact didn't run")
             t["needs"] = before["needs"] or ""
+            t["lastCompactionAttemptAt"] = time.time()          # back-off: the periodic watch never retries this at once
+            _cfg_f = compaction.settings(t)
             _reserved.discard(tid)
             refresh_local_running()
+        usage.record_compaction(
+            tid, run_id, engine=str(t.get("engine") or engines.CLAUDE), model=usage.model_of(t),
+            trigger=str(msg.get("compactTrigger") or ("auto" if msg.get("autoCompact") else "manual")), mode=_cfg_f.mode,
+            ok=False, cache_state=str(msg.get("cacheState") or "unknown"),
+            pre_context_tokens=int(msg.get("preContextTokens") or 0),
+            reason="spawn_failed", experiment_arm=_cfg_f.experiment_arm,
+        )
         store.save_and_push()
         free_slots()
         return
@@ -2594,9 +2607,11 @@ def _compact_wait(tid, msg, p, log_path, before, orch_row):
     except Exception:
         kill_tree(p)
     raw = log_path.read_text(encoding="utf-8", errors="replace") if log_path.exists() else ""
-    t = store.state["threads"][tid]
+    with store.lock:
+        t = store.state["threads"][tid]
+        t_engine = t.get("engine")
     rid = usage.run_id_of(log_path)
-    if t.get("engine") in (engines.CODEX, engines.PI):
+    if t_engine in (engines.CODEX, engines.PI):
         ok = '"type": "board.compacted", "ok": true' in raw
         for line in raw.splitlines():
             if '"board.engine"' in line:                 # Pi's own state: the model and effort it ran with
@@ -2627,7 +2642,9 @@ def _compact_wait(tid, msg, p, log_path, before, orch_row):
         if isinstance(ev, dict):
             tokens.see(ev)
     overhead_tokens, overhead_usd = compaction.overhead_from_fields(tokens.fields())
-    post_ctx = tokens.context_tokens() or None
+    # What the compaction run read is the context BEFORE it (not what is left): after a good one the thread's
+    # context is unknown until its next turn measures it. The summary the agent wrote (its output) is the estimate.
+    post_ctx = int(overhead_tokens.get("out") or 0) or None
     now_ts = time.time()
     with store.lock:
         store.procs.pop(tid, None)
@@ -2649,21 +2666,24 @@ def _compact_wait(tid, msg, p, log_path, before, orch_row):
         cstate = str(msg.get("cacheState") or compaction.cache_state(t.get("lastRunEndedAt"), now_ts, cfg_c))
         if ok and not stopped:
             t["lastCompactedAt"] = now_ts
-            t["lastContextTokens"] = post_ctx or 0
+            t["lastContextTokens"] = 0               # cleared: the next turn measures the real post-compaction context
             t.pop("pendingBoundaryCompact", None)
+        else:
+            t["lastCompactionAttemptAt"] = now_ts    # failed or stopped: back-off against a retry storm
         t.setdefault("compactions", []).append({
             "at": store.now(), "ok": ok, "hard": orch_row, "trigger": trigger, "mode": cfg_c.mode,
         })
         c_engine = str(t.get("engine") or engines.CLAUDE)
         c_model = tokens.model_hint or usage.model_of(t)
-        nxt = _next_queued(tid)
+        nxt = None if (tid in _starting or live_run(tid)) else _next_queued(tid)
     usage.record_end(rid, msg, tokens)
     usage.record_compaction(
         tid, rid, engine=c_engine, model=c_model, trigger=trigger, mode=cfg_c.mode,
         ok=bool(ok and not stopped), cache_state=cstate, pre_context_tokens=pre_ctx,
         post_context_tokens=post_ctx if (ok and not stopped) else None,
         overhead_tokens=overhead_tokens, overhead_usd=overhead_usd,
-        reason=str(msg.get("compactReason") or ""), experiment_arm=cfg_c.experiment_arm,
+        reason=str(msg.get("compactReason") or ("" if ok and not stopped else "stopped" if stopped else "failed")),
+        experiment_arm=cfg_c.experiment_arm,
     )
     store.save_and_push()
     if nxt:
@@ -2681,17 +2701,18 @@ def auto_compact_due(now_s: float | None = None) -> list[str]:
             if m.get("state") in ("queued", "running", "steering", "pending", "intake")
         }
         for tid, t in store.state["threads"].items():
-            if tid in store.procs or t.get("run") == "running":
+            if tid in store.procs or t.get("run") == "running" or tid in _starting or tid in _reserved:
                 continue
             has_q = tid in queued_threads
             pend = t.get("pendingBoundaryCompact")
             if isinstance(pend, dict) and not t.get("deciding"):
-                t.pop("pendingBoundaryCompact", None)
                 should_b, why_b = compaction.should_compact_boundary(
                     tid, t,
                     context_tokens=int(pend.get("ctx") or t.get("lastContextTokens") or 0),
                     now_s=now, has_queued=has_q, compactable=not compact_blocked(t),
                 )
+                if why_b != "followup_queued":       # a deferred decision stays pending: it is taken when the queue is empty
+                    t.pop("pendingBoundaryCompact", None)
                 if should_b:
                     cfg = compaction.settings(t)
                     cmsg = compact_message(

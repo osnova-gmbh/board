@@ -24,6 +24,7 @@ STATUSES = ("active", "draining", "retired")
 MAX_ACTIVE_SCOPED = 32
 MAX_SCOPE_THREADS = 100
 MAX_PENDING_EVENTS = 200
+MAX_RETIRED_KEPT = 50
 _ORCH_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{1,47}$")
 
 OrchRole = Literal["base", "batch"]
@@ -293,6 +294,11 @@ def route_event_if_scoped(
 ) -> str | None:
     """If `tid` belongs to an active/draining scoped orchestrator, store the event in that orchestrator's
     private inbox and return its `orch_id` so the event never leaks into Base ORCH. Otherwise return None."""
+    if kind not in events.EVENT_WORDS:
+        return None
+    tid, line = events.resolve_target(tid, line)
+    if tid == BASE_THREAD:
+        return None
     now_s = now_s or time.time()
     routed_oid: str | None = None
     with store.lock:
@@ -328,8 +334,14 @@ def route_event_if_scoped(
                 del pending[:-MAX_PENDING_EVENTS]
         rec["decisions_routed"] = int(rec.get("decisions_routed") or 0) + 1
         routed_oid = oid
-    if routed_oid is not None:
-        store.save_and_push()
+    # No scoped orchestrator runs its own consumer loop yet, so Base ORCH's loop hears the event too.
+    mirrored = events.record_event(tid, kind, line, level=level, now_s=now_s, detail=detail, batch=batch, respect_scope=False)
+    if mirrored:
+        with store.lock:
+            for e in rec.get("pending_events") or []:
+                if e.get("thread") == tid and e.get("decision") == kind and e.get("line") == ev["line"]:
+                    e["mirrored"] = True
+    store.save_and_push()
     return routed_oid
 
 
@@ -384,6 +396,34 @@ def drain(orch_id: str, *, reason: str = "", actor: str = "user") -> dict[str, A
     return view
 
 
+def _hand_back_pending_locked(rec: dict[str, Any]) -> int:
+    """Move every unread scoped event to Base ORCH's box so a retired orchestrator abandons no signal."""
+    pending = rec.get("pending_events") or []
+    rec["pending_events"] = []
+    box = events.events_box()
+    n = 0
+    for e in pending:
+        if not isinstance(e, dict) or e.get("mirrored"):
+            continue          # Base ORCH already holds a copy
+        if any(b["thread"] == e.get("thread") and b["decision"] == e.get("decision") and b["line"] == e.get("line")
+               for b in box["pending"]):
+            continue
+        box["pending"].append({k: v for k, v in e.items() if k != "mirrored"})
+        n += 1
+    return n
+
+
+def _prune_retired_locked() -> int:
+    """Keep the registry small: only the MAX_RETIRED_KEPT most recently retired orchestrators stay listed."""
+    reg = _registry()
+    retired = sorted(((str(r.get("retired_at") or ""), oid) for oid, r in reg.items()
+                      if oid != BASE_ID and isinstance(r, dict) and r.get("status") == "retired"))
+    drop = retired[:-MAX_RETIRED_KEPT] if len(retired) > MAX_RETIRED_KEPT else []
+    for _stamp, oid in drop:
+        reg.pop(oid, None)
+    return len(drop)
+
+
 def retire(orch_id: str, *, reason: str = "", actor: str = "user", now: str | None = None) -> dict[str, Any]:
     """Retire a scoped orchestrator. Base orchestrator can never be retired."""
     if orch_id == BASE_ID:
@@ -402,7 +442,14 @@ def retire(orch_id: str, *, reason: str = "", actor: str = "user", now: str | No
             t = store.state["threads"].get(tid)
             if isinstance(t, dict) and t.get("orchId") == orch_id:
                 t.pop("orchId", None)
+        handed = _hand_back_pending_locked(rec)
         view = _view_locked(rec)
+        _prune_retired_locked()
+    if handed:
+        store.log_decision({
+            "thread": BASE_THREAD, "decision": "orchestrator-events-handed-back", "source": actor,
+            "orch_id": orch_id, "count": handed,
+        })
     if not was_retired:
         store.log_decision({
             "thread": BASE_THREAD,

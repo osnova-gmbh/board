@@ -65,6 +65,15 @@ def events_box() -> dict[str, Any]:
     return store.state.setdefault("orchEvents", {"pending": [], "sent": []})
 
 
+def resolve_target(tid: str, line: str) -> tuple[str, str]:
+    """A probe's event counts under its parent thread (idempotent: a parent is never a probe)."""
+    with store.lock:
+        t = store.state["threads"].get(tid) or {}
+        if t.get("kind") == "probe" and t.get("spawned_by"):
+            return t["spawned_by"], f"probe {tid}: {line}"
+    return tid, line
+
+
 def record_event(tid: str, kind: str, line: str, level: str | None = None, now_s: float | None = None,
                  detail: str = "", batch: str = "", *, respect_scope: bool = True) -> bool:
     """An engine decision the orchestrator should hear about. Never about ORCH; a probe counts under its parent.
@@ -75,15 +84,12 @@ def record_event(tid: str, kind: str, line: str, level: str | None = None, now_s
         return False
     now_s = now_s or time.time()
     level = level or event_level(kind, "")
-    with store.lock:
-        t = store.state["threads"].get(tid) or {}
-        if t.get("kind") == "probe" and t.get("spawned_by"):
-            line, tid = f"probe {tid}: {line}", t["spawned_by"]
-            t = store.state["threads"].get(tid) or {}
-        if tid == "ORCH":
-            return False
+    tid, line = resolve_target(tid, line)
+    if tid == "ORCH":
+        return False
     if respect_scope:
         from . import multi_orch
+        # a scoped inbox keeps its own copy and mirrors the event into this box, so Base ORCH still hears it
         if multi_orch.route_event_if_scoped(tid, kind, line, level, now_s=now_s, detail=detail, batch=batch) is not None:
             return True
     with store.lock:

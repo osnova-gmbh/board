@@ -213,7 +213,19 @@ def _extract_actions(thread: dict[str, Any], msg: dict[str, Any], summ: dict[str
     return actions
 
 
+def _redact(text: str) -> str:
+    """A card is shown to supervisors and other agents: no token, key or password an agent's text happened to carry."""
+    from . import winverify
+    for pattern, repl in winverify.SECRET_PATTERNS:
+        text = pattern.sub(repl, text)
+    return text
+
+
 def _clean_summary(thread: dict[str, Any], msg: dict[str, Any], summ: dict[str, Any] | None) -> str:
+    return _redact(_summary_text(thread, msg, summ))[:1200]
+
+
+def _summary_text(thread: dict[str, Any], msg: dict[str, Any], summ: dict[str, Any] | None) -> str:
     if isinstance(msg.get("summary"), str) and msg["summary"].strip():
         return msg["summary"].strip()[:1200]
     parts: list[str] = []

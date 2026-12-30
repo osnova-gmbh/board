@@ -459,7 +459,7 @@ def main() -> None:
         orch.WATCHES.append(watchdog.tick)
         orch.WATCHES.append(cleanup.disk_pressure_tick)
         orch.WATCHES.append(plugins.tick)
-        orch.WATCHES.append(multi_orch.watch)          # auto-retire completed scoped batch orchestrators
+        orch.WATCHES.append(super_agent.retire_watch)  # auto-retire completed scoped batch orchestrators (not in shadow mode)
         orch.WATCHES.append(super_agent.periodic_tick) # calm executive supervisor tick (shadow by default)
     # threads an older board left in needs-you after an outage get today's handling, once (cloud ones: later, their probe is slow)
     threading.Thread(target=parked.recover, daemon=True, name="parked-recover").start()

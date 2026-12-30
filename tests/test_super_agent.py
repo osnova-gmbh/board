@@ -173,6 +173,103 @@ class TestSuperAgent(unittest.TestCase):
         assert esc_card_after is not None
         self.assertEqual(esc_card_after["status"], "open", "Tier 2 escalation cards must remain open for human")
 
+    def test_the_same_chatter_is_counted_once_across_ticks(self):
+        with store.lock:
+            store.state["orchEvents"]["pending"] = [
+                {"thread": "T03", "decision": "rest", "line": "T03 rests", "at": 1.0, "level": "normal"}]
+        def total():
+            return store.state["superAgent"]["noiseFilteredTotal"]
+        super_agent.tick()
+        first = total()
+        self.assertGreaterEqual(first, 1)
+        super_agent.tick()
+        super_agent.tick()
+        self.assertEqual(total(), first, "the same queued item is not counted again on every tick")
+        with store.lock:
+            store.state["orchEvents"]["pending"].append(
+                {"thread": "T03", "decision": "waits", "line": "T03 waits", "at": 2.0, "level": "normal"})
+        super_agent.tick()
+        self.assertEqual(total(), first + 1)
+        super_agent.tick()
+        self.assertEqual(total(), first + 1)
+
+    def test_concurrent_ticks_run_one_at_a_time(self):
+        import threading
+        inside, overlap = [0], []
+        real = super_agent._tick
+
+        def slow(**kw):
+            inside[0] += 1
+            overlap.append(inside[0])
+            threading.Event().wait(0.05)
+            try:
+                return real(**kw)
+            finally:
+                inside[0] -= 1
+        super_agent._tick, original = slow, super_agent._tick
+        try:
+            ts = [threading.Thread(target=super_agent.tick) for _ in range(4)]
+            [t.start() for t in ts]
+            [t.join(10) for t in ts]
+        finally:
+            super_agent._tick = original
+        self.assertEqual(max(overlap), 1)
+        self.assertEqual(len(overlap), 4)
+
+    def test_active_tick_skips_a_retire_that_is_no_longer_due(self):
+        scoped = multi_orch.spawn_scoped(["T01", "T02"], summary="Finished batch")
+        oid = scoped["orch_id"]
+        super_agent.set_mode("active")
+        stale = super_agent.evaluate_candidates(super_agent.aggregate_state())
+        self.assertTrue(any(c["action"] == "retire_orchestrator" for c in stale))
+        with store.lock:                           # the board moves on: a scoped thread is working again
+            store.state["threads"]["T02"].update(status="working", run="running")
+        self.assertFalse(super_agent._still_due(next(c for c in stale if c["action"] == "retire_orchestrator")))
+        super_agent.tick()
+        self.assertEqual(multi_orch.get_orchestrator(oid)["status"], "active")
+
+    def test_shadow_mode_stops_the_boards_own_auto_retire_and_active_mode_does_it(self):
+        scoped = multi_orch.spawn_scoped(["T01", "T02"], summary="Finished batch")
+        oid = scoped["orch_id"]
+        self.assertEqual(super_agent.get_mode(), "shadow")
+        self.assertEqual(super_agent.retire_watch(), [])
+        self.assertEqual(multi_orch.get_orchestrator(oid)["status"], "active")
+        super_agent.set_mode("active")
+        self.assertEqual(super_agent.retire_watch(), [oid])
+        self.assertEqual(multi_orch.get_orchestrator(oid)["status"], "retired")
+
+    def test_old_retired_orchestrators_are_pruned_to_a_cap(self):
+        cap = multi_orch.MAX_RETIRED_KEPT
+        with store.lock:
+            reg = store.state["orchestrators"]
+            for i in range(cap + 5):
+                reg[f"old{i:03d}"] = {"orch_id": f"old{i:03d}", "role": "batch", "status": "retired",
+                                      "retired_at": f"2026-01-01T00:{i // 60:02d}:{i % 60:02d}Z", "scope_thread_ids": []}
+        live = multi_orch.spawn_scoped(["T01"], summary="one")["orch_id"]
+        multi_orch.retire(live)
+        with store.lock:
+            retired = [o for o, r in store.state["orchestrators"].items() if r.get("status") == "retired"]
+        self.assertEqual(len(retired), cap)
+        self.assertIn(live, retired)
+        self.assertNotIn("old000", retired)
+        self.assertIsNotNone(multi_orch.get_orchestrator("base"))
+
+    def test_escalations_are_never_pushed_past_the_open_card_limit_by_other_cards(self):
+        repo = store.board_store()
+        assert isinstance(repo, db.SqliteBoardStore)
+        esc = result_cards.record_turn_card(
+            "T03", store.state["threads"]["T03"], {"id": "m_e", "thread": "T03", "state": "answered", "answer": "decide"})
+        assert esc is not None and esc["kind"] == "escalation"
+        for i in range(super_agent.OPEN_CARD_LIMIT + 20):      # newer cards of other kinds, one thread each
+            tid = f"X{i:03d}"
+            with store.lock:
+                store.state["threads"][tid] = {"id": tid, "title": "x", "status": "need", "run": "idle", "needs": "", "options": []}
+            result_cards.record_turn_card(tid, store.state["threads"][tid],
+                                          {"id": f"m{i}", "thread": tid, "state": "answered", "answer": "ok"})
+        cards = super_agent._safe_open_cards()
+        self.assertEqual(len(cards), super_agent.OPEN_CARD_LIMIT)
+        self.assertEqual(cards[0]["card_id"], esc["card_id"])
+
     def test_super_api_validation_and_agent_auth_guards(self):
         # Invalid mode -> 400.
         code_bad, _ = _post("/api/super/mode", {"mode": "autonomous"})
