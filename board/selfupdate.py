@@ -4,6 +4,7 @@ A separate process watches a restarted release so startup crashes can be rolled 
 from __future__ import annotations
 
 import copy
+import functools
 import hashlib
 import http.client
 import json
@@ -901,6 +902,12 @@ def path_identity(path: pathlib.Path) -> str:
     return hashlib.sha256(os.fsencode(os.path.normcase(str(path.resolve())))).hexdigest()
 
 
+@functools.lru_cache(maxsize=8)
+def _health_path_identity(path: pathlib.Path) -> str:
+    """The process's stable directory identity, without filesystem reads on every probe."""
+    return path_identity(path)
+
+
 def _stop_path(pid: int, instance: str) -> pathlib.Path:
     if type(pid) is not int or pid <= 0 or not re.fullmatch("[0-9a-f]{32}", instance):
         raise ValueError("invalid Board process identity")
@@ -1076,6 +1083,8 @@ def _refresh_health_git_bg() -> None:
 
 def warm_health() -> None:
     """At startup, off the request path: the first GET /api/health finds the checkout's status ready."""
+    _health_path_identity(config.HERE)
+    _health_path_identity(config.DATA)
     if (REPO / ".git").exists() and not _health_refreshing.is_set():
         _health_refreshing.set()
         threading.Thread(target=_refresh_health_git_bg, daemon=True, name="health-git").start()
@@ -1167,8 +1176,8 @@ def health_info(*, max_age: float = 0.0) -> dict[str, Any]:
         "dataDir": config.DATA.name,
         "pid": os.getpid(),
         "instance": _INSTANCE,
-        "checkout": path_identity(config.HERE),
-        "dataIdentity": path_identity(config.DATA),
+        "checkout": _health_path_identity(config.HERE),
+        "dataIdentity": _health_path_identity(config.DATA),
         "running": START[:7],
         "folder": folder[:7],
         "github": remote[:7],

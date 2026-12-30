@@ -387,6 +387,20 @@ class SelfUpdate(unittest.TestCase):
         self.assertEqual(selfupdate.folder_mismatch(), "")
         self.assertEqual(selfupdate.health_info()["branchMismatch"], "")
 
+    def test_health_identity_tracks_each_configured_data_directory(self) -> None:
+        original = config.DATA
+        first, second = self.live / "first-data", self.live / "second-data"
+        first.mkdir()
+        second.mkdir()
+        try:
+            for folder in (first, second, first):
+                config.DATA = folder
+                shown = selfupdate.health_info(max_age=5)
+                self.assertEqual(shown["dataIdentity"], selfupdate.path_identity(folder))
+                self.assertEqual(shown["checkout"], selfupdate.path_identity(config.HERE))
+        finally:
+            config.DATA = original
+
     def test_health_shows_the_running_build_the_folders_head_and_githubs_head(self):
         first = self.head()
         selfupdate.mark_start()
