@@ -247,6 +247,32 @@ class CodexOneShot(Base):
     def test_no_model_leaves_codex_its_own(self):
         self.assertNotIn("-m", self.d.invocation(self.spec(), FakeHost()).argv)
 
+    def test_no_approval_can_lift_the_sandbox(self):
+        """A user's approvals_reviewer must not approve a write: the call, fresh or resumed, never asks."""
+        for spec in (self.spec(), self.spec(session_id="sid-3")):
+            a = self.d.invocation(spec, FakeHost()).argv
+            for pair in (["-c", "approval_policy=never"], ["-c", "sandbox_mode=read-only"]):
+                self.assertTrue(any(a[i:i + 2] == pair for i in range(len(a))), (pair, a))
+
+    def test_engine_ask_never_asks_either(self):
+        seen = {}
+
+        def run(argv, **_kw):
+            seen["argv"] = argv
+            raise OSError("not started")
+        with mock.patch.object(codex.subprocess, "run", run), \
+                mock.patch.object(codex.agents, "find_codex", return_value=str(TOOLS / "codex")), \
+                mock.patch.object(codex.config, "codex_model", return_value="gpt-x"), \
+                mock.patch.object(codex.config, "clean_env", return_value={}), \
+                mock.patch.object(codex.config, "refused_exe", return_value=""), \
+                mock.patch.object(usage, "facts_of", return_value={}), \
+                mock.patch.object(usage, "record_call", return_value="c1"), \
+                mock.patch.object(usage, "record_call_end", return_value=None):
+            self.d.ask("q", self.cwd)
+        a = seen["argv"]
+        self.assertIn("approval_policy=never", a)
+        self.assertEqual(a[a.index("-s") + 1], "read-only")
+
     def test_session_id_resumes_read_only(self):
         a = self.d.invocation(self.spec(session_id="sid-2"), FakeHost()).argv
         self.assertEqual(a[1:4], ["exec", "resume", "sid-2"])

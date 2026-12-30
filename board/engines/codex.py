@@ -22,6 +22,9 @@ from .wording import SIGNATURES as _WORDING
 
 SIGNATURES = _WORDING["codex"]                # what an account that stops Codex says (engines/wording.py)
 MESSAGE_MARK = "\n\nThe user's message:\n"
+# A read-only one-shot call asks nobody and leaves its sandbox for nothing: without approval_policy=never, a user's
+# approvals_reviewer = "auto_review" approved a write outside `-s read-only` (a live call created a file, 30 Dec).
+NO_ESCALATION = ["-c", "approval_policy=never", "-c", "sandbox_mode=read-only"]
 
 
 class Codex:
@@ -135,7 +138,7 @@ class Codex:
         from .. import usage      # (here: these import the board's runs, which import the drivers)
         model = (model or config.codex_model())
         args = [agents.find_codex(), "exec", "--json", *(["-m", model] if model else []), "-c", f"model_reasoning_effort={agents.codex_effort(effort)}",
-                "--skip-git-repo-check", "-s", "read-only", "-C", cwd, "--ephemeral", "-"]
+                "--skip-git-repo-check", *NO_ESCALATION, "-s", "read-only", "-C", cwd, "--ephemeral", "-"]
         facts: dict[str, Any] = dict(usage.facts_of(args))
         env = config.clean_env(strip_session=True)
         final, info, t0 = "", {}, time.time()
@@ -193,9 +196,10 @@ class Codex:
             raise RuntimeError("codex was not found on this PC")
         argv = [exe, "exec", *(["resume", spec.session_id] if spec.session_id else []), "--json",
                 *(["-m", spec.model] if spec.model else []),
-                "-c", f"model_reasoning_effort={agents.codex_effort(spec.effort)}", "--skip-git-repo-check"]
+                "-c", f"model_reasoning_effort={agents.codex_effort(spec.effort)}", "--skip-git-repo-check",
+                *NO_ESCALATION]
         if spec.session_id:
-            argv += [*agents.CODEX_READ_ONLY, "-"]           # exec resume takes no -s/-C: the sandbox by config
+            argv += ["-"]               # exec resume takes no -s/-C: the sandbox by config (NO_ESCALATION)
         else:
             argv += ["-s", "read-only", "-C", spec.cwd, "--ephemeral", "-"]
         return Invocation(argv, spec.cwd, stdin=spec.prompt, timeout=spec.timeout)
