@@ -17,7 +17,7 @@ HERE = pathlib.Path(__file__).resolve().parent.parent
 
 # Engine modules that load nothing of the board when imported (some reach the board lazily, inside a function call).
 STANDALONE_ENGINE_MODULES = (
-    "base", "caps", "cloud", "cloudreceipts", "codex_paths", "events", "gate", "git", "handover", "host", "limits",
+    "base", "caps", "cloudreceipts", "codex_paths", "events", "gate", "git", "handover", "host", "limits",
     "oneshot", "pricing", "quota", "text", "usage", "wording",
 )
 # Runner programs, started as `python -I board/runners/<name>.py`, that need only board/engines/ to start.

@@ -117,6 +117,30 @@ class Lock(unittest.TestCase):
             self.assertEqual(loaded, state)
             self.assertFalse(sh.evaluate_handover("antigravity", 1.0, ORDER, HEALTHY, loaded, hours(2)).trigger)
 
+    def test_successive_heartbeats_through_the_state_file(self):
+        """Each heartbeat reads the file, decides, and writes the lock only when a handover fired."""
+        def beat(tmp, active, remaining, at):
+            decision = sh.evaluate_handover(active, remaining, ORDER, HEALTHY, sh.read_lock_state(tmp), at)
+            if decision.trigger:
+                sh.write_lock_state(tmp, sh.record_handover(decision, ORDER, at))
+            return decision
+
+        with tempfile.TemporaryDirectory() as tmp:
+            self.assertFalse(beat(tmp, "antigravity", 20.0, T0).trigger)
+            self.assertFalse(sh.state_path(tmp).exists())
+            fired = beat(tmp, "antigravity", 4.0, hours(1))
+            self.assertEqual((fired.trigger, fired.to_engine), (True, "claude"))
+            first = sh.state_path(tmp).read_text(encoding="utf-8")
+            paired = beat(tmp, "antigravity", 4.0, hours(1) + dt.timedelta(seconds=30))
+            self.assertFalse(paired.trigger)
+            self.assertEqual(paired.next_allowed_at, "2026-12-30T19:00:00Z")
+            self.assertFalse(beat(tmp, "claude", 3.0, hours(4)).trigger)
+            self.assertEqual(sh.state_path(tmp).read_text(encoding="utf-8"), first)
+            after = beat(tmp, "claude", 3.0, hours(7))
+            self.assertEqual((after.trigger, after.to_engine), (True, "codex"))
+            self.assertEqual(sh.read_lock_state(tmp)["next_allowed_at"], "2026-12-31T01:00:00Z")
+            self.assertEqual(sorted(p.name for p in pathlib.Path(tmp).iterdir()), [sh.STATE_FILE])
+
     def test_corrupt_state_file_reads_as_empty(self):
         with tempfile.TemporaryDirectory() as tmp:
             sh.state_path(tmp).write_text("{not json", encoding="utf-8")

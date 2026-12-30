@@ -37,16 +37,22 @@ class RunContext:
         """The host this run is planned for."""
         return self.host if self.host is not None else board_host()
 
+    def _run_host(self) -> "RunHost":
+        """The host that keeps run folders and runners: the board's own when none is set; a host that cannot is an error."""
+        if self.host is None:
+            return BoardHost()
+        if not isinstance(self.host, RunHost):
+            raise TypeError(f"{type(self.host).__name__} keeps no run folders or runners (not a RunHost)")
+        return self.host
+
     def run_dir(self) -> pathlib.Path:
         """The run's own folder (run.json, steer/, stop), from the host when it keeps run folders, else the board's."""
-        host = self.on()
-        where = host.run_dir if isinstance(host, RunHost) else BoardHost().run_dir
-        return pathlib.Path(where(self.tid, self.run_id))
+        host = self._run_host()
+        return pathlib.Path(host.run_dir(self.tid, self.run_id))
 
     def runner_args(self, runner: str, run_json: pathlib.Path) -> list[str]:
         """The command line that starts a runner program on its run.json: the host's interpreter and runner folder."""
-        host = self.on()
-        own = host if isinstance(host, RunHost) else BoardHost()
+        own = self._run_host()
         return [own.python(), "-I", own.runner(runner), str(run_json)]
 
     def refused(self, exe: str) -> str:

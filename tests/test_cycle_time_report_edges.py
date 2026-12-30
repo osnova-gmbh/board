@@ -384,9 +384,12 @@ def test_a_live_wal_database_is_untouched_and_its_uncheckpointed_rows_are_read(r
         live.execute("UPDATE threads SET body_json = json_set(body_json, '$.requestedAt', ?) WHERE display_id = 'T2'", (BASE + 365 * 86400,))
         live.commit()
         assert (data / "board.db-wal").stat().st_size > 0, "fixture must leave the change only in the WAL"
-        before = fingerprint(data)
+        # a reader of a live WAL database registers in board.db-shm (the WAL's index, rebuilt from the WAL, no data):
+        # the database and its WAL must stay byte for byte as they were, and no other file may appear
+        data_files = lambda: {k: v for k, v in fingerprint(data).items() if k != "board.db-shm"}
+        before = data_files()
         report = load(run_report(data, *window))
-        assert fingerprint(data) == before
+        assert data_files() == before
         assert report["episodes"] == 1, "a change that exists only in the WAL is part of the snapshot"
     finally:
         live.close()

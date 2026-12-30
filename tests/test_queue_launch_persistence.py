@@ -266,6 +266,12 @@ def test_fast_completion_keeps_retry_metadata_after_sweep_returns(tmp_path: Path
             while time.monotonic() < deadline and tid in store.procs:
                 time.sleep(0.05)
             assert retry["state"] == "answered", retry
+            # The finished run's helper threads (summary, decision) still write; let them settle so no newer save
+            # supersedes the strict one below before it commits, and so their fields are part of the history we compare.
+            helpers = [t for t in threading.enumerate() if t is not threading.current_thread() and t is not worker]
+            for helper in helpers:
+                helper.join(timeout=20)
+                assert not helper.is_alive(), helper.name
             finished = copy.deepcopy(retry)
             store.flush()
         finally:

@@ -21,7 +21,7 @@ def thinking(e: str) -> str:
 def reply(stdout: str) -> tuple[str, dict[str, Any]]:
     """(final text, info) from `pi -p --mode json` output: the last assistant message's text, the run's cost, and a
     model error (stopReason "error") as the error, read as an account notice when it is one."""
-    from .. import continuity as _continuity      # (here: continuity is a board module)
+    from .limits import classify                  # pure sibling: no board module is needed to read an account notice
     final, cost = "", 0.0
     info: dict[str, Any] = {}
     for line in (stdout or "").splitlines():
@@ -43,7 +43,7 @@ def reply(stdout: str) -> tuple[str, dict[str, Any]]:
             final = text.strip()
     if cost:
         info["cost_usd"] = round(cost, 8)
-    sig = _continuity.classify("pi", info.get("error")) if info.get("error") else {}
+    sig = classify("pi", info.get("error")) if info.get("error") else {}
     if sig.get("kind") in ("limit", "quota"):
         info["usage_limit"], info["error"] = sig.get("when") or "unknown time", "usage limit"
     elif sig:
