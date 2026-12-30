@@ -33,7 +33,7 @@ ACTIVE = ("queued", "running", "steering", "pending", "held", "intake")
 _ACTIVE_SET = frozenset(ACTIVE)
 KEYS = ("threads", "messages", "permissions", "alwaysAllowed", "batches")    # the parts of the state the page reads
 # Internal backend bookkeeping on threads that the browser never reads (saves ~280 KB on large boards).
-THREAD_INTERNAL = frozenset({"reviewSeen", "reviewFix", "reviewRecheck", "reviewOk", "compactions"})
+THREAD_INTERNAL = frozenset({"reviewSeen", "reviewFix", "reviewRecheck", "reviewOk"})
 # A waiting row on the lazy page: what its row and card draw, without its goal or history. Its question (needs), its
 # buttons (options), "goal reached" (complete) and a message from another board waiting for its click (federationHeld)
 # stay: a snoozed question keeps its buttons on the Waiting tab, and "decide again" its mark (redecidable).

@@ -382,3 +382,165 @@ def test_policy_rules_bare_host_and_percent_encoded_path_matching(tmp_path):
         assert dec.allowed is False
         assert dec.rule_id == "invalid_path"
 
+
+def test_policy_rules_strip_rfc3986_path_parameters(tmp_path):
+    assert resources.normalize_request_path("/admin;x/y") == "/admin/y"
+    assert resources.normalize_request_path("/admin;a=1;b=2/keys;v=3") == "/admin/keys"
+    assert resources.normalize_request_path("/%61dmin%3bx/y") == "/admin/y"
+    assert resources.normalize_request_path("/;foo/admin/y") == "/admin/y"
+    assert resources.normalize_request_path("/admin;x") == "/admin"
+
+    for traversal in ("/v1/..;foo/admin", "/v1/%2e%2e;foo/admin", "/v1/%252e%252e%3bfoo/admin"):
+        with pytest.raises(resources.ResourceValidationError):
+            resources.normalize_request_path(traversal)
+
+    st = _make_store(tmp_path)
+    res = resources.upsert_resource(st, {
+        "resource_id": "param-api",
+        "kind": "api_service",
+        "name": "Param API",
+        "uri": "https://api.example.com",
+        "allowed_hosts": ["api.example.com"],
+    })
+    resources.upsert_policy_rule(st, {
+        "rule_id": "deny-admin",
+        "name": "Deny admin endpoints",
+        "scope_type": "resource",
+        "scope_value": "param-api",
+        "resource_id": "param-api",
+        "action": "keyhole:proxy",
+        "effect": "deny",
+        "priority": 1,
+        "conditions": {"allowed_paths": ["/admin/*"]},
+    })
+
+    for bypass in ("/admin;x/y", "/admin;jsessionid=1/keys", "/%61dmin%3bx/y", "/;x/admin/y", "/admin;x"):
+        dec = resources.evaluate_policy(
+            st,
+            action="keyhole:proxy",
+            resource=res,
+            host="api.example.com:443",
+            scheme="https",
+            path=bypass,
+            default_allow=True,
+        )
+        assert dec.allowed is False, bypass
+        assert dec.rule_id == "deny-admin", bypass
+
+    for bad in ("/v1/..;foo/admin", "/v1/%2e%2e;foo/admin", "/v1/%252e%252e%3bfoo/admin"):
+        dec = resources.evaluate_policy(
+            st,
+            action="keyhole:proxy",
+            resource=res,
+            host="api.example.com:443",
+            scheme="https",
+            path=bad,
+            default_allow=True,
+        )
+        assert dec.allowed is False, bad
+        assert dec.rule_id == "invalid_path", bad
+
+    ok = resources.evaluate_policy(
+        st,
+        action="keyhole:proxy",
+        resource=res,
+        host="api.example.com:443",
+        scheme="https",
+        path="/v1;v=2/public",
+        default_allow=True,
+    )
+    assert ok.allowed is True
+
+
+def test_rule_matches_fails_closed_on_empty_host_or_path_condition(tmp_path):
+    st = _make_store(tmp_path)
+    res = resources.upsert_resource(st, {
+        "resource_id": "scoped-api",
+        "kind": "api_service",
+        "name": "Scoped API",
+        "uri": "https://api.example.com",
+        "allowed_hosts": ["api.example.com"],
+    })
+    resources.upsert_policy_rule(st, {
+        "rule_id": "allow-scoped",
+        "name": "Allow only api.example.com /v1/*",
+        "scope_type": "resource",
+        "scope_value": "scoped-api",
+        "resource_id": "scoped-api",
+        "action": "keyhole:proxy",
+        "effect": "allow",
+        "priority": 10,
+        "conditions": {
+            "allowed_hosts": ["api.example.com"],
+            "allowed_paths": ["/v1/*"],
+        },
+    })
+
+    # Both host and path supplied and matching -> allowed.
+    ok = resources.evaluate_policy(
+        st,
+        action="keyhole:proxy",
+        resource=res,
+        host="api.example.com",
+        path="/v1/items",
+    )
+    assert ok.allowed is True
+    assert ok.rule_id == "allow-scoped"
+
+    # Empty host must fail closed (do NOT skip allowed_hosts condition).
+    no_host = resources.evaluate_policy(
+        st,
+        action="keyhole:proxy",
+        resource=res,
+        host="",
+        path="/v1/items",
+    )
+    assert no_host.allowed is False
+
+    # Empty path must fail closed (do NOT skip allowed_paths condition).
+    no_path = resources.evaluate_policy(
+        st,
+        action="keyhole:proxy",
+        resource=res,
+        host="api.example.com",
+        path="",
+    )
+    assert no_path.allowed is False
+
+    # Even wildcard allowed_paths=["/*"] must fail closed when caller supplies an empty path.
+    resources.upsert_policy_rule(st, {
+        "rule_id": "allow-wildcard-path",
+        "name": "Allow wildcard path on api.example.com",
+        "scope_type": "resource",
+        "scope_value": "scoped-api",
+        "resource_id": "scoped-api",
+        "action": "keyhole:proxy",
+        "effect": "allow",
+        "priority": 5,
+        "conditions": {"allowed_paths": ["/*"]},
+    })
+    no_path_wild = resources.evaluate_policy(
+        st,
+        action="keyhole:proxy",
+        resource=res,
+        host="api.example.com",
+        path="",
+    )
+    assert no_path_wild.allowed is False
+
+    # Method and environment conditions also fail closed when caller supplies empty values.
+    resources.upsert_policy_rule(st, {
+        "rule_id": "allow-method-env",
+        "name": "Allow GET in staging",
+        "scope_type": "global",
+        "scope_value": "*",
+        "action": "custom:read",
+        "effect": "allow",
+        "priority": 10,
+        "conditions": {"allowed_methods": ["GET"], "environments": ["staging"]},
+    })
+    assert resources.evaluate_policy(st, action="custom:read", method="", environment_class="staging").allowed is False
+    assert resources.evaluate_policy(st, action="custom:read", method="GET", environment_class="").allowed is False
+    assert resources.evaluate_policy(st, action="custom:read", method="GET", environment_class="staging").allowed is True
+
+

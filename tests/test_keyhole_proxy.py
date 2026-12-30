@@ -732,6 +732,8 @@ def test_keyhole_policy_rules_bare_host_and_percent_encoded_path_enforcement(tmp
             "/svc/local-api//admin/keys",
             "/svc/local-api/./admin/keys",
             "/svc/local-api/admin%2fkeys",
+            "/svc/local-api/admin;x/keys",
+            "/svc/local-api/admin%3bx/keys",
         ):
             r = proxy.handle_request(method="GET", request_path=bypass_path, headers={"X-Keyhole-Lease": lease_local})
             assert r.status == 403, f"expected 403 for {bypass_path}, got {r.status} ({r.deny_reason})"
@@ -740,6 +742,7 @@ def test_keyhole_policy_rules_bare_host_and_percent_encoded_path_enforcement(tmp
         for bad_path in (
             "/svc/local-api/v1/%2e%2e/admin/keys",
             "/svc/local-api/v1/%252e%252e/admin/keys",
+            "/svc/local-api/v1/..;foo/admin/keys",
             "/svc/local-api/admin%00/keys",
             "/svc/local-api/admin%5ckeys",
         ):
@@ -863,3 +866,108 @@ def test_keyhole_symlink_secret_rejection_grant_budget_and_unix_permissions(tmp_
                 keyhole.KeyholeServer(proxy, unix_socket_path=fail_sock)
             assert not fail_sock.exists()
 
+
+
+# ---- opt-in lifecycle: board/app.py calls start_if_enabled() at startup and stop_active() before a restart -------------
+
+@pytest.fixture
+def keyhole_board(monkeypatch):
+    """A throwaway board folder and settings file; nothing of the real data folder is touched. Its path is kept short:
+    a Unix socket path may not pass about 100 characters."""
+    import json
+    import pathlib
+    import shutil
+    import tempfile
+
+    from board import config
+
+    root = pathlib.Path(tempfile.mkdtemp(prefix="kh"))
+    data = root / "data"
+    data.mkdir()
+    settings = root / "board-settings.json"
+    monkeypatch.setattr(config, "DATA", data)
+    monkeypatch.setattr(config, "STATE_FILE", data / "state.json")
+    monkeypatch.setattr(config, "SETTINGS_FILE", settings)
+    keyhole.stop_active()
+
+    def write(cfg):
+        settings.write_text(json.dumps({"keyhole": cfg} if cfg is not None else {}), encoding="utf-8")
+
+    yield data, write
+    keyhole.stop_active()
+    shutil.rmtree(root, ignore_errors=True)
+
+
+def _tree(root):
+    return sorted(str(p.relative_to(root)) for p in root.rglob("*"))
+
+
+@pytest.mark.parametrize("cfg", [None, {}, {"enabled": False}, {"enabled": "true"}, {"enabled": 1}, {"port": 4001}, "on"])
+def test_keyhole_is_off_by_default_and_opens_nothing(keyhole_board, cfg):
+    data, write = keyhole_board
+    write(cfg)
+    assert keyhole.enabled() is False
+    assert keyhole.start_if_enabled() is None
+    assert keyhole.active_server() is None
+    assert _tree(data) == [], "a disabled keyhole creates no folder and no file"
+    keyhole.stop_active()                                           # a stop with nothing running is harmless
+    assert _tree(data) == []
+
+
+@pytest.mark.skipif(not hasattr(socket, "AF_UNIX") or keyhole._ThreadingUnixKeyholeServer is None, reason="no Unix sockets here")
+def test_enabled_keyhole_listens_on_a_private_unix_socket_and_stops_cleanly(keyhole_board):
+    import os
+    import stat
+
+    data, write = keyhole_board
+    write({"enabled": True})
+    server = keyhole.start_if_enabled()
+    assert server is not None and keyhole.active_server() is server
+    assert keyhole.start_if_enabled() is server, "a second start returns the running server"
+    sock = data / "runtime" / "keyhole.sock"
+    assert server.unix_socket_path == sock
+    assert stat.S_IMODE(os.stat(sock).st_mode) == 0o600
+    assert stat.S_IMODE(os.stat(sock.parent).st_mode) == 0o700
+    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as s:
+        s.settimeout(5)
+        s.connect(str(sock))
+        s.sendall(b"GET /svc/nothing/v1/x HTTP/1.1\r\nHost: keyhole\r\nConnection: close\r\n\r\n")
+        reply = s.recv(4096)
+    assert reply.startswith(b"HTTP/1.1 4"), "no lease: the proxy answers a refusal"
+    keyhole.stop_active()
+    assert keyhole.active_server() is None
+    assert not sock.exists()
+    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as s, pytest.raises(OSError):
+        s.connect(str(sock))
+
+
+def test_enabled_keyhole_with_a_port_binds_loopback_tcp_only(keyhole_board):
+    _data, write = keyhole_board
+    with socket.socket() as probe:
+        probe.bind(("127.0.0.1", 0))
+        port = probe.getsockname()[1]
+    write({"enabled": True, "port": port})
+    server = keyhole.start_if_enabled()
+    assert server is not None
+    assert (server.host, server.port, server.unix_socket_path) == ("127.0.0.1", port, None)
+    status, _hdrs, _body = _proxy_request(port, "GET", "/svc/nothing/v1/x")
+    assert 400 <= status < 500
+    keyhole.stop_active()
+    with pytest.raises(OSError):
+        socket.create_connection(("127.0.0.1", port), timeout=1).close()
+
+
+def test_a_keyhole_that_cannot_start_never_stops_the_board(keyhole_board):
+    _data, write = keyhole_board
+    write({"enabled": True, "host": "192.0.2.1", "port": 4999})      # not loopback: refused
+    assert keyhole.start_if_enabled() is None
+    assert keyhole.active_server() is None
+
+
+def test_the_board_starts_and_stops_the_keyhole_with_its_own_lifecycle():
+    import inspect
+
+    from board import app
+
+    assert "keyhole.stop_active()" in inspect.getsource(app.release_for_restart)
+    assert "keyhole.start_if_enabled()" in inspect.getsource(app.main)

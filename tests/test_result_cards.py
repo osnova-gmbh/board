@@ -236,6 +236,319 @@ class TestResultCards(unittest.TestCase):
         code_missing, _ = _post("/api/cards/card_does_not_exist/settle", {"action_id": "accept"})
         self.assertEqual(code_missing, 404)
 
+    def test_deciding_placeholder_records_turn_result_and_supersedes_without_false_escalations(self):
+        from board import status, super_agent
+
+        with store.lock:
+            store.state["threads"]["T03"] = {
+                "id": "T03",
+                "title": "Routine work thread",
+                "status": "working",
+                "run": "idle",
+                "deciding": True,
+                "done": "Completed step 1",
+                "left": "",
+                "needs": status.DECIDING_NOTE,
+                "complete": False,
+                "options": [],
+                "updated": store.now(),
+            }
+        t3 = store.state["threads"]["T03"]
+        cards = []
+        for idx in range(1, 4):
+            m = {
+                "id": f"m_work_{idx}",
+                "thread": "T03",
+                "state": "answered",
+                "answer": f"DONE: Step {idx} done\nLEFT: nothing\nNEEDS YOU: nothing\nGOAL REACHED: no",
+                "answeredAt": f"2026-12-30T05:0{idx}:00Z",
+            }
+            c = result_cards.record_turn_card("T03", dict(t3, done=f"Step {idx} done"), m)
+            assert c is not None
+            cards.append(c)
+            self.assertEqual(c["kind"], "turn_result")
+            self.assertNotIn(status.DECIDING_NOTE, c["summary"])
+
+        # Older open turn_result cards are superseded; only the newest stays open, with zero false escalations.
+        self.assertEqual(result_cards.get_card(cards[0]["card_id"])["status"], "superseded")
+        self.assertEqual(result_cards.get_card(cards[1]["card_id"])["status"], "superseded")
+        self.assertEqual(result_cards.get_card(cards[2]["card_id"])["status"], "open")
+        snap = super_agent.aggregate_state()
+        self.assertEqual(snap["cards"]["escalations"], 0)
+        self.assertEqual(snap["cards"]["open_total"], 1)
+
+        # Transient deciding/restart placeholders without deciding=True still infer turn_result.
+        for placeholder in (status.DECIDING_NOTE, "the orchestrator is deciding this...", "the board restarted while working"):
+            c_tr = result_cards.build_from_turn(
+                "T03",
+                {"id": "T03", "title": "Routine", "needs": placeholder, "complete": False, "deciding": False},
+                {"id": "m_tr", "thread": "T03", "state": "answered", "answer": "Done."},
+            )
+            self.assertEqual(c_tr.kind, "turn_result")
+            self.assertNotIn(placeholder, c_tr.summary)
+
+    def test_decision_refresh_upgrades_ask_user_and_keeps_complete_with_accept(self):
+        from board import decisions, status, super_agent, textrules
+
+        # 1. Complete decision: initial deciding card is turn_result; after apply_decision("complete"),
+        #    it remains turn_result and gains the "accept" action (and Super Tier 0 auto-closes once done).
+        with store.lock:
+            store.state["threads"]["T10"] = {
+                "id": "T10",
+                "title": "Finish feature",
+                "cwd": str(TMP),
+                "driver": "board",
+                "status": "working",
+                "run": "idle",
+                "deciding": True,
+                "done": "Implemented feature and tests",
+                "left": "",
+                "needs": status.DECIDING_NOTE,
+                "complete": False,
+                "options": [],
+                "updated": store.now(),
+            }
+            msg_done = {
+                "id": "m_done_1",
+                "thread": "T10",
+                "text": "Implement feature",
+                "state": "answered",
+                "answer": "Implemented feature and tests.\nDONE: Implemented feature and tests\nLEFT: nothing\nNEEDS YOU: nothing\nGOAL REACHED: yes",
+                "at": "2026-12-30T05:00:00Z",
+                "answeredAt": "2026-12-30T05:01:00Z",
+            }
+            store.state["messages"].append(msg_done)
+        t10 = store.state["threads"]["T10"]
+        summ_done = textrules.parse_summary(msg_done["answer"])
+        initial_done = result_cards.record_turn_card("T10", dict(t10), dict(msg_done), summ_done)
+        assert initial_done is not None
+        self.assertEqual(initial_done["kind"], "turn_result")
+        self.assertFalse(any(a["id"] == "accept" for a in initial_done["actions"]))
+
+        kind_done = decisions.apply_decision(
+            "T10",
+            t10,
+            msg_done,
+            summ_done,
+            {"decision": "complete", "reason": "All requested work and tests are finished.", "options": [], "notify": []},
+            store.now(),
+        )
+        self.assertEqual(kind_done, "complete")
+        refreshed_done = result_cards.get_card(initial_done["card_id"])
+        assert refreshed_done is not None
+        self.assertEqual(refreshed_done["kind"], "turn_result")
+        self.assertEqual(refreshed_done["actions"][0]["id"], "accept")
+        self.assertEqual(refreshed_done["actions"][0]["key"], "A")
+
+        # Closing T10 lets Super Tier 0 auto-settle the turn_result card cleanly.
+        with store.lock:
+            t10["status"] = "done"
+            t10["complete"] = False
+            t10["needs"] = ""
+        super_agent.set_mode("active")
+        tick_out = super_agent.tick()
+        self.assertTrue(any(e["action"] == "settle_closed_thread_card" for e in tick_out["executed"]))
+        self.assertEqual(result_cards.get_card(initial_done["card_id"])["status"], "settled")
+
+        # 2. Ask-user decision: initial deciding card is turn_result; after apply_decision("ask-user"),
+        #    the same card upgrades in place to kind="escalation".
+        with store.lock:
+            store.state["threads"]["T11"] = {
+                "id": "T11",
+                "title": "Prod rollout",
+                "cwd": str(TMP),
+                "driver": "board",
+                "status": "working",
+                "run": "idle",
+                "deciding": True,
+                "done": "Prepared production migration",
+                "left": "Run migration on production",
+                "needs": status.DECIDING_NOTE,
+                "asked": "Approve production migration?",
+                "complete": False,
+                "options": [],
+                "updated": store.now(),
+            }
+            msg_ask = {
+                "id": "m_ask_1",
+                "thread": "T11",
+                "text": "Prepare production migration",
+                "state": "answered",
+                "answer": "Migration script ready.\nDONE: Prepared production migration\nLEFT: Run migration on production\nNEEDS YOU: Approve production migration?\nGOAL REACHED: no",
+                "at": "2026-12-30T05:02:00Z",
+                "answeredAt": "2026-12-30T05:03:00Z",
+            }
+            store.state["messages"].append(msg_ask)
+        t11 = store.state["threads"]["T11"]
+        summ_ask = textrules.parse_summary(msg_ask["answer"])
+        initial_ask = result_cards.record_turn_card("T11", dict(t11), dict(msg_ask), summ_ask)
+        assert initial_ask is not None
+        self.assertEqual(initial_ask["kind"], "turn_result")
+
+        kind_ask = decisions.apply_decision(
+            "T11",
+            t11,
+            msg_ask,
+            summ_ask,
+            {
+                "decision": "ask-user",
+                "reason": "Production migration requires human approval.",
+                "classes": "production",
+                "ask_user": "Approve running the production database migration?",
+                "options": [
+                    {"label": "Approve migration", "text": "Approved: run the production migration."},
+                    {"label": "Hold off", "text": "Hold off on production migration for now."},
+                ],
+                "notify": [],
+            },
+            store.now(),
+        )
+        self.assertEqual(kind_ask, "ask-user")
+        refreshed_ask = result_cards.get_card(initial_ask["card_id"])
+        assert refreshed_ask is not None
+        self.assertEqual(refreshed_ask["card_id"], initial_ask["card_id"])
+        self.assertEqual(refreshed_ask["kind"], "escalation")
+        self.assertEqual(refreshed_ask["actions"][0]["label"], "Approve migration")
+        self.assertEqual(super_agent.aggregate_state()["cards"]["escalations"], 1)
+
+    def test_async_summary_race_preserves_enriched_title_and_summary(self):
+        from board import status
+
+        # Case A: live message in store.state["messages"] was enriched before stale runs.py snapshot records.
+        with store.lock:
+            msg_live = {
+                "id": "m_race_a",
+                "thread": "T01",
+                "state": "answered",
+                "answer": "Raw verbose agent output with details.",
+                "answeredAt": "2026-12-30T05:10:00Z",
+            }
+            store.state["messages"].append(msg_live)
+        stale_snap = dict(msg_live)
+        with store.lock:
+            msg_live["title"] = "Clean OAuth Summary"
+            msg_live["subtitle"] = "PR ready"
+            msg_live["summary"] = "Concise enriched summary from summary worker."
+        enriched = result_cards.record_turn_card("T01", dict(store.state["threads"]["T01"]), dict(msg_live))
+        assert enriched is not None
+        self.assertEqual(enriched["title"], "Clean OAuth Summary")
+        self.assertEqual(enriched["summary"], "Concise enriched summary from summary worker.")
+
+        # Stale unsummarized snapshot arrives afterwards: must NOT clobber enriched title or summary.
+        raced = result_cards.record_turn_card(
+            "T01",
+            dict(store.state["threads"]["T01"], deciding=True, needs=status.DECIDING_NOTE, complete=False),
+            stale_snap,
+            {"done": "Fallback done text", "left": "", "needs": ""},
+        )
+        assert raced is not None
+        self.assertEqual(raced["card_id"], enriched["card_id"])
+        self.assertEqual(raced["title"], "Clean OAuth Summary")
+        self.assertEqual(raced["summary"], "Concise enriched summary from summary worker.")
+
+        # Case B: SQLite-level race where stale unsummarized msg is not even in store.state["messages"],
+        # while thread kind/actions still update cleanly.
+        enriched_b = result_cards.record_turn_card(
+            "T02",
+            dict(store.state["threads"]["T02"], deciding=True, needs=status.DECIDING_NOTE),
+            {
+                "id": "m_race_b",
+                "thread": "T02",
+                "state": "answered",
+                "answer": "Raw output",
+                "title": "Enriched DNS Title",
+                "summary": "Enriched DNS summary text.",
+                "answeredAt": "2026-12-30T05:11:00Z",
+            },
+        )
+        assert enriched_b is not None
+        self.assertEqual(enriched_b["kind"], "turn_result")
+
+        # Detached unsummarized snapshot upgrades kind -> escalation but preserves enriched title & summary.
+        upgraded_b = result_cards.record_turn_card(
+            "T02",
+            dict(store.state["threads"]["T02"], deciding=False, needs="Approve production DNS change?", complete=False),
+            {
+                "id": "m_race_b",
+                "thread": "T02",
+                "state": "answered",
+                "answer": "Raw output fallback that must not overwrite summary",
+                "answeredAt": "2026-12-30T05:11:00Z",
+            },
+        )
+        assert upgraded_b is not None
+        self.assertEqual(upgraded_b["card_id"], enriched_b["card_id"])
+        self.assertEqual(upgraded_b["kind"], "escalation")
+        self.assertEqual(upgraded_b["title"], "Enriched DNS Title")
+        self.assertEqual(upgraded_b["summary"], "Enriched DNS summary text.")
+
+        # A newer genuinely enriched summary still updates an open card, while settled cards stay immutable.
+        refined_b = result_cards.record_turn_card(
+            "T02",
+            dict(store.state["threads"]["T02"]),
+            {
+                "id": "m_race_b",
+                "thread": "T02",
+                "state": "answered",
+                "title": "Refined DNS Title",
+                "summary": "Refined DNS summary.",
+                "answeredAt": "2026-12-30T05:11:00Z",
+            },
+        )
+        assert refined_b is not None
+        self.assertEqual(refined_b["title"], "Refined DNS Title")
+        self.assertEqual(refined_b["summary"], "Refined DNS summary.")
+
+        result_cards.settle_card(refined_b["card_id"], action_id="approve", actor="user")
+        after_settle = result_cards.record_turn_card(
+            "T02",
+            dict(store.state["threads"]["T02"]),
+            {"id": "m_race_b", "thread": "T02", "state": "answered", "title": "Mutated", "summary": "Mutated"},
+        )
+        assert after_settle is not None
+        self.assertEqual(after_settle["title"], "Refined DNS Title")
+        self.assertEqual(after_settle["summary"], "Refined DNS summary.")
+
+    def test_redact_strips_url_userinfo_credentials_and_preserves_normal_urls(self):
+        cases = [
+            ("https://user:pw@host/path", "https://[REDACTED]@host/path", "pw"),
+            ("http://alice:s3cr3t@example.com:8080/api?x=1", "http://[REDACTED]@example.com:8080/api?x=1", "s3cr3t"),
+            ("postgres://dbuser:superpass@192.0.2.10:5432/app", "postgres://[REDACTED]@192.0.2.10:5432/app", "superpass"),
+            ("redis://:onlypass@cache.example.com:6379/0", "redis://[REDACTED]@cache.example.com:6379/0", "onlypass"),
+            ("https://user:p@ss@api.example.com/v1", "https://[REDACTED]@api.example.com/v1", "p@ss"),
+        ]
+        for raw, expected, secret in cases:
+            redacted = result_cards._redact(f"Connected to {raw} ok")
+            self.assertEqual(redacted, f"Connected to {expected} ok")
+            self.assertNotIn(secret, redacted)
+
+        # Safe URLs and plain email addresses must remain intact.
+        safe_text = (
+            "Opened https://github.com/osnova-gmbh/board/pull/1550 and checked "
+            "https://example.com:8080/users/bob@example.com (notify alice@example.com)."
+        )
+        self.assertEqual(result_cards._redact(safe_text), safe_text)
+
+        # Redaction applies to both persisted card title and summary.
+        card = result_cards.record_turn_card(
+            "T01",
+            store.state["threads"]["T01"],
+            {
+                "id": "m_url_cred",
+                "thread": "T01",
+                "state": "answered",
+                "title": "Pushed to https://bot:topsecret@example.com/repo",
+                "summary": "Mirrored https://user:pw12345@registry.example.com/img and https://github.com/osnova-gmbh/board/pull/1550",
+                "answeredAt": "2026-12-30T05:12:00Z",
+            },
+        )
+        assert card is not None
+        self.assertNotIn("topsecret", card["title"])
+        self.assertIn("https://[REDACTED]@example.com/repo", card["title"])
+        self.assertNotIn("pw12345", card["summary"])
+        self.assertIn("https://[REDACTED]@registry.example.com/img", card["summary"])
+        self.assertIn("https://github.com/osnova-gmbh/board/pull/1550", card["summary"])
+
 
 if __name__ == "__main__":
     unittest.main()

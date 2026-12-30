@@ -594,11 +594,34 @@ def agent_asked_classes(tid: str, t: dict[str, Any], summ: dict[str, Any] | None
     return asked_set
 
 
+def _refresh_turn_card(tid: str, msg: Message, summ: Summary | None = None, *, decided: bool = False) -> None:
+    """Refresh the thread's latest turn ResultCard from fresh thread + message state after a decision updates it."""
+    if not tid or not isinstance(msg, dict) or not msg.get("id"):
+        return
+    with store.lock:
+        t_live = store.state["threads"].get(tid)
+        if not isinstance(t_live, dict) or not status.is_latest(tid, msg):
+            return
+        t_snap: dict[str, Any] = dict(t_live)
+        if decided:
+            t_snap.pop("deciding", None)
+        live_msg = next(
+            (m for m in reversed(store.state.get("messages") or ())
+             if isinstance(m, dict) and m.get("id") == msg.get("id") and m.get("thread") == tid),
+            msg,
+        )
+        msg_snap: dict[str, Any] = dict(live_msg)
+    summ_snap: dict[str, Any] | None = dict(summ) if isinstance(summ, dict) else None
+    from . import result_cards
+    result_cards.record_turn_card(tid, t_snap, msg_snap, summ_snap)
+
+
 def decide_next(tid: str, msg: Message, summ: Summary, *, expected_revision: int | None = None) -> str | None:
     """The decision engine: exactly one decision for a finished run. Returns the decision kind (or None/'superseded',
     or 'engine-failed' when every engine attempt failed)."""
     if on_hold(tid, msg):
         return "held"
+    kept_ask = False
     with store.lock:
         t0 = store.state["threads"].get(tid)
         # Our own in-progress flag would mask the question we are checking.
@@ -613,8 +636,11 @@ def decide_next(tid: str, msg: Message, summ: Summary, *, expected_revision: int
             store.log_decision_once({"thread": tid, "decision": "ask-kept", "source": "rule", "inputs": {"run": msg.get("id")},
                                      "reason": "its question is the user's: not decided again until they write or click"},
                                     status.question_key(t0))
-            store.save_and_push()
-            return "asked"
+            kept_ask = True
+    if kept_ask:
+        store.save_and_push()
+        _refresh_turn_card(tid, msg, summ)
+        return "asked"
     with store.lock:
         t = store.state["threads"].get(tid)
         if not t or tid == "ORCH" or tid in _engine_busy or tid in store.procs:
@@ -809,6 +835,7 @@ def decide_next(tid: str, msg: Message, summ: Summary, *, expected_revision: int
             settle_idle(tid, t)
         store.save_and_push()
         buttons.match_decision_buttons(tid)        # the decision's text and buttons are final now: match them
+        _refresh_turn_card(tid, msg, summ)
 
 
 def engine_gave_up(tid: str, t: Thread, msg: Message, why: str, info: dict[str, Any], tries: int,
@@ -2486,6 +2513,7 @@ def apply_decision(tid: str, t: Thread, msg: Message, summ: Summary, d: Decision
                                 "reason": "guarded auto-accept: verified complete with empty LEFT",
                                 "inputs": {"run": msg.get("id")}})
         store.save_and_push()
+        _refresh_turn_card(tid, msg, summ, decided=True)
         outside = kind == "park" and (ground or {}).get("on") == "outside"
         if not told and not auto_accepted and not (kind == "park" and wait_on):     # a wait the board ends itself asks nobody
             # a wait on something outside the board asks nobody either: the orchestrator hears it as a board event
