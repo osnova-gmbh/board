@@ -436,7 +436,7 @@ class AntigravityGitMetadataGrants(Base):
         allow = self.perms(work)["allow"]
         self.assertNotIn(f"read_file({self.posix(secret)})", allow)
         self.assertNotIn(f"read_file({self.posix(root / 'elsewhere')})", allow)
-        self.assertEqual(allow, [f"read_file({(work / '.git').as_posix()})"])
+        self.assertEqual(allow, [f"read_file({self.posix(work / '.git')})"])
 
     def test_a_fake_worktree_folder_without_its_back_reference_opens_nothing(self):
         root = pathlib.Path(self.cwd)
@@ -446,7 +446,7 @@ class AntigravityGitMetadataGrants(Base):
         work = root / "work"
         work.mkdir()
         (work / ".git").write_text(f"gitdir: {other}\n", encoding="utf-8")
-        self.assertEqual(self.perms(work)["allow"], [f"read_file({(work / '.git').as_posix()})"])
+        self.assertEqual(self.perms(work)["allow"], [f"read_file({self.posix(work / '.git')})"])
 
     def test_a_worktree_whose_commondir_points_away_keeps_only_its_own_folder(self):
         root = pathlib.Path(self.cwd)
