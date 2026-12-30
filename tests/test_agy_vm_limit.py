@@ -462,6 +462,37 @@ class VmLimitLeavesTheAccountIn(unittest.TestCase):
         d = vm.decide_overflow({"launches": 3, "limitHit": True}, host=SAFE, fallbacks=["claude"])
         self.assertEqual((d["target"], d["engine"]), ("local_agy", "antigravity"))
 
+    def policy(self, name: str) -> None:
+        config.SETTINGS_FILE.write_text(json.dumps({
+            "continuity": {"enabled": True, "order": {"work": ["antigravity", "claude"]}},
+            "agy_cloud_vm": {"overflow_policy": name}}), encoding="utf-8")
+
+    def moved(self, text: str) -> dict:
+        self.failover(text)
+        with self.store.lock:
+            t = self.store.state["threads"]["T9"]
+            return {"engine": t["engine"], "provider": t.get("cloudProvider"), "failovers": list(t.get("failovers") or [])}
+
+    def test_policy_park_keeps_the_thread_on_antigravity_for_both_vm_limits_with_failover_on(self):
+        self.policy("park")
+        for label, text in (("daily_compute", VM_RUNNER_ERRORS[0]), ("concurrent_env", VM_RUNNER_ERRORS[1])):
+            with self.subTest(limit=label):
+                self.assertEqual(self.continuity.classify("cloud:antigravity", text)["vmLimit"], label)
+                after = self.moved(text)
+                self.assertEqual((after["engine"], after["provider"], after["failovers"]), ("antigravity", "antigravity", []))
+                with self.store.lock:
+                    self.assertFalse(self.continuity.is_out("antigravity"))     # the token quota account stays unpoisoned
+
+    def test_other_policies_still_fail_over_a_vm_limit(self):
+        for name in ("auto", "local_agy", "cloud_fallback"):
+            self.policy(name)
+            for label, text in (("daily_compute", VM_RUNNER_ERRORS[0]), ("concurrent_env", VM_RUNNER_ERRORS[1])):
+                with self.subTest(policy=name, limit=label):
+                    with self.store.lock:
+                        self.store.state["threads"].clear()
+                        self.store.state["messages"].clear()
+                    self.assertNotEqual(self.moved(text)["engine"], "antigravity")
+
     def test_a_real_account_notice_still_marks_it_out(self):
         self.failover("Individual quota reached. Please upgrade your subscription")
         with self.store.lock:
