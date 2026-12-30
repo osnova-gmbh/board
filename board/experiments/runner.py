@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import json
 import math
+import os
 import pathlib
 import random
 import re
@@ -193,6 +194,36 @@ TaskExecutor = Callable[[dict[str, Any], str, dict[str, Any]], dict[str, Any]]
 ProbeFn = Callable[[str, dict[str, Any], Turn1Expectation], Turn1Receipt]
 
 
+_FIXTURE_ENGINE = "fixture-agent"
+
+
+def _env_fixture_mode() -> bool:
+    return os.environ.get("BOARD_FIXTURE_AGENT", "").strip().lower() in ("1", "true", "yes", "on")
+
+
+def _arm_is_fixture(arm_cfg: dict[str, Any]) -> bool:
+    if str(arm_cfg.get("agents") or "").strip().lower() == _FIXTURE_ENGINE:
+        return True
+    if str(arm_cfg.get("engine") or "").strip().lower() == _FIXTURE_ENGINE:
+        return True
+    fx = arm_cfg.get("fixture_agent")
+    return isinstance(fx, dict) and bool(fx.get("enabled"))
+
+
+def _non_fixture_brief_reason(obj: dict[str, Any], label: str) -> str:
+    sources: list[dict[str, Any]] = [obj]
+    nested = obj.get("brief")
+    if isinstance(nested, dict):
+        sources.append(nested)
+    for src in sources:
+        eng = str(src.get("engine") or "").strip().lower()
+        if eng and eng != _FIXTURE_ENGINE:
+            return f"fixture-only execution refuses {label} with engine {eng!r}"
+        if src.get("cloud"):
+            return f"fixture-only execution refuses {label} with cloud=True"
+    return ""
+
+
 def run_paired_tasks(
     spec: ExperimentSpec,
     tasks: list[dict[str, Any]],
@@ -208,8 +239,9 @@ def run_paired_tasks(
     window_share_fn: Callable[[], float] | None = None,
     expect_for_arm: Callable[[str, dict[str, Any]], Turn1Expectation] | None = None,
     seed: int = 0,
+    fixture_only: bool | None = None,
 ) -> ResultRecord:
-    """Execute a paired task-set experiment with probe gate, 5-cap budget stops and arithmetic verdict."""
+    """Execute a paired task-set experiment with budget pre-check, probe gate, 5-cap budget stops and arithmetic verdict."""
     errs = validate_spec(spec)
     if errs:
         res = ResultRecord(id=spec.id, verdict="invalid", numbers={}, generations={}, spent={}, reason="; ".join(errs))
@@ -221,8 +253,8 @@ def run_paired_tasks(
     caps = BudgetCaps.from_dict(spec.budget)
     abort = PreflightAbortController(spec.id, evidence_dir)
     t0 = time.monotonic()
-
-    append_event(ledger_path, {"id": spec.id, "status": "canary", "arms": arm_names})
+    repeats = int(spec.workload.get("repeats") or 1)
+    expected_pairs = len(tasks) * repeats
 
     # Verify non-factor fingerprint equality between arms when provided.
     drifted: list[str] = []
@@ -236,6 +268,88 @@ def run_paired_tasks(
             drifted = generations.compare_parts(arm_generations[control_arm], arm_generations[variant_arm], ignore=ignore)
         elif spec.id.startswith("AA-"):
             drifted = generations.compare_parts(arm_generations[control_arm], arm_generations[variant_arm])
+
+    spent_usd = 0.0
+    lost_runs = 0
+    total_runs = 0
+    real_runs = 0
+
+    def _current_spent() -> dict[str, Any]:
+        return {
+            "usd": round(max(spent_usd, collect_spend_from_usage(arm_data_dirs or [])), 4),
+            "window_share": window_share_fn() if window_share_fn else 0.0,
+            "gh_calls": count_gh_calls(gh_logs or []),
+            "hours": round((time.monotonic() - t0) / 3600.0, 4),
+        }
+
+    def _stop_hit() -> tuple[str, str] | None:
+        snap = BudgetSnapshot(
+            usd=max(spent_usd, collect_spend_from_usage(arm_data_dirs or [])),
+            window_share=window_share_fn() if window_share_fn else 0.0,
+            gh_calls=count_gh_calls(gh_logs or []),
+            boards=len(arm_names),
+            real_runs=real_runs,
+            hours=(time.monotonic() - t0) / 3600.0,
+            lost_runs=lost_runs,
+            total_runs=total_runs,
+        )
+        return check_stop_rules(caps, snap)
+
+    # Check budget caps BEFORE running any canary probes so an already-capped run spends zero calls.
+    pre_hit = _stop_hit()
+    if pre_hit is not None:
+        pre_verdict, pre_reason = pre_hit
+        verdict = "invalid" if pre_verdict == "invalid" else "inconclusive"
+        status = "stopped" if pre_verdict == "stopped" else "invalid"
+        res = ResultRecord(
+            id=spec.id,
+            verdict=verdict,
+            numbers={"tasks_started": 0, "pairs": 0, "expected_pairs": expected_pairs},
+            generations=gen_ids,
+            spent=_current_spent(),
+            reason=pre_reason,
+        )
+        append_event(ledger_path, {"id": spec.id, "status": status, "verdict": res.verdict, "numbers": res.numbers, "reason": res.reason})
+        if exp_dir is not None:
+            write_result(exp_dir, res)
+        return res
+
+    # Enforce fixture-only execution when running under BOARD_FIXTURE_AGENT=1, a $0 USD cap, or fixture arm config.
+    global_fixture = (caps.usd <= 0.0) or (_env_fixture_mode() if fixture_only is None else bool(fixture_only))
+    fixture_violation = ""
+    if global_fixture:
+        fixture_violation = _non_fixture_brief_reason(spec.workload, "workload")
+        if not fixture_violation:
+            for arm_name, arm_cfg in spec.arms.items():
+                fixture_violation = _non_fixture_brief_reason(arm_cfg, f"arm {arm_name!r}")
+                if fixture_violation:
+                    break
+    if not fixture_violation:
+        for arm_name, arm_cfg in spec.arms.items():
+            if global_fixture or _arm_is_fixture(arm_cfg):
+                for task in tasks:
+                    fixture_violation = _non_fixture_brief_reason(
+                        task, f"task {task.get('id', '')!r} on fixture arm {arm_name!r}"
+                    )
+                    if fixture_violation:
+                        break
+            if fixture_violation:
+                break
+    if fixture_violation:
+        res = ResultRecord(
+            id=spec.id,
+            verdict="invalid",
+            numbers={"tasks_started": 0},
+            generations=gen_ids,
+            spent=_current_spent(),
+            reason=fixture_violation,
+        )
+        append_event(ledger_path, {"id": spec.id, "status": "invalid", "verdict": "invalid", "reason": res.reason})
+        if exp_dir is not None:
+            write_result(exp_dir, res)
+        return res
+
+    append_event(ledger_path, {"id": spec.id, "status": "canary", "arms": arm_names})
 
     # Probe every arm BEFORE scheduling any task work.
     for arm_name in arm_names:
@@ -251,7 +365,7 @@ def run_paired_tasks(
                 verdict="invalid",
                 numbers={"tasks_started": 0},
                 generations=gen_ids,
-                spent={"usd": 0.0, "window_share": 0.0, "gh_calls": 0, "hours": round((time.monotonic() - t0) / 3600.0, 4)},
+                spent=_current_spent(),
                 reason=f"canary failed: {abort.reason}",
             )
             append_event(ledger_path, {"id": spec.id, "status": "invalid", "verdict": "invalid", "reason": res.reason})
@@ -265,7 +379,7 @@ def run_paired_tasks(
             verdict="invalid",
             numbers={"tasks_started": 0, "drifted": drifted},
             generations=gen_ids,
-            spent={"usd": 0.0, "window_share": 0.0, "gh_calls": 0, "hours": round((time.monotonic() - t0) / 3600.0, 4)},
+            spent=_current_spent(),
             reason=f"non-factor fingerprint drift: {', '.join(drifted)}",
         )
         append_event(ledger_path, {"id": spec.id, "status": "invalid", "verdict": "invalid", "reason": res.reason})
@@ -273,31 +387,12 @@ def run_paired_tasks(
             write_result(exp_dir, res)
         return res
 
-    repeats = int(spec.workload.get("repeats") or 1)
     schedule = build_paired_schedule(tasks, arm_names, repeats=repeats, seed=seed)
-    expected_pairs = len(tasks) * repeats
     append_event(ledger_path, {"id": spec.id, "status": "running", "scheduled": len(schedule)})
 
     outcomes: dict[str, dict[str, dict[str, Any]]] = {}
-    spent_usd = 0.0
-    lost_runs = 0
-    total_runs = 0
-    real_runs = 0
     stop_verdict = ""
     stop_reason = ""
-
-    def _stop_hit() -> tuple[str, str] | None:
-        snap = BudgetSnapshot(
-            usd=max(spent_usd, collect_spend_from_usage(arm_data_dirs or [])),
-            window_share=window_share_fn() if window_share_fn else 0.0,
-            gh_calls=count_gh_calls(gh_logs or []),
-            boards=len(arm_names),
-            real_runs=real_runs,
-            hours=(time.monotonic() - t0) / 3600.0,
-            lost_runs=lost_runs,
-            total_runs=total_runs,
-        )
-        return check_stop_rules(caps, snap)
 
     for slot in schedule:
         if not abort.can_dispatch():
@@ -317,6 +412,12 @@ def run_paired_tasks(
             lost_runs += 1
         if result.get("real_run"):
             real_runs += 1
+        if global_fixture or _arm_is_fixture(spec.arms[arm_name]):
+            res_eng = str(result.get("engine") or "").strip().lower()
+            if result.get("real_run") or (res_eng and res_eng != _FIXTURE_ENGINE):
+                stop_verdict = "invalid"
+                stop_reason = f"fixture-only arm {arm_name!r} executed non-fixture run ({res_eng or 'real_run'})"
+                break
         t1_receipt = result.get("turn1_receipt")
         if isinstance(t1_receipt, Turn1Receipt) and not abort.record_receipt(arm_name, str(task["id"]), t1_receipt):
             stop_verdict, stop_reason = "invalid", abort.reason
