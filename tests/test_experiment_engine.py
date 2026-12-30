@@ -440,6 +440,49 @@ class ExperimentEngineTests(unittest.TestCase):
         self.assertEqual(res.numbers["compaction"]["totals"]["compactions"], 1)
         self.assertEqual(res.numbers["compaction"]["by_arm"][0]["arm"], "E-004:boundary")
 
+    def test_store_orphan_start_notes_do_not_corrupt_reviews_import(self) -> None:
+        """Startup orphan decision logging must not trigger a circular reviews import via generations."""
+        data_dir = self.tmp / "orphan-import-data"
+        data_dir.mkdir()
+        (data_dir / "state.json").write_text(
+            json.dumps({
+                "threads": {
+                    "T06": {
+                        "id": "T06",
+                        "status": "working",
+                        "run": "idle",
+                        "driver": "board",
+                        "cwd": str(self.tmp),
+                        "engine": "claude",
+                    }
+                },
+                "messages": [{"id": "q1", "thread": "T06", "text": "hi", "state": "queued", "at": "2026-12-22T10:00:00Z"}],
+                "permissions": [],
+            }),
+            encoding="utf-8",
+        )
+        code = (
+            "import os, pathlib, sys; "
+            "sys.path.insert(0, sys.argv[1]); "
+            "import board.adopt as adopt, board.peers as peers; "
+            "peers.started = lambda pid: 1.0; "
+            "adopt.run_roots = lambda skip=(): [('T06', os.getpid(), sys.argv[2], 'a1b2c3d4', 1.0)]; "
+            "import board.app, board.runs, board.reviews; "
+            "assert board.runs.reviews is board.reviews; "
+            "assert hasattr(board.runs.reviews, 'verdict_before_stop'); "
+            "print('OK')"
+        )
+        env = {**os.environ, "BOARD_DATA": str(data_dir), "BOARD_DOTENV": "0"}
+        done = subprocess.run(
+            [sys.executable, "-I", "-c", code, str(ROOT), str(data_dir / "T06-a1b2c3d4.jsonl")],
+            env=env,
+            capture_output=True,
+            text=True,
+            timeout=30,
+        )
+        self.assertEqual(done.returncode, 0, done.stderr or done.stdout)
+        self.assertIn("OK", done.stdout)
+
 
 if __name__ == "__main__":
     unittest.main()

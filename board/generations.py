@@ -4,6 +4,7 @@ import json
 import os
 import pathlib
 import subprocess
+import sys
 import threading
 import time
 from collections.abc import Iterable
@@ -162,9 +163,20 @@ _BEHAVIOUR_HASH = _behaviour_hash(config.HERE)
 _STATS_HASH = _file_hash(config.HERE / "board" / "stats.py")
 
 
+_REVIEW_SKILLS = ("audit-security", "review-work", "eval-architect", "critique-plan")
+
+
+def _review_skills_verified() -> bool:
+    """Check review SKILL.md readability without importing board.reviews during core-layer startup."""
+    rev = sys.modules.get("board.reviews")
+    if rev is not None and hasattr(rev, "REVIEWS") and hasattr(rev, "skill_path"):
+        return all(_readable(rev.skill_path(k)) for k in rev.REVIEWS)
+    base = pathlib.Path.home() / ".agents" / "skills"
+    return all(_readable(base / name / "SKILL.md") for name in _REVIEW_SKILLS)
+
+
 def fingerprint() -> dict[str, Any]:
     from . import policy
-    from .reviews import REVIEWS, skill_path
 
     prompts = hashlib.sha256()
     root = config.HERE / "prompts"
@@ -185,7 +197,7 @@ def fingerprint() -> dict[str, Any]:
         "stats_hash": _STATS_HASH,
         "knobs": _knobs(),
         "plugin_digest": _plugin_digest(),
-        "skills_verified": all(_readable(skill_path(k)) for k in REVIEWS),
+        "skills_verified": _review_skills_verified(),
     }
     gen = hashlib.sha256(json.dumps(facts, sort_keys=True).encode()).hexdigest()
     meta: dict[str, Any] = {}
