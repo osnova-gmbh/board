@@ -3486,7 +3486,13 @@ class SqliteBoardStore:
             "settlement": json.loads(row[11]) if row[11] else None,
         }
 
-    def upsert_result_card(self, card: dict[str, Any]) -> dict[str, Any]:
+    def upsert_result_card(
+        self,
+        card: dict[str, Any],
+        *,
+        preserve_title: bool = False,
+        preserve_summary: bool = False,
+    ) -> dict[str, Any]:
         """Insert a per-turn Result Card or enrich an existing card for (thread_id, turn_id) while preserving settlement."""
         artifacts_json = canonical(card.get("artifacts") or [])
         actions_json = canonical(card.get("actions") or [])
@@ -3494,7 +3500,7 @@ class SqliteBoardStore:
         settlement_json = canonical(settlement_val) if settlement_val is not None else None
         with self._transaction() as con:
             existing = con.execute(
-                "SELECT card_id, status, created_at, settled_at, settlement_json "
+                "SELECT card_id, status, created_at, settled_at, settlement_json, title, summary "
                 "FROM result_cards WHERE thread_id=? AND turn_id=?",
                 (str(card["thread_id"]), str(card["turn_id"])),
             ).fetchone()
@@ -3504,6 +3510,8 @@ class SqliteBoardStore:
                 created_at = str(existing[2])
                 settled_at = existing[3]
                 existing_settlement = existing[4]
+                existing_title = str(existing[5] or "")
+                existing_summary = str(existing[6] or "")
                 if status != "open":
                     # settled, superseded or dismissed: the record of what was decided never changes afterwards
                     row = con.execute(
@@ -3515,13 +3523,15 @@ class SqliteBoardStore:
                     status = str(card["status"])
                     settled_at = card.get("settled_at")
                     existing_settlement = settlement_json
+                next_title = existing_title if (preserve_title and existing_title) else str(card["title"])
+                next_summary = existing_summary if (preserve_summary and existing_summary) else str(card.get("summary") or "")
                 con.execute(
                     "UPDATE result_cards SET kind=?, title=?, summary=?, status=?, artifacts_json=?, "
                     "actions_json=?, settled_at=?, settlement_json=? WHERE card_id=?",
                     (
                         str(card["kind"]),
-                        str(card["title"]),
-                        str(card.get("summary") or ""),
+                        next_title,
+                        next_summary,
                         status,
                         artifacts_json,
                         actions_json,
