@@ -151,7 +151,11 @@ class ServerRestart(FullBoard):
         alive = lambda: self.evaluate('from board import peers; '
                                       'print(json.dumps(peers.started(int(sys.argv[2])) is not None))', before_pid)
         deadline = handed_over + 30
-        while alive() and time.monotonic() < deadline:
+        # Windows refuses to open a process that is being torn down, so one unreadable answer in a row is not an exit
+        # (a run saw "gone" and then "running" 0.3 s apart): the old server is gone once it stays unreadable.
+        gone = 0
+        while gone < 3 and time.monotonic() < deadline:
+            gone = 0 if alive() else gone + 1
             time.sleep(.05)
         self.assertFalse(alive(), f'old server {before_pid} still running {time.monotonic() - handed_over:.1f} s '
                                   'after the new one took writes')
