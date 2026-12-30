@@ -139,6 +139,7 @@
   const lastLines=(s,n)=>{ const l=String(s||"").split(/\r?\n/).map(x=>x.trim()).filter(Boolean); return (l.length>n?"…\n":"")+l.slice(-n).join("\n"); };
   const isOrch=t=>!!t&&t.id==="ORCH";
   const esc=s=>String(s??"").replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;","\"":"&quot;","'":"&#39;"}[c]));
+  const safeUri=(u,allowApp=false)=>{ const s=String(u||"").trim(); if(!s||/[\x00-\x1f\x7f\s]/.test(s)) return ""; if(/^https?:\/\//i.test(s)) return s; if(allowApp&&/^(?:claude|codex):\/\//i.test(s)) return s; return ""; };
   // bare links in already-escaped text: http(s) URLs open in a new tab, Windows paths use the "open" action.
   // a link ends before a trailing . , ; : ! ? or a ) it didn't open; text already inside a link is left alone
   const trimTail=u=>{ let m; while((m=u.match(/[.,;:!?)]$/))){ if(m[0]===")"&&u.split("(").length>=u.split(")").length) break; u=u.slice(0,-1); } return u; };
@@ -936,7 +937,7 @@
     // a cloud task's question takes only the user's written answer: the server refuses "continue" there
     key.disabled = !connected || !t || t.driver!=="board" || (!running && (!hasConv || cloudAsks(t)));
     const meta=$("panel-meta"), pth=$("panel-thread"), ek=$("enginekey");
-    if(!t){ if(meta) meta.hidden=true; if(ek){ ek.disabled=true; ek.textContent=""; } $("p-sub").textContent="pick a thread on the right."; $("conv").innerHTML=""; convDrawn=""; convSel=null; ta.disabled=true; orb.disabled=true; return; }
+    if(!t){ if(meta) meta.hidden=true; if(ek){ ek.disabled=true; ek.textContent=""; } if(typeof syncPanelExtras==="function") syncPanelExtras(null,true); $("p-sub").textContent="pick a thread on the right."; $("conv").innerHTML=""; convDrawn=""; convSel=null; ta.disabled=true; orb.disabled=true; return; }
     // a different thread: start again at its last PAGE messages and open at its latest answer
     const sw=t.id!==convSel;
     if(sw){
@@ -968,6 +969,7 @@
       ek.innerHTML=esc(cur)+(canSwitch?'<svg viewBox="0 0 12 12" aria-hidden="true"><path d="M3 4.5l3 3 3-3"/></svg>':"");
       ek.title=orchRow?"orchestrator engine ("+cur+") is set in Settings":t.kind==="probe"?"probe engine ("+cur+")":t.run==="running"?"running on "+cur+": switch engine when this run finishes":!onBoard?"not run from the board yet":"switch engine (currently "+cur+"; next run starts fresh)";
       ek.setAttribute("aria-label",canSwitch?"switch engine, currently "+cur:"engine "+cur);
+      if(typeof syncPanelExtras==="function") syncPanelExtras(t,sw,hasConv);
     }
     swapDraft(t.id);   // the text box holds what you typed for this thread, nothing typed for another one
     renderTo(t);   // who gets what you type: said at the text box
@@ -978,18 +980,21 @@
     if(!onBoard) html.push(`<div class="driver-note">${esc(t.driverNote||"")}</div>`);
     // screens, in the style of the Bot Maker bots: a welcome screen on top, a "your call" or "done" screen at the end
     const orchT=isOrch(t), stands=t.done||t.now||"";
+    const icoWelcome='<svg class="sc-ico" viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="6"/><circle cx="8" cy="8" r="2" fill="currentColor" stroke="none"/></svg>';
+    const icoArrow='<svg class="sc-ico" viewBox="0 0 16 16" aria-hidden="true"><path d="M3 8h10M9.5 4.5L13 8l-3.5 3.5"/></svg>';
+    const icoCheck='<svg class="sc-ico" viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="6"/><path d="M5.5 8.2l1.8 1.8 3.4-3.8"/></svg>';
     const autoLoading=olderN&&!fetched[t.id]&&typeof loadingOlder!=="undefined"&&typeof olderAutoTried!=="undefined"&&(loadingOlder.has(t.id)||!olderAutoTried.has(t.id));
     if(autoLoading&&!olderAutoTried.has(t.id)){ olderAutoTried.add(t.id); loadOlder(t.id); }
     if(convMore) html.push(`<div class="older">earlier messages load as you scroll up</div>`);
     else if(autoLoading) html.push(`<div class="older">loading conversation…</div>`);
     // the page has only the latest of a thread's messages (board/payload.py): the rest come when you ask for them
     else if(olderN) html.push(`<div class="older"><button class="older-btn" data-older="${esc(t.id)}" title="load this thread's earlier messages">earlier messages (${olderN})</button></div>`);
-    else html.push(`<div class="screen welcome"><div class="sc-h">🚀 welcome to ${esc(orchT?"the orchestrator":t.id)}</div>`
+    else html.push(`<div class="screen welcome"><div class="sc-h">${icoWelcome}<span>welcome to ${esc(orchT?"the orchestrator":t.id)}</span></div>`
       +`<div class="sc-title">${esc(t.title||"")}</div>`
-      +`<p>${orchT?"hi, i'm the orchestrator 🤖 – i watch every thread, decide what i'm allowed to, and bring you the rest.":"hi, i'm "+esc(t.id)+"'s agent 🤖 – i work on: "+esc(t.goal||t.title||"")}</p>`
+      +`<p>${orchT?"hi, i'm the orchestrator — i watch every thread, decide what i'm allowed to, and bring you the rest.":"hi, i'm "+esc(t.id)+"'s agent — i work on: "+esc(t.goal||t.title||"")}</p>`
       +(stands&&!orchT?`<p class="sc-now">where it stands: ${esc(stands)}</p>`:"")
       +(orchT?`<p class="sc-now rounds-line">${esc(roundsLine())}</p>`:"")
-      +`<div class="sc-cta">👉 >> write a message, type / for a skill, or pick an action below</div></div>`);
+      +`<div class="sc-cta">${icoArrow}<span>write a message, type / for a skill, or pick an action below</span></div></div>`);
     // each agent answer is a screen: the open one (nothing sent after it yet) carries the buttons inside its own box,
     // sticky to the bottom while it is on screen; an answer that got a reply or a newer message carries none
     let ansIdx=-1, ansRec=-1, ansRaw=false; const ansPos={};
@@ -1100,7 +1105,7 @@
     // under its answer (they pushed the answer out of sight; the needs-you list shows those threads)
     const idleNow=t.run!=="running"&&!deciding(t)&&!S.messages.some(m=>m.thread===t.id&&(m.state==="queued"||m.state==="running"));
     if(idleNow&&!orchT&&t.status==="done"&&!summarizing(t))
-      html.push(`<div class="screen done"><div class="sc-h">✅ done</div><p>${esc(stands||"the goal is reached.")}</p>${t.left&&!/^(nothing|none|-)\b/i.test(t.left)?`<p class="sc-now">left: ${esc(t.left)}</p>`:""}<div class="sc-cta">👉 write a message to reopen it</div></div>`);
+      html.push(`<div class="screen done"><div class="sc-h">${icoCheck}<span>done</span></div><p>${esc(stands||"the goal is reached.")}</p>${t.left&&!/^(nothing|none|-)\b/i.test(t.left)?`<p class="sc-now">left: ${esc(t.left)}</p>`:""}<div class="sc-cta">${icoArrow}<span>write a message to reopen it</span></div></div>`);
     const conv=$("conv");
     outbox.filter(o=>o.tid===t.id).forEach(o=>html.push(`<div class="message user queued" title="${esc(o.text)}"><span class="who">outbox${esc(whenSuffix(o.at))} · not sent yet: no board connection</span><span class="q-line">${esc(clip(o.text.replace(/\s+/g," "),30))}</span></div>`));
     if(qHtml&&ansIdx<0) html.push(qHtml);           // no answer yet at all (a run that broke off before answering)
@@ -1475,7 +1480,7 @@
     ["pointerdown","keydown","wheel"].forEach(ev=>document.addEventListener(ev,seen,{capture:true,passive:true})); }
 
   let settingsData=null;
-  const settingsPanels={"Runs":"settings-runs","Reviews":"settings-reviews","Limits & Safety":"settings-limits","Decisions":"settings-decisions"};
+  const settingsPanels={"Runs":"settings-runs","Reviews":"settings-reviews","Limits & Safety":"settings-limits","Decisions":"settings-decisions","Plugins":"settings-plugins"};
   const engineOptions=(value)=>["codex","claude","antigravity","pi"].map(e=>`<option${e===value?" selected":""}>${e}</option>`).join("");
   function routeRow(from="codex",to="claude") { return `<div class="settings-route"><select aria-label="From engine">${engineOptions(from)}</select><span>→</span><select aria-label="To engine">${engineOptions(to)}</select><button type="button" class="qb" data-remove-route aria-label="Remove route">×</button></div>`; }
   function envOverrideHtml(it){
@@ -1530,6 +1535,145 @@
     }
   }
 
+  let handoverState={loaded:false,busy:false,unavailable:false,data:null,err:"",note:""};
+  function handoverCardHtml(st=handoverState){
+    const d=st.data&&typeof st.data==="object"?st.data:null;
+    const dec=(d&&d.decision&&typeof d.decision==="object")?d.decision:d;
+    const lock=(d&&d.lock_state&&typeof d.lock_state==="object")?d.lock_state:(d&&d.lock&&typeof d.lock==="object")?d.lock:null;
+    const order=Array.isArray(d?.order)?d.order:Array.isArray(d?.supervisor_order)?d.supervisor_order:[];
+    const pill=st.busy?`<span class="panel-drawer-pill">checking…</span>`
+      :st.unavailable?`<span class="panel-drawer-pill">unavailable</span>`
+      :dec&&dec.trigger?`<span class="panel-drawer-pill warn">handover ready</span>`
+      :(lock&&lock.next_allowed_at)||(dec&&dec.next_allowed_at)?`<span class="panel-drawer-pill">lock active</span>`
+      :d?`<span class="panel-drawer-pill active">standing by</span>`
+      :`<span class="panel-drawer-pill">on demand</span>`;
+    let body="";
+    if(st.err) body=`<p class="plugin-err">${esc(st.err)}</p>`;
+    else if(st.unavailable) body=`<p class="handover-reason">${esc(st.note||"Supervisor handover endpoint is not enabled on this server yet.")}</p>`;
+    else if(!d) body=`<p class="handover-reason">Inspect supervisor quota handover readiness or run a live check against the configured supervisor order.</p>`;
+    else{
+      const parts=[];
+      const activeEng=d.active_engine||dec?.from_engine||"";
+      if(activeEng) parts.push(`active: ${activeEng}`);
+      if(dec&&dec.to_engine) parts.push(`next: ${dec.to_engine}`);
+      if(dec&&dec.remaining_pct!=null&&Number.isFinite(Number(dec.remaining_pct))) parts.push(`remaining: ${Number(dec.remaining_pct).toFixed(1).replace(/\.0$/,"")}%`);
+      if(d.threshold_pct!=null&&Number.isFinite(Number(d.threshold_pct))) parts.push(`threshold: ${Number(d.threshold_pct)}%`);
+      if(order.length) parts.push(`order: ${order.join(" → ")}`);
+      const nextAt=dec?.next_allowed_at||lock?.next_allowed_at||"";
+      if(nextAt) parts.push(`lock until: ${nextAt}`);
+      if(lock?.last_fired_at) parts.push(`last handover: ${lock.last_fired_at}`);
+      body=(parts.length?`<div class="handover-meta">${parts.map(p=>`<span>${esc(p)}</span>`).join("")}</div>`:"")
+        +(dec?.reason?`<p class="handover-reason">${esc(dec.reason)}</p>`:"")
+        +(d.brief?`<details class="handover-brief"><summary>Handover brief</summary><pre>${esc(d.brief)}</pre></details>`:"");
+    }
+    return `<article class="settings-card handover-card" data-supervisor-handover><div class="handover-head"><h3>Supervisor handover</h3><div class="handover-acts">${pill}<button type="button" class="button" data-handover-refresh${st.busy?" disabled":""}>Status</button><button type="button" class="button" data-handover-check${st.busy?" disabled":""}>Check handover</button></div></div>${body}</article>`;
+  }
+  function syncHandoverCards(){
+    const el=$("settings-handover"); if(el) el.innerHTML=handoverCardHtml(handoverState);
+    const statEl=$("dash-handover"); if(statEl) statEl.innerHTML=handoverCardHtml(handoverState);
+  }
+  async function loadHandover(check){
+    handoverState={...handoverState,busy:true,err:"",unavailable:false,note:""}; syncHandoverCards();
+    try{
+      const url=check?"/api/supervisor/handover/check":"/api/supervisor/handover";
+      const opts=check?{method:"POST",headers:{"Content-Type":"application/json"},body:"{}",cache:"no-store"}:{cache:"no-store"};
+      const r=await fetchWithin(url,opts,15000);
+      const j=await r.json().catch(()=>({}));
+      if(r.status===404||r.status===405){
+        handoverState={loaded:true,busy:false,unavailable:true,data:null,err:"",note:"Supervisor handover endpoint is not enabled on this server yet."};
+      }else if(!r.ok){
+        handoverState={...handoverState,loaded:true,busy:false,err:j.error||("HTTP "+r.status)};
+      }else{
+        handoverState={loaded:true,busy:false,unavailable:false,data:j,err:"",note:""};
+      }
+    }catch(e){
+      handoverState={...handoverState,loaded:true,busy:false,err:e.message||String(e)};
+    }
+    syncHandoverCards();
+  }
+
+  let pluginsState={loaded:false,busy:false,data:null,err:"",status:"",installStatus:"",installBusy:false};
+  function renderPlugins(){
+    const box=$("settings-plugins"); if(!box) return;
+    const d=pluginsState.data, list=Array.isArray(d?.plugins)?d.plugins:[], sum=d?.summary||{total:list.length,enabled:list.filter(p=>p.enabled).length,running:list.filter(p=>p.running).length};
+    const rows=list.length?list.map(p=>{
+      const card=p.card&&typeof p.card==="object"?p.card:null;
+      const details=Array.isArray(card?.details)?card.details.filter(Boolean).slice(0,3):[];
+      const caps=Array.isArray(p.capabilities)?p.capabilities.filter(Boolean):[];
+      return `<div class="plugin-row" data-plugin-id="${esc(p.id)}"><div class="plugin-head"><div class="plugin-title"><strong>${esc(p.name||p.id)}</strong><span class="plugin-id">${esc(p.id)}${p.version?" · v"+esc(p.version):""}</span><span class="panel-drawer-pill">${esc(p.source||"builtin")}</span><span class="panel-drawer-pill${p.running?" active":""}">${p.running?"running":p.enabled?"enabled":"stopped"}</span></div><label class="plugin-toggle"><input type="checkbox" data-plugin-toggle="${esc(p.id)}"${p.enabled?" checked":""}${pluginsState.busy?" disabled":""}><span>${p.enabled?"enabled":"disabled"}</span></label></div>`
+        +(p.description?`<p class="plugin-desc">${esc(p.description)}</p>`:"")
+        +(caps.length?`<div class="plugin-caps">${caps.map(c=>`<span class="panel-drawer-pill">${esc(c)}</span>`).join("")}</div>`:"")
+        +(card&&card.headline?`<div class="plugin-card-line">${esc(card.headline)}${details.length?" · "+details.map(x=>esc(x)).join(" · "):""}</div>`:"")
+        +(p.lastError?`<p class="plugin-err">${esc(p.lastError)}</p>`:"")
+        +`</div>`;
+    }).join("") : `<p class="who-note">${pluginsState.busy?"Loading plugins…":pluginsState.err?"":"No plugins registered."}</p>`;
+    box.innerHTML=`<article class="settings-card"><div class="handover-head"><h3>Installed plugins</h3><div class="handover-acts"><span class="panel-drawer-pill">${esc(sum.total||0)} total · ${esc(sum.enabled||0)} enabled · ${esc(sum.running||0)} running</span><button type="button" class="button" id="plugins-reload" data-plugin-reload${pluginsState.busy?" disabled":""}>Reload plugins</button></div></div>`
+      +(pluginsState.err?`<p class="plugin-err" role="alert">${esc(pluginsState.err)}</p>`:"")
+      +(pluginsState.status?`<p class="who-note" id="plugins-status" role="status">${esc(pluginsState.status)}</p>`:`<p class="who-note" id="plugins-status" role="status">Toggle built-in or discovered plugins. External plugins stay disabled until enabled here.</p>`)
+      +`<div class="plugin-list">${rows}</div></article>`
+      +`<form class="settings-card" id="plugin-install-form"><h3>Install plugin</h3><p class="who-note">Install a plugin from a local path or package spec (optional server capability).</p><div class="settings-inline"><input id="plugin-install-spec" name="spec" autocomplete="off" spellcheck="false" aria-label="Plugin path or package spec" placeholder="path/to/plugin.py or package spec"><button type="submit" class="button" id="plugin-install-btn"${pluginsState.installBusy?" disabled":""}>Install</button></div><p class="who-note" id="plugin-install-status" role="status">${esc(pluginsState.installStatus||"")}</p></form>`;
+    const form=$("plugin-install-form");
+    if(form) form.onsubmit=async e=>{
+      e.preventDefault();
+      const inp=$("plugin-install-spec"), spec=(inp?.value||"").trim();
+      if(!spec){ pluginsState.installStatus="Enter a plugin path or package spec first."; renderPlugins(); return; }
+      pluginsState.installBusy=true; pluginsState.installStatus="Installing…"; renderPlugins();
+      try{
+        const r=await fetchWithin("/api/plugins/install",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({spec,path:spec}),cache:"no-store"},SLOW_WAIT);
+        const j=await r.json().catch(()=>({}));
+        if(r.status===404||r.status===405){
+          pluginsState.installStatus="Install endpoint (/api/plugins/install) is not enabled on this server yet.";
+        }else if(!r.ok){
+          pluginsState.installStatus=j.error||("Install failed (HTTP "+r.status+")");
+        }else{
+          pluginsState.installStatus=j.message||("Installed "+spec);
+          pluginsState.installBusy=false;
+          await loadPlugins();
+          return;
+        }
+      }catch(err){
+        pluginsState.installStatus="Install failed: "+(err.message||String(err));
+      }
+      pluginsState.installBusy=false; renderPlugins();
+    };
+  }
+  async function loadPlugins(statusMsg){
+    pluginsState={...pluginsState,busy:true,err:""}; if(statusMsg!==undefined) pluginsState.status=statusMsg;
+    renderPlugins();
+    try{
+      const r=await fetchWithin("/api/plugins",{cache:"no-store"},15000);
+      const j=await r.json().catch(()=>({}));
+      if(r.status===404) pluginsState={...pluginsState,loaded:true,busy:false,data:{plugins:[],summary:{total:0,enabled:0,running:0}},err:"Plugins endpoint is not available on this server yet."};
+      else if(!r.ok) pluginsState={...pluginsState,loaded:true,busy:false,err:j.error||("HTTP "+r.status)};
+      else pluginsState={...pluginsState,loaded:true,busy:false,data:j,err:""};
+    }catch(e){
+      pluginsState={...pluginsState,loaded:true,busy:false,err:e.message||String(e)};
+    }
+    renderPlugins();
+  }
+  async function togglePlugin(pid,enabled){
+    pluginsState.busy=true; pluginsState.err=""; renderPlugins();
+    try{
+      const j=await post("/api/plugins/toggle",{id:pid,enabled:!!enabled},15000);
+      const p=j.plugin;
+      pluginsState.status=`${p?.name||pid} ${enabled?"enabled":"disabled"}.`;
+      await loadPlugins(pluginsState.status);
+    }catch(e){
+      pluginsState.busy=false; pluginsState.err="Toggle failed: "+(e.message||String(e)); renderPlugins();
+    }
+  }
+  async function reloadPlugins(){
+    pluginsState.busy=true; pluginsState.err=""; pluginsState.status="Reloading plugins…"; renderPlugins();
+    try{
+      const j=await post("/api/plugins/reload",{},15000);
+      const added=(j.added||[]).length, removed=(j.removed||[]).length, errs=Object.keys(j.errors||{}).length;
+      const msg=`Reloaded plugins (${added} added, ${removed} removed${errs?", "+errs+" error"+(errs===1?"":"s"):""}).`;
+      await loadPlugins(msg);
+    }catch(e){
+      pluginsState.busy=false; pluginsState.err="Reload failed: "+(e.message||String(e)); renderPlugins();
+    }
+  }
+
   async function settingsOpen(){
     const [r,u,pol]=await Promise.all([fetchWithin("/api/run-settings",{cache:"no-store"},15000),
       fetchWithin("/api/usage",{cache:"no-store"},15000),whoLoad()]);
@@ -1537,7 +1681,7 @@
     if(!u.ok) throw new Error("Could not load usage ledger");
     settingsData=await r.json();
     for(const [name,id] of Object.entries(settingsPanels)){
-      if(name==="Decisions") continue;
+      if(name==="Decisions"||name==="Plugins") continue;
       const fields=settingsData.groups.filter(g=>g.name===name).flatMap(g=>g.items).map(settingField).join("");
       $(id).innerHTML=fields;
     }
@@ -1562,7 +1706,9 @@
     $("setting-default_where")?.addEventListener("change",syncRunsSummary);
     $("settings-reviews").insertAdjacentHTML("afterbegin",`<p>Auto chooses a different available subscription engine. On quota or failure, subscriptions are tried first; Pi is the last resort.</p>`);
     $("settings-reviews").insertAdjacentHTML("beforeend",`<p>Reviews match the coding tier and effort. Vision runs in the order above; Pi is disabled for vision.</p>`);
-    $("settings-limits").insertAdjacentHTML("afterbegin",usageHtml(await u.json())+`<p>Enforced caps: Pi stops before its next run when recorded paid usage reaches either cap. Codex and Antigravity are subscriptions: their USD is an API-equivalent estimate, not a bill, and is capped only if you set cost_caps_usd for them.</p>`);
+    const uJson=await u.json();
+    if(uJson&&(uJson.supervisor_handover||uJson.handover)&&!handoverState.data) handoverState={...handoverState,loaded:true,data:uJson.supervisor_handover||uJson.handover};
+    $("settings-limits").insertAdjacentHTML("afterbegin",usageHtml(uJson)+`<div id="settings-handover">${handoverCardHtml(handoverState)}</div><p>Enforced caps: Pi stops before its next run when recorded paid usage reaches either cap. Codex and Antigravity are subscriptions: their USD is an API-equivalent estimate, not a bill, and is capped only if you set cost_caps_usd for them.</p>`);
     settingsRules=(pol.never_touch||[]).map(r=>({...r})); drawRules();
     $("settings-status").textContent=settingsData.problem||"Changes apply to the next run.";
     const heldN=resumableHeld().length;
@@ -1589,11 +1735,21 @@
     document.querySelectorAll("[data-settings-tab]").forEach(b=>{b.setAttribute("aria-selected",String(b.dataset.settingsTab===name)); b.tabIndex=b.dataset.settingsTab===name?0:-1;});
     $("settings-status").classList.remove("err");
     if(name==="Decisions"&&whoPol) whoFoot();
+    else if(name==="Plugins"){ $("settings-status").textContent="Plugin changes apply immediately."; loadPlugins(); }
     else $("settings-status").textContent="Changes apply to the next run.";
   }
   document.querySelectorAll("[data-settings-tab]").forEach(b=>{
     b.addEventListener("click",()=>selectSettingsTab(b.dataset.settingsTab));
-    b.addEventListener("keydown",e=>{if(!["ArrowLeft","ArrowRight","Home","End"].includes(e.key))return; e.preventDefault(); const tabs=[...document.querySelectorAll("[data-settings-tab]")]; const i=e.key==="Home"?0:e.key==="End"?3:(tabs.indexOf(b)+(e.key==="ArrowRight"?1:3))%4; tabs[i].click(); tabs[i].focus();});
+    b.addEventListener("keydown",e=>{if(!["ArrowLeft","ArrowRight","Home","End"].includes(e.key))return; e.preventDefault(); const tabs=[...document.querySelectorAll("[data-settings-tab]")], n=tabs.length; const i=e.key==="Home"?0:e.key==="End"?n-1:(tabs.indexOf(b)+(e.key==="ArrowRight"?1:n-1))%n; tabs[i].click(); tabs[i].focus();});
+  });
+  document.addEventListener("click",e=>{
+    if(e.target.closest("[data-handover-refresh]")){ loadHandover(false); return; }
+    if(e.target.closest("[data-handover-check]")){ loadHandover(true); return; }
+    if(e.target.closest("[data-plugin-reload]")){ reloadPlugins(); return; }
+  });
+  document.addEventListener("change",e=>{
+    const tog=e.target.closest("[data-plugin-toggle]");
+    if(tog) togglePlugin(tog.dataset.pluginToggle,tog.checked);
   });
   $("who").addEventListener("click",e=>{if(e.target.closest("[data-remove-route]"))e.target.closest(".settings-route").remove(); if(e.target.closest("[data-add-route]"))e.target.insertAdjacentHTML("beforebegin",routeRow());});
   let settingsRules=[];
@@ -2275,7 +2431,7 @@
   // mistake. no label above the box (8 Dec, the user: not needed; the box already says it), and no "send to the
   // orchestrator instead" link (8 Dec, the user: not needed; pick the orchestrator on the right). no "sent to ..."
   // line after a send either (9 Dec, the user: not wanted)
-  const toLabel=t=>!t ? "" : isOrch(t) ? "to the orchestrator" : "to "+t.id+(t.title?" · "+t.title:"");
+  const toLabel=t=>{ if(!t) return ""; if(isOrch(t)) return "to the orchestrator"; const s=String(t.title||"").replace(/\s+/g," ").trim(); return "to "+t.id+(s?" · "+(s.length>40?s.slice(0,39).trimEnd()+"…":s):""); };
   const toPlace=t=>!t ? "pick a thread on the right" : t.driver!=="board"&&!isOrch(t) ? "not run from the board yet" : "write "+toLabel(t);
   function renderTo(t){ const box=$("composer"); if(box) box.classList.toggle("to-thread",!!t&&!isOrch(t));
     const ta=$("msg"); if(ta&&ta.placeholder!==toPlace(t)) ta.placeholder=toPlace(t); }
@@ -2285,6 +2441,243 @@
   function swapDraft(tid){ const ta=$("msg"); if(!ta||tid===draftFor) return;
     if(draftFor!=null){ if(ta.value.trim()) drafts[draftFor]=ta.value; else delete drafts[draftFor]; }
     ta.value=drafts[tid]||""; draftFor=tid; }
+
+  // ---- quiet additive thread & orchestrator drawers: Session / Attach, Super mode & Scoped Orchestrators, Result Cards
+  let superMode="shadow", superFeedLoadedAt=0, superFeedData=null, superAvailable=true;
+  let attachState={open:false,tid:"",busy:false,data:null,err:""};
+  let orchDrawerState={open:false,busy:false,orchs:null,feed:null,err:"",note:""};
+  let cardsDrawerState={open:false,tid:"",busy:false,cards:null,err:"",note:""};
+  function closePanelDrawers(){
+    attachState={open:false,tid:"",busy:false,data:null,err:""};
+    orchDrawerState={open:false,busy:false,orchs:null,feed:null,err:"",note:""};
+    cardsDrawerState={open:false,tid:"",busy:false,cards:null,err:"",note:""};
+    for(const [k,d] of [["attachkey","panel-attach-drawer"],["orchdrawer-key","panel-orch-drawer"],["cardskey","panel-cards-drawer"]]){
+      const btn=$(k), dr=$(d);
+      if(btn) btn.setAttribute("aria-expanded","false");
+      if(dr){ dr.hidden=true; dr.innerHTML=""; }
+    }
+  }
+  function updateSuperPill(){
+    const pill=$("supermode-pill"); if(!pill) return;
+    const active=superMode==="active";
+    pill.textContent="super: "+superMode;
+    pill.setAttribute("aria-pressed",String(active));
+    pill.title=`Super supervisor mode is ${superMode} — click to switch to ${active?"shadow":"active"}`;
+  }
+  async function loadSuperFeed(force=false){
+    if(!superAvailable&&!force) return null;
+    if(!force&&Date.now()-superFeedLoadedAt<15000&&superFeedData) return superFeedData;
+    try{
+      const r=await fetchWithin("/api/super/feed?limit=8",{cache:"no-store"},10000);
+      if(r.status===404){ superAvailable=false; return null; }
+      const j=await r.json().catch(()=>({}));
+      if(r.ok&&j){
+        superFeedData=j; superFeedLoadedAt=Date.now();
+        if(j.mode==="shadow"||j.mode==="active") superMode=j.mode;
+        updateSuperPill();
+        return j;
+      }
+    }catch(_){}
+    return null;
+  }
+  function syncPanelExtras(t,sw,hasConv){
+    const sp=$("supermode-pill"), ok=$("orchdrawer-key"), ak=$("attachkey"), ck=$("cardskey");
+    if(sw||!t) closePanelDrawers();
+    if(!t){ if(sp) sp.hidden=true; if(ok) ok.hidden=true; if(ak) ak.hidden=true; if(ck) ck.hidden=true; return; }
+    const orchRow=isOrch(t);
+    if(sp){ sp.hidden=!orchRow||!superAvailable; if(orchRow) updateSuperPill(); }
+    if(ok) ok.hidden=!orchRow;
+    if(ak){ ak.hidden=orchRow; ak.dataset.hasConv=hasConv?"1":"0"; }
+    if(ck) ck.hidden=orchRow;
+    if(orchRow&&connected&&(sw||!superFeedLoadedAt)) loadSuperFeed(false);
+  }
+  function renderAttachDrawer(){
+    const dr=$("panel-attach-drawer"), btn=$("attachkey"); if(!dr) return;
+    if(btn) btn.setAttribute("aria-expanded",String(attachState.open));
+    dr.hidden=!attachState.open;
+    if(!attachState.open){ dr.innerHTML=""; return; }
+    if(attachState.busy){ dr.innerHTML=`<div class="panel-drawer-head"><strong>Session / Attach</strong><span class="panel-drawer-pill">loading…</span></div>`; return; }
+    if(attachState.err){ dr.innerHTML=`<div class="panel-drawer-head"><strong>Session / Attach</strong><span class="panel-drawer-pill">unavailable</span></div><p class="panel-drawer-note">${esc(attachState.err)}</p>`; return; }
+    const d=attachState.data;
+    if(!d){ dr.innerHTML=`<div class="panel-drawer-head"><strong>Session / Attach</strong></div><p class="panel-drawer-note">No session details available.</p>`; return; }
+    const res=d.resume&&typeof d.resume==="object"?d.resume:{};
+    const statusLabel=d.live?("live · "+(d.send||"running")):"resumable";
+    const desktopUri=safeUri(res.desktop_uri,true);
+    const cliArr=Array.isArray(res.cli)?res.cli:[];
+    const cliCmd=cliArr.map(a=>{ const s=String(a); return /\s/.test(s)?JSON.stringify(s):s; }).join(" ");
+    const isHttp=/^https?:\/\//i.test(desktopUri);
+    const linkHtml=desktopUri?`<a class="panel-drawer-link" href="${esc(desktopUri)}"${isHttp?' target="_blank"':""} rel="noopener noreferrer">Open in ${esc(res.desktop_app||d.engine||"desktop app")}</a>`:"";
+    dr.innerHTML=`<div class="panel-drawer-head"><strong>Session / Attach · ${esc(d.engine||"agent")}</strong><span class="panel-drawer-pill${d.live?" live":""}">${esc(statusLabel)}</span></div>`
+      +(d.session_id?`<div class="panel-drawer-meta">session: ${esc(d.session_id)}${d.pid?" · pid "+esc(d.pid):""}</div>`:"")
+      +(res.cli_cwd?`<div class="panel-drawer-meta">cwd: ${esc(res.cli_cwd)}</div>`:"")
+      +(cliCmd?`<code class="panel-drawer-cmd" id="attach-cli-cmd">${esc(cliCmd)}</code>`:"")
+      +`<div class="panel-drawer-row">${linkHtml}${cliCmd?`<button type="button" class="panel-drawer-btn" data-copy-cli="${esc(cliCmd)}">Copy CLI resume</button>`:""}</div>`
+      +(d.live&&res.live==="after_exit"?`<p class="panel-drawer-note">Stop or wait for the live run to finish before opening in the desktop app.</p>`:"");
+  }
+  async function toggleAttachDrawer(){
+    const t=S.threads[sel]; if(!t||isOrch(t)) return;
+    if(attachState.open&&attachState.tid===t.id){ closePanelDrawers(); return; }
+    closePanelDrawers();
+    attachState={open:true,tid:t.id,busy:true,data:null,err:""};
+    const hasSid=!!(t.ccid||t.codex_sid||t.pi_sid||t.agy_sid);
+    if(!hasSid){
+      attachState={open:true,tid:t.id,busy:false,data:null,err:"No session recorded for this thread yet."};
+      renderAttachDrawer(); return;
+    }
+    renderAttachDrawer();
+    try{
+      const r=await fetchWithin("/api/session-attach?thread="+encodeURIComponent(t.id),{cache:"no-store"},10000);
+      const j=await r.json().catch(()=>({}));
+      if(attachState.tid!==t.id||!attachState.open) return;
+      if(r.status===404) attachState={open:true,tid:t.id,busy:false,data:null,err:j.error||"Session attach is not available for this thread."};
+      else if(!r.ok) attachState={open:true,tid:t.id,busy:false,data:null,err:j.error||("HTTP "+r.status)};
+      else attachState={open:true,tid:t.id,busy:false,data:j,err:""};
+    }catch(e){
+      if(attachState.tid!==t.id||!attachState.open) return;
+      attachState={open:true,tid:t.id,busy:false,data:null,err:e.message||String(e)};
+    }
+    renderAttachDrawer();
+  }
+  function renderOrchDrawer(){
+    const dr=$("panel-orch-drawer"), btn=$("orchdrawer-key"); if(!dr) return;
+    if(btn) btn.setAttribute("aria-expanded",String(orchDrawerState.open));
+    dr.hidden=!orchDrawerState.open;
+    if(!orchDrawerState.open){ dr.innerHTML=""; return; }
+    if(orchDrawerState.busy){ dr.innerHTML=`<div class="panel-drawer-head"><strong>Scoped Orchestrators &amp; Super</strong><span class="panel-drawer-pill">loading…</span></div>`; return; }
+    const feed=orchDrawerState.feed, orchs=Array.isArray(orchDrawerState.orchs?.orchestrators)?orchDrawerState.orchs.orchestrators:[];
+    const items=Array.isArray(feed?.feed)?feed.feed.slice(0,4):[];
+    const feedHtml=feed?`<div class="panel-drawer-meta">mode: ${esc(feed.mode||superMode)} · ticks: ${esc(feed.tick_count||0)} · noise filtered: ${esc(feed.noise_filtered||0)}</div>`
+      +(items.length?items.map(it=>`<div class="panel-drawer-meta">T${esc(it.tier??0)} · ${esc(it.summary||it.headline||it.kind||"update")}</div>`).join(""):""):"";
+    const orchHtml=orchs.length?orchs.map(o=>{
+      const oid=String(o.orch_id||""), isBase=oid==="base"||o.role==="base", status=String(o.status||"active");
+      const scope=Array.isArray(o.scope_thread_ids)?o.scope_thread_ids:[];
+      const prog=o.progress&&typeof o.progress==="object"?`${o.progress.finished||0}/${o.progress.total||0} done`:"";
+      const canRetire=!isBase&&status!=="retired";
+      return `<div class="panel-drawer-item" data-orch-row="${esc(oid)}"><div class="panel-drawer-item-h"><b>${esc(oid)}</b><span><span class="panel-drawer-pill${status==="active"?" active":""}">${esc(status)}</span>${canRetire?` <button type="button" class="panel-drawer-btn warn" data-retire-orch="${esc(oid)}">Retire</button>`:""}</span></div>`
+        +(o.summary?`<div class="panel-drawer-note">${esc(o.summary)}</div>`:"")
+        +`<div class="panel-drawer-meta">${esc(o.role||"batch")}${prog?" · "+esc(prog):""}${scope.length?" · scope: "+esc(scope.join(", ")):""}${o.pending_event_count?" · "+esc(o.pending_event_count)+" pending":""}</div></div>`;
+    }).join(""):`<p class="panel-drawer-note">No orchestrators reported.</p>`;
+    dr.innerHTML=`<div class="panel-drawer-head"><strong>Scoped Orchestrators &amp; Super</strong><span class="panel-drawer-pill${superMode==="active"?" active":""}">super: ${esc(superMode)}</span></div>`
+      +(orchDrawerState.err?`<p class="panel-drawer-err">${esc(orchDrawerState.err)}</p>`:"")
+      +(orchDrawerState.note?`<p class="panel-drawer-note">${esc(orchDrawerState.note)}</p>`:"")
+      +feedHtml+`<div class="panel-drawer-sub">Orchestrators (${esc(orchs.length)})</div>`+orchHtml;
+  }
+  async function loadOrchDrawer(note=""){
+    orchDrawerState={...orchDrawerState,open:true,busy:true,err:"",note}; renderOrchDrawer();
+    try{
+      const [oRes,fData]=await Promise.all([fetchWithin("/api/orchestrators?include_retired=1",{cache:"no-store"},10000),loadSuperFeed(true)]);
+      const oJson=await oRes.json().catch(()=>({}));
+      if(!orchDrawerState.open) return;
+      if(oRes.status===404) orchDrawerState={open:true,busy:false,orchs:{orchestrators:[]},feed:fData,err:"Orchestrators endpoint is not available on this server yet.",note};
+      else if(!oRes.ok) orchDrawerState={open:true,busy:false,orchs:{orchestrators:[]},feed:fData,err:oJson.error||("HTTP "+oRes.status),note};
+      else orchDrawerState={open:true,busy:false,orchs:oJson,feed:fData,err:"",note};
+    }catch(e){
+      if(!orchDrawerState.open) return;
+      orchDrawerState={...orchDrawerState,busy:false,err:e.message||String(e)};
+    }
+    renderOrchDrawer();
+  }
+  async function toggleOrchDrawer(){
+    if(orchDrawerState.open){ closePanelDrawers(); return; }
+    closePanelDrawers();
+    await loadOrchDrawer();
+  }
+  async function toggleSuperMode(){
+    const pill=$("supermode-pill"); if(!pill) return;
+    const next=superMode==="active"?"shadow":"active";
+    pill.disabled=true;
+    try{
+      const r=await fetchWithin("/api/super/mode",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({mode:next}),cache:"no-store"},10000);
+      const j=await r.json().catch(()=>({}));
+      if(r.status===404){ superAvailable=false; pill.hidden=true; }
+      else if(r.ok&&(j.mode==="shadow"||j.mode==="active")){
+        superMode=j.mode; superFeedLoadedAt=0; updateSuperPill();
+        if(orchDrawerState.open) await loadOrchDrawer(`Switched Super mode to ${superMode}.`);
+      }else{
+        status(j.error||"Couldn't switch Super mode",true);
+      }
+    }catch(e){ status(e.message||String(e),true); }
+    finally{ pill.disabled=false; }
+  }
+  async function retireOrchestrator(oid){
+    if(!oid||oid==="base") return;
+    try{
+      const j=await post("/api/orchestrators/"+encodeURIComponent(oid)+"/retire",{reason:"retired from UI"},15000);
+      await loadOrchDrawer(`Retired ${j.orchestrator?.orch_id||oid}.`);
+    }catch(e){
+      orchDrawerState.err="Retire failed: "+(e.message||String(e)); renderOrchDrawer();
+    }
+  }
+  function renderCardsDrawer(){
+    const dr=$("panel-cards-drawer"), btn=$("cardskey"); if(!dr) return;
+    if(btn) btn.setAttribute("aria-expanded",String(cardsDrawerState.open));
+    dr.hidden=!cardsDrawerState.open;
+    if(!cardsDrawerState.open){ dr.innerHTML=""; return; }
+    if(cardsDrawerState.busy){ dr.innerHTML=`<div class="panel-drawer-head"><strong>Result Cards</strong><span class="panel-drawer-pill">loading…</span></div>`; return; }
+    const list=Array.isArray(cardsDrawerState.cards)?cardsDrawerState.cards:[];
+    const items=list.length?list.map(c=>{
+      const st=String(c.status||"open"), isOpen=st==="open";
+      const arts=Array.isArray(c.artifacts)?c.artifacts:[];
+      const acts=Array.isArray(c.actions)?c.actions:[];
+      const artHtml=arts.length?`<div class="panel-drawer-meta">${arts.map(a=>{
+        const rawRef=a.ref||a.url||a.value||"";
+        const href=safeUri(rawRef,false);
+        const lbl=esc(a.label||a.kind||rawRef||"artifact");
+        return href?`<a class="panel-drawer-link" href="${esc(href)}" target="_blank" rel="noopener noreferrer">${lbl}</a>`:`<span>${lbl}${rawRef&&a.label?": "+esc(rawRef):""}</span>`;
+      }).join(" · ")}</div>`:"";
+      const btnHtml=isOpen?`<div class="panel-drawer-row">${(acts.length?acts:[{id:"settle",label:"Settle",rec:true}]).map(a=>`<button type="button" class="panel-drawer-btn${a.rec?" primary":""}" data-settle-card="${esc(c.card_id)}" data-settle-action="${esc(a.id||"settle")}" data-settle-status="settled">${esc(a.label||"Settle")}</button>`).join("")}${acts.length?`<button type="button" class="panel-drawer-btn" data-settle-card="${esc(c.card_id)}" data-settle-action="${esc(acts[0].id||"settle")}" data-settle-status="settled">Settle</button>`:""}<button type="button" class="panel-drawer-btn" data-settle-card="${esc(c.card_id)}" data-settle-action="dismiss" data-settle-status="dismissed">Dismiss</button></div>`
+        :(c.settlement?`<div class="panel-drawer-meta">settled (${esc(c.settlement.action_id||st)}) by ${esc(c.settlement.actor||"user")}</div>`:"");
+      return `<div class="panel-drawer-item" data-result-card="${esc(c.card_id)}"><div class="panel-drawer-item-h"><b>${esc(c.title||"Result card")}</b><span class="panel-drawer-pill${isOpen?" open":" active"}">${esc(st)}</span></div>`
+        +(c.summary?`<div class="panel-drawer-note">${esc(c.summary)}</div>`:"")
+        +artHtml+btnHtml+`</div>`;
+    }).join(""):`<p class="panel-drawer-note">No result cards for this thread yet.</p>`;
+    dr.innerHTML=`<div class="panel-drawer-head"><strong>Result Cards · ${esc(cardsDrawerState.tid)}</strong><span class="panel-drawer-pill">${esc(list.length)}</span></div>`
+      +(cardsDrawerState.err?`<p class="panel-drawer-err">${esc(cardsDrawerState.err)}</p>`:"")
+      +(cardsDrawerState.note?`<p class="panel-drawer-note">${esc(cardsDrawerState.note)}</p>`:"")
+      +items;
+  }
+  async function loadCardsDrawer(tid,note=""){
+    cardsDrawerState={open:true,tid,busy:true,cards:null,err:"",note}; renderCardsDrawer();
+    try{
+      const r=await fetchWithin("/api/threads/"+encodeURIComponent(tid)+"/cards",{cache:"no-store"},10000);
+      const j=await r.json().catch(()=>({}));
+      if(cardsDrawerState.tid!==tid||!cardsDrawerState.open) return;
+      if(r.status===404) cardsDrawerState={open:true,tid,busy:false,cards:[],err:j.error||"Result cards are not available for this thread.",note};
+      else if(!r.ok) cardsDrawerState={open:true,tid,busy:false,cards:[],err:j.error||("HTTP "+r.status),note};
+      else cardsDrawerState={open:true,tid,busy:false,cards:j.cards||[],err:"",note};
+    }catch(e){
+      if(cardsDrawerState.tid!==tid||!cardsDrawerState.open) return;
+      cardsDrawerState={open:true,tid,busy:false,cards:[],err:e.message||String(e),note};
+    }
+    renderCardsDrawer();
+  }
+  async function toggleCardsDrawer(){
+    const t=S.threads[sel]; if(!t||isOrch(t)) return;
+    if(cardsDrawerState.open&&cardsDrawerState.tid===t.id){ closePanelDrawers(); return; }
+    closePanelDrawers();
+    await loadCardsDrawer(t.id);
+  }
+  async function settleResultCard(cid,actionId,cardStatus){
+    const tid=cardsDrawerState.tid||sel;
+    try{
+      await post("/api/cards/"+encodeURIComponent(cid)+"/settle",{action_id:actionId||"settle",status:cardStatus||"settled",note:""},15000);
+      await loadCardsDrawer(tid,`Card ${cardStatus==="dismissed"?"dismissed":"settled"}.`);
+    }catch(e){
+      cardsDrawerState.err="Settle failed: "+(e.message||String(e)); renderCardsDrawer();
+    }
+  }
+  document.addEventListener("click",async e=>{
+    if(e.target.closest("#attachkey")){ toggleAttachDrawer(); return; }
+    if(e.target.closest("#orchdrawer-key")){ toggleOrchDrawer(); return; }
+    if(e.target.closest("#supermode-pill")){ toggleSuperMode(); return; }
+    if(e.target.closest("#cardskey")){ toggleCardsDrawer(); return; }
+    const cp=e.target.closest("[data-copy-cli]");
+    if(cp){ const ok=await copyText(cp.dataset.copyCli||""); const orig=cp.textContent; cp.textContent=ok?"Copied ✓":"Copy failed"; setTimeout(()=>{ if(cp.isConnected) cp.textContent=orig; },1400); return; }
+    const ret=e.target.closest("[data-retire-orch]");
+    if(ret){ ret.disabled=true; await retireOrchestrator(ret.dataset.retireOrch); return; }
+    const setBtn=e.target.closest("[data-settle-card]");
+    if(setBtn){ setBtn.disabled=true; await settleResultCard(setBtn.dataset.settleCard,setBtn.dataset.settleAction,setBtn.dataset.settleStatus); return; }
+  });
 
   // ---- screens: the panel as small decision cards, one at a time, the way a phone shows them. the first card is the
   // orchestrator's, then the thread opened from the table (when it has no card of its own below), then every thread
@@ -2774,7 +3167,7 @@ ${statCard(m,"reviews","reviews",true,`${kinds||"none"}${n.reviews?` · ${n.revi
 ${statCard(m,"failovers","moved to another engine",false,Object.entries(n.failoversBy||{}).map(([k,v])=>`${v} ${esc(k.replace(">"," → "))}`).join(" · ")||"no account ran out")}
 </div>
 <div class="st-whys"><div class="st-label">why a decision reached you (last 7 days)</div>${why}</div>`; }
-  function usageHtml(d){ const ft=n=>{ n=Number(n)||0; if(n>=1e9) return (n/1e9).toFixed(1)+"B"; if(n>=1e6) return Math.round(n/1e6)+"M"; if(n>=1e3) return Math.round(n/1e3)+"K"; return String(Math.round(n)); }, fu=v=>{ v=Number(v)||0; if(v>=1e6) return "$"+(v/1e6).toFixed(1)+"M"; if(v>=1e3) return "$"+(v/1e3).toFixed(1)+"K"; if(v>=10) return "$"+Math.round(v); return "$"+v.toFixed(2); }; return `<article class="settings-card"><h3>Measured tokens, estimated spend & subscription engines</h3><p>${esc(d.note)}</p>${(d.engines||[]).map(r=>`<div class="usage-engine"><strong>${esc(r.engine)}</strong><span><span title="${r.measured_runs?Number(r.tokens).toLocaleString()+" tokens":""}">${r.measured_runs?ft(r.tokens)+" tokens":"Tokens unknown"}</span> · <span title="${(r.spend_runs||r.measured_calls)?"$"+Number(r.estimated_spend).toFixed(2):""}">${(r.spend_runs||r.measured_calls)?fu(r.estimated_spend)+" estimated":"Spend unknown"}</span></span><small>${esc(r.tracking)} · ${r.measured_runs}/${r.runs} runs measured${r.measured_calls?` · ${r.measured_calls} paid helper calls measured`:""}</small></div>`).join("")}</article>`; }
+  function usageHtml(d){ const ft=n=>{ n=Number(n)||0; if(n>=1e9) return (n/1e9).toFixed(1)+"B"; if(n>=1e6) return Math.round(n/1e6)+"M"; if(n>=1e3) return Math.round(n/1e3)+"K"; return String(Math.round(n)); }, fu=v=>{ v=Number(v)||0; if(v>=1e6) return "$"+(v/1e6).toFixed(1)+"M"; if(v>=1e3) return "$"+(v/1e3).toFixed(1)+"K"; if(v>=10) return "$"+Math.round(v); return "$"+v.toFixed(2); }; const comp=d&&d.compaction&&typeof d.compaction==="object"?d.compaction:null; const compHtml=(()=>{ if(!comp) return `<div class="usage-compaction" data-compaction-telemetry><h4>Compaction telemetry</h4><p class="usage-compaction-muted">No compaction events reported yet.</p></div>`; const tot=comp.totals&&typeof comp.totals==="object"?comp.totals:comp; const n=Number(tot.compactions)||0, ok=Number(tot.ok)||0, fail=Number(tot.failed)||0, warm=Number(tot.warm)||0, cold=Number(tot.cold)||0; const ovTok=Number((tot.overhead_tokens&&typeof tot.overhead_tokens==="object"?tot.overhead_tokens.total:tot.overhead_tokens)||0); const ovUsd=Number(tot.overhead_usd)||0, share=Number(tot.compaction_token_share)||0, outShare=Number(tot.compaction_output_share)||0; const arms=Array.isArray(comp.by_arm)?comp.by_arm.filter(a=>a&&typeof a==="object"&&(Number(a.compactions)||0)>0):[]; const armHtml=arms.map(a=>{ const at=Number((a.overhead_tokens&&typeof a.overhead_tokens==="object"?a.overhead_tokens.total:a.overhead_tokens)||0); return `<div class="usage-compaction-muted">${esc(a.arm||"(default)")}: ${esc(a.compactions||0)} compaction${a.compactions===1?"":"s"} · ${esc((100*(Number(a.compaction_token_share)||0)).toFixed(1))}% token share · ${esc(ft(at))} overhead tokens</div>`; }).join(""); return `<div class="usage-compaction" data-compaction-telemetry><h4>Compaction telemetry</h4><div class="usage-compaction-row"><span>${esc(n)} compaction${n===1?"":"s"} (${esc(ok)} ok${fail?", "+esc(fail)+" failed":""})</span><span>warm ${esc(warm)} / cold ${esc(cold)}</span><span>overhead ${esc(ft(ovTok))} tokens (${esc(fu(ovUsd))})</span><span>token share ${esc((100*share).toFixed(1))}%${outShare?` · output ${esc((100*outShare).toFixed(1))}%`:""}</span></div>${armHtml}</div>`; })(); return `<article class="settings-card"><h3>Measured tokens, estimated spend & subscription engines</h3><p>${esc(d.note)}</p>${(d.engines||[]).map(r=>`<div class="usage-engine"><strong>${esc(r.engine)}</strong><span><span title="${r.measured_runs?Number(r.tokens).toLocaleString()+" tokens":""}">${r.measured_runs?ft(r.tokens)+" tokens":"Tokens unknown"}</span> · <span title="${(r.spend_runs||r.measured_calls)?"$"+Number(r.estimated_spend).toFixed(2):""}">${(r.spend_runs||r.measured_calls)?fu(r.estimated_spend)+" estimated":"Spend unknown"}</span></span><small>${esc(r.tracking)} · ${r.measured_runs}/${r.runs} runs measured${r.measured_calls?` · ${r.measured_calls} paid helper calls measured`:""}</small></div>`).join("")}${compHtml}</article>`; }
   const POINTS_HELP="Merged pull requests and finished work threads without a pull request, each weighted by its size (small 1, medium 2, large 3, hierarchical 4), divided by the days in the period. A thread with a merged pull request counts once.";
   function quietScorecard(d,q,per,filt){
     const c=d.scorecard, now=c.current, metrics=now.metrics, ref=c.reference?.metrics||{};
@@ -2902,7 +3295,7 @@ ${statCard(m,"failovers","moved to another engine",false,Object.entries(n.failov
     startToFirstPr:"Start → first PR",startToLastPr:"Start → last PR",firstToLastPr:"First → last PR",lastPrToOutcome:"Last PR → outcome",endToEnd:"End to end",
     requestToFirstMerge:"Request → first merge",requestToFinalMerge:"Request → final merge",requestToPrClose:"Request → PR closed",
     requestToAcceptance:"Request → acceptance",mergeToAcceptance:"Merge → acceptance"};
-  let cyData=null, cyErr="", qtData=null, qtErr="", cySeq=0;
+  let cyData=null, cyErr="", qtData=null, qtErr="", usData=null, cySeq=0;
   const cyNum=v=>Number(v).toLocaleString("en",{maximumFractionDigits:1});
   const cyUtc=s=>{ const t=Date.parse(s); return Number.isFinite(t)?new Date(t).toISOString().slice(0,16).replace("T"," ")+" UTC":esc(s); };
   const cyCounts=x=>`<small class="cy-n">n ${cyNum(x?.n||0)} · unreported ${cyNum(x?.unreported||0)}</small>`;
@@ -2961,13 +3354,26 @@ ${grid}
     return `<section class="sc-engines cy" data-cy="quota">${head}${parked}${vmLine}
 ${accs.length?`<div class="sc-scroll"><table class="cy-quota"><thead><tr><th>Account</th><th>Level</th><th>Used</th><th>Next expected reset</th></tr></thead><tbody>${rows}</tbody></table></div>`:`<p><span class="cy-none">no subscription accounts measured yet</span></p>`}
 <p>Used is the fullest window that still counts. The reset source is live when a run or probe reported it, schedule when it comes from the reset calendar.${q.enforce===false?" Continuity routing is off.":""}</p></section>`; }
-  function cyRender(){ const box=$("dash-cy"); if(box) box.innerHTML=cycleHtml(cyData,dashQ.cycStage||"endToEnd")+quotaHtml(qtData); }
+  function statsCompactionHtml(u){
+    const comp=u&&u.compaction&&typeof u.compaction==="object"?u.compaction:null;
+    const head=`<div class="sc-engines-h"><h3>Compaction telemetry</h3><span>GET /api/usage</span></div>`;
+    if(!comp) return `<section class="sc-engines cy" data-cy="compaction">${head}<p>No compaction events reported yet.</p></section>`;
+    const tot=comp.totals&&typeof comp.totals==="object"?comp.totals:comp;
+    const ft=n=>{ n=Number(n)||0; if(n>=1e9) return (n/1e9).toFixed(1)+"B"; if(n>=1e6) return Math.round(n/1e6)+"M"; if(n>=1e3) return Math.round(n/1e3)+"K"; return String(Math.round(n)); };
+    const ovTok=Number((tot.overhead_tokens&&typeof tot.overhead_tokens==="object"?tot.overhead_tokens.total:tot.overhead_tokens)||0);
+    const ovUsd=Number(tot.overhead_usd)||0, share=Number(tot.compaction_token_share)||0, outShare=Number(tot.compaction_output_share)||0;
+    const arms=Array.isArray(comp.by_arm)?comp.by_arm.filter(a=>a&&typeof a==="object"&&(Number(a.compactions)||0)>0):[];
+    const armTable=arms.length?`<div class="sc-scroll"><table class="cy-stages"><thead><tr><th>Arm</th><th>Compactions</th><th>Warm / Cold</th><th>Overhead</th><th>Token share</th></tr></thead><tbody>${arms.map(a=>{ const at=Number((a.overhead_tokens&&typeof a.overhead_tokens==="object"?a.overhead_tokens.total:a.overhead_tokens)||0); return `<tr><td>${esc(a.arm||"(default)")}</td><td>${esc(a.compactions||0)} (${esc(a.ok||0)} ok)</td><td>${esc(a.warm||0)} / ${esc(a.cold||0)}</td><td>${esc(ft(at))} · $${esc((Number(a.overhead_usd)||0).toFixed(2))}</td><td>${esc((100*(Number(a.compaction_token_share)||0)).toFixed(1))}%</td></tr>`; }).join("")}</tbody></table></div>`:"";
+    return `<section class="sc-engines cy" data-cy="compaction">${head}<div class="usage-compaction-row"><span>${esc(tot.compactions||0)} compaction${tot.compactions===1?"":"s"} (${esc(tot.ok||0)} ok${tot.failed?", "+esc(tot.failed)+" failed":""})</span><span>warm ${esc(tot.warm||0)} / cold ${esc(tot.cold||0)}</span><span>overhead ${esc(ft(ovTok))} tokens ($${esc(ovUsd.toFixed(2))})</span><span>token share ${esc((100*share).toFixed(1))}%${outShare?` · output ${esc((100*outShare).toFixed(1))}%`:""}</span></div>${armTable}</section>`;
+  }
+  function cyRender(){ const box=$("dash-cy"); if(box) box.innerHTML=cycleHtml(cyData,dashQ.cycStage||"endToEnd")+quotaHtml(qtData)+statsCompactionHtml(usData)+`<div id="dash-handover">${handoverCardHtml(handoverState)}</div>`; }
   async function cyLoad(){ const seq=++cySeq;
     const get=async u=>{ const r=await fetch(u,{cache:"no-store"}); const j=await r.json().catch(()=>({})); if(!r.ok) throw new Error(j.error||("HTTP "+r.status)); return j; };
-    const [c,q]=await Promise.allSettled([get("/api/stats/cycle-times"),get("/api/quota")]);
+    const [c,q,u]=await Promise.allSettled([get("/api/stats/cycle-times"),get("/api/quota"),get("/api/usage")]);
     if(seq!==cySeq) return;
     if(c.status==="fulfilled"){ cyData=c.value; cyErr=""; } else { cyErr=c.reason?.message||String(c.reason); if(!cyData) cyData=null; }
     if(q.status==="fulfilled"){ qtData=q.value; qtErr=""; } else { qtErr=q.reason?.message||String(q.reason); }
+    if(u.status==="fulfilled"){ usData=u.value; if(usData&&(usData.supervisor_handover||usData.handover)&&!handoverState.data) handoverState={...handoverState,loaded:true,data:usData.supervisor_handover||usData.handover}; }
     cyRender(); }
   function dashHtml(d,q){ const t=d.totals||{}, ser=dashSeries(d), label=k=>(DASH_DIMS.find(x=>x[0]===k)||[k,k])[1];
     const per=[["day","24 hours"],["week","7 days"]].map(([k,l])=>`<button class="dash-chip" data-dash-period="${k}" aria-pressed="${q.period===k}">${l}</button>`).join("");
