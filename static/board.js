@@ -1631,6 +1631,7 @@
         }else{
           pluginsState.installStatus=j.message||("Installed "+spec);
           pluginsState.installDraft="";
+          const curInp=$("plugin-install-spec"); if(curInp) curInp.value="";
           pluginsState.installBusy=false;
           await loadPlugins();
           return;
