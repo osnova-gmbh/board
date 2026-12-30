@@ -3830,9 +3830,11 @@ class SqliteBoardStore:
             con.execute("DELETE FROM supervisor_handover WHERE id=?", (str(row_id),))
 
     @staticmethod
-    def read_live_pids_readonly(db_path: Path) -> list[tuple[Any, Any]]:
-        """Read (pid, started_identity) pairs from threads and active runs using a read-only SQLite connection."""
-        pairs: list[tuple[Any, Any]] = []
+    def read_recorded_pid_records(db_path: Path) -> list[tuple[Any, Any]]:
+        """Read-only snapshot of (pid, started) pairs persisted in threads and active runs."""
+        records: list[tuple[Any, Any]] = []
+        if not db_path.is_file():
+            return records
         con: sqlite3.Connection | None = None
         try:
             con = sqlite3.connect(f"{db_path.resolve().as_uri()}?mode=ro", uri=True, timeout=2.0)
@@ -3844,7 +3846,7 @@ class SqliteBoardStore:
                     except (TypeError, ValueError):
                         continue
                     if isinstance(body, dict):
-                        pairs.append((body.get("pid"), body.get("pidStarted")))
+                        records.append((body.get("pid"), body.get("pidStarted")))
             if "runs" in tables:
                 for (payload_json,) in con.execute("SELECT payload_json FROM runs WHERE state = 'active'"):
                     try:
@@ -3852,14 +3854,14 @@ class SqliteBoardStore:
                     except (TypeError, ValueError):
                         continue
                     if isinstance(payload, dict):
-                        pairs.append((payload.get("pid"), payload.get("pidStarted")))
-                        pairs.append((payload.get("watcher_pid"), payload.get("watcher_started")))
+                        records.append((payload.get("pid"), payload.get("pidStarted")))
+                        records.append((payload.get("watcher_pid"), payload.get("watcher_started")))
         except (OSError, sqlite3.Error):
-            return pairs
+            return records
         finally:
             if con is not None:
                 con.close()
-        return pairs
+        return records
 
 
 def thread_rollup_summary(

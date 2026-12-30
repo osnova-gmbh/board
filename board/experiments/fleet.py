@@ -827,7 +827,7 @@ def _db_live_pids(entry: dict[str, Any]) -> list[int]:
         seen.add(raw_pid)
         found.append(raw_pid)
 
-    for raw_pid, raw_started in db.SqliteBoardStore.read_live_pids_readonly(db_path):
+    for raw_pid, raw_started in db.SqliteBoardStore.read_recorded_pid_records(db_path):
         _maybe_add(raw_pid, raw_started)
     return found
 
