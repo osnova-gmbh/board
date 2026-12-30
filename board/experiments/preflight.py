@@ -13,11 +13,11 @@ import re
 import subprocess
 import threading
 import time
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, field
 from typing import Any
 
-from .. import config
+from .. import compaction, config
 
 _UNKNOWN_SKILL_RE = re.compile(r"\bunknown\s+skill\b", re.I)
 _TERMINAL_TYPES = frozenset({"result", "turn.completed", "turn/completed", "turn_end"})
@@ -32,9 +32,48 @@ class Turn1Expectation:
     expected_skill: str = ""
     forbid_skills: bool = False
     no_failover: bool = True
-    compaction_mode: str = ""       # "", "on", or "off"
+    compaction_mode: str = ""       # "", "off", "boundary", "pre_idle", "both" (or legacy "on")
     compaction_window: str = ""
     plugin_digest: str = ""
+
+
+def expectation_for_arm(
+    arm_cfg: Mapping[str, Any],
+    *,
+    served_model: str = "",
+    worktree_sha: str = "",
+    require_clean: bool = True,
+    expected_skill: str = "",
+    forbid_skills: bool = False,
+    no_failover: bool = True,
+    plugin_digest: str = "",
+) -> Turn1Expectation:
+    """Derive a Turn1Expectation directly from an arm config using board.compaction settings."""
+    comp_mode = ""
+    comp_window = ""
+    comp = arm_cfg.get("compaction")
+    if isinstance(comp, str) and comp.strip():
+        comp_raw: dict[str, Any] = {"mode": comp.strip().lower()}
+    elif isinstance(comp, Mapping):
+        comp_raw = dict(comp)
+    else:
+        comp_raw = {}
+    if comp_raw:
+        cfg = compaction.settings(raw_settings=comp_raw)
+        comp_mode = cfg.mode
+        env_overrides = compaction.claude_env(cfg=cfg)
+        comp_window = env_overrides.get("CLAUDE_CODE_AUTO_COMPACT_WINDOW", "")
+    return Turn1Expectation(
+        served_model=served_model,
+        worktree_sha=worktree_sha,
+        require_clean=require_clean,
+        expected_skill=expected_skill,
+        forbid_skills=forbid_skills,
+        no_failover=no_failover,
+        compaction_mode=comp_mode,
+        compaction_window=comp_window,
+        plugin_digest=plugin_digest,
+    )
 
 
 @dataclass(frozen=True)
@@ -257,11 +296,23 @@ def verify_turn1_events(
             fail_reason = "BOARD_NO_FAILOVER is not enabled for comparative arm"
 
     if not fail_reason and expect.compaction_mode == "off":
-        if str(comp_env.get("DISABLE_AUTO_COMPACT", "")) != "1":
-            fail_reason = "compaction OFF arm missing DISABLE_AUTO_COMPACT=1"
-    elif not fail_reason and expect.compaction_mode == "on":
+        obs_mode = str(comp_env.get("BOARD_COMPACTION_MODE", "")).strip().lower()
+        disabled = str(comp_env.get("DISABLE_AUTO_COMPACT", "")) == "1"
+        if obs_mode in ("boundary", "pre_idle", "both"):
+            fail_reason = f"compaction OFF arm unexpectedly enabled BOARD_COMPACTION_MODE={obs_mode!r}"
+        elif comp_env.get("CLAUDE_CODE_AUTO_COMPACT_WINDOW"):
+            fail_reason = "compaction OFF arm unexpectedly set CLAUDE_CODE_AUTO_COMPACT_WINDOW"
+        elif obs_mode != "off" and not disabled:
+            fail_reason = "compaction OFF arm missing BOARD_COMPACTION_MODE=off or DISABLE_AUTO_COMPACT=1"
+    elif not fail_reason and expect.compaction_mode in ("on", "boundary", "pre_idle", "both"):
+        obs_mode = str(comp_env.get("BOARD_COMPACTION_MODE", "")).strip().lower()
         if str(comp_env.get("DISABLE_AUTO_COMPACT", "")) == "1":
             fail_reason = "compaction ON arm unexpectedly set DISABLE_AUTO_COMPACT=1"
+        elif expect.compaction_mode != "on" and obs_mode != expect.compaction_mode:
+            fail_reason = (
+                f"compaction mode mismatch: got BOARD_COMPACTION_MODE={obs_mode or 'missing'!r}, "
+                f"expected {expect.compaction_mode!r}"
+            )
         elif expect.compaction_window and comp_env.get("CLAUDE_CODE_AUTO_COMPACT_WINDOW") != expect.compaction_window:
             fail_reason = (
                 f"compaction ON window mismatch: got {comp_env.get('CLAUDE_CODE_AUTO_COMPACT_WINDOW')!r}, "

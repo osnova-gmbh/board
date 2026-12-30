@@ -16,8 +16,10 @@ os.environ["BOARD_DATA"] = str(TMP / "data")
 os.environ["BOARD_SETTINGS"] = str(TMP / "no-settings.json")
 os.environ["BOARD_DOTENV"] = "0"
 sys.path.insert(0, str(ROOT))
+for _name in [n for n in sys.modules if n == "board" or n.startswith("board.")]:
+    del sys.modules[_name]
 
-from board import app, continuity, generations, reviews, store, usage
+from board import app, compaction, continuity, generations, reviews, store, usage
 from board.experiments import (
     BudgetCaps,
     BudgetSnapshot,
@@ -26,7 +28,9 @@ from board.experiments import (
     Turn1Receipt,
     check_budget,
     check_stop_rules,
+    collect_compaction_summary,
     count_gh_calls,
+    expectation_for_arm,
     fleet as exp_fleet,
     load_spec,
     runner,
@@ -208,14 +212,48 @@ class ExperimentEngineTests(unittest.TestCase):
         self.assertFalse(leaked_skill.ok)
         self.assertIn("no-skill control", leaked_skill.reason)
 
-        # Compaction OFF requires DISABLE_AUTO_COMPACT=1.
+        # Compaction OFF requires BOARD_COMPACTION_MODE=off or DISABLE_AUTO_COMPACT=1 and no window override.
         bad_comp = verify_turn1_events(
             [{"type": "system", "subtype": "init", "model": "claude-opus-5-5"}, {"type": "result"}],
             Turn1Expectation(compaction_mode="off"),
             observed_env={"BOARD_NO_FAILOVER": "1"},
         )
         self.assertFalse(bad_comp.ok)
-        self.assertIn("DISABLE_AUTO_COMPACT", bad_comp.reason)
+        self.assertIn("BOARD_COMPACTION_MODE=off", bad_comp.reason)
+
+        good_comp_off = verify_turn1_events(
+            [{"type": "system", "subtype": "init", "model": "claude-opus-5-5"}, {"type": "result"}],
+            Turn1Expectation(compaction_mode="off"),
+            observed_env={"BOARD_NO_FAILOVER": "1", "BOARD_COMPACTION_MODE": "off"},
+        )
+        self.assertTrue(good_comp_off.ok, good_comp_off.reason)
+
+        # Boundary mode derived from E-004 arm checks BOARD_COMPACTION_MODE and CLAUDE_CODE_AUTO_COMPACT_WINDOW.
+        e004 = load_spec(ROOT / "docs" / "experiments" / "E-004" / "spec.yaml")
+        exp_boundary = expectation_for_arm(e004.arms["boundary"])
+        self.assertEqual(exp_boundary.compaction_mode, "boundary")
+        self.assertEqual(exp_boundary.compaction_window, "400000")
+        good_boundary = verify_turn1_events(
+            [{"type": "system", "subtype": "init", "model": "claude-opus-5-5"}, {"type": "result"}],
+            exp_boundary,
+            observed_env={
+                "BOARD_NO_FAILOVER": "1",
+                "BOARD_COMPACTION_MODE": "boundary",
+                "CLAUDE_CODE_AUTO_COMPACT_WINDOW": "400000",
+            },
+        )
+        self.assertTrue(good_boundary.ok, good_boundary.reason)
+        wrong_mode = verify_turn1_events(
+            [{"type": "system", "subtype": "init", "model": "claude-opus-5-5"}, {"type": "result"}],
+            exp_boundary,
+            observed_env={
+                "BOARD_NO_FAILOVER": "1",
+                "BOARD_COMPACTION_MODE": "pre_idle",
+                "CLAUDE_CODE_AUTO_COMPACT_WINDOW": "400000",
+            },
+        )
+        self.assertFalse(wrong_mode.ok)
+        self.assertIn("compaction mode mismatch", wrong_mode.reason)
 
     def test_abort_controller_cancels_siblings_atomically(self) -> None:
         cancelled: list[str] = []
@@ -300,19 +338,107 @@ class ExperimentEngineTests(unittest.TestCase):
         self.assertEqual(plan["env_flags"]["BOARD_FLEET_MODE"], "1")
         self.assertEqual(plan["env_flags"]["BOARD_NO_FAILOVER"], "1")
 
-    def test_compaction_telemetry_extraction(self) -> None:
-        log = self.tmp / "run.jsonl"
-        rows = [
-            {"type": "system", "subtype": "compact_boundary", "compact_metadata": {"pre_tokens": 410000, "post_tokens": 35000}},
-            {"usage": {"cache_read_input_tokens": 10000, "cache_creation_input_tokens": 80000}},
-            {"usage": {"cache_read_input_tokens": 90000, "cache_creation_input_tokens": 2000}},
-        ]
-        log.write_text("\n".join(json.dumps(r) for r in rows) + "\n", encoding="utf-8")
-        metrics = runner.extract_compaction_metrics(log)
-        self.assertEqual(metrics["compact_events"], 1)
-        self.assertEqual(metrics["pre_tokens"], [410000])
-        self.assertEqual(metrics["post_tokens"], [35000])
-        self.assertEqual(metrics["cold_rewrites"], 1)
+    def test_e004_compaction_settings_env_and_usage_summary_integration(self) -> None:
+        e004 = load_spec(ROOT / "docs" / "experiments" / "E-004" / "spec.yaml")
+        ctrl_settings = exp_fleet._arm_settings({}, e004.arms["control"], use_fixture=False, exp_id="E-004", arm_name="control")
+        bnd_settings = exp_fleet._arm_settings({}, e004.arms["boundary"], use_fixture=False, exp_id="E-004", arm_name="boundary")
+        ctrl_cfg = compaction.settings(raw_settings=ctrl_settings["compaction"])
+        bnd_cfg = compaction.settings(raw_settings=bnd_settings["compaction"])
+        self.assertEqual(ctrl_cfg.mode, "off")
+        self.assertEqual(ctrl_cfg.experiment_arm, "E-004:control")
+        self.assertEqual(bnd_cfg.mode, "boundary")
+        self.assertEqual(bnd_cfg.boundary_threshold_tokens, 275_000)
+        self.assertEqual(bnd_cfg.claude_auto_compact_window, 400_000)
+        self.assertTrue(bnd_cfg.claude_use_cli_flag)
+        self.assertEqual(bnd_cfg.experiment_arm, "E-004:boundary")
+
+        ctrl_env = exp_fleet._build_env(
+            name="E-004-control-0",
+            exp_id="E-004",
+            arm="control",
+            port=7900,
+            data_dir=self.tmp / "ctrl-data",
+            settings_file=self.tmp / "ctrl-settings.json",
+            policy_file=self.tmp / "policy.json",
+            authority_file=self.tmp / "authority.md",
+            use_fixture=True,
+            fake_gh_env={},
+            arm_cfg=e004.arms["control"],
+            base_env={"CLAUDE_CODE_AUTO_COMPACT_WINDOW": "999999"},
+        )
+        self.assertEqual(ctrl_env["BOARD_COMPACTION_MODE"], "off")
+        self.assertNotIn("CLAUDE_CODE_AUTO_COMPACT_WINDOW", ctrl_env)
+
+        bnd_env = exp_fleet._build_env(
+            name="E-004-boundary-0",
+            exp_id="E-004",
+            arm="boundary",
+            port=7901,
+            data_dir=self.tmp / "bnd-data",
+            settings_file=self.tmp / "bnd-settings.json",
+            policy_file=self.tmp / "policy.json",
+            authority_file=self.tmp / "authority.md",
+            use_fixture=True,
+            fake_gh_env={},
+            arm_cfg=e004.arms["boundary"],
+            base_env={},
+        )
+        self.assertEqual(bnd_env["BOARD_COMPACTION_MODE"], "boundary")
+        self.assertEqual(bnd_env["CLAUDE_CODE_AUTO_COMPACT_WINDOW"], "400000")
+
+        # Write real usage + compaction events through board.usage and aggregate via runner.
+        ctrl_dir = self.tmp / "arm-control"
+        bnd_dir = self.tmp / "arm-boundary"
+        ctrl_dir.mkdir()
+        bnd_dir.mkdir()
+        with mock.patch.object(usage, "LEDGER", bnd_dir / "usage.jsonl"):
+            with mock.patch.dict(os.environ, {"BOARD_EXP_ID": "E-004", "BOARD_EXP_ARM": "boundary"}, clear=False):
+                usage.record_start("T1", "r1", {"cwd": str(self.tmp), "engine": "claude", "compaction": e004.arms["boundary"]["compaction"]})
+                (bnd_dir / "usage.jsonl").open("a", encoding="utf-8").write(
+                    json.dumps({"ev": "end", "run": "r1", "at": 100.0, "use": {"claude-opus-5-5": {"in": 60_000, "cw": 0, "out": 40_000, "cr": 100_000}}}) + "\n"
+                )
+                usage.record_compaction(
+                    "T1",
+                    "c1",
+                    engine="claude",
+                    model="claude-opus-5-5",
+                    trigger="boundary",
+                    mode="boundary",
+                    ok=True,
+                    cache_state="warm",
+                    pre_context_tokens=310_000,
+                    post_context_tokens=42_000,
+                    overhead_tokens={"in": 1_000, "cw": 38_000, "out": 8_000, "cr": 300_000, "total": 47_000},
+                    overhead_usd=0.526,
+                )
+        summary = collect_compaction_summary([ctrl_dir, bnd_dir])
+        self.assertEqual(summary["totals"]["compactions"], 1)
+        self.assertEqual(summary["totals"]["warm"], 1)
+        self.assertAlmostEqual(summary["totals"]["overhead_usd"], 0.526, places=4)
+        self.assertAlmostEqual(summary["totals"]["compaction_token_share"], 47_000 / 147_000, places=4)
+        self.assertEqual(summary["by_arm"][0]["arm"], "E-004:boundary")
+
+        # Runner attaches #1538 compaction summary automatically on E-004 paired runs.
+        res = runner.run_paired_tasks(
+            e004,
+            [{"id": "t1"}],
+            executor=lambda _t, arm, _c: {"passed": True, "cost_usd": 1.0 if arm == "control" else 0.7},
+            probe=lambda arm, _c, expect: verify_turn1_events(
+                [{"type": "system", "subtype": "init"}, {"type": "result"}],
+                expect,
+                observed_env=(
+                    {"BOARD_NO_FAILOVER": "1", "BOARD_COMPACTION_MODE": "off"}
+                    if arm == "control"
+                    else {"BOARD_NO_FAILOVER": "1", "BOARD_COMPACTION_MODE": "boundary", "CLAUDE_CODE_AUTO_COMPACT_WINDOW": "400000"}
+                ),
+            ),
+            ledger_path=self.ledger,
+            evidence_dir=self.evidence,
+            arm_data_dirs=[ctrl_dir, bnd_dir],
+        )
+        self.assertEqual(res.verdict, "confirmed")
+        self.assertEqual(res.numbers["compaction"]["totals"]["compactions"], 1)
+        self.assertEqual(res.numbers["compaction"]["by_arm"][0]["arm"], "E-004:boundary")
 
 
 if __name__ == "__main__":

@@ -12,12 +12,12 @@ import re
 import subprocess
 import sys
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from typing import Any
 
-from .. import generations
+from .. import compaction, generations, usage
 from .budget import BudgetCaps, BudgetSnapshot, check_stop_rules, collect_spend_from_usage, count_gh_calls
-from .preflight import PreflightAbortController, Turn1Expectation, Turn1Receipt
+from .preflight import PreflightAbortController, Turn1Expectation, Turn1Receipt, expectation_for_arm
 from .spec import ExperimentSpec, ResultRecord, append_event, validate_spec, write_result
 
 _OPUS_WIN_REJECT_RE = re.compile(r"reject\s+if\s+\w+\s+wins\s+(\d+)\s+or\s+more\s+of\s+(\d+)", re.I)
@@ -33,58 +33,21 @@ def exact_sign_test_p(wins: int, losses: int) -> float:
     return total / (2**n)
 
 
-def extract_compaction_metrics(log_path: pathlib.Path) -> dict[str, Any]:
-    """Extract compaction & cache-reuse telemetry from one run JSONL log (used by E-004)."""
-    events = 0
-    pre_tokens: list[int] = []
-    post_tokens: list[int] = []
-    cache_read = 0
-    cache_write = 0
-    cold_rewrites = 0
-    if not log_path.is_file():
-        return {
-            "compact_events": 0,
-            "pre_tokens": [],
-            "post_tokens": [],
-            "cache_read_tokens": 0,
-            "cache_write_tokens": 0,
-            "cold_rewrites": 0,
-        }
-    for line in log_path.read_text(encoding="utf-8", errors="replace").splitlines():
-        try:
-            ev = json.loads(line)
-        except ValueError:
+def collect_compaction_summary(data_dirs: Iterable[pathlib.Path]) -> dict[str, Any]:
+    """Aggregate compaction telemetry across arm ledgers via board.usage and board.compaction (E-004)."""
+    dirs = [pathlib.Path(d) for d in data_dirs]
+    if len(dirs) == 1:
+        return usage.compaction_summary(dirs[0] / "usage.jsonl")
+    all_events: list[dict[str, Any]] = []
+    all_runs: list[dict[str, Any]] = []
+    for data_dir in dirs:
+        ledger = data_dir / "usage.jsonl"
+        if not ledger.is_file():
             continue
-        if not isinstance(ev, dict):
-            continue
-        if (ev.get("type") == "system" and ev.get("subtype") == "compact_boundary") or ev.get("type") in (
-            "compact_compacted",
-            "thread.compacted",
-            "auto_compaction_end",
-        ):
-            events += 1
-            meta_raw = ev.get("compact_metadata")
-            meta: dict[str, Any] = meta_raw if isinstance(meta_raw, dict) else ev
-            if isinstance(meta.get("pre_tokens"), int):
-                pre_tokens.append(meta["pre_tokens"])
-            if isinstance(meta.get("post_tokens"), int):
-                post_tokens.append(meta["post_tokens"])
-        usage = ev.get("usage")
-        if isinstance(usage, dict):
-            cr = int(usage.get("cache_read_input_tokens") or 0)
-            cw = int(usage.get("cache_creation_input_tokens") or 0)
-            cache_read += cr
-            cache_write += cw
-            if cw > 50_000 and cw > cr:
-                cold_rewrites += 1
-    return {
-        "compact_events": events,
-        "pre_tokens": pre_tokens,
-        "post_tokens": post_tokens,
-        "cache_read_tokens": cache_read,
-        "cache_write_tokens": cache_write,
-        "cold_rewrites": cold_rewrites,
-    }
+        all_events.extend(usage.compaction_events(ledger))
+        runs, _ = usage.load(ledger)
+        all_runs.extend(runs.values())
+    return compaction.summarize_events(all_events, all_runs)
 
 
 def evaluate_paired_rule(
@@ -258,7 +221,11 @@ def run_paired_tasks(
 
     # Probe every arm BEFORE scheduling any task work.
     for arm_name in arm_names:
-        expect = expect_for_arm(arm_name, spec.arms[arm_name]) if expect_for_arm else Turn1Expectation()
+        expect = (
+            expect_for_arm(arm_name, spec.arms[arm_name])
+            if expect_for_arm
+            else expectation_for_arm(spec.arms[arm_name])
+        )
         receipt = probe(arm_name, spec.arms[arm_name], expect)
         if not abort.record_receipt(arm_name, "canary", receipt):
             res = ResultRecord(
@@ -377,6 +344,10 @@ def run_paired_tasks(
             variant_cost=v_cost,
         )
         nums["tasks_started"] = total_runs
+        if arm_data_dirs and (
+            spec.factor.get("setting") == "compaction" or any("compaction" in cfg for cfg in spec.arms.values())
+        ):
+            nums["compaction"] = collect_compaction_summary(arm_data_dirs)
         if spec.id.startswith("AA-"):
             # A/A sanity pass: requires at least one completed pair, no early stop, and no large gap.
             pairs = c_wins + v_wins + ties

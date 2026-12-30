@@ -272,9 +272,7 @@ def record_start(tid: str, run_id: str, t: dict[str, Any], msg: dict[str, Any] |
                    sizeSource="triage" if t.get("size") else "estimate", runPurpose="rework" if (msg or {}).get("reviewFix") else (msg or {}).get("runPurpose"))
         if msg and msg.get("id"):
             row["msg"] = msg["id"]
-        arm = compaction.settings(t).experiment_arm
-        if arm:
-            row["experimentArm"] = arm
+        comp_arm = compaction.settings(t).experiment_arm
         # what of the thread's brief its engine left out or ran weaker (board/brief.py), so the stats show what ran
         notes = [*(t.get("briefNotes") or []), *((t.get("runNotes") or []) if row["engine"] == engines.CLAUDE else [])]
         if notes:
@@ -287,6 +285,9 @@ def record_start(tid: str, run_id: str, t: dict[str, Any], msg: dict[str, Any] |
             row["exp"] = str(exp)
         if arm:
             row["arm"] = str(arm)
+        eff_arm = comp_arm or (f"{exp}:{arm}" if exp and arm else str(arm or ""))
+        if eff_arm:
+            row["experimentArm"] = str(eff_arm)[:80]
         gone = missing(row)
         if gone:
             row["missing"] = gone
@@ -427,8 +428,15 @@ def record_compaction(
     }
     if reason:
         row["reason"] = str(reason)[:200]
-    if experiment_arm:
-        row["experimentArm"] = str(experiment_arm)[:80]
+    exp_id = os.environ.get("BOARD_EXP_ID") or ""
+    exp_arm = os.environ.get("BOARD_EXP_ARM") or ""
+    eff_arm = experiment_arm or (f"{exp_id}:{exp_arm}" if exp_id and exp_arm else exp_arm)
+    if eff_arm:
+        row["experimentArm"] = str(eff_arm)[:80]
+    if exp_id:
+        row["exp"] = exp_id
+    if exp_arm:
+        row["arm"] = exp_arm
     _safe(lambda: _append([row]))
     return row
 

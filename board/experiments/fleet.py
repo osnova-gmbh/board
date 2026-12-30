@@ -18,7 +18,7 @@ import sys
 import time
 from typing import Any
 
-from .. import config
+from .. import compaction, config
 
 DEFAULT_PORT_START = 7900
 DEFAULT_PORT_END = 7999
@@ -104,11 +104,20 @@ def _make_fake_gh_bin(bin_dir: pathlib.Path, repo_root: pathlib.Path, state_file
     }
 
 
-def _arm_settings(base: dict[str, Any], overlay: dict[str, Any], *, use_fixture: bool) -> dict[str, Any]:
+def _arm_settings(
+    base: dict[str, Any],
+    overlay: dict[str, Any],
+    *,
+    use_fixture: bool,
+    exp_id: str = "",
+    arm_name: str = "",
+) -> dict[str, Any]:
     merged = json.loads(json.dumps(base))
     for k, v in overlay.items():
         if k in ("compaction", "claude_routing", "models", "effort", "fixture_agent", "failover_disabled"):
-            merged[k] = v
+            merged[k] = json.loads(json.dumps(v))
+    if isinstance(merged.get("compaction"), dict) and arm_name:
+        merged["compaction"].setdefault("experiment_arm", f"{exp_id}:{arm_name}" if exp_id else arm_name)
     if use_fixture:
         merged["agents"] = "fixture-agent"
         fx = merged.setdefault("fixture_agent", {})
@@ -162,9 +171,17 @@ def _build_env(
         env.setdefault("BOARD_FIXTURE_TURNS", "1")
     comp = arm_cfg.get("compaction")
     if isinstance(comp, str) and comp.strip():
-        env["BOARD_COMPACTION_MODE"] = comp.strip().lower()
-    elif isinstance(comp, dict) and isinstance(comp.get("mode"), str) and comp["mode"].strip():
-        env["BOARD_COMPACTION_MODE"] = comp["mode"].strip().lower()
+        comp_raw: dict[str, Any] = {"mode": comp.strip().lower()}
+    elif isinstance(comp, dict):
+        comp_raw = dict(comp)
+    else:
+        comp_raw = {}
+    if comp_raw:
+        comp_raw.setdefault("experiment_arm", f"{exp_id}:{arm}" if exp_id else arm)
+        comp_cfg = compaction.settings(raw_settings=comp_raw)
+        env["BOARD_COMPACTION_MODE"] = comp_cfg.mode
+        env.pop("CLAUDE_CODE_AUTO_COMPACT_WINDOW", None)
+        env.update(compaction.claude_env(cfg=comp_cfg))
     env.update(fake_gh_env)
     return env
 
@@ -253,7 +270,10 @@ def up(
                 board_cwd = wt_dir
             settings_file = inst_dir / "board-settings.json"
             settings_file.write_text(
-                json.dumps(_arm_settings(base_settings or {}, arm_cfg, use_fixture=use_fixture), indent=2),
+                json.dumps(
+                    _arm_settings(base_settings or {}, arm_cfg, use_fixture=use_fixture, exp_id=exp_id, arm_name=arm_name),
+                    indent=2,
+                ),
                 encoding="utf-8",
             )
             policy_file = inst_dir / "policy.json"

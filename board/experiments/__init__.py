@@ -11,9 +11,11 @@ from .preflight import (
     PreflightAbortController,
     Turn1Expectation,
     Turn1Receipt,
+    expectation_for_arm,
     verify_turn1_events,
     verify_worktree,
 )
+from .runner import collect_compaction_summary
 from .spec import (
     VERDICTS,
     ExperimentSpec,
@@ -39,8 +41,10 @@ __all__ = [
     "append_event",
     "check_budget",
     "check_stop_rules",
+    "collect_compaction_summary",
     "collect_spend_from_usage",
     "count_gh_calls",
+    "expectation_for_arm",
     "load_spec",
     "parse_yaml_or_json",
     "validate_spec",
