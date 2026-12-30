@@ -493,8 +493,23 @@ skills = _ilu.module_from_spec(_spec)
 _spec.loader.exec_module(skills)
 DATA = pathlib.Path(os.environ.get("BOARD_DATA") or _default_data_dir())   # tests point this at a throwaway folder
 PENDING, DECISIONS, LOGS = DATA / "pending", DATA / "decisions", DATA / "logs"
-for d in (DATA, PENDING, DECISIONS, LOGS):
-    d.mkdir(parents=True, exist_ok=True)
+
+
+def _is_readonly_cli() -> bool:
+    """True when invoked as a read-only CLI command (dry-run, list, --check-assets) that must not mutate DATA."""
+    if os.environ.get("BOARD_READONLY") == "1":
+        return True
+    argv = sys.argv or []
+    if len(argv) >= 2 and argv[1] in ("dry-run", "list", "--check-assets", "--help", "-h", "--version"):
+        prog = pathlib.Path(argv[0]).name.lower() if argv[0] else ""
+        if prog in ("housekeeping.py", "cli.py", "board", "board.exe", "-m"):
+            return True
+    return False
+
+
+if not _is_readonly_cli():
+    for d in (DATA, PENDING, DECISIONS, LOGS):
+        d.mkdir(parents=True, exist_ok=True)
 STATE_FILE = DATA / "state.json"
 PORT = int(os.environ.get("BOARD_PORT", "7820"))
 
