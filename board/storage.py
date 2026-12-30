@@ -384,6 +384,10 @@ def _is_credential_or_auth_name(name: str) -> bool:
         return True
     if low in _NESTED_EXACT_CRED_FILES or low.endswith(_CRED_SUFFIXES):
         return True
+    if low == ".env" or low.startswith(".env."):
+        return True
+    if low.startswith("id_") and not low.endswith(".pub"):
+        return True  # SSH private keys: id_rsa, id_ecdsa, id_dsa, id_*_sk, ...
     if any(marker in low for marker in ("api_key", "private_key", "id_rsa", "id_ed25519")):
         return True
     tokens = [tok for tok in _CRED_TOKEN_SPLIT.split(low) if tok]
