@@ -451,6 +451,17 @@ HELD_OPTIONS = [{"label": "start it", "text": "Board: start this thread.", "rec"
                 {"label": "discard it", "text": "Board: discard this thread.", "rec": False}]
 
 
+def _packaged_workdir() -> str:
+    """Working folder for a wheel install: never the package's own site-packages. The current folder, else the data folder."""
+    try:
+        cwd = pathlib.Path.cwd().resolve()
+        if cwd.is_dir() and "site-packages" not in cwd.parts and "dist-packages" not in cwd.parts:
+            return str(cwd)
+    except OSError:
+        pass
+    return str(config.DATA)
+
+
 def ensure_orch() -> bool:
     """A fresh board has no threads: the orchestrator's row (ORCH) is made at start, so the page has somewhere to send
     the first task. It runs in the board's own folder (local or cloud per orch_where). Returns True when it was made."""
@@ -458,10 +469,11 @@ def ensure_orch() -> bool:
         if "ORCH" in store.state["threads"]:
             return False
     engine = agents.own_engine("orch")
+    orch_dir = _packaged_workdir() if config.IS_PACKAGED_INSTALL else str(config.HERE)
     orch_t: dict[str, Any] = {
-        "id": "ORCH", "displayId": "ORCH", "uuid": str(uuid.uuid4()), "title": "orchestrator", "goal": "oversee the board's threads", "where": str(config.HERE),
-        "whereShort": config.HERE.name, "status": "need", "done": "", "left": "", "needs": "", "now": "",
-        "options": [], "ccid": "", "cwd": str(config.HERE), "driver": "board", "driverNote": "", "run": "idle",
+        "id": "ORCH", "displayId": "ORCH", "uuid": str(uuid.uuid4()), "title": "orchestrator", "goal": "oversee the board's threads", "where": orch_dir,
+        "whereShort": pathlib.Path(orch_dir).name, "status": "need", "done": "", "left": "", "needs": "", "now": "",
+        "options": [], "ccid": "", "cwd": orch_dir, "driver": "board", "driverNote": "", "run": "idle",
         "updated": store.now(), "mode": "default", "allowed": [], "engine": engine,
         "model": "", "effort": "",      # its effort: the setting "effort"."orch" (agents.default_effort); speed: agents.thread_speed
         "steering": True, "created": store.now(), "orchListed": agents.orch_engines(),
@@ -535,6 +547,8 @@ def default_folder() -> str:
     d = config.setting("default_folder", "")
     if isinstance(d, str) and d.strip() and not config.is_unc(d) and pathlib.Path(d.strip()).is_dir():
         return d.strip()
+    if config.IS_PACKAGED_INSTALL:
+        return _packaged_workdir()
     return str(config.HERE.parent)
 
 

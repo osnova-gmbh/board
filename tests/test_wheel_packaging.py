@@ -248,3 +248,68 @@ def test_rights_protection_covers_custom_settings_authority_and_policy_paths(tmp
         assert verdict.action == "user", (target, verdict)
         assert "machine-setup" in verdict.classes
 
+
+
+def _packaged_probe(tmp_path, code, *, cwd=None):
+    """Run code in a fresh interpreter that imports board from a copy laid out like a wheel install (no server.py, no .git)."""
+    site = tmp_path / "venv" / "lib" / "python3" / "site-packages"
+    shutil.copytree(ROOT / "board", site / "board", ignore=shutil.ignore_patterns("__pycache__", "_assets"))
+    assets = site / "board" / "_assets"
+    assets.mkdir()
+    for name in ("board-settings.example.json", "authority.example.md", "policy.example.json"):
+        shutil.copyfile(ROOT / name, assets / name)
+    for sub in ("static", "prompts"):
+        shutil.copytree(ROOT / sub, assets / sub)
+    (assets / "deploy").mkdir()
+    shutil.copytree(ROOT / "deploy" / "vps", assets / "deploy" / "vps")
+    data = tmp_path / "explicit-data"
+    xdg = tmp_path / "xdg"
+    env = {k: v for k, v in os.environ.items() if k not in ("BOARD_SETTINGS", "BOARD_AUTHORITY", "BOARD_HOME", "BOARD_POLICY")}
+    env.update(PYTHONPATH=str(site), BOARD_DATA=str(data), XDG_DATA_HOME=str(xdg), HOME=str(tmp_path / "home"), BOARD_DOTENV="0")
+    work = cwd or tmp_path
+    run = subprocess.run([sys.executable, "-c", code], cwd=str(work), env=env, capture_output=True, text=True, timeout=60, check=False)
+    return run, data, xdg, site
+
+
+def test_packaged_explicit_data_holds_user_files_and_first_boot_copy_succeeds(tmp_path):
+    code = "\n".join([
+        "import board.config as c",
+        "assert c.IS_PACKAGED_INSTALL is True",
+        "assert c.SETTINGS_FILE.parent == c.DATA and c.AUTHORITY_FILE.parent == c.DATA, (c.SETTINGS_FILE, c.DATA)",
+        "made = c.copy_examples()",
+        "assert sorted(made) == ['authority.md', 'board-settings.json'], made",
+        "print('OK')",
+    ])
+    run, data, xdg, _ = _packaged_probe(tmp_path, code)
+    assert run.returncode == 0 and "OK" in run.stdout, run.stderr
+    assert (data / "board-settings.json").is_file() and (data / "authority.md").is_file()
+    assert not xdg.exists(), "an explicit data folder must not touch XDG_DATA_HOME"
+
+
+def test_copy_examples_creates_missing_parent_folder(tmp_path, monkeypatch):
+    example = tmp_path / "ex.json"
+    example.write_text("{}", encoding="utf-8")
+    real = tmp_path / "no" / "such" / "dir" / "board-settings.json"
+    monkeypatch.setattr(config, "LOCAL_FILES", ((real, example),))
+    assert config.copy_examples() == ["board-settings.json"]
+    assert real.read_text(encoding="utf-8") == "{}"
+
+
+def test_packaged_orch_and_default_folder_never_use_site_packages(tmp_path):
+    work = tmp_path / "project"
+    work.mkdir()
+    code = "\n".join([
+        "import os, pathlib",
+        "from board import config, threads",
+        "assert config.IS_PACKAGED_INSTALL is True",
+        "assert 'site-packages' in config.HERE.parts",
+        "cwd = str(pathlib.Path.cwd().resolve())",
+        "df = threads.default_folder()",
+        "assert 'site-packages' not in pathlib.Path(df).parts and df == cwd, (df, cwd)",
+        "assert threads._packaged_workdir() == cwd",
+        "os.chdir(config.HERE)",
+        "assert threads._packaged_workdir() == str(config.DATA)",
+        "print('OK')",
+    ])
+    run, _, _, _ = _packaged_probe(tmp_path, code, cwd=work)
+    assert run.returncode == 0 and "OK" in run.stdout, run.stderr

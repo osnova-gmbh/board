@@ -215,7 +215,16 @@ def load_dotenv(path: pathlib.Path | None = None, environ: Any = None) -> dict[s
 if os.environ.get("BOARD_DOTENV") != "0":
     load_dotenv()
 
-_USER_CONFIG_BASE = _default_data_dir() if IS_PACKAGED_INSTALL else _FOLDER
+def _user_config_base() -> pathlib.Path:
+    """Where the user's own settings/authority/policy files live. A packaged install with an explicit BOARD_DATA (--data)
+    keeps them inside that folder, so it is self-contained; otherwise the default data folder (a checkout: the repo folder)."""
+    if not IS_PACKAGED_INSTALL:
+        return _FOLDER
+    explicit = (os.environ.get("BOARD_DATA") or "").strip()
+    return pathlib.Path(explicit) if explicit else _default_data_dir()
+
+
+_USER_CONFIG_BASE = _user_config_base()
 SETTINGS_FILE = pathlib.Path(os.environ.get("BOARD_SETTINGS") or _USER_CONFIG_BASE / "board-settings.json")
 # The user's own files stay out of the repository: the repository ships *.example versions, copied on first start.
 AUTHORITY_FILE = pathlib.Path(os.environ.get("BOARD_AUTHORITY") or _USER_CONFIG_BASE / "authority.md")
@@ -228,6 +237,7 @@ def copy_examples() -> list[str]:
     made = []
     for real, example in LOCAL_FILES:
         if not real.exists() and example.exists():
+            real.parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(example, real)
             made.append(real.name)
     return made
