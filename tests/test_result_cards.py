@@ -13,7 +13,7 @@ sys.path.insert(0, str(HERE))
 for _name in [n for n in sys.modules if n == "board" or n.startswith("board.")]:
     del sys.modules[_name]
 
-from board import config, db, result_cards, store, threads, web
+from board import config, db, decisions, result_cards, status, store, super_agent, threads, web
 
 assert config.DATA == TMP, "tests must never touch the real data folder"
 
@@ -235,6 +235,76 @@ class TestResultCards(unittest.TestCase):
         # Unknown card_id -> 404.
         code_missing, _ = _post("/api/cards/card_does_not_exist/settle", {"action_id": "accept"})
         self.assertEqual(code_missing, 404)
+
+    def _finish_turn(self, tid, mid, *, answer="done", summary=None):
+        """What runs.py does at a run's end: the thread shows the deciding placeholder, then the card is recorded."""
+        msg = {"id": mid, "thread": tid, "state": "answered", "answer": answer, "answeredAt": store.now()}
+        if summary:
+            msg["summary"] = summary
+        with store.lock:
+            store.state["messages"].append(msg)
+            t = store.state["threads"][tid]
+            t.update(deciding=True, status="working", needs=status.DECIDING_NOTE, complete=False)
+            t_snap, msg_snap = dict(t), dict(msg)
+        return result_cards.record_turn_card(tid, t_snap, msg_snap)
+
+    def test_deciding_placeholder_is_a_turn_result_and_the_decision_settles_the_kind(self):
+        with store.lock:
+            store.state["threads"]["W1"] = {"id": "W1", "title": "Work", "status": "working", "run": "idle", "options": []}
+        for i in range(5):
+            card = self._finish_turn("W1", f"w{i}")
+            assert card is not None
+            self.assertEqual(card["kind"], "turn_result", "the deciding placeholder is no question")
+            with store.lock:
+                t = store.state["threads"]["W1"]
+                t.pop("deciding", None)
+                t.update(needs="", complete=True, status="need")
+            decisions.refresh_turn_card("W1", {"id": f"w{i}"})
+            got = result_cards.get_card(card["card_id"])
+            assert got is not None
+            self.assertEqual(got["kind"], "turn_result")
+            self.assertIn("accept", [a["id"] for a in got["actions"]])
+        ask = self._finish_turn("W1", "w_ask")
+        assert ask is not None
+        with store.lock:
+            t = store.state["threads"]["W1"]
+            t.pop("deciding", None)
+            t.update(needs="Approve the production change?", complete=False, status="need")
+        decisions.refresh_turn_card("W1", {"id": "w_ask"})
+        got = result_cards.get_card(ask["card_id"])
+        assert got is not None
+        self.assertEqual(got["kind"], "escalation")
+        cards = result_cards.list_cards(thread_id="W1")
+        self.assertEqual(sum(c["kind"] == "escalation" for c in cards), 1)
+        self.assertEqual(sum(c["kind"] == "turn_result" for c in cards), 5)
+        snap = super_agent.aggregate_state()
+        self.assertEqual(sum(1 for c in snap["cards"]["escalation_items"] if c["thread_id"] == "W1"), 1)
+
+    def test_a_summary_written_before_the_run_end_card_is_not_reverted_to_fallback_text(self):
+        with store.lock:
+            store.state["threads"]["W2"] = {"id": "W2", "title": "Work", "status": "working", "run": "idle", "done": "raw done", "options": []}
+            live = {"id": "race1", "thread": "W2", "state": "answered", "answer": "raw", "answeredAt": store.now()}
+            store.state["messages"].append(live)
+            stale = dict(live)                       # the run end's snapshot, taken before the summary writer finished
+            live.update(title="Enriched title", summary="Enriched summary")
+        first = result_cards.record_turn_card("W2", dict(store.state["threads"]["W2"]), dict(live))
+        assert first is not None
+        again = result_cards.record_turn_card("W2", dict(store.state["threads"]["W2"]), stale)
+        assert again is not None
+        got = result_cards.get_card(first["card_id"])
+        assert got is not None
+        self.assertEqual(got["title"], "Enriched title")
+        self.assertEqual(got["summary"], "Enriched summary")
+
+    def test_enriched_summary_is_still_redacted_after_the_live_merge(self):
+        with store.lock:
+            store.state["threads"]["W3"] = {"id": "W3", "title": "Work", "status": "working", "run": "idle", "options": []}
+            live = {"id": "race2", "thread": "W3", "state": "answered", "answer": "x", "answeredAt": store.now(),
+                    "summary": "key sk-ant-api03-abcdefghijklmnopqrstuvwxyz0123456789 leaked"}
+            store.state["messages"].append(live)
+        card = result_cards.record_turn_card("W3", dict(store.state["threads"]["W3"]), {k: v for k, v in live.items() if k != "summary"})
+        assert card is not None
+        self.assertNotIn("abcdefghijklmnopqrstuvwxyz0123456789", card["summary"])
 
 
 if __name__ == "__main__":

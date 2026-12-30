@@ -596,7 +596,33 @@ def agent_asked_classes(tid: str, t: dict[str, Any], summ: dict[str, Any] | None
 
 def decide_next(tid: str, msg: Message, summ: Summary, *, expected_revision: int | None = None) -> str | None:
     """The decision engine: exactly one decision for a finished run. Returns the decision kind (or None/'superseded',
-    or 'engine-failed' when every engine attempt failed)."""
+    or 'engine-failed' when every engine attempt failed). Afterwards the run's persisted result card is refreshed from
+    the thread's settled state, so a question for the user is an escalation and a finished turn a turn result."""
+    try:
+        return _decide_next(tid, msg, summ, expected_revision=expected_revision)
+    finally:
+        refresh_turn_card(tid, msg, summ)
+
+
+def refresh_turn_card(tid: str, msg: Message, summ: Summary | None = None) -> None:
+    """Best effort: rebuild the turn's result card from the live thread and message (never a stale snapshot)."""
+    try:
+        from . import result_cards
+        with store.lock:
+            t = store.state["threads"].get(tid)
+            live = next((m for m in store.state["messages"] if m.get("id") == msg.get("id")), None)
+            if not t or live is None:
+                return
+            last = next((m for m in reversed(store.state["messages"]) if m.get("thread") == tid and m.get("state") != "queued"), None)
+            if last is not live:
+                return                                   # a newer turn exists: this one's card keeps what it had
+            t_snap, msg_snap = dict(t or {}), dict(live or {})
+        result_cards.record_turn_card(tid, t_snap, msg_snap, summ)
+    except Exception as exc:
+        logging.getLogger(__name__).warning("refresh_turn_card(%s) failed: %s", tid, type(exc).__name__)
+
+
+def _decide_next(tid: str, msg: Message, summ: Summary, *, expected_revision: int | None = None) -> str | None:
     if on_hold(tid, msg):
         return "held"
     with store.lock:

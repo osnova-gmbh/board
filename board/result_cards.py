@@ -260,6 +260,10 @@ def _infer_kind(thread: dict[str, Any], msg: dict[str, Any]) -> CardKind:
     if thread.get("kind") == "probe":
         return "probe"
     needs = str(thread.get("needs") or "").strip()
+    from . import status
+    if status.deciding(thread):
+        # the engine is still deciding this run: its placeholder is no question for the user
+        return "turn_result"
     if needs and not textrules.is_none(needs) and not thread.get("complete"):
         return "escalation"
     return "turn_result"
@@ -317,8 +321,19 @@ def record_turn_card(
     if msg.get("state") not in ("answered", "failed", "stopped"):
         return None
     try:
-        card = build_from_turn(tid, thread, msg, summ)
-        return persist_card(card)
+        # The snapshot may predate the summary writer (it runs beside the run's end): the live message wins for the
+        # enriched text, read and persisted under one lock so a later fallback write can never overwrite it.
+        with store.lock:
+            live = next((m for m in store.state["messages"] if m.get("id") == msg.get("id")), None)
+            if isinstance(live, dict) and isinstance(live.get("summary"), str) and live["summary"].strip():
+                snap_summary = msg.get("summary")
+                if not (isinstance(snap_summary, str) and snap_summary.strip()):
+                    msg = dict(msg)
+                    for key in ("title", "subtitle", "summary"):
+                        if live.get(key):
+                            msg[key] = live[key]
+            card = build_from_turn(tid, thread, msg, summ)
+            return persist_card(card)
     except Exception as exc:
         logging.getLogger(__name__).warning("record_turn_card(%s) failed: %s", tid, type(exc).__name__)
         return None
