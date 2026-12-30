@@ -451,17 +451,59 @@ HELD_OPTIONS = [{"label": "start it", "text": "Board: start this thread.", "rec"
                 {"label": "discard it", "text": "Board: discard this thread.", "rec": False}]
 
 
+def _is_packaged_install_dir(path: pathlib.Path) -> bool:
+    """True when ``path`` is inside Python site-packages/dist-packages or the installed package root."""
+    candidates = [path]
+    try:
+        resolved = path.resolve()
+        if resolved != path:
+            candidates.append(resolved)
+    except OSError:
+        pass
+    here_candidates = [config.HERE]
+    try:
+        here_resolved = config.HERE.resolve()
+        if here_resolved != config.HERE:
+            here_candidates.append(here_resolved)
+    except OSError:
+        pass
+    for cand in candidates:
+        lowered = {part.lower() for part in cand.parts}
+        if "site-packages" in lowered or "dist-packages" in lowered:
+            return True
+        for here in here_candidates:
+            try:
+                if cand == here or cand.is_relative_to(here):
+                    return True
+            except ValueError:
+                pass
+    return False
+
+
+def _packaged_default_dir() -> pathlib.Path:
+    """Default working folder for packaged wheel installs: current working directory, else config.DATA."""
+    try:
+        cwd = pathlib.Path.cwd()
+        if cwd.is_dir() and not config.is_unc(str(cwd)) and not _is_packaged_install_dir(cwd):
+            return cwd
+    except OSError:
+        pass
+    return config.DATA
+
+
 def ensure_orch() -> bool:
     """A fresh board has no threads: the orchestrator's row (ORCH) is made at start, so the page has somewhere to send
-    the first task. It runs in the board's own folder (local or cloud per orch_where). Returns True when it was made."""
+    the first task. It runs in the board's own folder in a checkout, or the working folder when installed from a wheel
+    (local or cloud per orch_where). Returns True when it was made."""
     with store.lock:
         if "ORCH" in store.state["threads"]:
             return False
     engine = agents.own_engine("orch")
+    orch_dir = _packaged_default_dir() if config.IS_PACKAGED_INSTALL else config.HERE
     orch_t: dict[str, Any] = {
-        "id": "ORCH", "displayId": "ORCH", "uuid": str(uuid.uuid4()), "title": "orchestrator", "goal": "oversee the board's threads", "where": str(config.HERE),
-        "whereShort": config.HERE.name, "status": "need", "done": "", "left": "", "needs": "", "now": "",
-        "options": [], "ccid": "", "cwd": str(config.HERE), "driver": "board", "driverNote": "", "run": "idle",
+        "id": "ORCH", "displayId": "ORCH", "uuid": str(uuid.uuid4()), "title": "orchestrator", "goal": "oversee the board's threads", "where": str(orch_dir),
+        "whereShort": orch_dir.name or str(orch_dir), "status": "need", "done": "", "left": "", "needs": "", "now": "",
+        "options": [], "ccid": "", "cwd": str(orch_dir), "driver": "board", "driverNote": "", "run": "idle",
         "updated": store.now(), "mode": "default", "allowed": [], "engine": engine,
         "model": "", "effort": "",      # its effort: the setting "effort"."orch" (agents.default_effort); speed: agents.thread_speed
         "steering": True, "created": store.now(), "orchListed": agents.orch_engines(),
@@ -528,13 +570,15 @@ def recent_folders(limit: int = 15) -> list[str]:
 
 def default_folder() -> str:
     """Where a new thread works when none is given: the most recent folder, else the board's setting, else the folder
-    above the board."""
+    above the board (or the current working folder when installed from a wheel)."""
     recent = recent_folders(1)
     if recent:
         return recent[0]
     d = config.setting("default_folder", "")
     if isinstance(d, str) and d.strip() and not config.is_unc(d) and pathlib.Path(d.strip()).is_dir():
         return d.strip()
+    if config.IS_PACKAGED_INSTALL:
+        return str(_packaged_default_dir())
     return str(config.HERE.parent)
 
 
