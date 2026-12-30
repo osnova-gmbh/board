@@ -21,6 +21,8 @@ from .. import config
 from .base import RunContext, RunPlan
 from .caps import CAPS
 from .host import AskResult, Completed, Host, Invocation, SessionSpec
+from . import limits as recognise
+from . import wording
 
 DEFAULT_MODEL = "fixture-mixed"
 SCRIPT = pathlib.Path(__file__).resolve().parent.parent / "runners" / "fixture_agent.py"   # the CLI the board ships
@@ -295,7 +297,12 @@ class FixtureAgent:
                 if body.get("status", "SUCCESS") == "SUCCESS":
                     final = str(body.get("response") or "")
                 else:
-                    info["error"] = str(body.get("error") or body.get("response") or "fixture error")[:300]
+                    final, info["error"] = "", str(body.get("error") or body.get("response") or "fixture error")[:300]
+        said = str(info.get("error") or "") or ("" if final else (done.stderr or "").strip()[-300:])
+        # a replayed account notice ("You have hit your 5-hour limit, resets 4:30am") is read as the real CLIs are
+        when = recognise.notice(said) if said else ""
+        if not final and said and (when or wording.SAYS_LIMIT.search(said)):
+            info["usage_limit"], info["error"] = when or "unknown time", "usage limit"
         if not final and not info.get("error"):
             info["error"] = f"fixture-agent exited with code {done.returncode}" if done.returncode else "fixture-agent gave no answer"
         return AskResult(final, info)

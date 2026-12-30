@@ -131,6 +131,31 @@ def git_dirs(cwd: str) -> list[str]:
     return out
 
 
+def _trusted_gitdir(dotgit: pathlib.Path, gdir: pathlib.Path) -> str:
+    """What the folder a .git file names is, when git itself made it so: "worktree" when it is <common>/worktrees/<name>
+    and its own gitdir file names this .git file back; "submodule" when it is inside the .git/modules folder of a
+    repository above this one; '' for anything else (a .git file anybody can write must not open an unrelated folder)."""
+    if not gdir.is_dir():
+        return ""
+    back = gdir / "gitdir"
+    if gdir.parent.name == "worktrees" and back.is_file():
+        try:
+            named = pathlib.Path(back.read_text(encoding="utf-8", errors="replace").strip())
+            named = named if named.is_absolute() else gdir / named      # worktree.useRelativePaths
+            if named.resolve() == dotgit.resolve():
+                return "worktree"
+        except OSError:
+            return ""
+    for above in dotgit.parent.parents:
+        modules = above / ".git" / "modules"
+        try:
+            if modules.is_dir() and not (above / ".git").is_symlink() and gdir.is_relative_to(modules.resolve()):
+                return "submodule"
+        except OSError:
+            continue
+    return ""
+
+
 def _git_read_targets(cwd: str) -> tuple[list[str], list[str]]:
     """Scoped read_file(<path>) allow/deny rules for a repository's git metadata (HEAD, refs, logs), resolved directly
     on disk without spawning git. Ordinary workspace files are already readable via trustedWorkspaces without granting
@@ -148,6 +173,8 @@ def _git_read_targets(cwd: str) -> tuple[list[str], list[str]]:
     for parent in (here, *here.parents):
         dotgit = parent / ".git"
         if dotgit.is_dir():
+            if dotgit.is_symlink():
+                break                      # a .git folder that points elsewhere: no grant
             try:
                 dirs.append(str(dotgit.resolve()).replace("\\", "/"))
             except OSError:
@@ -169,9 +196,12 @@ def _git_read_targets(cwd: str) -> tuple[list[str], list[str]]:
                     gdir_res = gdir.resolve()
                 except OSError:
                     break
+                kind = _trusted_gitdir(dotgit, gdir_res)
+                if not kind:
+                    break                  # a .git file naming a folder that is no worktree or submodule of it: no grant
                 dirs.append(str(gdir_res).replace("\\", "/"))
                 commondir_file = gdir_res / "commondir"
-                if commondir_file.is_file():
+                if kind == "worktree" and commondir_file.is_file():
                     try:
                         raw_common = commondir_file.read_text(encoding="utf-8", errors="replace").strip()
                     except OSError:
@@ -181,8 +211,10 @@ def _git_read_targets(cwd: str) -> tuple[list[str], list[str]]:
                         if not cdir.is_absolute():
                             cdir = gdir_res / cdir
                         try:
-                            cdir_s = str(cdir.resolve()).replace("\\", "/")
-                            if cdir_s not in dirs:
+                            cdir_res = cdir.resolve()
+                            # a worktree's shared folder is the one that holds it (<common>/worktrees/<name>)
+                            cdir_s = str(cdir_res).replace("\\", "/")
+                            if cdir_res == gdir_res.parent.parent and cdir_s not in dirs:
                                 dirs.append(cdir_s)
                         except OSError:
                             pass

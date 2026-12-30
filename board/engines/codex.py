@@ -204,6 +204,7 @@ class Codex:
         """The reply from `codex exec --json`: the last agent message, the turn's token use and cost, and a usage limit
         or an account notice as the error."""
         final, info = "", {}
+        failed = ""                       # why the turn failed, when Codex said so (turn.failed)
         for line in (done.stdout or "").splitlines():
             try:
                 ev = json.loads(line)
@@ -217,18 +218,24 @@ class Codex:
                 final = str(it["text"])
             if ev.get("type") == "turn.completed" and isinstance(ev.get("usage"), dict):
                 info["usage"] = ev["usage"]
+            if ev.get("type") == "turn.failed":
+                err = ev.get("error")
+                failed = str((err.get("message") if isinstance(err, dict) else err) or "codex turn failed")
             if ev.get("type") == "result" and ev.get("total_cost_usd") is not None:
                 info["cost_usd"] = ev["total_cost_usd"]
+        if failed or done.returncode:
+            final = ""                    # a turn that failed is no answer, whatever it said before it failed
         if not final:
             tail = (done.stdout or "")[-8000:] + "\n" + (done.stderr or "")[-8000:]
             limit = usage_limit_at(tail)
-            sig = recognise.classify("codex", (done.stderr or "").strip())
+            sig = recognise.classify("codex", failed or (done.stderr or "").strip())
             if limit or wording.SAYS_USAGE_LIMIT.search(tail) or sig.get("kind") in ("limit", "quota"):
                 info["usage_limit"], info["error"] = limit or sig.get("when") or "unknown time", "usage limit"
             else:
                 if sig:
                     info["account"] = sig["kind"]
-                info["error"] = f"codex exited with code {done.returncode}" if done.returncode else "codex gave no answer"
+                info["error"] = (failed[:300] if failed else f"codex exited with code {done.returncode}" if done.returncode
+                                 else "codex gave no answer")
         return AskResult(final, info)
 
     def exec_args(self, t, model: str, text: str, gate: list[str] | None = None) -> list[str]:
