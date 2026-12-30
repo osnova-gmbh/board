@@ -152,11 +152,19 @@ def _safe_fleet_rollup() -> dict[str, Any]:
     return {"total": len(machines), "healthy": healthy, "unhealthy": sorted(unhealthy)}
 
 
+OPEN_CARD_LIMIT = 200
+
+
 def _safe_open_cards() -> list[dict[str, Any]]:
+    """Open cards for the rollup: what needs a human (escalation, failure, paused) comes before turn results,
+    so a flood of the latter never pushes an escalation past the limit."""
     try:
-        return result_cards.list_cards(status="open", limit=200)
+        cards = result_cards.list_cards(status="open", limit=500)
     except Exception:
         return []
+    urgent = {"escalation": 0, "failure": 1, "paused": 2}
+    cards = sorted(cards, key=lambda c: urgent.get(str(c.get("kind")), 3))     # stable: newest first within a kind
+    return cards[:OPEN_CARD_LIMIT]
 
 
 def _count_orch_noise() -> int:

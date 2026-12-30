@@ -3504,6 +3504,13 @@ class SqliteBoardStore:
                 created_at = str(existing[2])
                 settled_at = existing[3]
                 existing_settlement = existing[4]
+                if status != "open":
+                    # settled, superseded or dismissed: the record of what was decided never changes afterwards
+                    row = con.execute(
+                        "SELECT card_id, thread_id, turn_id, kind, title, summary, status, artifacts_json, actions_json, "
+                        "created_at, settled_at, settlement_json FROM result_cards WHERE card_id=?", (card_id,),
+                    ).fetchone()
+                    return self._result_card_row(row)
                 if status == "open" and card.get("status") in ("settled", "superseded", "dismissed"):
                     status = str(card["status"])
                     settled_at = card.get("settled_at")
@@ -3526,6 +3533,13 @@ class SqliteBoardStore:
             else:
                 card_id = str(card["card_id"])
                 created_at = utc_stamp(card.get("created_at"))
+                if str(card["kind"]) == "turn_result" and str(card.get("status") or "open") == "open":
+                    # a newer turn result replaces the older open ones of its thread: they never crowd out escalations
+                    con.execute(
+                        "UPDATE result_cards SET status='superseded', settled_at=? "
+                        "WHERE thread_id=? AND kind='turn_result' AND status='open'",
+                        (created_at, str(card["thread_id"])),
+                    )
                 con.execute(
                     "INSERT INTO result_cards "
                     "(card_id, thread_id, turn_id, kind, title, summary, status, artifacts_json, actions_json, "

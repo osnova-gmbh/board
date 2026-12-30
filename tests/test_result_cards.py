@@ -111,6 +111,50 @@ class TestResultCards(unittest.TestCase):
         self.assertEqual(enriched["title"], "OAuth login ready")
         self.assertIn("PR #1550", enriched["summary"])
 
+    def test_summary_redacts_secret_tokens(self):
+        secrets = ["ghp_" + "a1B2c3D4e5F6g7H8i9J0", "sk-" + "abcdefghijklmnop1234", "Bearer " + "abcdefgh12345678",
+                   "api_key=" + "supersecretvalue99"]
+        msg = {"id": "m_sec", "thread": "T01", "state": "answered", "answeredAt": "2026-12-30T05:00:00Z",
+               "summary": "pushed with " + " and ".join(secrets)}
+        card = result_cards.record_turn_card("T01", store.state["threads"]["T01"], msg)
+        assert card is not None
+        for sec in secrets:
+            self.assertNotIn(sec.split("=")[-1].split(" ")[-1], card["summary"])
+        self.assertIn("REDACTED", card["summary"])
+        derived = dict(store.state["threads"]["T01"], done="used ghp_" + "Zz9Yy8Xx7Ww6Vv5Uu4Tt3")
+        card2 = result_cards.record_turn_card("T01", derived, {"id": "m_sec2", "thread": "T01", "state": "answered"})
+        assert card2 is not None
+        self.assertNotIn("Zz9Yy8Xx7Ww6Vv5Uu4Tt3", card2["summary"])
+
+    def test_a_settled_card_is_never_rewritten_by_a_later_enrichment(self):
+        msg = {"id": "m_imm", "thread": "T01", "state": "answered", "answer": "first", "title": "First title",
+               "summary": "First summary", "answeredAt": "2026-12-30T05:00:00Z"}
+        card = result_cards.record_turn_card("T01", store.state["threads"]["T01"], msg)
+        assert card is not None
+        settled = result_cards.settle_card(card["card_id"], action_id="accept", actor="user")
+        self.assertEqual(settled["status"], "settled")
+        again = result_cards.record_turn_card("T01", dict(store.state["threads"]["T01"], options=[]),
+                                              dict(msg, title="Other", summary="Other summary"))
+        assert again is not None
+        got = result_cards.get_card(card["card_id"])
+        assert got is not None
+        for key in ("kind", "title", "summary", "artifacts", "actions", "status", "settlement"):
+            self.assertEqual(got[key], settled[key], key)
+        self.assertEqual(got["title"], "First title")
+
+    def test_a_new_turn_result_supersedes_the_older_open_one_and_never_an_escalation(self):
+        t1, t2 = store.state["threads"]["T01"], store.state["threads"]["T02"]
+        esc = result_cards.record_turn_card("T02", t2, {"id": "e1", "thread": "T02", "state": "answered", "answer": "approve?"})
+        old = result_cards.record_turn_card("T01", t1, {"id": "r1", "thread": "T01", "state": "answered", "answer": "one"})
+        new = result_cards.record_turn_card("T01", t1, {"id": "r2", "thread": "T01", "state": "answered", "answer": "two"})
+        assert esc is not None and old is not None and new is not None
+        self.assertEqual(esc["kind"], "escalation")
+        self.assertEqual(result_cards.get_card(old["card_id"])["status"], "superseded")
+        self.assertEqual(result_cards.get_card(new["card_id"])["status"], "open")
+        self.assertEqual(result_cards.get_card(esc["card_id"])["status"], "open")
+        open_ids = {c["card_id"] for c in result_cards.list_cards(status="open")}
+        self.assertEqual(open_ids, {esc["card_id"], new["card_id"]})
+
     def test_action_cap_of_six_and_kind_inference(self):
         many_opts = [{"label": f"Choice {i}", "text": f"Do choice {i}"} for i in range(10)]
         t = dict(store.state["threads"]["T02"], options=many_opts)
@@ -149,7 +193,7 @@ class TestResultCards(unittest.TestCase):
 
         # Work-thread agent cannot settle a card -> 403.
         code_agent, _, _ = _post.request(
-            f"/api/cards/{c1['card_id']}/settle",
+            f"/api/cards/{c2['card_id']}/settle",
             {"action_id": "accept"},
             agent="T01",
             cookie=False,
@@ -157,12 +201,12 @@ class TestResultCards(unittest.TestCase):
         self.assertEqual(code_agent, 403)
 
         # Missing action_id -> 400.
-        code_400, _ = _post(f"/api/cards/{c1['card_id']}/settle", {"note": "missing action"})
+        code_400, _ = _post(f"/api/cards/{c2['card_id']}/settle", {"note": "missing action"})
         self.assertEqual(code_400, 400)
 
         # Valid settle -> 200.
         code_ok, settled = _post(
-            f"/api/cards/{c1['card_id']}/settle",
+            f"/api/cards/{c2['card_id']}/settle",
             {"action_id": "accept", "note": "Verified green"},
         )
         self.assertEqual(code_ok, 200, settled)
@@ -174,16 +218,18 @@ class TestResultCards(unittest.TestCase):
         self.assertEqual(settled["card"]["settlement"]["note"], "Verified green")
 
         # Double settle -> 409 conflict.
-        code_dup, dup_out = _post(f"/api/cards/{c1['card_id']}/settle", {"action_id": "accept"})
+        code_dup, dup_out = _post(f"/api/cards/{c2['card_id']}/settle", {"action_id": "accept"})
         self.assertEqual(code_dup, 409, dup_out)
 
-        # Filter by status=open returns only c2; status=settled returns only c1.
+        # The older turn result was superseded by the newer one; settling the newer leaves nothing open.
         code_open, open_data, _ = _post.request("/api/threads/T01/cards?status=open")
         self.assertEqual(code_open, 200)
-        self.assertEqual([c["card_id"] for c in open_data["cards"]], [c2["card_id"]])
+        self.assertEqual(open_data["cards"], [])
         code_set, set_data, _ = _post.request("/api/threads/T01/cards?status=settled")
         self.assertEqual(code_set, 200)
-        self.assertEqual([c["card_id"] for c in set_data["cards"]], [c1["card_id"]])
+        self.assertEqual([c["card_id"] for c in set_data["cards"]], [c2["card_id"]])
+        code_sup, sup_data, _ = _post.request("/api/threads/T01/cards?status=superseded")
+        self.assertEqual([c["card_id"] for c in sup_data["cards"]], [c1["card_id"]])
 
         # Unknown card_id -> 404.
         code_missing, _ = _post("/api/cards/card_does_not_exist/settle", {"action_id": "accept"})
