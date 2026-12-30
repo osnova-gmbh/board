@@ -614,7 +614,7 @@ def _handover_inputs(
     active_reading = available_engines.get(active_engine) if remaining_pct is _UNSET else remaining_pct
     if lock_state is _UNSET:
         repo = store.board_store()
-        current_lock = supervisor_handover.read_db_lock_state(repo, config.DATA)
+        current_lock = supervisor_handover.read_db_lock_state(repo, config.DATA, migrate=False)
     elif isinstance(lock_state, Mapping):
         current_lock = dict(lock_state)
     else:
@@ -702,14 +702,16 @@ def supervisor_handover_trigger(
     )
     if not decision.trigger:
         if decision.next_allowed_at is not None:
+            persisted_lock = supervisor_handover.migrate_legacy_lock_state(repo, config.DATA) or current_lock
+            locked_until = str(persisted_lock.get("next_allowed_at") or "") or decision.next_allowed_at
             return 409, {
                 "ok": False,
                 "triggered": False,
                 "locked": True,
                 "decision": decision.to_dict(),
-                "lock": current_lock,
-                "brief": str(current_lock.get("brief") or ""),
-                "next_allowed_at": decision.next_allowed_at,
+                "lock": persisted_lock,
+                "brief": str(persisted_lock.get("brief") or ""),
+                "next_allowed_at": locked_until,
                 "error": decision.reason,
             }
         locked_now = supervisor_handover.lock_active(current_lock, now=now) is not None

@@ -385,12 +385,127 @@ class SqlitePersistence(unittest.TestCase):
             legacy_state = sh.record_handover(dec, ORDER, T0)
             sh.write_lock_state(tmp, legacy_state)
 
-            # Creating board.db later must honor and migrate the existing legacy JSON lock.
+            # Reading with board.db present must reflect legacy lock without mutating SQLite.
             db_store = SqliteBoardStore(pathlib.Path(tmp) / "board.db")
+            seen = sh.read_db_lock_state(db_store, tmp)
+            self.assertEqual(seen["next_allowed_at"], legacy_state["next_allowed_at"])
+            self.assertEqual(db_store.read_supervisor_handover(), {})
+
+            # Acquiring against board.db must honor and atomically migrate the active legacy JSON lock.
             acquired, existing = sh.try_acquire_lock(db_store, dec, ORDER, brief="blocked", now=hours(1), data_dir=tmp)
             self.assertFalse(acquired)
             self.assertEqual(existing["next_allowed_at"], legacy_state["next_allowed_at"])
             self.assertEqual(db_store.read_supervisor_handover()["next_allowed_at"], legacy_state["next_allowed_at"])
+
+    def test_legacy_migration_never_overwrites_concurrent_sqlite_acquisition(self):
+        import threading
+        from board.db import SqliteBoardStore
+
+        with tempfile.TemporaryDirectory(prefix="board-handover-race-") as tmp:
+            db_path = pathlib.Path(tmp) / "board.db"
+            dec = sh.evaluate_handover("antigravity", 2.0, ORDER, HEALTHY, {}, T0)
+            # Write an EXPIRED legacy lock on disk while SQLite starts empty.
+            expired_legacy = sh.record_handover(dec, ORDER, T0, brief="stale-legacy")
+            sh.write_lock_state(tmp, expired_legacy)
+            SqliteBoardStore(db_path)
+
+            # Interleave a real legacy migration read (saw empty SQLite) with a concurrent lock acquisition.
+            saw_empty = threading.Event()
+            allow_import = threading.Event()
+
+            class InterleavedStore(SqliteBoardStore):
+                def read_supervisor_handover(self, row_id: str = "current") -> dict[str, object]:
+                    row = super().read_supervisor_handover(row_id)
+                    if not row:
+                        saw_empty.set()
+                        allow_import.wait(5)
+                    return row
+
+            migrated_result: list[dict[str, object]] = []
+
+            def run_migration() -> None:
+                migrated_result.append(sh.migrate_legacy_lock_state(InterleavedStore(db_path), tmp))
+
+            mig_thread = threading.Thread(target=run_migration)
+            mig_thread.start()
+            self.assertTrue(saw_empty.wait(5), "migration thread never observed empty SQLite")
+
+            # While migration is paused between checking SQLite and importing legacy JSON, acquire a fresh active lock.
+            acquired, active_lock = sh.try_acquire_lock(
+                SqliteBoardStore(db_path), dec, ORDER, brief="fresh-active", now=hours(8), data_dir=tmp
+            )
+            self.assertTrue(acquired)
+            self.assertEqual(active_lock["brief"], "fresh-active")
+            allow_import.set()
+            mig_thread.join(10)
+            self.assertFalse(mig_thread.is_alive())
+
+            # Legacy import must NOT have overwritten the concurrent active lock; duplicates stay blocked.
+            self.assertEqual(len(migrated_result), 1)
+            self.assertEqual(migrated_result[0]["brief"], "fresh-active")
+            persisted = SqliteBoardStore(db_path).read_supervisor_handover()
+            self.assertEqual(persisted["brief"], "fresh-active")
+            self.assertEqual(persisted["next_allowed_at"], active_lock["next_allowed_at"])
+
+            dup_ok, dup_lock = sh.try_acquire_lock(
+                SqliteBoardStore(db_path), dec, ORDER, brief="duplicate-attempt", now=hours(9), data_dir=tmp
+            )
+            self.assertFalse(dup_ok)
+            self.assertEqual(dup_lock["brief"], "fresh-active")
+
+            # Real multi-thread contention: racers acquiring and migrating simultaneously with expired legacy JSON.
+            SqliteBoardStore(db_path).clear_supervisor_handover()
+            wins: list[bool] = []
+            barrier = threading.Barrier(8)
+
+            def acquire_worker(idx: int) -> None:
+                barrier.wait()
+                ok, _ = sh.try_acquire_lock(
+                    SqliteBoardStore(db_path), dec, ORDER, brief=f"winner-{idx}", now=hours(8), data_dir=tmp
+                )
+                wins.append(ok)
+
+            def migrate_worker() -> None:
+                barrier.wait()
+                sh.migrate_legacy_lock_state(SqliteBoardStore(db_path), tmp)
+
+            workers = [threading.Thread(target=acquire_worker, args=(i,)) for i in range(4)] + [
+                threading.Thread(target=migrate_worker) for _ in range(4)
+            ]
+            for w in workers:
+                w.start()
+            for w in workers:
+                w.join(10)
+            self.assertEqual(wins.count(True), 1, f"expected exactly one winner under contention, got {wins}")
+            after = SqliteBoardStore(db_path).read_supervisor_handover()
+            self.assertEqual(after["next_allowed_at"], active_lock["next_allowed_at"])
+            self.assertTrue(str(after["brief"]).startswith("winner-"), after)
+
+            dup_after_ok, dup_after_lock = sh.try_acquire_lock(
+                SqliteBoardStore(db_path), dec, ORDER, brief="post-storm-dup", now=hours(9), data_dir=tmp
+            )
+            self.assertFalse(dup_after_ok)
+            self.assertEqual(dup_after_lock["brief"], after["brief"])
+
+            # Active legacy JSON under concurrent acquire storm: zero duplicates acquire, legacy is imported once.
+            SqliteBoardStore(db_path).clear_supervisor_handover()
+            active_wins: list[bool] = []
+            barrier2 = threading.Barrier(4)
+
+            def active_legacy_racer(idx: int) -> None:
+                barrier2.wait()
+                ok, _ = sh.try_acquire_lock(
+                    SqliteBoardStore(db_path), dec, ORDER, brief=f"blocked-{idx}", now=hours(1), data_dir=tmp
+                )
+                active_wins.append(ok)
+
+            racers = [threading.Thread(target=active_legacy_racer, args=(i,)) for i in range(4)]
+            for r in racers:
+                r.start()
+            for r in racers:
+                r.join(10)
+            self.assertEqual(active_wins.count(True), 0, f"active legacy lock should block all racers, got {active_wins}")
+            self.assertEqual(SqliteBoardStore(db_path).read_supervisor_handover()["brief"], "stale-legacy")
 
 
 class LiveServerAndWatchIntegration(unittest.TestCase):
@@ -610,6 +725,101 @@ class LiveServerAndWatchIntegration(unittest.TestCase):
                 assert first["decision"]["to_engine"] == "claude"
                 second = orch.supervisor_handover_watch()
                 assert second is not None and second["triggered"] is False and second["locked"] is True, second
+                """,
+            )
+
+    def test_legacy_json_status_and_check_leave_persisted_state_unchanged(self):
+        with tempfile.TemporaryDirectory(prefix="board-handover-readonly-") as tmp:
+            data_dir = pathlib.Path(tmp) / "data"
+            data_dir.mkdir(parents=True, exist_ok=True)
+            settings_path = pathlib.Path(tmp) / "board-settings.json"
+            base_settings = {
+                "continuity": {
+                    "order": {"supervisor": ["antigravity", "claude", "codex"]},
+                    "supervisor_engine": "antigravity",
+                    "supervisor_handover_pct": 5.0,
+                    "supervisor_handover_lock_hours": 6.0,
+                }
+            }
+            settings_path.write_text(json.dumps(base_settings), encoding="utf-8")
+
+            self._run_isolated(
+                data_dir,
+                settings_path,
+                """
+                import datetime
+                import http.client
+                import json
+                import threading
+                from http.server import ThreadingHTTPServer
+                from board import config, store, supervisor_handover, web
+
+                # Create an active legacy JSON lock on disk while SQLite supervisor_handover stays empty.
+                now = datetime.datetime.now(datetime.timezone.utc)
+                dec = supervisor_handover.HandoverDecision(True, "antigravity", "claude", "low quota", 2.0, None)
+                legacy_state = supervisor_handover.record_handover(dec, config.settings(), now, brief="legacy-brief")
+                legacy_path = supervisor_handover._write_json_lock_state(config.DATA, legacy_state)
+                legacy_bytes_before = legacy_path.read_bytes()
+                assert store.board_store().read_supervisor_handover() == {}
+
+                with store.lock:
+                    store.state["quota"] = {
+                        "antigravity": {"gemini-weekly": {"window": "gemini-weekly", "used": 98.0, "at": store.now()}},
+                        "claude": {"seven_day": {"window": "seven_day", "used": 15.0, "at": store.now()}},
+                    }
+
+                with ThreadingHTTPServer(("127.0.0.1", 0), web.H) as srv:
+                    threading.Thread(target=srv.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True).start()
+                    host = f"127.0.0.1:{config.PORT}"
+                    origin = f"http://{host}"
+
+                    def req(method, path, body=None):
+                        conn = http.client.HTTPConnection("127.0.0.1", srv.server_port, timeout=5)
+                        headers = {"Host": host, "Cookie": f"{web.COOKIE}={config.SESSION}"}
+                        payload = None
+                        if method == "POST":
+                            headers["Origin"] = origin
+                            headers["Content-Type"] = "application/json"
+                            payload = json.dumps(body if body is not None else {}).encode("utf-8")
+                        conn.request(method, path, body=payload, headers=headers)
+                        resp = conn.getresponse()
+                        data = json.loads(resp.read().decode("utf-8"))
+                        status = resp.status
+                        conn.close()
+                        return status, data
+
+                    # GET /api/supervisor/handover reflects the active legacy lock without mutating SQLite or JSON.
+                    code, view = req("GET", "/api/supervisor/handover")
+                    assert code == 200, view
+                    assert view["locked"] is True
+                    assert view["lock"]["brief"] == "legacy-brief"
+                    assert view["preview"]["trigger"] is False
+                    assert view["preview"]["next_allowed_at"] == legacy_state["next_allowed_at"]
+                    assert store.board_store().read_supervisor_handover() == {}
+                    assert legacy_path.read_bytes() == legacy_bytes_before
+
+                    # POST /api/supervisor/handover/check evaluates against the legacy lock without mutating SQLite or JSON.
+                    code, chk = req("POST", "/api/supervisor/handover/check", {
+                        "engine": "antigravity",
+                        "quotas": {"antigravity": 2.0, "claude": 85.0},
+                    })
+                    assert code == 200, chk
+                    assert chk["locked"] is True
+                    assert chk["decision"]["trigger"] is False
+                    assert chk["decision"]["next_allowed_at"] == legacy_state["next_allowed_at"]
+                    assert store.board_store().read_supervisor_handover() == {}
+                    assert legacy_path.read_bytes() == legacy_bytes_before
+
+                    # POST /api/supervisor/handover/trigger enforces the active legacy lock (409) and migrates it to SQLite.
+                    code, trig = req("POST", "/api/supervisor/handover/trigger", {})
+                    assert code == 409, trig
+                    assert trig["triggered"] is False
+                    assert trig["locked"] is True
+                    assert trig["next_allowed_at"] == legacy_state["next_allowed_at"]
+                    persisted = store.board_store().read_supervisor_handover()
+                    assert persisted["next_allowed_at"] == legacy_state["next_allowed_at"]
+                    assert persisted["brief"] == "legacy-brief"
+                    srv.shutdown()
                 """,
             )
 
