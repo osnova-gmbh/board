@@ -165,7 +165,7 @@ def observe(tid, exe):
         record = cloudturns.get_guard(tid) if has_guard else cloudturns.legacy_receipt(tid, t)
         if not record or not record.get("message"):
             return
-        if record.get("cancel_requested") or (isinstance(t.get("hold"), dict) and t["hold"].get("stop")):
+        if record.get("cancel_requested") or t.get("cloudCancel"):
             return
         if held and (record.get("status") == "refused-active" or not record.get("session")
                      or not (record.get("turn") or record.get("client_message"))):
@@ -230,7 +230,7 @@ def _apply_history(tid, info, record, data, ready=None, *, exact_only=False):
             return
         if (exact_only or not has_guard) and t.get("runId") != info["run"]:
             return
-        if record.get("cancel_requested") or (isinstance(t.get("hold"), dict) and t["hold"].get("stop")):
+        if record.get("cancel_requested") or t.get("cloudCancel"):
             return
         if refused:
             if not exact_only:

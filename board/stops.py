@@ -77,6 +77,7 @@ def normalize_thread(
     t: MutableMapping[str, Any],
     messages: list[dict[str, Any]] | None = None,
     *,
+    tid: str = "",
     now_iso: str = "",
 ) -> bool:
     """Migrate legacy `held` and `heldAsk` fields on read without fabricating any expiry timers.
@@ -101,11 +102,11 @@ def normalize_thread(
                 t["hold"] = {"why": why[:200], "by": "user", "at": at, "stop": True, "legacyProposal": True}
                 if t.get("status") != "done" and t.get("run") != "running":
                     t["status"] = "need"
-            tid = t.get("id")
-            if tid and isinstance(messages, list):
+            thread_id = tid or t.get("id")
+            if thread_id and isinstance(messages, list):
                 pending_wt = t.get("localWorktreePending")
                 for m in messages:
-                    if (isinstance(m, dict) and m.get("thread") == tid
+                    if (isinstance(m, dict) and m.get("thread") == thread_id
                             and m.get("state") == "held" and m.get("id") != pending_wt):
                         m["state"] = "queued"
     if "heldAsk" in t:
@@ -126,9 +127,7 @@ def normalize_state(state: MutableMapping[str, Any], *, now_iso: str = "") -> bo
     changed = False
     for tid, t in threads.items():
         if isinstance(t, MutableMapping):
-            if "id" not in t and isinstance(tid, str):
-                t["id"] = tid
-            if normalize_thread(t, msg_list, now_iso=now_iso):
+            if normalize_thread(t, msg_list, tid=str(tid), now_iso=now_iso):
                 changed = True
     return changed
 

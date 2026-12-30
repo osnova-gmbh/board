@@ -2176,7 +2176,7 @@ def _read_run(
             continuity.record_turn(tid, msg, eng, run_id)
         except Exception:
             logging.exception("Could not record turn for %s (%s)", tid, run_id)
-        if to_cloud and not paused and t.get("cloud") and msg.get("state") != "stopped" and not stop_held(t):
+        if to_cloud and not paused and t.get("cloud") and msg.get("state") != "stopped":
             # the agent moved its thread to the cloud while this run went (the user asked it to): the message goes
             # again, first in line, to the thread's cloud session
             store.state["messages"].append({"id": uuid.uuid4().hex[:10], "thread": tid, "text": msg["text"],
@@ -2773,7 +2773,8 @@ def stop_run(tid, by="user", *, force: bool = False):
         m = next((m for m in store.state["messages"] if m["thread"] == tid and m["state"] == "running"), None)
         if m:
             m["state"], m["stoppedBy"] = "stopped", by    # (stopped on purpose, unlike a turn a restart cut off)
-            m["answeredAt"] = m.get("answeredAt") or store.now()
+            if force or p is None:
+                m["answeredAt"] = m.get("answeredAt") or store.now()
         t = store.state["threads"].get(tid) or {}
         if t:
             _clear_stop_loops(t)
@@ -2844,7 +2845,8 @@ def stop_run(tid, by="user", *, force: bool = False):
                 pass
         if pid_started is None or peers.started(p.pid) in (None, pid_started):
             kill_tree(p)
-        _finish_stopped_state(tid, expected_proc=p)
+        if force:
+            _finish_stopped_state(tid, expected_proc=p)
     else:
         _finish_stopped_state(tid)
 
