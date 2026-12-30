@@ -273,6 +273,24 @@ class CodexOneShot(Base):
         self.assertEqual(self.d.reply(self.spec(), Completed(3, "")).info["error"], "codex exited with code 3")
         self.assertEqual(self.d.reply(self.spec(), Completed(0, "")).info["error"], "codex gave no answer")
 
+    def test_partial_answer_then_failed_turn_is_no_answer(self):
+        failed = CODEX_OK + jl({"type": "turn.failed", "error": {"message": "stream disconnected before completion"}})
+        res = ask(self.d, self.spec(), FakeHost(Completed(0, failed)))
+        self.assertEqual(res.text, "")
+        self.assertEqual(res.info["error"], "stream disconnected before completion")
+
+    def test_answer_with_a_nonzero_exit_is_no_answer(self):
+        res = ask(self.d, self.spec(), FakeHost(Completed(1, CODEX_OK, "panic")))
+        self.assertEqual(res.text, "")
+        self.assertEqual(res.info["error"], "codex exited with code 1")
+
+    def test_failed_turn_on_the_usage_limit(self):
+        failed = CODEX_OK + jl({"type": "turn.failed", "error": {
+            "message": "You've hit your usage limit. Upgrade to Pro or try again at Dec 10th, 2026 10:40 AM."}})
+        res = self.d.reply(self.spec(), Completed(1, failed))
+        self.assertEqual(res.info, {"usage": {"input_tokens": 10, "output_tokens": 2},
+                                    "usage_limit": "Dec 10th, 2026 10:40 AM", "error": "usage limit"})
+
 
 class PiOneShot(Base):
     d = pi.ENGINE
@@ -370,6 +388,78 @@ class AntigravityOneShot(Base):
         self.assertEqual(self.d.reply(self.spec(), Completed(1, "", "crashed")).info["error"], "crashed")
 
 
+class AntigravityGitMetadataGrants(Base):
+    """decider_permissions grants read_file only to git metadata git itself tied to the folder: a .git file that
+    anybody can write never opens an unrelated folder."""
+
+    def perms(self, cwd: pathlib.Path) -> dict:
+        return antigravity.decider_permissions(str(cwd))
+
+    def posix(self, p: pathlib.Path) -> str:
+        return p.resolve().as_posix()
+
+    def test_a_crafted_git_file_opens_nothing_unrelated(self):
+        root = pathlib.Path(self.cwd)
+        secret = root / "elsewhere" / "secret"
+        secret.mkdir(parents=True)
+        (secret / "HEAD").write_text("ref: refs/heads/x\n", encoding="utf-8")
+        (secret / "commondir").write_text(str(root / "elsewhere"), encoding="utf-8")
+        work = root / "work"
+        work.mkdir()
+        (work / ".git").write_text(f"gitdir: {secret}\n", encoding="utf-8")
+        allow = self.perms(work)["allow"]
+        self.assertNotIn(f"read_file({self.posix(secret)})", allow)
+        self.assertNotIn(f"read_file({self.posix(root / 'elsewhere')})", allow)
+        self.assertEqual(allow, [f"read_file({(work / '.git').as_posix()})"])
+
+    def test_a_fake_worktree_folder_without_its_back_reference_opens_nothing(self):
+        root = pathlib.Path(self.cwd)
+        other = root / "other-repo" / ".git" / "worktrees" / "wt"
+        other.mkdir(parents=True)
+        (other / "gitdir").write_text(str(root / "someone-else" / ".git"), encoding="utf-8")
+        work = root / "work"
+        work.mkdir()
+        (work / ".git").write_text(f"gitdir: {other}\n", encoding="utf-8")
+        self.assertEqual(self.perms(work)["allow"], [f"read_file({(work / '.git').as_posix()})"])
+
+    def test_a_worktree_whose_commondir_points_away_keeps_only_its_own_folder(self):
+        root = pathlib.Path(self.cwd)
+        common = root / "repo" / ".git"
+        wt_dir = common / "worktrees" / "wt"
+        wt_dir.mkdir(parents=True)
+        work = root / "wt"
+        work.mkdir()
+        (work / ".git").write_text(f"gitdir: {wt_dir}\n", encoding="utf-8")
+        (wt_dir / "gitdir").write_text(str(work / ".git"), encoding="utf-8")
+        away = root / "away"
+        away.mkdir()
+        (wt_dir / "commondir").write_text(str(away), encoding="utf-8")
+        allow = self.perms(work)["allow"]
+        self.assertIn(f"read_file({self.posix(wt_dir)})", allow)
+        self.assertNotIn(f"read_file({self.posix(away)})", allow)
+        (wt_dir / "commondir").write_text("../..", encoding="utf-8")          # what git writes
+        self.assertIn(f"read_file({self.posix(common)})", self.perms(work)["allow"])
+
+    def test_a_real_git_worktree_and_a_submodule_layout_are_granted(self):
+        import subprocess
+        root = pathlib.Path(self.cwd)
+        repo = root / "repo"
+        subprocess.run(["git", "init", "-q", "-b", "main", str(repo)], check=True)
+        subprocess.run(["git", "-C", str(repo), "-c", "user.name=t", "-c", "user.email=t@example.invalid",
+                        "commit", "-q", "--allow-empty", "-m", "init"], check=True)
+        wt = root / "wt"
+        subprocess.run(["git", "-C", str(repo), "worktree", "add", "-q", str(wt), "-b", "feat/x"], check=True)
+        allow = self.perms(wt)["allow"]
+        self.assertIn(f"read_file({self.posix(repo / '.git' / 'worktrees' / 'wt')})", allow)
+        self.assertIn(f"read_file({self.posix(repo / '.git')})", allow)
+        mod = repo / ".git" / "modules" / "lib"
+        mod.mkdir(parents=True)
+        sub = repo / "lib"
+        sub.mkdir()
+        (sub / ".git").write_text("gitdir: ../.git/modules/lib\n", encoding="utf-8")
+        self.assertIn(f"read_file({self.posix(mod)})", self.perms(sub)["allow"])
+
+
 class FixtureAgentOneShot(Base):
     d = fixture_agent.ENGINE
 
@@ -405,6 +495,22 @@ class FixtureAgentOneShot(Base):
         self.assertEqual(self.d.reply(self.spec(), Completed(2, "")).info["error"], "fixture-agent exited with code 2")
         self.assertEqual(self.d.reply(self.spec(), Completed(0, "")).info["error"], "fixture-agent gave no answer")
         self.assertEqual(self.d.reply(self.spec(), Completed(0, FIXTURE_OK)).info.get("usage_limit"), None)
+
+    def test_usage_limit(self):
+        limited = jl({"event": "result", "result": {
+            "status": "ERROR", "error": "You've hit your 5-hour limit Â· resets 4:30am (Europe/Berlin)"}})
+        res = ask(self.d, self.spec(), FakeHost(Completed(1, limited)))
+        self.assertEqual(res.text, "")
+        self.assertEqual(res.info["error"], "usage limit")
+        self.assertEqual(res.info["usage_limit"], "4:30am (Europe/Berlin)")
+        untimed = self.d.reply(self.spec(), Completed(1, "", "rate limit reached"))
+        self.assertEqual((untimed.info["error"], untimed.info["usage_limit"]), ("usage limit", "unknown time"))
+        other = self.d.reply(self.spec(), Completed(0, FIXTURE_ERR))
+        self.assertNotIn("usage_limit", other.info)
+
+    def test_a_failed_result_after_an_answer_is_no_answer(self):
+        res = self.d.reply(self.spec(), Completed(0, FIXTURE_OK + FIXTURE_ERR))
+        self.assertEqual((res.text, res.info["error"]), ("", "fixture chaos"))
 
     def test_real_process_through_a_standalone_local_host(self):
         """The fixture CLI is real and free: host.ask() starts it through LocalHost with no board setting read."""
