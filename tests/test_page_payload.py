@@ -105,6 +105,14 @@ class PageState(unittest.TestCase):
         view = payload.thread_view(st, "T_DONE")
         self.assertEqual([m["id"] for m in view["messages"]], ["m50", "m51"])
 
+    def test_thread_compactions_reach_the_state_payload(self):
+        st = sample()
+        st["threads"]["T1"]["compactions"] = [{"at": "2026-12-11T09:00:00Z", "ok": True, "trigger": "boundary"}]
+        st["threads"]["T1"]["lastCompactedAt"] = 123.0
+        out = payload.page_state(st)["threads"]["T1"]
+        self.assertEqual(out["compactions"][0]["trigger"], "boundary")
+        self.assertEqual(out["lastCompactedAt"], 123.0)
+
     def test_lazy_mode_omits_done_stubs_waiting_and_caps_active_messages(self):
         st = sample()
         st["threads"]["T_DONE"] = {"id": "T_DONE", "title": "closed", "status": "done", "driver": "board", "updated": "2026-12-11T09:00:00Z"}

@@ -12,6 +12,10 @@ Per-plugin runtime state:
 """
 from __future__ import annotations
 
+import dataclasses
+import importlib.metadata
+import importlib.util
+import inspect
 import json
 import os
 import pathlib
@@ -26,11 +30,15 @@ from typing import Any, Protocol, runtime_checkable
 from . import cleanup, config, events, store
 
 PLUGIN_ID_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,63}$")
+ENTRY_POINT_GROUP = "board.plugins"
+LOCAL_DIR_SETTING = "discover_local_dir"          # settings "plugins": {"discover_local_dir": true} turns folder discovery on
+RESERVED_IDS = frozenset({LOCAL_DIR_SETTING})     # keys of the "plugins" settings that are no plugin
+LOCAL_FILE_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,63}\.py$")
 _SETTINGS_WRITE_LOCK = threading.Lock()
 
 
 def valid_plugin_id(plugin_id: str) -> bool:
-    return isinstance(plugin_id, str) and bool(PLUGIN_ID_RE.fullmatch(plugin_id))
+    return isinstance(plugin_id, str) and bool(PLUGIN_ID_RE.fullmatch(plugin_id)) and plugin_id not in RESERVED_IDS
 
 
 @dataclass(frozen=True)
@@ -237,6 +245,7 @@ class PluginRegistry:
         self._lock = threading.RLock()
         self._records: dict[str, _PluginRecord] = {}
         self._data_root = data_root
+        self._external: set[str] = set()        # ids found by discovery (entry points, local folder), not built in
 
     def _ctx(self, plugin_id: str) -> PluginContext:
         return PluginContext(plugin_id, data_root=self._data_root)
@@ -255,6 +264,7 @@ class PluginRegistry:
 
     def unregister(self, plugin_id: str) -> bool:
         with self._lock:
+            self._external.discard(plugin_id)
             rec = self._records.pop(plugin_id, None)
             if rec is None:
                 return False
@@ -534,6 +544,142 @@ class PluginRegistry:
         }
 
 
+# ---- discovery of external plugins -------------------------------------------------------------------------------------
+# Two sources, both beyond the built-ins: installed packages that declare an entry point in the "board.plugins" group,
+# and (opt-in) single files in <DATA>/plugins/ext/. Neither can break Board: whatever fails to load is reported in the
+# result's "errors" and skipped. A discovered plugin never starts by itself: its manifest is stored with
+# default_enabled False, so it runs only after the page's toggle (/api/plugins/toggle) saved enabled: true.
+
+def local_plugins_dir() -> pathlib.Path:
+    return config.DATA / "plugins" / "ext"
+
+
+def local_discovery_enabled() -> bool:
+    cfg = config.setting("plugins", {})
+    return isinstance(cfg, dict) and cfg.get(LOCAL_DIR_SETTING) is True
+
+
+def _adopt(obj: Any, source: str) -> BoardPlugin:
+    """An instance of the plugin an entry point or file offers (a plugin, a class, or a factory), checked and marked as
+    discovered: source set, default_enabled off."""
+    plugin = obj() if inspect.isclass(obj) or (callable(obj) and not hasattr(obj, "manifest")) else obj
+    manifest = getattr(plugin, "manifest", None)
+    if not isinstance(manifest, PluginManifest):
+        raise TypeError("plugin.manifest must be a PluginManifest")
+    if not isinstance(plugin, BoardPlugin):
+        raise TypeError("object does not implement the BoardPlugin methods")
+    plugin.manifest = dataclasses.replace(manifest, source=source, default_enabled=False)
+    return plugin
+
+
+def _entry_point_plugins() -> tuple[list[BoardPlugin], dict[str, str]]:
+    found: list[BoardPlugin] = []
+    errors: dict[str, str] = {}
+    try:
+        eps = list(importlib.metadata.entry_points(group=ENTRY_POINT_GROUP))
+    except Exception as exc:
+        return [], {ENTRY_POINT_GROUP: f"{type(exc).__name__}: {exc}"}
+    for ep in eps:
+        label = f"entry-point:{ep.name}"
+        try:
+            found.append(_adopt(ep.load(), "entry-point"))
+        except BaseException as exc:            # a broken plugin may even SystemExit while importing
+            if isinstance(exc, KeyboardInterrupt):
+                raise
+            errors[label] = f"{type(exc).__name__}: {exc}"
+    return found, errors
+
+
+def _local_plugins() -> tuple[list[BoardPlugin], dict[str, str]]:
+    """Plugins from <DATA>/plugins/ext/*.py, only when settings "plugins.discover_local_dir" is true. Symbolic links
+    (the folder's or a file's), names outside LOCAL_FILE_RE and anything that resolves outside the folder are skipped.
+    A file offers PLUGIN (an instance or class) or create_plugin() (a factory)."""
+    if not local_discovery_enabled():
+        return [], {}
+    found: list[BoardPlugin] = []
+    errors: dict[str, str] = {}
+    root = local_plugins_dir()
+    try:
+        if root.is_symlink() or not root.is_dir():
+            return [], ({f"local:{root.name}": "plugin folder is a symbolic link"} if root.is_symlink() else {})
+        real_root = root.resolve()
+        names = sorted(os.listdir(root))
+    except OSError as exc:
+        return [], {"local": f"{type(exc).__name__}: {exc}"}
+    for name in names:
+        if not name.endswith(".py"):
+            continue
+        label = f"local:{name}"
+        path = root / name
+        try:
+            if not LOCAL_FILE_RE.fullmatch(name):
+                raise ValueError("file name must be lowercase letters, digits, - or _")
+            if path.is_symlink():
+                raise ValueError("symbolic links are not loaded")
+            real = path.resolve()
+            if real.parent != real_root or not real.is_file():
+                raise ValueError("file is outside the plugin folder")
+            mod_name = f"board_local_plugin_{path.stem.replace('-', '_')}"
+            spec = importlib.util.spec_from_file_location(mod_name, real)
+            if spec is None or spec.loader is None:
+                raise ImportError("cannot load file")
+            module = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(module)
+            offered = getattr(module, "PLUGIN", None) or getattr(module, "create_plugin", None)
+            if offered is None:
+                raise AttributeError("file defines neither PLUGIN nor create_plugin()")
+            found.append(_adopt(offered, "local"))
+        except BaseException as exc:
+            if isinstance(exc, KeyboardInterrupt):
+                raise
+            errors[label] = f"{type(exc).__name__}: {exc}"
+    return found, errors
+
+
+_discover_lock = threading.Lock()
+
+
+def discover_external(registry: PluginRegistry | None = None) -> dict[str, Any]:
+    """Register what the two sources offer (never replacing a plugin that is already registered). Returns
+    {"added": [ids], "errors": {source: why}}."""
+    target = REGISTRY if registry is None else registry
+    added: list[str] = []
+    errors: dict[str, str] = {}
+    with _discover_lock:
+        for source in (_entry_point_plugins, _local_plugins):
+            plugins_found, errs = source()
+            errors.update(errs)
+            for plugin in plugins_found:
+                pid = plugin.manifest.id
+                try:
+                    if target.get(pid) is not None:
+                        raise ValueError(f"plugin id already registered: {pid}")
+                    target.register(plugin)
+                    with target._lock:
+                        target._external.add(pid)
+                    added.append(pid)
+                except Exception as exc:
+                    errors[f"{plugin.manifest.source}:{pid}"] = f"{type(exc).__name__}: {exc}"
+    return {"added": added, "errors": errors}
+
+
+def reload_external(registry: PluginRegistry | None = None) -> dict[str, Any]:
+    """Forget the discovered plugins (stopping the running ones) and discover again, without a restart. Plugins that are
+    enabled in settings start again once found; built-ins stay as they are."""
+    target = REGISTRY if registry is None else registry
+    with _discover_lock:
+        with target._lock:
+            old = sorted(target._external)
+    for pid in old:
+        target.unregister(pid)
+    found = discover_external(target)
+    started: list[str] = []
+    if target is not REGISTRY or not (cleanup.is_test_data() or os.environ.get("BOARD_PLUGINS") == "0"):
+        started = [pid for pid in target.start_enabled() if pid in found["added"]]
+    return {"removed": [pid for pid in old if pid not in found["added"]], "added": found["added"], "started": started,
+            "errors": found["errors"], "plugins": target.list_ids()}
+
+
 # ---- default module-level registry & builtin wiring -----------------------------------------------------------------
 
 REGISTRY = PluginRegistry()
@@ -556,6 +702,11 @@ def ensure_builtins_registered(registry: PluginRegistry | None = None) -> list[s
             target.register(StorageManagerPlugin())
         if target is REGISTRY:
             _builtins_loaded = True
+            try:
+                for why in discover_external(target)["errors"].values():
+                    print(f"plugins: skipped a discovered plugin: {why}", flush=True)
+            except Exception as exc:                 # discovery never stops Board from starting
+                print(f"plugins: discovery failed: {type(exc).__name__}: {exc}", flush=True)
         return target.list_ids()
 
 
@@ -586,6 +737,12 @@ def view(*, plugin_id: str | None = None) -> dict[str, Any]:
 def set_enabled(plugin_id: str, enabled: bool, *, persist: bool = True) -> dict[str, Any]:
     ensure_builtins_registered()
     return REGISTRY.set_enabled(plugin_id, enabled, persist=persist)
+
+
+def reload() -> dict[str, Any]:
+    """Rediscover external plugins (``POST /api/plugins/reload``)."""
+    ensure_builtins_registered()
+    return reload_external()
 
 
 def run_action(plugin_id: str, action: str, params: Mapping[str, Any] | None = None) -> dict[str, Any]:

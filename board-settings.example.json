@@ -158,6 +158,13 @@
   "max_delete_gb": 5
  },
  "_storage": "Bounded storage telemetry and safe cleanup for merged/clean .worktrees, stale board-* temp dirs, old uat-artifacts/scratch runs, aged tool caches (uv, pnpm, .pytest_cache, ruff, mypy), and opt-in aged ~/.gemini/antigravity-cli history (conversations/ and brain/; telemetry always safe, deletion requires agy_cli_cleanup: true). Percentage pressure thresholds only fire when free space is also at or below warn_pct_max_free_gb / critical_pct_max_free_gb (0 = uncapped). Optional repo_roots, scratch_dirs, and cache_paths extend discovered paths; never prunes active, dirty, or unmerged worktrees or active/credential CLI files.",
+ "keyhole": {
+  "enabled": false,
+  "port": 0,
+  "host": "127.0.0.1",
+  "socket_path": ""
+ },
+ "_keyhole": "Opt-in Keyhole blind proxy (board/keyhole.py). Off by default: no socket and no folder are created. When enabled it listens on <DATA>/runtime/keyhole.sock (Unix socket, owner only) or, with a port above 0 (or where there is no Unix socket), on that loopback port.",
  "plugins": {
   "storage-manager": {
    "enabled": false,
