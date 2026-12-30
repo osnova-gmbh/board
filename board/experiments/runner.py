@@ -210,6 +210,20 @@ def _arm_is_fixture(arm_cfg: dict[str, Any]) -> bool:
     return isinstance(fx, dict) and bool(fx.get("enabled"))
 
 
+def _fixture_arm_conflict(arm_cfg: dict[str, Any], label: str) -> str:
+    """Why a fixture arm's own settings could still reach a real engine, or ''."""
+    for key in ("engine", "agents"):
+        val = str(arm_cfg.get(key) or "").strip().lower()
+        if val and val != _FIXTURE_ENGINE:
+            return f"fixture-only execution refuses {label} with {key} {val!r}"
+    fx = arm_cfg.get("fixture_agent")
+    if isinstance(fx, dict) and any(str(fx.get(k) or "").strip() for k in ("cmd", "command")):
+        return f"fixture-only execution refuses {label} with a fixture_agent command override"
+    if arm_cfg.get("cloud"):
+        return f"fixture-only execution refuses {label} with cloud=True"
+    return ""
+
+
 def _non_fixture_brief_reason(obj: dict[str, Any], label: str) -> str:
     sources: list[dict[str, Any]] = [obj]
     nested = obj.get("brief")
@@ -317,6 +331,7 @@ def run_paired_tasks(
     # Enforce fixture-only execution when running under BOARD_FIXTURE_AGENT=1, a $0 USD cap, or fixture arm config.
     global_fixture = (caps.usd <= 0.0) or (_env_fixture_mode() if fixture_only is None else bool(fixture_only))
     fixture_violation = ""
+    any_fixture_arm = global_fixture or any(_arm_is_fixture(cfg) for cfg in spec.arms.values())
     if global_fixture:
         fixture_violation = _non_fixture_brief_reason(spec.workload, "workload")
         if not fixture_violation:
@@ -324,6 +339,18 @@ def run_paired_tasks(
                 fixture_violation = _non_fixture_brief_reason(arm_cfg, f"arm {arm_name!r}")
                 if fixture_violation:
                     break
+    if not fixture_violation and any_fixture_arm:
+        # Each fixture arm's own engine settings, the shared workload and the inherited environment must not reach a
+        # real engine either (a fixture flag next to engine: claude, or a fixture command override).
+        for arm_name, arm_cfg in spec.arms.items():
+            if global_fixture or _arm_is_fixture(arm_cfg):
+                fixture_violation = _fixture_arm_conflict(arm_cfg, f"fixture arm {arm_name!r}")
+                if fixture_violation:
+                    break
+        if not fixture_violation:
+            fixture_violation = _non_fixture_brief_reason(spec.workload, "workload of a fixture arm")
+        if not fixture_violation and os.environ.get("BOARD_FIXTURE_AGENT_CMD", "").strip():
+            fixture_violation = "fixture-only execution refuses an inherited BOARD_FIXTURE_AGENT_CMD override"
     if not fixture_violation:
         for arm_name, arm_cfg in spec.arms.items():
             if global_fixture or _arm_is_fixture(arm_cfg):

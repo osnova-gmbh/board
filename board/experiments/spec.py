@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import math
 import pathlib
 import re
 import time
@@ -11,6 +12,7 @@ from typing import Any
 VERDICTS = ("confirmed", "refuted", "inconclusive", "invalid")
 MODES = ("replay", "paired_tasks", "live_split", "dated_release")
 STATUSES = ("proposed", "checked", "canary", "running", "stopped", "decided", "invalid")
+_SAFE_ARM_NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$")
 BUDGET_KEYS = ("usd", "window_share", "gh_calls", "boards", "hours")
 _ID_RE = re.compile(r"^[A-Z]{1,4}-\d{3,4}$")
 
@@ -390,6 +392,12 @@ def validate_spec(spec: ExperimentSpec, *, blocked_names: list[str] | None = Non
     missing_caps = [k for k in BUDGET_KEYS if k not in spec.budget]
     if missing_caps:
         errs.append(f"budget missing required caps: {', '.join(missing_caps)}")
+    for k, v in spec.budget.items():
+        if not math.isfinite(v):
+            errs.append(f"budget cap {k!r} must be a finite number (got {v!r})")
+    for name in spec.arms:
+        if not _SAFE_ARM_NAME.match(name) or ".." in name:
+            errs.append(f"arm name {name!r} must use only letters, digits, '_', '.', '-' (it names a directory)")
     for k in BUDGET_KEYS:
         if k in spec.budget and spec.budget[k] < 0:
             errs.append(f"budget cap {k!r} cannot be negative")
