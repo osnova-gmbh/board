@@ -189,18 +189,32 @@ def test_build_wheel_inspect_contents_and_smoke_import(tmp_path):
     assert assets_run.returncode == 0, assets_run.stderr
     assert "bundled assets verified" in assets_run.stdout
 
-    # Verify board imports from the unpacked wheel (not the repo) and resolves pagefiles & prompts cleanly.
-    import_code = (
-        "import pathlib, board, board.config as cfg, board.pagefiles as pf, board.prompts as pr, "
-        "board.policy as pol, board.resources, board.keyhole; "
-        "p = pathlib.Path(board.__file__).resolve(); "
-        "assert 'unpacked' in p.parts, str(p); "
-        "assert cfg.IS_PACKAGED_INSTALL is True; "
-        "assert b'<html' in pf.read('static/index.html').lower(); "
-        "assert len(pr.prompt_for('ORCH', {})) > 100; "
-        "assert pol.PROVIDER_CLI; "
-        "print('WHEEL_SMOKE_OK')"
-    )
+    # Verify board imports from the unpacked wheel (not the repo), resolves pagefiles & prompts cleanly,
+    # and keeps POLICY_FILE aligned with _USER_CONFIG_BASE while protecting rights files.
+    xdg_data = tmp_path / "xdg-data"
+    env["XDG_DATA_HOME"] = str(xdg_data)
+    env.pop("BOARD_POLICY", None)
+    env.pop("BOARD_SETTINGS", None)
+    env.pop("BOARD_AUTHORITY", None)
+    env.pop("BOARD_HOME", None)
+    import_code = "\n".join([
+        "import pathlib, board, board.agents as ag, board.config as cfg, board.pagefiles as pf, board.prompts as pr, board.policy as pol, board.resources, board.keyhole",
+        "p = pathlib.Path(board.__file__).resolve()",
+        "assert 'unpacked' in p.parts, str(p)",
+        "assert cfg.IS_PACKAGED_INSTALL is True",
+        "assert pol.IS_PACKAGED_INSTALL is True",
+        "assert pol._USER_CONFIG_BASE == cfg._USER_CONFIG_BASE, (pol._USER_CONFIG_BASE, cfg._USER_CONFIG_BASE)",
+        "assert pol.POLICY_FILE == cfg._USER_CONFIG_BASE / 'policy.json', pol.POLICY_FILE",
+        "assert b'<html' in pf.read('static/index.html').lower()",
+        "assert len(pr.prompt_for('ORCH', {})) > 100",
+        "assert pol.PROVIDER_CLI",
+        "ask = ag.edit_rules(never=False)['ask']",
+        "for target in (pol.POLICY_FILE, cfg.SETTINGS_FILE, cfg.AUTHORITY_FILE):",
+        "    assert any(target.name in r and cfg._USER_CONFIG_BASE.as_posix().lstrip('/') in r for r in ask), (target, ask)",
+        "    v = pol.file_verdict('Write', {'file_path': str(target)}, str(cfg._USER_CONFIG_BASE), str(cfg.DATA))",
+        "    assert v.action != 'allow', (target, v)",
+        "print('WHEEL_SMOKE_OK')",
+    ])
     smoke = subprocess.run(
         [sys.executable, "-c", import_code],
         cwd=str(tmp_path),
@@ -212,3 +226,25 @@ def test_build_wheel_inspect_contents_and_smoke_import(tmp_path):
     )
     assert smoke.returncode == 0, f"wheel import smoke failed:\nSTDOUT:\n{smoke.stdout}\nSTDERR:\n{smoke.stderr}"
     assert "WHEEL_SMOKE_OK" in smoke.stdout
+
+
+def test_rights_protection_covers_custom_settings_authority_and_policy_paths(tmp_path, monkeypatch):
+    cfg_dir = tmp_path / "user-config"
+    cfg_dir.mkdir()
+    custom_policy = cfg_dir / "policy.json"
+    custom_settings = cfg_dir / "board-settings.json"
+    custom_authority = cfg_dir / "authority.md"
+
+    monkeypatch.setattr(policy, "POLICY_FILE", custom_policy)
+    monkeypatch.setattr(config, "SETTINGS_FILE", custom_settings)
+    monkeypatch.setattr(config, "AUTHORITY_FILE", custom_authority)
+    monkeypatch.delenv("BOARD_POLICY", raising=False)
+
+    ask_rules = agents.edit_rules(never=False)["ask"]
+    for target in (custom_policy, custom_settings, custom_authority):
+        expected = f"Edit(/{target.resolve().as_posix()})"
+        assert expected in ask_rules, (expected, ask_rules)
+        verdict = policy.file_verdict("Write", {"file_path": str(target)}, str(cfg_dir), str(tmp_path / "data"))
+        assert verdict.action == "user", (target, verdict)
+        assert "machine-setup" in verdict.classes
+

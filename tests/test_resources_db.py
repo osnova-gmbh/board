@@ -309,3 +309,76 @@ def test_web_api_resources_and_policy_rules_endpoints(tmp_path, monkeypatch):
     finally:
         srv.shutdown()
         srv.server_close()
+
+
+def test_policy_rules_bare_host_and_percent_encoded_path_matching(tmp_path):
+    st = _make_store(tmp_path)
+    res = resources.upsert_resource(st, {
+        "resource_id": "guarded-api",
+        "kind": "api_service",
+        "name": "Guarded API",
+        "uri": "https://api.example.com",
+        "allowed_hosts": ["api.example.com"],
+    })
+    resources.upsert_policy_rule(st, {
+        "rule_id": "deny-bare-api",
+        "name": "Deny bare api.example.com",
+        "scope_type": "resource",
+        "scope_value": "guarded-api",
+        "resource_id": "guarded-api",
+        "action": "keyhole:proxy",
+        "effect": "deny",
+        "priority": 1,
+        "conditions": {"allowed_hosts": ["api.example.com"], "allowed_paths": ["/admin/*"]},
+    })
+
+    # Bare host rule matches default :443 (with and without explicit scheme) and decodes %61 -> a.
+    d1 = resources.evaluate_policy(
+        st,
+        action="keyhole:proxy",
+        resource=res,
+        host="api.example.com:443",
+        scheme="https",
+        path="/%61dmin/keys",
+        default_allow=True,
+    )
+    assert d1.allowed is False
+    assert d1.rule_id == "deny-bare-api"
+
+    d2 = resources.evaluate_policy(
+        st,
+        action="keyhole:proxy",
+        resource=res,
+        host="api.example.com:443",
+        path="//admin/keys",
+        default_allow=True,
+    )
+    assert d2.allowed is False
+    assert d2.rule_id == "deny-bare-api"
+
+    # Non-matching path on same host is allowed when default_allow=True.
+    ok = resources.evaluate_policy(
+        st,
+        action="keyhole:proxy",
+        resource=res,
+        host="api.example.com:443",
+        scheme="https",
+        path="/v1/public",
+        default_allow=True,
+    )
+    assert ok.allowed is True
+
+    # Traversal and null bytes fail closed even with default_allow=True.
+    for bad in ("/v1/%2e%2e/admin", "/v1/%252e%252e/admin", "/v1/a%00b", "/v1/a%5cb"):
+        dec = resources.evaluate_policy(
+            st,
+            action="keyhole:proxy",
+            resource=res,
+            host="api.example.com:443",
+            scheme="https",
+            path=bad,
+            default_allow=True,
+        )
+        assert dec.allowed is False
+        assert dec.rule_id == "invalid_path"
+

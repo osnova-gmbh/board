@@ -77,6 +77,42 @@ class Threshold(unittest.TestCase):
         self.assertFalse(sh.evaluate_handover("antigravity", None, ORDER, HEALTHY, {}, T0).trigger)
         self.assertFalse(sh.evaluate_handover("antigravity", {}, ORDER, HEALTHY, {}, T0).trigger)
 
+    def test_nan_inf_and_bool_are_rejected_across_settings_readings_and_locks(self):
+        for bad in (True, False, float("nan"), float("inf"), float("-inf"), "nan", "inf", "-inf"):
+            self.assertEqual(sh.handover_threshold_pct({"supervisor_handover_pct": bad}), sh.DEFAULT_THRESHOLD_PCT)
+            self.assertEqual(sh.handover_lock_hours({"supervisor_handover_lock_hours": bad}), sh.DEFAULT_LOCK_HOURS)
+
+        # inf lock hours must fall back to default and never raise OverflowError in record_handover
+        fired = sh.evaluate_handover("antigravity", 2.0, ORDER, HEALTHY, {}, T0)
+        self.assertTrue(fired.trigger)
+        state = sh.record_handover(fired, {"continuity": {"supervisor_handover_lock_hours": float("inf")}}, T0)
+        self.assertEqual(state["next_allowed_at"], "2026-12-30T18:00:00Z")
+
+        # NaN / inf / bool quota readings must never trigger handover
+        for bad_reading in (
+            float("nan"),
+            float("inf"),
+            float("-inf"),
+            True,
+            False,
+            {"weekly": float("nan")},
+            {"weekly": float("-inf")},
+            {"weekly": True},
+        ):
+            self.assertIsNone(sh.remaining_of(bad_reading))
+            dec = sh.evaluate_handover("antigravity", bad_reading, ORDER, HEALTHY, {}, T0)
+            self.assertFalse(dec.trigger, f"unexpected trigger for reading={bad_reading!r}")
+
+        # Candidate engine with NaN/inf numeric reading is treated as unhealthy and skipped
+        health = {"antigravity": 1.0, "claude": float("nan"), "codex": 70.0}
+        dec = sh.evaluate_handover("antigravity", 1.0, ORDER, health, {}, T0)
+        self.assertTrue(dec.trigger)
+        self.assertEqual(dec.to_engine, "codex")
+
+        # Non-finite or bool lock timestamps do not crash lock_active
+        for bad_ts in (float("nan"), float("inf"), float("-inf"), True, False):
+            self.assertIsNone(sh.lock_active({"next_allowed_at": bad_ts}, T0))
+
 
 class Lock(unittest.TestCase):
     def test_lock_prevents_second_fire_and_expires(self):

@@ -442,3 +442,424 @@ def test_keyhole_unix_socket_mode(tmp_path):
         finally:
             upstream_srv.shutdown()
             upstream_srv.server_close()
+
+
+def test_keyhole_forces_identity_encoding_and_redacts_gzip_deflate_responses(tmp_path):
+    import gzip
+    import zlib
+
+    recorded: list[dict] = []
+
+    class _EncodedUpstream(BaseHTTPRequestHandler):
+        protocol_version = "HTTP/1.1"
+
+        def log_message(self, format: str, *args):
+            return
+
+        def do_GET(self) -> None:
+            hdrs = {k.lower(): v for k, v in self.headers.items()}
+            recorded.append({"path": self.path, "headers": hdrs})
+            auth = hdrs.get("authorization") or ""
+            token = auth.removeprefix("Bearer ")
+            plain = json.dumps({"ok": True, "leaked": token, "note": "visible"}).encode("utf-8")
+
+            if self.path == "/v1/gzip-echo":
+                body = gzip.compress(plain)
+                encoding = "gzip"
+            elif self.path == "/v1/deflate-echo":
+                body = zlib.compress(plain)
+                encoding = "deflate"
+            elif self.path == "/v1/raw-deflate-echo":
+                comp = zlib.compressobj(wbits=-zlib.MAX_WBITS)
+                body = comp.compress(plain) + comp.flush()
+                encoding = "deflate"
+            elif self.path == "/v1/gzip-bomb":
+                body = gzip.compress(b"A" * (keyhole.MAX_RESPONSE_BODY_BYTES + 4096))
+                encoding = "gzip"
+            elif self.path == "/v1/unsupported-enc":
+                body = b"opaque-brotli-payload-" + token.encode("utf-8")
+                encoding = "br"
+            else:
+                body = plain
+                encoding = ""
+
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            if encoding:
+                self.send_header("Content-Encoding", encoding)
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+    srv = ThreadingHTTPServer(("127.0.0.1", 0), _EncodedUpstream)
+    port = srv.server_address[1]
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+
+    real_secret = "compressed-secret-value-884422"
+    st = db.SqliteBoardStore(tmp_path / "board.db")
+    resources.upsert_resource(st, {
+        "resource_id": "enc-api",
+        "kind": "api_service",
+        "name": "Encoded Upstream",
+        "uri": f"http://127.0.0.1:{port}",
+        "secret_ref": "env://ENC_SECRET",
+        "allowed_hosts": [f"127.0.0.1:{port}"],
+    })
+    _, lease = resources.issue_grant(st, principal_id="w-enc", resource_id="enc-api")
+    resolver = keyhole.SecretResolver(environ={"ENC_SECRET": real_secret})
+    proxy = keyhole.KeyholeProxy(st, resolver)
+
+    try:
+        with keyhole.KeyholeServer(proxy, host="127.0.0.1", port=0) as kh:
+            # Client tries to request gzip/deflate/br -> Keyhole forces Accept-Encoding: identity.
+            for path in ("/svc/enc-api/v1/gzip-echo", "/svc/enc-api/v1/deflate-echo", "/svc/enc-api/v1/raw-deflate-echo"):
+                status, hdrs, raw = _proxy_request(
+                    kh.port,
+                    "GET",
+                    path,
+                    headers={"X-Keyhole-Lease": lease, "Accept-Encoding": "gzip, deflate, br"},
+                )
+                assert status == 200
+                assert recorded[-1]["headers"].get("accept-encoding") == "identity"
+                assert "content-encoding" not in hdrs
+                text = raw.decode("utf-8")
+                assert real_secret not in text
+                assert "<secret>" in text
+                assert "visible" in text
+
+            # Decompression bomb exceeding MAX_RESPONSE_BODY_BYTES fails closed with 502.
+            status, _hdrs, raw = _proxy_request(
+                kh.port,
+                "GET",
+                "/svc/enc-api/v1/gzip-bomb",
+                headers={"X-Keyhole-Lease": lease},
+            )
+            assert status == 502
+            assert json.loads(raw)["error"] == "upstream_response_too_large"
+
+            # Unsupported Content-Encoding (e.g., br) fails closed with 502 so secrets cannot leak.
+            status, _hdrs, raw = _proxy_request(
+                kh.port,
+                "GET",
+                "/svc/enc-api/v1/unsupported-enc",
+                headers={"X-Keyhole-Lease": lease},
+            )
+            assert status == 502
+            assert json.loads(raw)["error"] == "upstream_encoding_error"
+            assert real_secret.encode("utf-8") not in raw
+    finally:
+        srv.shutdown()
+        srv.server_close()
+
+
+def test_keyhole_enforces_tls_default_and_preserves_resource_uri_constraints(tmp_path):
+    st = db.SqliteBoardStore(tmp_path / "board.db")
+    fake_vault = _FakeVault("tls-vault", {"k": "super-secret-tls-token-1234"})
+    resolver = keyhole.SecretResolver(vault_factory=lambda _v: fake_vault)
+
+    # 1. HTTPS resource with bare allowed_hosts must NEVER allow cleartext http:// downgrade.
+    resources.upsert_resource(st, {
+        "resource_id": "https-only",
+        "kind": "api_service",
+        "name": "HTTPS API",
+        "uri": "https://api.example.com",
+        "secret_ref": "akv://tls-vault/k",
+        "allowed_hosts": ["api.example.com"],
+    })
+    _, lease_https = resources.issue_grant(st, principal_id="w1", resource_id="https-only")
+
+    # 2. Loopback HTTPS resource must NEVER downgrade to http:// even though host is loopback.
+    resources.upsert_resource(st, {
+        "resource_id": "loopback-https",
+        "kind": "api_service",
+        "name": "Loopback HTTPS",
+        "uri": "https://127.0.0.1:8443",
+        "secret_ref": "akv://tls-vault/k",
+        "allowed_hosts": ["127.0.0.1:8443"],
+    })
+    _, lease_lb_https = resources.issue_grant(st, principal_id="w2", resource_id="loopback-https")
+
+    # 3. HTTPS resource pinned to non-default port must preserve port constraint.
+    resources.upsert_resource(st, {
+        "resource_id": "https-port",
+        "kind": "api_service",
+        "name": "HTTPS Custom Port",
+        "uri": "https://api.example.com:8443",
+        "secret_ref": "akv://tls-vault/k",
+        "allowed_hosts": ["api.example.com"],
+    })
+    _, lease_port = resources.issue_grant(st, principal_id="w3", resource_id="https-port")
+
+    # 4. Non-loopback resource without HTTPS uri still blocks plaintext http:// by default.
+    resources.upsert_resource(st, {
+        "resource_id": "remote-no-uri",
+        "kind": "api_service",
+        "name": "Remote No URI",
+        "secret_ref": "akv://tls-vault/k",
+        "allowed_hosts": ["api.example.com"],
+    })
+    _, lease_remote = resources.issue_grant(st, principal_id="w4", resource_id="remote-no-uri")
+
+    proxy = keyhole.KeyholeProxy(st, resolver)
+
+    res_http = proxy.handle_request(
+        method="GET",
+        request_path="/proxy",
+        headers={"X-Keyhole-Lease": lease_https, "X-Keyhole-Target": "http://api.example.com/v1/secret"},
+    )
+    assert res_http.status == 403
+    assert res_http.deny_reason == "insecure_scheme"
+
+    res_http_443 = proxy.handle_request(
+        method="GET",
+        request_path="/proxy",
+        headers={"X-Keyhole-Lease": lease_https, "X-Keyhole-Target": "http://api.example.com:443/v1/secret"},
+    )
+    assert res_http_443.status == 403
+    assert res_http_443.deny_reason in ("host_not_allowlisted", "insecure_scheme")
+
+    res_lb = proxy.handle_request(
+        method="GET",
+        request_path="/proxy",
+        headers={"X-Keyhole-Lease": lease_lb_https, "X-Keyhole-Target": "http://127.0.0.1:8443/v1/secret"},
+    )
+    assert res_lb.status == 403
+    assert res_lb.deny_reason == "insecure_scheme"
+
+    res_port = proxy.handle_request(
+        method="GET",
+        request_path="/proxy",
+        headers={"X-Keyhole-Lease": lease_port, "X-Keyhole-Target": "https://api.example.com/v1/secret"},
+    )
+    assert res_port.status == 403
+    assert res_port.deny_reason == "port_mismatch"
+
+    res_remote = proxy.handle_request(
+        method="GET",
+        request_path="/proxy",
+        headers={"X-Keyhole-Lease": lease_remote, "X-Keyhole-Target": "http://api.example.com/v1/secret"},
+    )
+    assert res_remote.status == 403
+    assert res_remote.deny_reason == "insecure_scheme"
+
+    # Secret was NEVER resolved on any denied cleartext/port-mismatch request.
+    assert fake_vault.calls == []
+
+
+def test_keyhole_policy_rules_bare_host_and_percent_encoded_path_enforcement(tmp_path):
+    upstream_srv, upstream_port, recorded = _start_upstream()
+    st = db.SqliteBoardStore(tmp_path / "board.db")
+    fake_vault = _FakeVault("pol-vault", {"k": "policy-secret-token-9999"})
+    resolver = keyhole.SecretResolver(vault_factory=lambda _v: fake_vault)
+
+    # 1. Bare-host deny & escalate rules against HTTPS default port :443 never fail open.
+    resources.upsert_resource(st, {
+        "resource_id": "remote-api",
+        "kind": "api_service",
+        "name": "Remote API",
+        "uri": "https://api.example.com",
+        "secret_ref": "akv://pol-vault/k",
+        "allowed_hosts": ["api.example.com"],
+    })
+    _, lease_remote = resources.issue_grant(st, principal_id="w-pol", resource_id="remote-api")
+    resources.upsert_policy_rule(st, {
+        "rule_id": "deny-bare-host",
+        "name": "Deny bare host",
+        "scope_type": "resource",
+        "scope_value": "remote-api",
+        "resource_id": "remote-api",
+        "action": "keyhole:proxy",
+        "effect": "deny",
+        "priority": 1,
+        "conditions": {"allowed_hosts": ["api.example.com"]},
+    })
+    proxy = keyhole.KeyholeProxy(st, resolver)
+    res_deny = proxy.handle_request(
+        method="GET",
+        request_path="/proxy",
+        headers={"X-Keyhole-Lease": lease_remote, "X-Keyhole-Target": "https://api.example.com/v1/items"},
+    )
+    assert res_deny.status == 403
+    assert res_deny.deny_reason == "policy_denied"
+    assert fake_vault.calls == []
+
+    # Same for escalate on bare host.
+    resources.upsert_policy_rule(st, {
+        "rule_id": "deny-bare-host",
+        "name": "Escalate bare host",
+        "scope_type": "resource",
+        "scope_value": "remote-api",
+        "resource_id": "remote-api",
+        "action": "keyhole:proxy",
+        "effect": "escalate",
+        "priority": 1,
+        "conditions": {"allowed_hosts": ["api.example.com"]},
+    })
+    res_esc = proxy.handle_request(
+        method="GET",
+        request_path="/proxy",
+        headers={"X-Keyhole-Lease": lease_remote, "X-Keyhole-Target": "https://api.example.com/v1/items"},
+    )
+    assert res_esc.status == 403
+    assert res_esc.deny_reason == "policy_denied"
+    assert fake_vault.calls == []
+
+    # 2. Percent-encoded path & double-slash cannot bypass /admin/* deny rule; allowed paths forward normalized.
+    resources.upsert_resource(st, {
+        "resource_id": "local-api",
+        "kind": "api_service",
+        "name": "Local API",
+        "uri": f"http://127.0.0.1:{upstream_port}",
+        "secret_ref": "akv://pol-vault/k",
+        "allowed_hosts": [f"127.0.0.1:{upstream_port}"],
+    })
+    _, lease_local = resources.issue_grant(st, principal_id="w-path", resource_id="local-api")
+    resources.upsert_policy_rule(st, {
+        "rule_id": "deny-admin-paths",
+        "name": "Deny admin endpoints",
+        "scope_type": "resource",
+        "scope_value": "local-api",
+        "resource_id": "local-api",
+        "action": "keyhole:proxy",
+        "effect": "deny",
+        "priority": 1,
+        "conditions": {"allowed_paths": ["/admin/*"]},
+    })
+
+    try:
+        for bypass_path in (
+            "/svc/local-api/%61dmin/keys",
+            "/svc/local-api//admin/keys",
+            "/svc/local-api/./admin/keys",
+            "/svc/local-api/admin%2fkeys",
+        ):
+            r = proxy.handle_request(method="GET", request_path=bypass_path, headers={"X-Keyhole-Lease": lease_local})
+            assert r.status == 403, f"expected 403 for {bypass_path}, got {r.status} ({r.deny_reason})"
+            assert r.deny_reason == "policy_denied"
+
+        for bad_path in (
+            "/svc/local-api/v1/%2e%2e/admin/keys",
+            "/svc/local-api/v1/%252e%252e/admin/keys",
+            "/svc/local-api/admin%00/keys",
+            "/svc/local-api/admin%5ckeys",
+        ):
+            r = proxy.handle_request(method="GET", request_path=bad_path, headers={"X-Keyhole-Lease": lease_local})
+            assert r.status == 400, f"expected 400 for {bad_path}, got {r.status}"
+            assert r.deny_reason == "invalid_target"
+
+        assert fake_vault.calls == []
+
+        # Allowed path with percent-encoded unreserved char is forwarded normalized.
+        ok = proxy.handle_request(
+            method="GET",
+            request_path="/svc/local-api/v1/%69tems/list",
+            headers={"X-Keyhole-Lease": lease_local},
+        )
+        assert ok.status == 200
+        assert recorded[-1]["path"] == "/v1/items/list"
+    finally:
+        upstream_srv.shutdown()
+        upstream_srv.server_close()
+
+
+def test_keyhole_symlink_secret_rejection_grant_budget_and_unix_permissions(tmp_path, monkeypatch):
+    import os
+    import stat
+
+    # 1. SecretResolver._get_file rejects direct symlinks AND symlinked parent directories.
+    real_dir = tmp_path / "real_secrets"
+    real_dir.mkdir()
+    real_file = real_dir / "api.key"
+    real_file.write_text("file-secret-safe-1234\n", encoding="utf-8")
+
+    direct_link = tmp_path / "link.key"
+    link_dir = tmp_path / "link_dir"
+    resolver = keyhole.SecretResolver()
+    assert resolver.resolve(f"file://{real_file.resolve()}").reveal() == "file-secret-safe-1234"
+    try:
+        os.symlink(real_file, direct_link)
+        os.symlink(real_dir, link_dir, target_is_directory=True)
+    except (OSError, NotImplementedError):
+        pass
+    else:
+        with pytest.raises(keyhole.SecretResolutionError, match="symlink"):
+            resolver.resolve(f"file://{direct_link}")
+        with pytest.raises(keyhole.SecretResolutionError, match="symlink"):
+            resolver.resolve(f"file://{link_dir / 'api.key'}")
+
+    # 2. Grant budget_cap_eur enforcement (spent_eur >= budget_cap_eur -> 403 grant_budget_exhausted).
+    upstream_srv, upstream_port, _recorded = _start_upstream()
+    st = db.SqliteBoardStore(tmp_path / "board.db")
+    resources.upsert_resource(st, {
+        "resource_id": "budget-api",
+        "kind": "api_service",
+        "name": "Budget API",
+        "uri": f"http://127.0.0.1:{upstream_port}",
+        "secret_ref": "env://BUDGET_KEY",
+        "allowed_hosts": [f"127.0.0.1:{upstream_port}"],
+    })
+    grant, lease = resources.issue_grant(
+        st,
+        principal_id="w-budget",
+        resource_id="budget-api",
+        budget_cap_eur=5.0,
+    )
+    proxy = keyhole.KeyholeProxy(st, keyhole.SecretResolver(environ={"BUDGET_KEY": "budget-secret-1234"}))
+    try:
+        # Under cap -> allowed.
+        ok = proxy.handle_request(method="GET", request_path="/svc/budget-api/v1/ok", headers={"X-Keyhole-Lease": lease})
+        assert ok.status == 200
+
+        # At cap (spent_eur == budget_cap_eur) -> denied!
+        with sqlite3.connect(st.path) as con:
+            con.execute("UPDATE resource_grants SET spent_eur = 5.0 WHERE grant_id = ?", (grant["grant_id"],))
+            con.commit()
+        at_cap = proxy.handle_request(method="GET", request_path="/svc/budget-api/v1/ok", headers={"X-Keyhole-Lease": lease})
+        assert at_cap.status == 403
+        assert at_cap.deny_reason == "grant_budget_exhausted"
+
+        # Over cap -> denied!
+        with sqlite3.connect(st.path) as con:
+            con.execute("UPDATE resource_grants SET spent_eur = 9.5 WHERE grant_id = ?", (grant["grant_id"],))
+            con.commit()
+        over_cap = proxy.handle_request(method="GET", request_path="/svc/budget-api/v1/ok", headers={"X-Keyhole-Lease": lease})
+        assert over_cap.status == 403
+        assert over_cap.deny_reason == "grant_budget_exhausted"
+    finally:
+        upstream_srv.shutdown()
+        upstream_srv.server_close()
+
+    # 3. AF_UNIX parent dir 0o700, socket 0o600, umask restored, and fail-closed on chmod error.
+    if hasattr(socket, "AF_UNIX") and keyhole._ThreadingUnixKeyholeServer is not None:
+        from pathlib import Path
+        import tempfile
+
+        with tempfile.TemporaryDirectory(prefix="kh-sock-") as short_tmp:
+            sock_dir = Path(short_tmp) / "d"
+            sock_path = sock_dir / "k.sock"
+            before_umask = os.umask(0o022)
+            os.umask(before_umask)
+            srv = keyhole.KeyholeServer(proxy, unix_socket_path=sock_path)
+            try:
+                after_umask = os.umask(0o022)
+                os.umask(after_umask)
+                assert after_umask == before_umask
+                assert stat.S_IMODE(sock_dir.stat().st_mode) == 0o700
+                assert stat.S_IMODE(sock_path.stat().st_mode) == 0o600
+            finally:
+                srv.stop()
+
+            # If chmod on the socket fails, KeyholeServer must fail closed and clean up the socket.
+            fail_sock = Path(short_tmp) / "f" / "k.sock"
+            real_chmod = os.chmod
+
+            def _fail_sock_chmod(target, mode):
+                if str(target) == str(fail_sock):
+                    raise PermissionError("simulated chmod failure")
+                return real_chmod(target, mode)
+
+            monkeypatch.setattr(os, "chmod", _fail_sock_chmod)
+            with pytest.raises(PermissionError, match="simulated chmod failure"):
+                keyhole.KeyholeServer(proxy, unix_socket_path=fail_sock)
+            assert not fail_sock.exists()
+

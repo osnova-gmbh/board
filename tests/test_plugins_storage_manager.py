@@ -324,6 +324,18 @@ class PluginSystemCoreTests(unittest.TestCase):
         self.assertEqual(stopped, ["p1"])
         self.assertEqual((p1.stops, p2.stops), (1, 0))
 
+    def test_run_action_rejects_disabled_plugin(self) -> None:
+        reg = plugins.PluginRegistry(data_root=self.data_dir)
+        plug = _DummyPlugin("gated", default_enabled=False)
+        reg.register(plug)
+        with self.assertRaisesRegex(RuntimeError, "disabled"):
+            reg.run_action("gated", "ping", {"value": 1})
+        reg.set_enabled("gated", True, now=100.0)
+        self.assertEqual(reg.run_action("gated", "ping", {"value": 42}), {"pong": True, "echo": 42})
+        reg.set_enabled("gated", False, now=110.0)
+        with self.assertRaisesRegex(RuntimeError, "disabled"):
+            reg.run_action("gated", "ping", {"value": 2})
+
 
 class StorageManagerPluginTests(unittest.TestCase):
     def setUp(self) -> None:
@@ -592,6 +604,18 @@ class PluginsHttpApiTests(unittest.TestCase):
         self.assertEqual(st_off, 200)
         self.assertFalse(off_body["plugin"]["enabled"])
         self.assertFalse(off_body["plugin"]["running"])
+
+        # Action on disabled plugin -> 409 Conflict and backend is never invoked
+        prunes_before = len(self.backend.prune_calls)
+        st_dis, dis_body = self.req(
+            "POST",
+            "/api/plugins/action",
+            {"id": "storage-manager", "action": "cleanup", "params": {"dry_run": False}},
+            authed=True,
+        )
+        self.assertEqual(st_dis, 409)
+        self.assertIn("disabled", dis_body["error"])
+        self.assertEqual(len(self.backend.prune_calls), prunes_before)
 
 
 if __name__ == "__main__":

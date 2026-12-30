@@ -2128,6 +2128,8 @@ class H(BaseHTTPRequestHandler):
                 return self._json(404, {"error": f"unknown plugin: {pid.strip()}"})
             except ValueError as e:
                 return self._json(400, {"error": str(e)})
+            except RuntimeError as e:
+                return self._json(409, {"error": str(e)})
             except Exception as e:
                 return self._json(500, {"error": f"plugin action failed: {type(e).__name__}"})
             return self._json(200, {"ok": True, "pluginId": pid.strip(), "action": action.strip(), "result": result})
