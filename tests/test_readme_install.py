@@ -65,7 +65,10 @@ def test_every_dependency_the_board_imports_is_declared_and_named():
     assert {"pydantic", "cryptography"} <= third_party
     # windows-only imports (winpty, zoneinfo data) are declared with a platform marker
     import_to_package = {"winpty": "pywinpty"}
-    missing = {m for m in third_party if import_to_package.get(m, m).lower() not in _declared()}
+    # PyYAML is optional at runtime: board/experiments/spec.py falls back to its built-in parser when the import fails
+    # (it is a dev dependency, installed for the tests, not one the board needs to start)
+    optional = {"yaml"}
+    missing = {m for m in third_party - optional if import_to_package.get(m, m).lower() not in _declared()}
     assert not missing, f"imported but not in pyproject.toml dependencies: {sorted(missing)}"
     for name in ("pydantic", "cryptography"):
         assert f"`{name}`" in README
