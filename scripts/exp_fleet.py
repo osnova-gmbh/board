@@ -64,9 +64,15 @@ def main(argv: list[str] | None = None) -> int:
             if errs:
                 print("\n".join(f"spec error: {e}" for e in errs), file=sys.stderr)
                 return 1
+            if args.copies < 1:
+                print(f"exp_fleet up: copies must be >= 1 (got {args.copies})", file=sys.stderr)
+                return 1
+            if args.real_engine and float(loaded.budget.get("usd", 0.0)) <= 0.0:
+                print("spec error: --real-engine is forbidden when budget usd cap is 0 (fixture-only)", file=sys.stderr)
+                return 1
             wanted = len(loaded.arms) * args.copies
             cap = int(loaded.budget["boards"])
-            if args.copies < 1 or wanted > cap:
+            if wanted > cap:
                 print(f"spec error: {wanted} boards ({len(loaded.arms)} arms x {args.copies} copies) exceeds "
                       f"budget boards cap {cap}", file=sys.stderr)
                 return 1
