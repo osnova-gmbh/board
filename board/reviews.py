@@ -1,6 +1,7 @@
 """Independent reviews at decision points: when to offer which, and the temporary review threads that run them."""
 import hashlib
 import json
+import os
 import pathlib
 import re
 import threading
@@ -245,6 +246,8 @@ def engine_fallback(
     the next engine that can run it, Claude first, with the same request. True when it started again (the message
     is queued). Each engine is tried once per review. Cloud reviews stay strictly on available subscription cloud
     providers and never fall back to local PC or paid Pi. Called under the lock, whether or not continuity is on."""
+    if os.environ.get("BOARD_NO_FAILOVER", "").strip().lower() in ("1", "true", "yes", "on") or rt.get("no_failover") is True or config.setting("failover_disabled") is True:
+        return False
     if rt.get("kind") != "review" or rt.get("reviewDone") or not broke_off(msg):
         return False
     if rt.get("cloud") and NO_SESSION_LAUNCH.search(str(msg.get("answer") or "")):

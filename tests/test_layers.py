@@ -124,6 +124,21 @@ class Layers(unittest.TestCase):
                         f"board/plugins_builtin/{p.name} must not import surface module {imp}",
                     )
 
+    def test_experiments_package_stays_below_orchestration_and_surface(self):
+        pkg = BOARD / "experiments"
+        self.assertTrue(pkg.is_dir(), "missing board/experiments package")
+        expected = {"__init__", "budget", "fleet", "preflight", "runner", "spec"}
+        actual = {p.stem for p in pkg.glob("*.py")}
+        self.assertEqual(actual, expected, "register new board/experiments modules in tests/test_layers.py")
+        for p in sorted(pkg.glob("*.py")):
+            for imp in module_imports_in_package(p):
+                if imp in LAYER_OF:
+                    self.assertLessEqual(
+                        RANK[LAYER_OF[imp]],
+                        RANK["engines"],
+                        f"board/experiments/{p.name} must not import higher-layer module {imp}",
+                    )
+
 
 PURE_ENGINE_MODULES = ("caps", "cloudreceipts", "codex_paths", "events", "gate", "git", "handover", "host", "limits", "pricing", "quota",
                        "text", "usage", "wording")

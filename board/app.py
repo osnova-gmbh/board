@@ -444,27 +444,32 @@ def main() -> None:
     orch.WATCHES.append(continue_cut_off)
     orch.WATCHES.append(waits.due)                  # threads that wait on a check: woken once it holds or can't happen
     orch.WATCHES.append(status.resurface_expired_snoozes)  # snoozed threads return to needs you promptly when snooze expires
-    orch.WATCHES.append(rounds.tick)                # ORCH's review round over the threads that need attention
-    orch.WATCHES.append(ciwatch.tick)               # red main and red pull requests of board threads reach ORCH
-    orch.WATCHES.append(trunk_webhooks.reconcile_tick)  # offline safety net for tracked open Trunk-queued PRs
-    from . import claims, cloudhelper, cloudobserve, hotfixsweep, pr_recovery, watchdog
-    orch.WATCHES.append(claims.tick)
-    orch.WATCHES.append(pr_recovery.tick)
-    orch.WATCHES.append(hotfixsweep.tick)           # merges older than 24h get their revert/hotfix check (cost per clean PR)
-    orch.WATCHES.append(cloudobserve.tick)
-    orch.WATCHES.append(cloudhelper.tick)           # Claude cloud runs still going after a restart get their helper back
-    orch.WATCHES.append(watchdog.tick)
-    orch.WATCHES.append(cleanup.disk_pressure_tick)
-    orch.WATCHES.append(plugins.tick)
-    orch.WATCHES.append(multi_orch.watch)          # auto-retire completed scoped batch orchestrators
-    orch.WATCHES.append(super_agent.periodic_tick) # calm executive supervisor tick (shadow by default)
+    if fleet_mode():
+        print("fleet mode: GitHub pollers, self-update, cleanup and housekeeping are off", flush=True)
+    else:
+        orch.WATCHES.append(rounds.tick)                # ORCH's review round over the threads that need attention
+        orch.WATCHES.append(ciwatch.tick)               # red main and red pull requests of board threads reach ORCH
+        orch.WATCHES.append(trunk_webhooks.reconcile_tick)  # offline safety net for tracked open Trunk-queued PRs
+        from . import claims, cloudhelper, cloudobserve, hotfixsweep, pr_recovery, watchdog
+        orch.WATCHES.append(claims.tick)
+        orch.WATCHES.append(pr_recovery.tick)
+        orch.WATCHES.append(hotfixsweep.tick)           # merges older than 24h get their revert/hotfix check (cost per clean PR)
+        orch.WATCHES.append(cloudobserve.tick)
+        orch.WATCHES.append(cloudhelper.tick)           # Claude cloud runs still going after a restart get their helper back
+        orch.WATCHES.append(watchdog.tick)
+        orch.WATCHES.append(cleanup.disk_pressure_tick)
+        orch.WATCHES.append(plugins.tick)
+        orch.WATCHES.append(multi_orch.watch)          # auto-retire completed scoped batch orchestrators
+        orch.WATCHES.append(super_agent.periodic_tick) # calm executive supervisor tick (shadow by default)
     # threads an older board left in needs-you after an outage get today's handling, once (cloud ones: later, their probe is slow)
     threading.Thread(target=parked.recover, daemon=True, name="parked-recover").start()
-    threading.Thread(target=selfupdate.loop, daemon=True).start()       # merged to main: fast-forward and restart, quietly
+    if not fleet_mode():
+        threading.Thread(target=selfupdate.loop, daemon=True).start()       # merged to main: fast-forward and restart, quietly
     threading.Thread(target=orch.events_loop, daemon=True).start()      # batched engine events to ORCH (pending ones survive a restart)
-    start_cleanup()
-    start_housekeeping()
-    plugins.start_enabled()
+    if not fleet_mode():
+        start_cleanup()
+        start_housekeeping()
+        plugins.start_enabled()
     for tid, m, pid, log in store.REATTACH:
         store.procs[tid] = type("P", (), {"pid": pid})()
         threading.Thread(target=runs.read_run, args=(tid, m, pid, pathlib.Path(log), True), daemon=True).start()
@@ -486,6 +491,11 @@ def main() -> None:
     threading.Thread(target=_run_startup_deferred, daemon=True, name="startup-deferred").start()
     sign_in()
     srv.serve_forever()
+
+
+def fleet_mode() -> bool:
+    """True when BOARD_FLEET_MODE=1 silences GitHub pollers, self-update, cleanup and housekeeping."""
+    return os.environ.get("BOARD_FLEET_MODE", "").strip().lower() in ("1", "true", "yes", "on")
 
 
 def start_cleanup() -> bool:

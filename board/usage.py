@@ -53,7 +53,7 @@ from .engines.usage import (  # (re-exported: pure parsing & differencing moved 
 )
 
 LEDGER = config.DATA / "usage.jsonl"
-DIMS = ("engine", "model", "effort", "repo", "where", "kind", "serviceTier")
+DIMS = ("engine", "model", "effort", "repo", "where", "kind", "serviceTier", "gen", "exp", "arm")
 GUESS_FIELD = {"repo": "cwd"}                  # a repository is a guess when the folder it comes from is
 PERIODS = {"day": (24, 3600), "week": (7, 86400), "month": (30, 86400)}   # buckets, seconds per bucket
 _lock = threading.Lock()
@@ -272,15 +272,22 @@ def record_start(tid: str, run_id: str, t: dict[str, Any], msg: dict[str, Any] |
                    sizeSource="triage" if t.get("size") else "estimate", runPurpose="rework" if (msg or {}).get("reviewFix") else (msg or {}).get("runPurpose"))
         if msg and msg.get("id"):
             row["msg"] = msg["id"]
-        arm = compaction.settings(t).experiment_arm
-        if arm:
-            row["experimentArm"] = arm
+        comp_arm = compaction.settings(t).experiment_arm
         # what of the thread's brief its engine left out or ran weaker (board/brief.py), so the stats show what ran
         notes = [*(t.get("briefNotes") or []), *((t.get("runNotes") or []) if row["engine"] == engines.CLAUDE else [])]
         if notes:
             row["notes"] = notes
-        if gen := _safe(generations.record):
+        if gen := _safe(generations.current):
             row["gen"] = gen
+        exp = t.get("exp") or os.environ.get("BOARD_EXP_ID")
+        arm = t.get("arm") or os.environ.get("BOARD_EXP_ARM")
+        if exp:
+            row["exp"] = str(exp)
+        if arm:
+            row["arm"] = str(arm)
+        eff_arm = comp_arm or (f"{exp}:{arm}" if exp and arm else str(arm or ""))
+        if eff_arm:
+            row["experimentArm"] = str(eff_arm)[:80]
         gone = missing(row)
         if gone:
             row["missing"] = gone
@@ -330,7 +337,7 @@ def record_call(kind: str, facts: dict[str, Any], cwd: str = "", thread: str = "
         gone = missing(row)
         if gone:
             row["missing"] = gone
-        row.update(callId=cid, gen=generations._last)
+        row.update(callId=cid, gen=_safe(generations.current) or generations._last)
         _append([row])
     _safe(go)
     return cid
@@ -354,7 +361,7 @@ def record_call_use(kind: str, facts: dict[str, Any], tc: TokenCount, thread: st
             row["thread"] = thread
         if got.get("spend") is not None:
             row["spend"] = got["spend"]
-        row.update(callId=call_id, gen=generations._last)
+        row.update(callId=call_id, gen=_safe(generations.current) or generations._last)
         _append([row])
     _safe(go)
 
@@ -421,8 +428,15 @@ def record_compaction(
     }
     if reason:
         row["reason"] = str(reason)[:200]
-    if experiment_arm:
-        row["experimentArm"] = str(experiment_arm)[:80]
+    exp_id = os.environ.get("BOARD_EXP_ID") or ""
+    exp_arm = os.environ.get("BOARD_EXP_ARM") or ""
+    eff_arm = experiment_arm or (f"{exp_id}:{exp_arm}" if exp_id and exp_arm else exp_arm)
+    if eff_arm:
+        row["experimentArm"] = str(eff_arm)[:80]
+    if exp_id:
+        row["exp"] = exp_id
+    if exp_arm:
+        row["arm"] = exp_arm
     _safe(lambda: _append([row]))
     return row
 
@@ -1019,7 +1033,7 @@ def _fill_tokens(runs: dict[str, dict[str, Any]]) -> None:
 
 def _value(r: dict[str, Any], dim: str) -> str:
     v = r.get(dim)
-    if dim == "model" and not v:
+    if dim in ("model", "gen", "exp", "arm") and not v:
         return "(unknown)"
     return str(v) if v not in (None, "") else "(unknown)"
 
