@@ -213,9 +213,30 @@ def _extract_actions(thread: dict[str, Any], msg: dict[str, Any], summ: dict[str
     return actions
 
 
+_URL_USERINFO_RE = re.compile(
+    r"([A-Za-z][A-Za-z0-9+.-]*://)(?:[^\s/@?#\"'<>\\]+:[^\s/?#\"'<>\\]*|:[^\s/?#\"'<>\\]+)@"
+)
+_TRANSIENT_NEEDS_PREFIXES = (
+    "the orchestrator is deciding",
+    "the board restarted while",
+)
+
+
+def _is_transient_needs(needs: str) -> bool:
+    """True when needs is a transient board/deciding placeholder rather than a user-facing question."""
+    low = " ".join(str(needs or "").split()).lower()
+    if not low:
+        return True
+    from . import status
+    if needs == status.DECIDING_NOTE or low == status.DECIDING_NOTE.lower():
+        return True
+    return low.startswith(_TRANSIENT_NEEDS_PREFIXES)
+
+
 def _redact(text: str) -> str:
     """A card is shown to supervisors and other agents: no token, key or password an agent's text happened to carry."""
     from . import winverify
+    text = _URL_USERINFO_RE.sub(r"\1[REDACTED]@", text)
     for pattern, repl in winverify.SECRET_PATTERNS:
         text = pattern.sub(repl, text)
     return text
@@ -239,7 +260,7 @@ def _summary_text(thread: dict[str, Any], msg: dict[str, Any], summ: dict[str, A
         parts.append(f"Done: {textrules.short(done, 320)}")
     if left and not textrules.is_none(left):
         parts.append(f"Left: {textrules.short(left, 240)}")
-    if needs and not textrules.is_none(needs):
+    if needs and not textrules.is_none(needs) and not _is_transient_needs(needs):
         parts.append(f"Needs: {textrules.short(needs, 240)}")
     if parts:
         return "\n".join(parts)[:1200]
@@ -259,8 +280,10 @@ def _infer_kind(thread: dict[str, Any], msg: dict[str, Any]) -> CardKind:
         return "review"
     if thread.get("kind") == "probe":
         return "probe"
+    if thread.get("deciding"):
+        return "turn_result"
     needs = str(thread.get("needs") or "").strip()
-    if needs and not textrules.is_none(needs) and not thread.get("complete"):
+    if needs and not textrules.is_none(needs) and not _is_transient_needs(needs) and not thread.get("complete"):
         return "escalation"
     return "turn_result"
 
@@ -284,7 +307,7 @@ def build_from_turn(
         thread_id=str(tid),
         turn_id=turn_id,
         kind=_infer_kind(thread, msg),
-        title=textrules.short(title_raw, 120),
+        title=textrules.short(_redact(title_raw), 120),
         summary=_clean_summary(thread, msg, summ),
         status="open",
         artifacts=_extract_artifacts(thread, msg),
@@ -300,9 +323,49 @@ def _sqlite_store() -> db.SqliteBoardStore:
     return repo
 
 
-def persist_card(card: ResultCard) -> dict[str, Any]:
+def persist_card(
+    card: ResultCard,
+    *,
+    preserve_title: bool = False,
+    preserve_summary: bool = False,
+) -> dict[str, Any]:
     """Persist (insert or enrich) a ResultCard in SQLite and return its canonical wire dict."""
-    return _sqlite_store().upsert_result_card(card.model_dump(mode="json"))
+    return _sqlite_store().upsert_result_card(
+        card.model_dump(mode="json"),
+        preserve_title=preserve_title,
+        preserve_summary=preserve_summary,
+    )
+
+
+def _merge_live_summary(tid: str, msg: dict[str, Any]) -> dict[str, Any]:
+    """Fill missing async summary fields from the live message under store.lock to prevent stale snapshot clobber."""
+    mid = msg.get("id")
+    if not mid:
+        return msg
+    need_title = not str(msg.get("title") or "").strip()
+    need_subtitle = not str(msg.get("subtitle") or "").strip()
+    need_summary = not (isinstance(msg.get("summary"), str) and msg["summary"].strip())
+    need_buttons = not (isinstance(msg.get("buttons"), list) and msg["buttons"])
+    if not (need_title or need_subtitle or need_summary or need_buttons):
+        return msg
+    with store.lock:
+        live = next(
+            (m for m in reversed(store.state.get("messages") or ())
+             if isinstance(m, dict) and m.get("id") == mid and m.get("thread") == tid),
+            None,
+        )
+        if live is None:
+            return msg
+        merged = dict(msg)
+        if need_title and str(live.get("title") or "").strip():
+            merged["title"] = live["title"]
+        if need_subtitle and str(live.get("subtitle") or "").strip():
+            merged["subtitle"] = live["subtitle"]
+        if need_summary and isinstance(live.get("summary"), str) and live["summary"].strip():
+            merged["summary"] = live["summary"]
+        if need_buttons and isinstance(live.get("buttons"), list) and live["buttons"]:
+            merged["buttons"] = list(live["buttons"])
+        return merged
 
 
 def record_turn_card(
@@ -317,8 +380,15 @@ def record_turn_card(
     if msg.get("state") not in ("answered", "failed", "stopped"):
         return None
     try:
-        card = build_from_turn(tid, thread, msg, summ)
-        return persist_card(card)
+        fresh_msg = _merge_live_summary(tid, msg)
+        has_enriched_title = bool(str(fresh_msg.get("title") or "").strip())
+        has_enriched_summary = bool(isinstance(fresh_msg.get("summary"), str) and fresh_msg["summary"].strip())
+        card = build_from_turn(tid, thread, fresh_msg, summ)
+        return persist_card(
+            card,
+            preserve_title=not has_enriched_title,
+            preserve_summary=not has_enriched_summary,
+        )
     except Exception as exc:
         logging.getLogger(__name__).warning("record_turn_card(%s) failed: %s", tid, type(exc).__name__)
         return None
