@@ -23,7 +23,6 @@ sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(HERE))
 sys.path.insert(0, str(ROOT / "tests" / "fixtures"))
 
-from board import result_cards
 from board.db import SqliteBoardStore
 from test_ui_e2e import OUT, server
 
@@ -123,41 +122,39 @@ def _seed_board(data: Path) -> None:
             "antigravity": {"until": _stamp(now + 5 * 3600), "why": "usage limit"},
         },
     })
-    card = result_cards.ResultCard(
-        card_id="rc-t42-xss-check",
-        thread_id="T42",
-        turn_id="turn-1",
-        kind="escalation",
-        title='<img src=x onerror="window.__xss=1"> Release verification',
-        summary="Ready to settle <script>window.__xss=2</script> with redacted evidence.",
-        status="open",
-        artifacts=[
-            result_cards.CardArtifact(kind="link", label="safe report", ref="https://example.com/report"),
-            result_cards.CardArtifact(kind="link", label="bad link", ref="javascript:alert(1)"),
+    db.upsert_result_card({
+        "card_id": "rc-t42-xss-check",
+        "thread_id": "T42",
+        "turn_id": "turn-1",
+        "kind": "escalation",
+        "title": '<img src=x onerror="window.__xss=1"> Release verification',
+        "summary": "Ready to settle <script>window.__xss=2</script> with redacted evidence.",
+        "status": "open",
+        "artifacts": [
+            {"kind": "link", "label": "safe report", "ref": "https://example.com/report"},
+            {"kind": "link", "label": "bad link", "ref": "javascript:alert(1)"},
         ],
-        actions=[
-            result_cards.CardAction(id="approve_release", label="Approve", rec=True),
+        "actions": [
+            {"id": "approve_release", "label": "Approve", "rec": True},
         ],
-        created_at=_stamp(now),
-    )
-    db.upsert_result_card(card.model_dump(mode="json"))
-    mobile_card = result_cards.ResultCard(
-        card_id="rc-t42-mobile-check",
-        thread_id="T42",
-        turn_id="turn-2",
-        kind="review",
-        title="Mobile drawer layout verification",
-        summary="Open card kept available for 390x844 drawer inspection.",
-        status="open",
-        artifacts=[
-            result_cards.CardArtifact(kind="link", label="preview", ref="https://example.com/mobile"),
+        "created_at": _stamp(now),
+    })
+    db.upsert_result_card({
+        "card_id": "rc-t42-mobile-check",
+        "thread_id": "T42",
+        "turn_id": "turn-2",
+        "kind": "review",
+        "title": "Mobile drawer layout verification",
+        "summary": "Open card kept available for 390x844 drawer inspection.",
+        "status": "open",
+        "artifacts": [
+            {"kind": "link", "label": "preview", "ref": "https://example.com/mobile"},
         ],
-        actions=[
-            result_cards.CardAction(id="approve_mobile", label="Approve", rec=True),
+        "actions": [
+            {"id": "approve_mobile", "label": "Approve", "rec": True},
         ],
-        created_at=_stamp(now + 1),
-    )
-    db.upsert_result_card(mobile_card.model_dump(mode="json"))
+        "created_at": _stamp(now + 1),
+    })
 
 
 def _launch_browser(pw):
