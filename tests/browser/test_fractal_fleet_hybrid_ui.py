@@ -107,6 +107,34 @@ def _panel_box(page) -> dict:
     return box
 
 
+def _hit(a: dict, b: dict) -> bool:
+    return a["x"] < b["x"] + b["width"] and b["x"] < a["x"] + a["width"] and a["y"] < b["y"] + b["height"] and b["y"] < a["y"] + a["height"]
+
+
+def _header_clear_of_drawer(page) -> None:
+    """The open drawer sits below the header bar: no header control is covered, and each stays clickable."""
+    drawer = page.locator("#fc-inspect").bounding_box()
+    header = page.locator(".toolbar").bounding_box()
+    assert drawer and header and drawer["y"] >= header["y"] + header["height"], (drawer, header)
+    for sel in ("#accept-done", "#dash-open", "#new-thread", "#theme-toggle", "#menu-btn"):
+        box = page.locator(sel).bounding_box()
+        assert box and box["width"] > 0 and not _hit(box, drawer), (sel, box, drawer)
+        covered = page.evaluate(
+            "([sel]) => { const r = document.querySelector(sel).getBoundingClientRect();"
+            " const e = document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2);"
+            " return !!e && (e === document.querySelector(sel) || document.querySelector(sel).contains(e)); }",
+            [sel],
+        )
+        assert covered, f"{sel} is covered by another element"
+
+
+def _table_clear_of_drawer(page) -> None:
+    drawer = page.locator("#fc-inspect").bounding_box()
+    for sel in (".table-container", "#fleet-canvas"):
+        box = page.locator(sel).bounding_box()
+        assert drawer and box and box["x"] + box["width"] <= drawer["x"] + 0.5, (sel, box, drawer)
+
+
 def test_fleet_canvas_tiles_columns_drawer_desktop_and_phone(tmp_path):
     OUT.mkdir(parents=True, exist_ok=True)
     _seed(tmp_path)
@@ -166,6 +194,8 @@ def test_fleet_canvas_tiles_columns_drawer_desktop_and_phone(tmp_path):
         dbox = drawer.bounding_box()
         assert dbox and dbox["x"] > anchor["x"] + anchor["width"] and dbox["x"] + dbox["width"] <= 1440, dbox
         assert _panel_box(page) == anchor
+        _header_clear_of_drawer(page)
+        _table_clear_of_drawer(page)
         _no_overflow(page, 1440)
         page.screenshot(path=OUT / "fleet-canvas-drawer-1440.png", animations="disabled")
         with page.expect_response(lambda r: "/api/cards/rc-t61-fleet/settle" in r.url and r.ok):
@@ -206,6 +236,18 @@ def test_fleet_canvas_tiles_columns_drawer_desktop_and_phone(tmp_path):
         cols.locator('[data-fc-col="orch-beta"] [data-fc-tile="T63"]').click()
         expect(drawer.locator(".fc-ins-h")).to_contain_text("T63")
         assert _panel_box(page) == anchor
+        _header_clear_of_drawer(page)
+        _table_clear_of_drawer(page)
+        for body in cols.locator(".fc-col-b").all():
+            box = body.bounding_box()
+            sizes = body.evaluate("e => ({ov: getComputedStyle(e).overflowY, pb: parseFloat(getComputedStyle(e).paddingBottom)})")
+            assert sizes["ov"] == "auto" and sizes["pb"] >= 12, sizes
+            body.evaluate("e => { e.scrollTop = e.scrollHeight; }")
+            last = body.evaluate(
+                "e => { const k = e.lastElementChild; if (!k) return null; const a = k.getBoundingClientRect(), b = e.getBoundingClientRect();"
+                " return {gap: b.bottom - a.bottom}; }")
+            assert last is None or last["gap"] >= 8, (box, last)
+        page.screenshot(path=OUT / "fleet-canvas-columns-drawer-1440.png", animations="disabled")
         page.keyboard.press("Escape")
         expect(drawer).to_be_hidden()
 
@@ -231,6 +273,18 @@ def test_fleet_canvas_tiles_columns_drawer_desktop_and_phone(tmp_path):
         expect(mpage.locator('#fc-tiles [data-fc-tile="orch-alpha"]')).to_be_visible(timeout=10000)
         expect(mpage.locator('.panel[data-anchor="supervisor"]')).to_be_visible()
         _no_overflow(mpage, 390)
+        icons = [mpage.locator(sel).bounding_box() for sel in ("#theme-toggle", "#menu-btn")]
+        for tab in mpage.locator(".toolbar .tab").all():
+            tb = tab.bounding_box()
+            assert tb and tb["width"] > 0 and tb["x"] >= 0 and tb["x"] + tb["width"] <= 390, tb
+            assert not any(_hit(tb, ib) for ib in icons), (tb, icons)
+            assert tab.evaluate("e => e.scrollWidth <= e.clientWidth + 1")
+            full = tab.evaluate("e => { const r = e.getBoundingClientRect(), p = e.parentElement.getBoundingClientRect(); return r.right <= p.right + 0.5; }")
+            assert full, tb
+        mpage.locator(".toolbar").scroll_into_view_if_needed()
+        mpage.evaluate("window.scrollBy(0, 220)")
+        mpage.screenshot(path=OUT / "fleet-canvas-header-390.png", animations="disabled")
+        mpage.evaluate("window.scrollTo(0, 0)")
         for tile in mpage.locator(".fc-tile").all():
             b = tile.bounding_box()
             assert b and b["x"] >= 0 and b["x"] + b["width"] <= 390 and b["height"] >= 44, b

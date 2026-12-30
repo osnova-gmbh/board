@@ -1369,9 +1369,18 @@
       +`<form class="fc-steer" id="fc-steer"><label class="fc-sr" for="fc-steer-msg">steer ${esc(t.id)}</label><textarea id="fc-steer-msg" rows="2" placeholder="steer ${esc(t.id)}" autocomplete="off"></textarea>`
       +`<div class="fc-row"><button type="submit" class="fc-btn fc-primary">send</button><button type="button" class="fc-btn" data-fc-open="${esc(t.id)}">open in supervisor</button></div></form>`;
   }
+  /* the drawer docks below the header bar so every top-right control stays visible and clickable */
+  function fcDockDrawer(){
+    const tb=document.querySelector(".toolbar"); if(!tb) return;
+    const b=tb.getBoundingClientRect().bottom;
+    document.documentElement.style.setProperty("--fc-ins-top",Math.max(23,Math.ceil(b)+8)+"px");
+  }
+  window.addEventListener("resize",()=>{ if(fc.ins.open) fcDockDrawer(); });
+  window.addEventListener("scroll",()=>{ if(fc.ins.open) fcDockDrawer(); },{passive:true});
   function fcRenderInspect(){
     const dr=$("fc-inspect"); if(!dr) return;
     dr.hidden=!fc.ins.open; document.body.classList.toggle("fc-inspecting",fc.ins.open);
+    if(fc.ins.open) fcDockDrawer();
     if(!fc.ins.open){ if(dr.innerHTML) dr.innerHTML=""; dr.dataset.drawn=""; return; }
     const html=fcInspectHtml();
     if(dr.dataset.drawn===html) return;
