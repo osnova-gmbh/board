@@ -1,0 +1,1872 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Fractal Fleet Cards — Interactive Prototype (Options A / B / C)</title>
+<style>
+  @font-face{font-family:"DM Sans";src:url("../../../static/fonts/dm-sans.ttf") format("truetype");font-weight:100 1000;font-display:swap}
+  @font-face{font-family:"JetBrains Mono";src:url("../../../static/fonts/jetbrains-mono.ttf") format("truetype");font-weight:100 800;font-display:swap}
+  @font-face{font-family:"Newsreader";src:url("../../../static/fonts/newsreader.ttf") format("truetype");font-weight:200 800;font-display:swap}
+
+  :root{
+    --bg:#faf9f5;
+    --surf:#f3f1ea;
+    --ink:#181a18;
+    --ok:#2f4f3e;
+    --warn:#b5692c;
+    --err:#b3402f;
+    --ink-muted:rgba(24,26,24,.56);
+    --line:rgba(24,26,24,.14);
+    --line-strong:rgba(24,26,24,.24);
+  }
+  *{box-sizing:border-box}
+  body{
+    margin:0;
+    padding:16px 22px 28px;
+    background:var(--surf);
+    color:var(--ink);
+    font:14px/1.45 "DM Sans",system-ui,sans-serif;
+  }
+  .pres-bar{
+    max-width:1440px;
+    margin:0 0 12px;
+    padding:14px 16px;
+    background:var(--bg);
+    border:1px solid var(--line);
+    border-radius:10px;
+  }
+  .pres-top{
+    display:flex;
+    flex-wrap:wrap;
+    justify-content:space-between;
+    align-items:baseline;
+    gap:8px 16px;
+    margin-bottom:8px;
+  }
+  .pres-bar h1{
+    margin:0;
+    font:400 22px/1.2 "Newsreader",Georgia,serif;
+    letter-spacing:-0.4px;
+  }
+  .pres-badge{
+    font:500 11px/1 "JetBrains Mono",monospace;
+    padding:4px 8px;
+    border-radius:99px;
+    background:rgba(47,79,62,.10);
+    color:var(--ok);
+    border:1px solid rgba(47,79,62,.28);
+  }
+  .pres-lead{
+    margin:0 0 12px;
+    color:var(--ink-muted);
+    font-size:12.5px;
+    max-width:105ch;
+  }
+  .controls{
+    display:flex;
+    flex-wrap:wrap;
+    gap:8px;
+    align-items:center;
+    margin-bottom:10px;
+  }
+  .controls button{
+    padding:7px 12px;
+    border:1px solid var(--line-strong);
+    border-radius:7px;
+    background:var(--bg);
+    color:var(--ink);
+    font:500 12.5px/1.2 "DM Sans",system-ui,sans-serif;
+    cursor:pointer;
+  }
+  .controls button:hover{background:var(--surf)}
+  .controls button[aria-pressed="true"]{
+    background:var(--ok);
+    border-color:var(--ok);
+    color:var(--bg);
+  }
+  .controls button:focus-visible{outline:2px solid var(--ok);outline-offset:2px}
+  .sep{width:1px;height:22px;background:var(--line);margin:0 2px}
+  .meta-line{
+    display:flex;
+    flex-wrap:wrap;
+    gap:8px 18px;
+    align-items:center;
+    font:400 11.5px/1.4 "JetBrains Mono",monospace;
+    color:var(--ink-muted);
+  }
+  .meta-line strong{color:var(--ink)}
+  .stage-wrap{
+    display:flex;
+    align-items:flex-start;
+  }
+  .stage{
+    display:inline-block;
+    border:1px solid var(--line-strong);
+    border-radius:10px;
+    overflow:hidden;
+    background:var(--bg);
+    box-shadow:0 8px 24px rgba(24,26,24,.09);
+  }
+  iframe{
+    display:block;
+    border:0;
+    background:var(--bg);
+    transition:width .18s ease;
+  }
+</style>
+</head>
+<body>
+<header class="pres-bar" aria-label="Prototype presentation controls (outside proposed Board UI)">
+  <div class="pres-top">
+    <h1>Fractal Fleet Cards — Interactive Prototype (Options A / B / C)</h1>
+    <span class="pres-badge">presentation chrome · simulated only · offline</span>
+  </div>
+  <p class="pres-lead">
+    Three structurally distinct left-to-right fractal layouts (<code>4× → 2× → 1×</code>) with strict Board warm editorial palette, calm left Supervisor panel, toggleable muted ORCH side-drawer, zero summary pill bar, and minimal card copy. Switch options and viewport widths below to test real responsive geometry and simulated actions.
+  </p>
+  <nav class="controls" aria-label="Option and viewport controls">
+    <button type="button" data-opt="A" aria-pressed="true">Option A · Stepped cascade + bottom inspector</button>
+    <button type="button" data-opt="B" aria-pressed="false">Option B · Branching tree lanes + right drawer</button>
+    <button type="button" data-opt="C" aria-pressed="false">Option C · Binary mosaic + pinned supervisor focus</button>
+    <span class="sep" aria-hidden="true"></span>
+    <button type="button" data-width="1440" aria-pressed="true">Desktop (1440px)</button>
+    <button type="button" data-width="390" aria-pressed="false">Phone (390px)</button>
+    <span class="sep" aria-hidden="true"></span>
+    <button type="button" id="reset-btn">Reset demo state</button>
+  </nav>
+  <div class="meta-line">
+    <span id="status-bar"><strong>Option A</strong> · 1440px · simulated state</span>
+    <span id="sim-log">Simulated action log: ready (click any board tile, Approve/Inspect, ORCH drawer, or + add)</span>
+  </div>
+</header>
+
+<div class="stage-wrap">
+  <div class="stage">
+    <iframe id="viewport" title="Fractal Fleet Cards interactive viewport" width="1440" height="844"></iframe>
+  </div>
+</div>
+
+<script>
+const INNER_DOC = `<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>fleet</title>
+<style>
+  @font-face{font-family:"DM Sans";src:url("../../../static/fonts/dm-sans.ttf") format("truetype");font-weight:100 1000;font-display:swap}
+  @font-face{font-family:"JetBrains Mono";src:url("../../../static/fonts/jetbrains-mono.ttf") format("truetype");font-weight:100 800;font-display:swap}
+  @font-face{font-family:"Newsreader";src:url("../../../static/fonts/newsreader.ttf") format("truetype");font-weight:200 800;font-display:swap}
+
+  :root{
+    /* Strict Board warm editorial palette ONLY — 6 hexes + warm alpha derivations */
+    --bg:#faf9f5;
+    --surf:#f3f1ea;
+    --ink:#181a18;
+    --ok:#2f4f3e;
+    --warn:#b5692c;
+    --err:#b3402f;
+
+    --ink-60:rgba(24,26,24,.60);
+    --ink-46:rgba(24,26,24,.46);
+    --ink-18:rgba(24,26,24,.18);
+    --ink-12:rgba(24,26,24,.12);
+    --ink-07:rgba(24,26,24,.07);
+    --ok-14:rgba(47,79,62,.14);
+    --ok-32:rgba(47,79,62,.32);
+    --warn-06:rgba(181,105,44,.06);
+    --warn-14:rgba(181,105,44,.14);
+    --warn-45:rgba(181,105,44,.45);
+    --err-06:rgba(179,64,47,.06);
+    --err-14:rgba(179,64,47,.14);
+    --err-45:rgba(179,64,47,.45);
+
+    --sans:"DM Sans",system-ui,sans-serif;
+    --mono:"JetBrains Mono",ui-monospace,monospace;
+    --serif:"Newsreader",Georgia,serif;
+  }
+
+  *{box-sizing:border-box}
+  html,body{margin:0;padding:0;background:var(--bg);color:var(--ink);font-family:var(--sans);font-size:13.5px;min-height:100%}
+  button,input{font:inherit;color:inherit}
+  button{cursor:pointer;border:0;background:none;padding:0}
+  button:disabled{opacity:.42;cursor:not-allowed}
+  :focus-visible{outline:2px solid var(--ok);outline-offset:2px}
+
+  .mono{font-family:var(--mono)}
+  .muted{color:var(--ink-60)}
+  .ok-txt{color:var(--ok)}
+  .warn-txt{color:var(--warn)}
+  .err-txt{color:var(--err)}
+
+  /* ======================== DESKTOP SHELL (1440px) ======================== */
+  .app{
+    position:relative;
+    display:grid;
+    grid-template-columns:342px minmax(0,1fr);
+    gap:24px;
+    padding:22px 26px;
+    min-height:844px;
+    background:var(--bg);
+  }
+
+  /* LEFT SUPERVISOR PANEL */
+  .sup-panel{
+    background:var(--surf);
+    border:1px solid var(--ink-12);
+    border-radius:11px;
+    padding:20px 18px 16px;
+    display:flex;
+    flex-direction:column;
+    gap:10px;
+    height:800px;
+    position:relative;
+    z-index:4;
+  }
+  .sup-head{
+    display:flex;
+    align-items:center;
+    justify-content:space-between;
+    gap:8px;
+  }
+  .sup-title{
+    font:700 19px/1.1 var(--mono);
+    letter-spacing:-.5px;
+  }
+  .sup-online{
+    display:inline-flex;
+    align-items:center;
+    gap:6px;
+    font:400 11px/1 var(--mono);
+    color:var(--ink-60);
+  }
+  .sup-sub{
+    margin:-4px 0 2px;
+    font-size:12px;
+    color:var(--ink-60);
+    padding-bottom:10px;
+    border-bottom:1px solid var(--ink-12);
+  }
+  .dot{
+    width:9px;height:9px;border-radius:50%;display:inline-block;flex:none;
+  }
+  .dot.ok{background:var(--ok);box-shadow:0 0 0 3px var(--ok-14)}
+  .dot.warn{background:var(--warn);box-shadow:0 0 0 3px var(--warn-14)}
+  .dot.err{background:var(--err);box-shadow:0 0 0 3px var(--err-14)}
+  .dot.idle{background:transparent;border:1.6px solid var(--ink-46)}
+  .dot.sm{width:7px;height:7px;box-shadow:none}
+
+  .sup-feed{
+    flex:1;
+    min-height:0;
+    overflow-y:auto;
+    display:flex;
+    flex-direction:column;
+    gap:10px;
+    padding-right:2px;
+  }
+  .feed-card{
+    background:var(--bg);
+    border:1px solid var(--ink-12);
+    border-radius:9px;
+    padding:11px 12px;
+    position:relative;
+  }
+  .feed-card.warn{
+    background:linear-gradient(var(--warn-06),var(--warn-06)),var(--bg);
+    border-color:var(--warn-45);
+    border-left:4px solid var(--warn);
+  }
+  .feed-card.err{
+    background:linear-gradient(var(--err-06),var(--err-06)),var(--bg);
+    border-color:var(--err-45);
+    border-left:4px solid var(--err);
+  }
+  .feed-card.ok-done{
+    border-color:var(--ok-32);
+    border-left:4px solid var(--ok);
+  }
+  .fc-top{
+    display:flex;
+    align-items:center;
+    justify-content:space-between;
+    gap:8px;
+    margin-bottom:4px;
+  }
+  .fc-tag{
+    display:inline-flex;
+    align-items:center;
+    gap:6px;
+    font:700 10.5px/1.2 var(--mono);
+    letter-spacing:.2px;
+  }
+  .fc-title{
+    font:600 12.5px/1.35 var(--sans);
+    margin:2px 0 4px;
+  }
+  .fc-body{
+    font-size:11.5px;
+    line-height:1.45;
+    color:var(--ink-60);
+    margin:0;
+  }
+  .fc-actions{
+    display:flex;
+    flex-wrap:wrap;
+    gap:7px;
+    margin-top:9px;
+  }
+  .btn{
+    display:inline-flex;
+    align-items:center;
+    justify-content:center;
+    padding:6px 11px;
+    border-radius:6px;
+    font:500 11.5px/1.2 var(--sans);
+    border:1px solid var(--ink-18);
+    background:var(--bg);
+    color:var(--ink);
+  }
+  .btn:hover:not(:disabled){background:var(--surf)}
+  .btn.pri{
+    background:var(--ok);
+    border-color:var(--ok);
+    color:var(--bg);
+  }
+  .btn.pri:hover:not(:disabled){opacity:.92}
+  .btn.mono{font-family:var(--mono);font-size:11px;padding:6px 10px}
+  .btn.sm{padding:5px 9px;font-size:11px}
+
+  /* Pinned Inspector inside Supervisor (Option C Desktop) */
+  .pinned-box{
+    background:var(--bg);
+    border:1.5px solid var(--ok);
+    border-radius:9px;
+    overflow:hidden;
+    flex:none;
+  }
+  .pinned-head{
+    display:flex;
+    align-items:center;
+    justify-content:space-between;
+    padding:6px 10px;
+    background:var(--ok-14);
+    font:700 10.5px/1.2 var(--mono);
+    color:var(--ok);
+  }
+  .pinned-body{
+    padding:9px 10px 10px;
+    display:flex;
+    flex-direction:column;
+    gap:5px;
+  }
+  .pinned-meta{
+    font:400 10.5px/1.35 var(--mono);
+    color:var(--ink-60);
+  }
+
+  /* Muted ORCH Trigger */
+  .orch-trigger{
+    width:100%;
+    text-align:left;
+    background:var(--bg);
+    border:1px dashed var(--ink-18);
+    border-radius:9px;
+    padding:9px 11px;
+    display:flex;
+    flex-direction:column;
+    gap:4px;
+    flex:none;
+  }
+  .orch-trigger:hover{border-color:var(--ok)}
+  .orch-trigger[aria-expanded="true"]{
+    border-style:solid;
+    border-color:var(--ok);
+    background:linear-gradient(var(--ok-14),var(--ok-14)),var(--bg);
+  }
+  .orch-top{
+    display:flex;
+    justify-content:space-between;
+    align-items:center;
+    font:700 11px/1.2 var(--mono);
+  }
+  .orch-sub{font:400 10px/1.3 var(--mono);color:var(--ink-60)}
+  .orch-bar{height:4px;border-radius:2px;background:var(--ink-07);overflow:hidden;margin-top:2px}
+  .orch-bar i{display:block;height:100%;width:62%;background:var(--ok);opacity:.48;border-radius:2px}
+
+  /* Composer */
+  .composer{
+    display:flex;
+    gap:6px;
+    align-items:center;
+    background:var(--bg);
+    border:1px solid var(--ink-18);
+    border-radius:8px;
+    padding:6px 6px 6px 10px;
+    flex:none;
+  }
+  .composer input{
+    flex:1;
+    min-width:0;
+    border:0;
+    background:transparent;
+    font-size:12px;
+    outline:none;
+  }
+  .composer input::placeholder{color:var(--ink-46)}
+  .composer button{
+    width:28px;height:28px;border-radius:6px;
+    background:var(--surf);border:1px solid var(--ink-12);
+    font:600 13px/1 var(--mono);
+  }
+  .composer button:hover{background:var(--ok-14);color:var(--ok)}
+
+  /* ORCH SLIDE-OUT SIDE DRAWER (beside Supervisor panel, never floods feed) */
+  .orch-drawer{
+    position:absolute;
+    left:378px;
+    top:22px;
+    bottom:22px;
+    width:308px;
+    background:var(--bg);
+    border:1.5px solid var(--ok);
+    border-radius:11px;
+    padding:16px;
+    box-shadow:0 12px 32px rgba(24,26,24,.14);
+    z-index:20;
+    display:flex;
+    flex-direction:column;
+    gap:10px;
+  }
+  .orch-drawer[hidden]{display:none}
+  .drawer-head{
+    display:flex;
+    align-items:center;
+    justify-content:space-between;
+    padding-bottom:10px;
+    border-bottom:1px solid var(--ink-12);
+  }
+  .drawer-head h2{margin:0;font:700 13px/1.2 var(--mono)}
+  .orch-list{
+    flex:1;
+    overflow-y:auto;
+    display:flex;
+    flex-direction:column;
+    gap:8px;
+  }
+  .orch-item{
+    background:var(--surf);
+    border:1px solid var(--ink-12);
+    border-radius:8px;
+    padding:9px 10px;
+  }
+  .orch-item-top{
+    display:flex;
+    justify-content:space-between;
+    font:700 11px/1.2 var(--mono);
+    margin-bottom:4px;
+  }
+  .orch-log{
+    font:400 10.5px/1.45 var(--mono);
+    color:var(--ink-60);
+    margin:0;
+  }
+
+  /* ======================== RIGHT FLEET WORKSPACE ======================== */
+  .workspace{
+    min-width:0;
+    display:flex;
+    flex-direction:column;
+    gap:10px;
+    position:relative;
+  }
+  .ws-head{
+    display:flex;
+    align-items:baseline;
+    justify-content:space-between;
+    gap:12px;
+    padding-top:2px;
+  }
+  .ws-head h1{
+    margin:0;
+    font:400 34px/1.05 var(--serif);
+    letter-spacing:-0.7px;
+  }
+  .ws-live{
+    display:inline-flex;
+    align-items:center;
+    gap:6px;
+    font:400 11px/1 var(--mono);
+    color:var(--ink-60);
+  }
+
+  /* SHARED TILE GRAMMAR (Strict palette, ultra-minimal copy) */
+  .tile{
+    position:relative;
+    background:var(--bg);
+    border:1.25px solid var(--ink-18);
+    border-radius:11px;
+    padding:12px 14px;
+    text-align:left;
+    display:flex;
+    flex-direction:column;
+    justify-content:space-between;
+    gap:7px;
+    min-width:0;
+    min-height:0;
+    overflow:hidden;
+    transition:border-color .12s ease, transform .1s ease;
+  }
+  .tile:hover{border-color:var(--ok)}
+  .tile[aria-selected="true"]{
+    border:1.8px solid var(--ok);
+    box-shadow:0 0 0 2px var(--ok-14);
+  }
+  .tile.warn{
+    background:linear-gradient(var(--warn-06),var(--warn-06)),var(--bg);
+    border-color:var(--warn);
+  }
+  .tile.err{
+    background:linear-gradient(var(--err-06),var(--err-06)),var(--bg);
+    border-color:var(--err);
+  }
+  .tile.idle{
+    background:var(--surf);
+    border-color:var(--ink-12);
+  }
+  .tile.idle.warn{
+    background:linear-gradient(var(--warn-06),var(--warn-06)),var(--surf);
+    border-color:var(--warn-45);
+  }
+  .tile-bar{
+    position:absolute;
+    top:0;left:0;right:0;height:3.5px;
+  }
+  .tile-bar.ok{background:var(--ok)}
+  .tile-bar.warn{background:var(--warn)}
+  .tile-bar.err{background:var(--err)}
+
+  .t-head{
+    display:flex;
+    align-items:center;
+    justify-content:space-between;
+    gap:6px;
+    min-width:0;
+  }
+  .t-id{
+    display:flex;
+    align-items:center;
+    gap:8px;
+    min-width:0;
+  }
+  .t-name{
+    font:700 14.5px/1.15 var(--mono);
+    white-space:nowrap;
+    overflow:hidden;
+    text-overflow:ellipsis;
+  }
+  .tile.s2 .t-name{font-size:13.5px}
+  .tile.s1 .t-name{font-size:12px}
+  .t-sub-row{
+    display:flex;
+    justify-content:space-between;
+    align-items:center;
+    gap:6px;
+    font:400 10.5px/1.2 var(--mono);
+    color:var(--ink-60);
+  }
+  .pill{
+    flex:none;
+    font:700 10px/1 var(--mono);
+    padding:4px 8px;
+    border-radius:99px;
+    background:var(--surf);
+    border:1px solid var(--ink-12);
+    color:var(--ok);
+  }
+  .pill.warn{background:var(--warn-14);border-color:var(--warn-45);color:var(--warn)}
+  .pill.err{background:var(--err-14);border-color:var(--err-45);color:var(--err)}
+
+  .spark-well{
+    background:var(--surf);
+    border:1px solid var(--ink-07);
+    border-radius:7px;
+    padding:4px;
+    width:100%;
+    flex:1;
+    min-height:42px;
+    display:flex;
+    align-items:center;
+  }
+  .spark-well svg{width:100%;height:100%;display:block}
+
+  .t-mid-2x{
+    display:grid;
+    grid-template-columns:minmax(0,1fr) auto;
+    gap:10px;
+    align-items:center;
+    flex:1;
+    min-height:0;
+  }
+  .t-mid-4x{
+    display:grid;
+    grid-template-columns:minmax(0,1fr) auto;
+    gap:10px;
+    align-items:center;
+  }
+  .dots{
+    display:grid;
+    grid-template-columns:repeat(8,11px);
+    gap:4px;
+  }
+  .dots.c3{grid-template-columns:repeat(3,10px);gap:4px}
+  .dots.c4{grid-template-columns:repeat(4,10px);gap:4px}
+  .dots.c6{grid-template-columns:repeat(6,10px);gap:4px}
+  .d-sq{width:11px;height:11px;border-radius:2.5px;background:var(--ink-07)}
+  .dots.c3 .d-sq,.dots.c4 .d-sq,.dots.c6 .d-sq{width:10px;height:10px}
+  .d-sq.ok{background:var(--ok)}
+  .d-sq.wait{background:var(--ok-32)}
+  .d-sq.warn{background:var(--warn)}
+  .d-sq.err{background:var(--err)}
+
+  .t-foot{
+    display:flex;
+    justify-content:space-between;
+    align-items:center;
+    gap:6px;
+    padding-top:6px;
+    border-top:1px solid var(--ink-07);
+    font:400 10.5px/1.2 var(--mono);
+    color:var(--ink-60);
+  }
+  .t-foot.no-line{border-top:0;padding-top:0}
+
+  .s1-body{
+    display:flex;
+    align-items:center;
+    justify-content:center;
+    flex:1;
+  }
+  .s1-foot{
+    display:flex;
+    flex-direction:column;
+    gap:2px;
+  }
+  .s1-sub{font:400 10px/1.2 var(--mono);color:var(--ink-60)}
+
+  .tile-add{
+    background:transparent;
+    border:1.4px dashed var(--ink-18);
+    border-radius:11px;
+    display:flex;
+    flex-direction:column;
+    align-items:center;
+    justify-content:center;
+    gap:4px;
+    color:var(--ink-60);
+    min-height:100px;
+  }
+  .tile-add:hover{border-color:var(--ok);color:var(--ok);background:var(--surf)}
+  .tile-add .plus{font:300 24px/1 var(--sans)}
+  .tile-add .lbl{font:500 10.5px/1 var(--mono)}
+
+  .arm-bars{display:flex;flex-direction:column;gap:5px}
+  .arm-row{display:flex;flex-direction:column;gap:2px;font:400 9.5px/1 var(--mono);color:var(--ink-60)}
+  .arm-track{height:5px;border-radius:3px;background:var(--ink-07);overflow:hidden}
+  .arm-fill{height:100%;border-radius:3px;background:var(--ok)}
+  .arm-fill.b{opacity:.58}
+
+  /* ======================== OPTION A: STEPPED CASCADE ======================== */
+  .opt-a-tiers{
+    display:grid;
+    grid-template-columns:1fr 1fr 1fr;
+    gap:16px;
+    font:400 10px/1 var(--mono);
+    color:var(--ink-60);
+    margin-bottom:-4px;
+  }
+  .opt-a-grid{
+    display:grid;
+    grid-template-columns:1fr 1fr 1fr;
+    gap:16px;
+    height:652px;
+  }
+  .opt-a-col4{
+    display:grid;
+    grid-template-rows:1fr 1fr;
+    gap:12px;
+    min-height:0;
+  }
+  .opt-a-col2{
+    display:grid;
+    grid-template-rows:repeat(4,1fr);
+    gap:12px;
+    min-height:0;
+  }
+  .opt-a-col1{
+    display:grid;
+    grid-template-columns:1fr 1fr;
+    grid-template-rows:repeat(4,1fr);
+    gap:12px;
+    min-height:0;
+  }
+  .span-r2{grid-row:span 2}
+
+  /* Option A Bottom Docked Inspector */
+  .dock-inspector{
+    background:var(--surf);
+    border:1px solid var(--ink-12);
+    border-radius:10px;
+    padding:10px 14px;
+    display:flex;
+    align-items:center;
+    justify-content:space-between;
+    gap:12px;
+    min-height:66px;
+  }
+  .dock-info{
+    display:flex;
+    align-items:center;
+    gap:10px;
+    min-width:0;
+  }
+  .dock-text{min-width:0}
+  .dock-title{
+    display:flex;
+    align-items:baseline;
+    gap:8px;
+    font:700 13px/1.2 var(--mono);
+  }
+  .dock-meta{
+    font:400 10.5px/1.4 var(--mono);
+    color:var(--ink-60);
+    white-space:nowrap;
+    overflow:hidden;
+    text-overflow:ellipsis;
+  }
+  .dock-acts{
+    display:flex;
+    align-items:center;
+    gap:7px;
+    flex:none;
+  }
+
+  /* ======================== OPTION B: BRANCHING TREE LANES ======================== */
+  .opt-b-wrap{
+    display:grid;
+    grid-template-columns:minmax(0,1fr) 224px;
+    gap:12px;
+    height:738px;
+    min-height:0;
+  }
+  .opt-b-wrap.drawer-closed{
+    grid-template-columns:minmax(0,1fr);
+  }
+  .opt-b-lanes{
+    display:grid;
+    grid-template-rows:1fr 1fr;
+    gap:14px;
+    min-height:0;
+  }
+  .tree-lane{
+    background:var(--surf);
+    border:1px solid var(--ink-12);
+    border-radius:12px;
+    padding:10px 12px 12px;
+    display:flex;
+    flex-direction:column;
+    gap:8px;
+    min-height:0;
+  }
+  .lane-lbl{
+    font:400 10px/1 var(--mono);
+    color:var(--ink-60);
+  }
+  .lane-flow{
+    flex:1;
+    min-height:0;
+    display:grid;
+    grid-template-columns:1.12fr 16px 1.02fr 16px 1.18fr;
+    align-items:stretch;
+  }
+  .lane-mid{
+    display:grid;
+    grid-template-rows:1fr 1fr;
+    gap:10px;
+    min-height:0;
+  }
+  .lane-leaves{
+    display:grid;
+    grid-template-columns:1fr 1fr;
+    grid-template-rows:1fr 1fr;
+    gap:8px;
+    min-height:0;
+  }
+  .lane-leaves .tile{padding:9px 10px}
+  .lane-leaves .tile.s2 .t-name{font-size:11.5px}
+  .tree-conn{width:16px;height:100%;display:block}
+  .right-drawer{
+    background:var(--surf);
+    border:1px solid var(--ink-12);
+    border-radius:11px;
+    padding:14px;
+    display:flex;
+    flex-direction:column;
+    gap:10px;
+    overflow-y:auto;
+  }
+  .right-drawer[hidden]{display:none}
+  .kv-card{
+    background:var(--bg);
+    border:1px solid var(--ink-12);
+    border-radius:8px;
+    padding:9px 10px;
+    display:flex;
+    flex-direction:column;
+    gap:6px;
+  }
+  .kv{
+    display:flex;
+    justify-content:space-between;
+    font:400 10.5px/1.2 var(--mono);
+  }
+  .kv b{font-weight:700;color:var(--ink)}
+  .drawer-acts{display:flex;flex-direction:column;gap:7px}
+
+  /* ======================== OPTION C: RECURSIVE BINARY MOSAIC ======================== */
+  .opt-c-grid{
+    display:grid;
+    grid-template-columns:1fr 1fr;
+    gap:14px;
+    height:738px;
+    min-height:0;
+  }
+  .opt-c-left{
+    display:grid;
+    grid-template-rows:1fr 1fr;
+    gap:12px;
+    min-height:0;
+  }
+  .opt-c-right{
+    display:flex;
+    flex-direction:column;
+    gap:10px;
+    min-height:0;
+  }
+  .opt-c-q2{
+    display:grid;
+    grid-template-columns:1fr 1fr;
+    grid-template-rows:1fr 1fr;
+    gap:10px;
+    flex:1.15;
+    min-height:0;
+  }
+  .opt-c-bench{
+    flex:none;
+  }
+  .opt-c-q1{
+    display:grid;
+    grid-template-columns:repeat(3,1fr);
+    grid-template-rows:1fr 1fr;
+    gap:10px;
+    flex:1;
+    min-height:0;
+  }
+  .bench-inline{
+    display:grid;
+    grid-template-columns:1fr 1fr;
+    gap:12px;
+    margin-top:2px;
+  }
+
+  /* ======================== PHONE CONTROLS & ADAPTATION (390px) ======================== */
+  .phone-only{display:none}
+  .phone-sheet{display:none}
+
+  @media (max-width:600px){
+    .app{
+      display:flex;
+      flex-direction:column;
+      gap:12px;
+      padding:12px 14px 18px;
+      min-height:844px;
+    }
+    .app.opt-c-phone{padding-bottom:78px}
+    .desktop-only{display:none !important}
+    .phone-only{display:block}
+    .phone-flex{display:flex !important}
+
+    .ws-head h1{font-size:26px}
+
+    /* Option A Phone: Segmented Top Switch */
+    .seg-bar{
+      display:grid;
+      grid-template-columns:1fr 1.15fr .9fr;
+      gap:4px;
+      background:var(--surf);
+      border:1px solid var(--ink-12);
+      border-radius:9px;
+      padding:4px;
+    }
+    .seg-btn{
+      padding:7px 6px;
+      border-radius:6px;
+      font:500 12px/1.1 var(--sans);
+      color:var(--ink-60);
+      display:inline-flex;
+      align-items:center;
+      justify-content:center;
+      gap:5px;
+    }
+    .seg-btn[aria-pressed="true"]{
+      background:var(--ok);
+      color:var(--bg);
+      font-weight:600;
+    }
+    .cnt-badge{
+      display:inline-grid;
+      place-items:center;
+      min-width:16px;height:16px;
+      padding:0 4px;
+      border-radius:99px;
+      background:var(--warn);
+      color:var(--bg);
+      font:700 9.5px/1 var(--mono);
+    }
+
+    /* Option B Phone: Collapsible Supervisor Banner */
+    .sup-banner{
+      background:var(--surf);
+      border:1px solid var(--warn-45);
+      border-left:4px solid var(--warn);
+      border-radius:9px;
+      padding:10px 12px;
+      display:flex;
+      flex-direction:column;
+      gap:7px;
+    }
+    .sup-banner.calm{border-color:var(--ok-32);border-left-color:var(--ok)}
+    .sup-banner-top{
+      display:flex;
+      justify-content:space-between;
+      align-items:center;
+      font:700 10.5px/1.2 var(--mono);
+    }
+    .sup-banner-row{
+      display:flex;
+      justify-content:space-between;
+      align-items:center;
+      gap:8px;
+    }
+
+    /* Option C Phone: Sticky Bottom Dock */
+    .bottom-dock{
+      position:fixed;
+      left:0;right:0;bottom:0;
+      background:var(--surf);
+      border-top:1px solid var(--ink-12);
+      padding:10px 14px;
+      display:grid;
+      grid-template-columns:1fr 1.2fr .9fr;
+      gap:8px;
+      z-index:30;
+    }
+    .dock-tab{
+      padding:9px 6px;
+      border-radius:8px;
+      border:1px solid var(--ink-18);
+      background:var(--bg);
+      font:500 12px/1 var(--sans);
+      display:inline-flex;
+      align-items:center;
+      justify-content:center;
+      gap:5px;
+    }
+    .dock-tab[aria-pressed="true"]{
+      background:var(--ok);
+      border-color:var(--ok);
+      color:var(--bg);
+      font-weight:600;
+    }
+
+    /* Supervisor Panel on Phone when open */
+    .sup-panel{
+      height:auto;
+      min-height:420px;
+      padding:14px;
+    }
+    .sup-panel.phone-hidden{display:none}
+    .workspace.phone-hidden{display:none}
+
+    /* ORCH Drawer on Phone */
+    .orch-drawer{
+      position:fixed;
+      left:12px;right:12px;top:64px;bottom:76px;
+      width:auto;
+      z-index:40;
+    }
+
+    /* Phone Fractal Grids */
+    .opt-a-tiers{display:none}
+    .opt-a-grid{
+      display:flex;
+      flex-direction:column;
+      height:auto;
+      gap:10px;
+    }
+    .opt-a-col4,.opt-a-col2{
+      display:flex;
+      flex-direction:column;
+      gap:10px;
+    }
+    .opt-a-col1{
+      display:grid;
+      grid-template-columns:1fr 1fr;
+      grid-template-rows:auto;
+      gap:10px;
+    }
+    .span-r2{grid-row:auto;grid-column:span 2}
+    .tile.s4{min-height:172px}
+    .tile.s2{min-height:90px}
+    .tile.s1{min-height:126px}
+    .dock-inspector{display:none}
+
+    /* Option B Phone: Indented Tree Lanes */
+    .opt-b-wrap{display:block;height:auto}
+    .opt-b-lanes{display:flex;flex-direction:column;gap:14px}
+    .tree-lane{padding:10px}
+    .lane-flow{display:flex;flex-direction:column;gap:8px}
+    .tree-conn{display:none}
+    .lane-mid{
+      display:flex;
+      flex-direction:column;
+      gap:8px;
+      padding-left:14px;
+      border-left:1.5px solid var(--ink-18);
+      margin-left:8px;
+    }
+    .lane-leaves{
+      display:grid;
+      grid-template-columns:1fr 1fr;
+      gap:8px;
+      padding-left:14px;
+      border-left:1.5px solid var(--ink-18);
+      margin-left:8px;
+    }
+    .right-drawer{display:none !important}
+
+    /* Option C Phone: 3-up 1× Micro Leaves */
+    .opt-c-grid{display:flex;flex-direction:column;height:auto;gap:10px}
+    .opt-c-left,.opt-c-right{display:flex;flex-direction:column;gap:10px}
+    .opt-c-q2{display:flex;flex-direction:column;gap:8px}
+    .opt-c-q1{
+      display:grid;
+      grid-template-columns:repeat(3,1fr);
+      grid-template-rows:auto;
+      gap:8px;
+    }
+    .opt-c-q1 .tile.s1{padding:8px;min-height:112px}
+    .opt-c-q1 .t-name{font-size:10.5px}
+
+    /* Phone Bottom Inspector Sheet */
+    .phone-sheet{
+      display:block;
+      position:fixed;
+      left:10px;right:10px;bottom:10px;
+      background:var(--bg);
+      border:1.5px solid var(--ok);
+      border-radius:12px;
+      padding:12px 14px;
+      box-shadow:0 10px 28px rgba(24,26,24,.18);
+      z-index:35;
+    }
+    .phone-sheet.above-dock{bottom:68px}
+    .phone-sheet[hidden]{display:none}
+  }
+</style>
+</head>
+<body>
+<div id="root"></div>
+
+<script>
+const INITIAL_BOARDS = [
+  { id:"main-local", name:"main-local", tier:"4x", subtree:1, role:"local · root", status:"warn", needsYou:true,
+    runs:9, cap:12, queued:2, load:62, pin:"f8ad805", running:"f8ad805", checked:"8s ago",
+    actionCue:"▸ approve #1456", spark:[.42,.50,.56,.68,.61,.64,.58,.63,.62] },
+  { id:"board-2", name:"board-2", tier:"4x", subtree:2, role:"staging · vps", status:"ok", needsYou:false,
+    runs:14, cap:16, queued:3, load:74, pin:"f8ad805", running:"f8ad805", checked:"12s ago",
+    actionCue:"", spark:[.32,.44,.50,.66,.62,.74,.80,.76,.74] },
+  { id:"board-6", name:"board-6", tier:"2x", subtree:1, role:"review · vps", status:"err", needsYou:false,
+    runs:2, cap:8, queued:0, load:0, pin:"f8ad805", running:"offline", checked:"3m ago",
+    badge:"down 3m", errCount:2, spark:[.62,.56,.64,.34,.04,.04] },
+  { id:"board-1", name:"board-1", tier:"2x", subtree:1, role:"prod · vps", status:"ok", needsYou:false,
+    runs:6, cap:10, queued:1, load:48, pin:"f8ad805", running:"f8ad805", checked:"10s ago",
+    spark:[.26,.32,.40,.48,.44,.50,.48] },
+  { id:"board-3", name:"board-3", tier:"2x", subtree:2, role:"judge · vps", status:"ok", needsYou:false,
+    runs:3, cap:8, queued:0, load:31, pin:"f8ad805", running:"f8ad805", checked:"14s ago",
+    spark:[.22,.28,.34,.38,.30,.31] },
+  { id:"cloud-1", name:"cloud-1", tier:"2x", subtree:2, role:"pool · cloud", status:"ok", needsYou:false,
+    runs:5, cap:8, queued:0, load:44, pin:"f8ad805", running:"f8ad805", checked:"11s ago",
+    spark:[.18,.26,.40,.46,.42,.44] },
+  { id:"exp-bench", name:"exp-bench", tier:"2x-tall", subtree:2, role:"bench · a/b", status:"ok", needsYou:false,
+    runs:4, cap:6, queued:2, load:51, pin:"f8ad805", running:"f8ad805", checked:"9s ago",
+    armA:62, armB:78, spark:[.20,.34,.50,.58,.54,.51] },
+  { id:"board-7", name:"board-7", tier:"1x", subtree:1, role:"worker · vps", status:"ok", needsYou:false,
+    runs:2, cap:6, queued:0, load:28, pin:"f8ad805", running:"f8ad805", checked:"15s ago", sub:"2 runs", center:"28%" },
+  { id:"board-5", name:"board-5", tier:"1x", subtree:1, role:"worker · vps", status:"ok", needsYou:false,
+    runs:1, cap:6, queued:0, load:14, pin:"f8ad805", running:"f8ad805", checked:"16s ago", sub:"1 run", center:"14%" },
+  { id:"board-4", name:"board-4", tier:"1x", subtree:1, role:"draining · vps", status:"warn", needsYou:false,
+    runs:0, cap:6, queued:0, load:45, pin:"f8ad805", running:"f8ad805", checked:"14s ago", idle:true, sub:"draining", center:"0t", rightTop:"14m" },
+  { id:"board-8", name:"board-8", tier:"1x", subtree:2, role:"idle · vps", status:"idle", needsYou:false,
+    runs:0, cap:6, queued:0, load:24, pin:"f8ad805", running:"f8ad805", checked:"18s ago", idle:true, sub:"idle", center:"0t", rightTop:"8m" },
+  { id:"board-9", name:"board-9", tier:"1x", subtree:2, role:"provisioned", status:"idle", needsYou:false,
+    runs:0, cap:6, queued:0, load:0, pin:"f8ad805", running:"f8ad805", checked:"20s ago", idle:true, dashed:true, sub:"ready", center:"ready", rightTop:"vps" }
+];
+
+const ORCH_STREAMS = [
+  { name:"base-orch", rate:"640/hr", last:"reconciled 12 fleet polls · 0 drift" },
+  { name:"batch-release", rate:"490/hr", last:"queued promotion packet for #1456" },
+  { name:"exp-bench", rate:"290/hr", last:"paired arm a / arm b check complete" }
+];
+
+let state = {};
+function resetState(opt){
+  state = {
+    opt: opt || state.opt || "A",
+    boards: JSON.parse(JSON.stringify(INITIAL_BOARDS)),
+    selectedId: "board-2",
+    orchOpen: false,
+    orchMuted: true,
+    drawerOpenB: true,
+    decisionApproved: false,
+    phoneView: "fleet",       // A & C phone: fleet | sup | orch
+    phoneBannerOpen: false,   // B phone collapsible supervisor
+    phoneSheetOpen: false,
+    extraCount: 0,
+    messages: [],
+    snapshots: {}
+  };
+  render();
+}
+
+function logAction(msg){
+  try { window.parent.postMessage({ type:"sim-log", text:msg }, "*"); } catch(e){}
+}
+
+function colorOf(status){
+  if(status === "warn") return "#b5692c";
+  if(status === "err") return "#b3402f";
+  if(status === "idle") return "#181a18";
+  return "#2f4f3e";
+}
+
+function svgSpark(vals, status){
+  const col = colorOf(status);
+  const w = 220, h = 64, px = 6, py = 10;
+  const iw = w - px*2, ih = h - py*2;
+  const pts = vals.map((v,i)=>[px + iw*i/Math.max(1,vals.length-1), py + ih*(1-v)]);
+  const poly = pts.map(p=>p[0].toFixed(1)+","+p[1].toFixed(1)).join(" ");
+  const area = pts[0][0].toFixed(1)+","+(h-4)+" "+poly+" "+pts[pts.length-1][0].toFixed(1)+","+(h-4);
+  return \`<svg viewBox="0 0 \${w} \${h}" preserveAspectRatio="none" aria-hidden="true">
+    <line x1="4" y1="22" x2="\${w-4}" y2="22" stroke="#181a18" stroke-opacity=".08" stroke-dasharray="3 3" vector-effect="non-scaling-stroke"/>
+    <line x1="4" y1="42" x2="\${w-4}" y2="42" stroke="#181a18" stroke-opacity=".08" stroke-dasharray="3 3" vector-effect="non-scaling-stroke"/>
+    <polygon points="\${area}" fill="\${col}" fill-opacity=".13"/>
+    <polyline points="\${poly}" fill="none" stroke="\${col}" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" vector-effect="non-scaling-stroke"/>
+  </svg>\`;
+}
+
+function svgRing(pct, status, label, size=48, dashed=false){
+  const r = 18, c = 2*Math.PI*r;
+  const dash = c * Math.max(0, Math.min(1, pct/100));
+  const col = colorOf(status);
+  const track = dashed
+    ? \`<circle cx="24" cy="24" r="\${r}" fill="none" stroke="#181a18" stroke-opacity=".18" stroke-width="4" stroke-dasharray="4 3"/>\`
+    : \`<circle cx="24" cy="24" r="\${r}" fill="none" stroke="#181a18" stroke-opacity=".10" stroke-width="4"/>\`
+      + (pct > 0 ? \`<circle cx="24" cy="24" r="\${r}" fill="none" stroke="\${col}" stroke-width="4" stroke-dasharray="\${dash.toFixed(1)} \${c.toFixed(1)}" stroke-linecap="round" transform="rotate(-90 24 24)"/>\` : "");
+  return \`<svg width="\${size}" height="\${size}" viewBox="0 0 48 48" aria-hidden="true">
+    \${track}
+    <text x="24" y="27.5" text-anchor="middle" font-family="JetBrains Mono,monospace" font-size="9.8" font-weight="700" fill="#181a18">\${label}</text>
+  </svg>\`;
+}
+
+function renderDots(b, cols=8, maxDots=16){
+  const cap = Math.min(b.cap, maxDots);
+  const cls = cols === 3 ? "dots c3" : (cols === 4 ? "dots c4" : (cols === 6 ? "dots c6" : "dots"));
+  let html = \`<div class="\${cls}" aria-hidden="true">\`;
+  for(let i=0;i<cap;i++){
+    let c = "";
+    if(b.errCount && i < b.errCount) c = "err";
+    else if(b.needsYou && i === 0) c = "warn";
+    else if(i < b.runs) c = "ok";
+    else if(i < b.runs + (b.queued||0)) c = "wait";
+    html += \`<i class="d-sq \${c}"></i>\`;
+  }
+  html += "</div>";
+  return html;
+}
+
+function renderTile4x(b){
+  const sel = state.selectedId === b.id;
+  const st = b.status;
+  const badge = b.needsYou
+    ? \`<span class="pill warn">1 needs you</span>\`
+    : \`<span class="pill">\${b.runs}/\${b.cap}</span>\`;
+  const footL = b.needsYou
+    ? \`<span class="warn-txt" style="font-weight:600">\${b.actionCue}</span>\`
+    : \`<span>\${b.pin} · on pin</span>\`;
+  return \`<button type="button" class="tile s4 \${st}" data-board="\${b.id}" aria-selected="\${sel}">
+    <span class="tile-bar \${st}"></span>
+    <div>
+      <div class="t-head">
+        <span class="t-id"><i class="dot \${st}"></i><span class="t-name">\${b.name}</span></span>
+        \${badge}
+      </div>
+      <div class="t-sub-row" style="margin-top:4px">
+        <span>\${b.role}</span>
+        <span class="\${st==='warn'?'warn-txt':'ok-txt'}" style="font-weight:600">\${b.load}% load</span>
+      </div>
+    </div>
+    <div class="spark-well">\${svgSpark(b.spark, st)}</div>
+    <div class="t-mid-4x">
+      <div>
+        <div class="mono muted" style="font-size:10px;margin-bottom:4px">runs \${b.runs}/\${b.cap}</div>
+        \${renderDots(b, 8, 16)}
+      </div>
+      \${svgRing(b.load, st, b.load+"%", 50)}
+    </div>
+    <div class="t-foot">\${footL}<span>\${b.checked}</span></div>
+  </button>\`;
+}
+
+function renderTile2x(b){
+  const sel = state.selectedId === b.id;
+  const st = b.status;
+  const right = b.badge
+    ? \`<span class="pill \${st}">\${b.badge}</span>\`
+    : \`<span class="mono ok-txt" style="font-size:11px;font-weight:600">\${b.runs}/\${b.cap} · \${b.load}%</span>\`;
+  return \`<button type="button" class="tile s2 \${st}" data-board="\${b.id}" aria-selected="\${sel}">
+    \${st !== 'ok' ? \`<span class="tile-bar \${st}"></span>\` : ''}
+    <div class="t-head">
+      <span class="t-id"><i class="dot sm \${st}"></i><span class="t-name">\${b.name}</span></span>
+      \${right}
+    </div>
+    <div class="t-mid-2x">
+      <div class="spark-well">\${svgSpark(b.spark, st)}</div>
+      <div style="display:flex;flex-direction:column;gap:4px">
+        \${renderDots(b, 4, 8)}
+        \${st === 'err' ? '<span class="mono err-txt" style="font-size:9.5px">2 paused</span>' : ''}
+      </div>
+    </div>
+    <div class="t-foot no-line">
+      <span class="\${st==='err'?'err-txt':''}">\${b.role}</span>
+      <span>\${b.pin}</span>
+    </div>
+  </button>\`;
+}
+
+function renderTileBenchTall(b, extraClass="", narrow=false){
+  const sel = state.selectedId === b.id;
+  return \`<button type="button" class="tile s2 \${extraClass}" data-board="\${b.id}" aria-selected="\${sel}">
+    <div>
+      <div class="t-head">
+        <span class="t-id"><i class="dot sm ok"></i><span class="t-name">\${narrow ? "bench" : b.name}</span></span>
+      </div>
+      <div class="t-sub-row" style="margin-top:3px"><span>\${b.role}</span></div>
+    </div>
+    <div class="spark-well" style="min-height:54px">\${svgSpark(b.spark, "ok")}</div>
+    <div class="arm-bars">
+      <div class="arm-row"><span>arm a</span><div class="arm-track"><div class="arm-fill" style="width:\${b.armA}%"></div></div></div>
+      <div class="arm-row"><span>arm b</span><div class="arm-track"><div class="arm-fill b" style="width:\${b.armB}%"></div></div></div>
+    </div>
+    \${renderDots(b, narrow ? 3 : 6, 6)}
+    <div class="t-foot"><span class="ok-txt" style="font-weight:600">\${b.runs}/\${b.cap}</span><span>\${b.load}%</span></div>
+  </button>\`;
+}
+
+function renderTileBenchWide(b){
+  const sel = state.selectedId === b.id;
+  return \`<button type="button" class="tile s2 opt-c-bench" data-board="\${b.id}" aria-selected="\${sel}" style="padding:9px 12px;gap:6px">
+    <div class="t-head">
+      <span class="t-id"><i class="dot sm ok"></i><span class="t-name">\${b.name}</span><span class="mono muted" style="font-size:10px">\${b.role}</span></span>
+      <span class="mono ok-txt" style="font-size:11px;font-weight:600">\${b.runs}/\${b.cap} · \${b.load}%</span>
+    </div>
+    <div class="bench-inline">
+      <div class="arm-row"><span>arm a</span><div class="arm-track"><div class="arm-fill" style="width:\${b.armA}%"></div></div></div>
+      <div class="arm-row"><span>arm b</span><div class="arm-track"><div class="arm-fill b" style="width:\${b.armB}%"></div></div></div>
+    </div>
+  </button>\`;
+}
+
+function renderTile1x(b){
+  const sel = state.selectedId === b.id;
+  const st = b.status;
+  return \`<button type="button" class="tile s1 \${st} \${b.idle?'idle':''}" data-board="\${b.id}" aria-selected="\${sel}">
+    <div class="t-head">
+      <i class="dot sm \${st}"></i>
+      <span class="mono \${st==='warn'?'warn-txt':'muted'}" style="font-size:10px">\${b.rightTop || (b.runs>0?'vps':'')}</span>
+    </div>
+    <div class="s1-body">\${svgRing(b.load, st, b.center, 46, !!b.dashed)}</div>
+    <div class="s1-foot">
+      <span class="t-name">\${b.name}</span>
+      <span class="s1-sub \${st==='ok'?'ok-txt':(st==='warn'?'warn-txt':'')}">\${b.sub}</span>
+    </div>
+  </button>\`;
+}
+
+function renderAddTile(){
+  return \`<button type="button" class="tile-add" id="add-board-btn" aria-label="Add board (simulated)">
+    <span class="plus">+</span>
+    <span class="lbl">add board</span>
+  </button>\`;
+}
+
+function treeConnectorSvg(){
+  return \`<svg class="tree-conn" viewBox="0 0 20 200" preserveAspectRatio="none" aria-hidden="true">
+    <path d="M 0 100 H 10 V 50 H 20 M 10 100 V 150 H 20" fill="none" stroke="#181a18" stroke-opacity=".24" stroke-width="1.4" vector-effect="non-scaling-stroke"/>
+  </svg>\`;
+}
+
+function selectedBoard(){
+  return state.boards.find(b => b.id === state.selectedId) || state.boards[0];
+}
+
+function inspectorButtonsHtml(b){
+  const busy = b.runs > 0;
+  const drainLabel = b.sub === "draining" ? "undrain" : "drain";
+  return \`
+    <button type="button" class="btn mono sm" data-act="drain" data-id="\${b.id}">\${drainLabel}</button>
+    <button type="button" class="btn mono sm" data-act="snapshot" data-id="\${b.id}">snapshot</button>
+    <button type="button" class="btn mono sm" data-act="delete" data-id="\${b.id}" \${busy ? "disabled title='Refused while runs are active'" : ""}>\${busy ? "delete (busy)" : "delete"}</button>
+  \`;
+}
+
+function renderSupervisorPanel(){
+  const sel = selectedBoard();
+  const online = state.boards.filter(b => b.status !== "err").length;
+  const total = state.boards.length;
+  const totalRuns = state.boards.reduce((s,b)=>s + (b.status==='err'?0:b.runs), 0);
+  const needsCount = state.decisionApproved ? 0 : 1;
+  const hiddenOnPhone = (state.opt === "A" || state.opt === "C") && state.phoneView !== "sup"
+    || (state.opt === "B" && !state.phoneBannerOpen);
+
+  const pinnedHtml = state.opt === "C" ? \`
+    <div class="pinned-box desktop-only" aria-label="Pinned selected board inspector">
+      <div class="pinned-head">
+        <span>SELECTED · \${sel.name}</span>
+        <span>\${sel.tier.replace('-tall','')} · \${sel.running === sel.pin ? 'on pin' : sel.running}</span>
+      </div>
+      <div class="pinned-body">
+        <div class="mono" style="font-size:11px">runs \${sel.runs}/\${sel.cap} · load \${(sel.load/100).toFixed(2)} · q \${sel.queued}</div>
+        <div class="pinned-meta">\${sel.role} · \${sel.pin} · \${sel.checked}\${state.snapshots[sel.id] ? ' · snap '+state.snapshots[sel.id] : ''}</div>
+        <div class="fc-actions" style="margin-top:4px">\${inspectorButtonsHtml(sel)}</div>
+      </div>
+    </div>\` : "";
+
+  const decisionHtml = state.decisionApproved ? \`
+    <div class="feed-card ok-done">
+      <div class="fc-top">
+        <span class="fc-tag ok-txt"><i class="dot sm ok"></i>APPROVED · main-local</span>
+        <span class="mono muted" style="font-size:10px">simulated</span>
+      </div>
+      <div class="fc-title">Promotion #1456 queued</div>
+      <p class="fc-body">Simulated approval applied; main-local cleared back to calm green.</p>
+    </div>\` : \`
+    <div class="feed-card warn">
+      <div class="fc-top">
+        <span class="fc-tag warn-txt"><i class="dot sm warn"></i>NEEDS YOU · main-local</span>
+        <span class="mono muted" style="font-size:10px">01:49</span>
+      </div>
+      <div class="fc-title">Promote #1456 to main?</div>
+      <p class="fc-body">CI green · judge GO. Restarts main-local, board-1, board-2.</p>
+      <div class="fc-actions">
+        <button type="button" class="btn pri" id="approve-btn">Approve</button>
+        <button type="button" class="btn" id="inspect-main-btn">Inspect</button>
+      </div>
+    </div>\`;
+
+  const extraMsgs = state.messages.map(m => \`
+    <div class="feed-card">
+      <div class="fc-top">
+        <span class="fc-tag">\${m.who}</span>
+        <span class="mono muted" style="font-size:10px">simulated</span>
+      </div>
+      <p class="fc-body" style="color:var(--ink)">\${m.text}</p>
+    </div>\`).join("");
+
+  return \`<aside class="sup-panel \${hiddenOnPhone ? 'phone-hidden' : ''}" aria-label="Supervisor feed">
+    <div class="sup-head">
+      <span class="sup-title">supervisor</span>
+      <span class="sup-online"><i class="dot sm ok"></i>\${online}/\${total} on</span>
+    </div>
+    <div class="sup-sub">Calm human feed · ORCH muted.</div>
+    \${pinnedHtml}
+    <div class="sup-feed">
+      <div class="feed-card">
+        <div class="fc-top">
+          <span class="fc-tag"><i class="dot sm ok"></i>\${online} of \${total} boards online</span>
+          <span class="mono muted" style="font-size:10px">01:49</span>
+        </div>
+        <p class="fc-body">\${totalRuns} active runs · \${needsCount} needs you · 1 down.</p>
+        <p class="fc-body mono" style="font-size:10px;margin-top:3px">all live nodes on pin f8ad805</p>
+      </div>
+      \${decisionHtml}
+      <div class="feed-card err">
+        <div class="fc-top">
+          <span class="fc-tag err-txt"><i class="dot sm err"></i>ALERT · board-6 down 3m</span>
+        </div>
+        <p class="fc-body">2 runs paused · auto-restarting vps. Will ping only if restart fails.</p>
+      </div>
+      \${extraMsgs}
+    </div>
+    <button type="button" class="orch-trigger" id="orch-toggle" aria-expanded="\${state.orchOpen}">
+      <span class="orch-top">
+        <span>orchestrators (3)</span>
+        <span class="muted">\${state.orchOpen ? 'close ✕' : (state.orchMuted ? 'muted · drawer ▸' : 'live · drawer ▸')}</span>
+      </span>
+      <span class="orch-sub">base-orch · batch-release · exp-bench</span>
+      <span class="orch-sub">1,420/hr collapsed off human feed</span>
+      <span class="orch-bar"><i></i></span>
+    </button>
+    <form class="composer" id="sup-form">
+      <input type="text" id="sup-input" placeholder="Message supervisor…" aria-label="Message supervisor">
+      <button type="submit" aria-label="Send">↵</button>
+    </form>
+  </aside>\`;
+}
+
+function renderOrchDrawer(){
+  const open = state.orchOpen || ((state.opt === "A" || state.opt === "C") && state.phoneView === "orch");
+  const items = ORCH_STREAMS.map(o => \`
+    <div class="orch-item">
+      <div class="orch-item-top">
+        <span>\${o.name}</span>
+        <span class="muted">\${o.rate}</span>
+      </div>
+      <p class="orch-log">\${o.last}</p>
+    </div>\`).join("");
+  return \`<section class="orch-drawer" aria-label="Orchestrator muted drawer" \${open ? "" : "hidden"}>
+    <div class="drawer-head">
+      <h2>orchestrators (3) · \${state.orchMuted ? "muted" : "unmuted"}</h2>
+      <button type="button" class="btn mono sm" id="orch-close" aria-label="Close orchestrator drawer">✕</button>
+    </div>
+    <div class="mono muted" style="font-size:10.5px">High-frequency machine traffic stays isolated here so the supervisor feed remains calm.</div>
+    <div class="orch-list">\${items}</div>
+    <div style="display:flex;justify-content:space-between;align-items:center;padding-top:8px;border-top:1px solid var(--ink-12)">
+      <span class="mono muted" style="font-size:10px">simulated stream</span>
+      <button type="button" class="btn mono sm" id="orch-mute-btn">\${state.orchMuted ? "unmute alerts" : "mute alerts"}</button>
+    </div>
+  </section>\`;
+}
+
+function byId(id){ return state.boards.find(b => b.id === id); }
+
+function renderOptionA(){
+  const b4 = state.boards.filter(b => b.tier === "4x");
+  const b2 = state.boards.filter(b => b.tier === "2x");
+  const bench = byId("exp-bench");
+  const b1 = state.boards.filter(b => b.tier === "1x");
+  const sel = selectedBoard();
+  const snapTxt = state.snapshots[sel.id] ? \` · snap \${state.snapshots[sel.id]}\` : "";
+  return \`
+    <div class="opt-a-tiers">
+      <span>4× root &amp; focus</span>
+      <span>2× active &amp; alert</span>
+      <span>1× quiet leaves</span>
+    </div>
+    <div class="opt-a-grid">
+      <div class="opt-a-col4">\${b4.map(renderTile4x).join("")}</div>
+      <div class="opt-a-col2">\${b2.map(renderTile2x).join("")}</div>
+      <div class="opt-a-col1">
+        \${bench ? renderTileBenchTall(bench, "span-r2") : ""}
+        \${b1.map(renderTile1x).join("")}
+        \${renderAddTile()}
+      </div>
+    </div>
+    <div class="dock-inspector" aria-label="Selected board inspector">
+      <div class="dock-info">
+        <i class="dot \${sel.status}"></i>
+        <div class="dock-text">
+          <div class="dock-title">
+            <span>\${sel.name}</span>
+            <span class="muted" style="font-weight:400;font-size:11px">\${sel.role} · \${sel.tier.replace('-tall','')} · simulated</span>
+          </div>
+          <div class="dock-meta">runs \${sel.runs}/\${sel.cap} · queued \${sel.queued} · load \${(sel.load/100).toFixed(2)} · pin \${sel.pin} (\${sel.running===sel.pin?'on pin':sel.running}) · checked \${sel.checked}\${snapTxt}</div>
+        </div>
+      </div>
+      <div class="dock-acts">\${inspectorButtonsHtml(sel)}</div>
+    </div>\`;
+}
+
+function renderOptionB(){
+  const s1_4 = state.boards.filter(b => b.subtree === 1 && b.tier === "4x");
+  const s1_2 = state.boards.filter(b => b.subtree === 1 && b.tier === "2x");
+  const s1_1 = state.boards.filter(b => b.subtree === 1 && b.tier === "1x");
+  const s2_4 = state.boards.filter(b => b.subtree === 2 && b.tier === "4x");
+  const s2_2 = state.boards.filter(b => b.subtree === 2 && b.tier === "2x");
+  const bench = byId("exp-bench");
+  const s2_1 = state.boards.filter(b => b.subtree === 2 && b.tier === "1x");
+  const sel = selectedBoard();
+  const snapTxt = state.snapshots[sel.id] || "none";
+  return \`
+    <div class="opt-b-wrap \${state.drawerOpenB ? '' : 'drawer-closed'}">
+      <div class="opt-b-lanes">
+        <div class="tree-lane">
+          <div class="lane-lbl">subtree 1 · local &amp; production</div>
+          <div class="lane-flow">
+            \${s1_4.map(renderTile4x).join("")}
+            \${treeConnectorSvg()}
+            <div class="lane-mid">\${s1_2.map(renderTile2x).join("")}</div>
+            \${treeConnectorSvg()}
+            <div class="lane-leaves">\${s1_1.map(renderTile1x).join("")}\${renderAddTile()}</div>
+          </div>
+        </div>
+        <div class="tree-lane">
+          <div class="lane-lbl">subtree 2 · staging &amp; cloud pool</div>
+          <div class="lane-flow">
+            \${s2_4.map(renderTile4x).join("")}
+            \${treeConnectorSvg()}
+            <div class="lane-mid">\${s2_2.map(renderTile2x).join("")}</div>
+            \${treeConnectorSvg()}
+            <div class="lane-leaves">
+              \${bench ? renderTileBenchTall(bench, "span-r2", true) : ""}
+              \${s2_1.map(renderTile1x).join("")}
+            </div>
+          </div>
+        </div>
+      </div>
+      <aside class="right-drawer" aria-label="Right board inspector drawer" \${state.drawerOpenB ? "" : "hidden"}>
+        <div class="drawer-head">
+          <h2>INSPECTOR</h2>
+          <button type="button" class="btn mono sm" id="close-b-drawer" aria-label="Close inspector">✕</button>
+        </div>
+        <div style="display:flex;align-items:center;gap:8px">
+          <i class="dot \${sel.status}"></i>
+          <div>
+            <div class="mono" style="font-size:15px;font-weight:700">\${sel.name}</div>
+            <div class="mono muted" style="font-size:10px">\${sel.tier.replace('-tall','')} · subtree \${sel.subtree}</div>
+          </div>
+        </div>
+        <div class="kv-card">
+          <div class="kv"><span class="muted">runs</span><b>\${sel.runs} / \${sel.cap}</b></div>
+          <div class="kv"><span class="muted">queued</span><b>\${sel.queued}</b></div>
+          <div class="kv"><span class="muted">load / core</span><b class="\${sel.status==='ok'?'ok-txt':(sel.status==='warn'?'warn-txt':'err-txt')}">\${(sel.load/100).toFixed(2)}</b></div>
+          <div class="kv"><span class="muted">checked</span><span>\${sel.checked}</span></div>
+        </div>
+        <div class="kv-card">
+          <div class="kv"><span class="muted">pinned</span><span>\${sel.pin}</span></div>
+          <div class="kv"><span class="muted">running</span><span class="\${sel.running===sel.pin?'ok-txt':'err-txt'}">\${sel.running}</span></div>
+          <div class="kv"><span class="muted">role</span><span>\${sel.role}</span></div>
+          <div class="kv"><span class="muted">snapshot</span><span>\${snapTxt}</span></div>
+        </div>
+        <div class="mono muted" style="font-size:10px;margin-top:2px">LIFECYCLE (SIMULATED)</div>
+        <div class="drawer-acts">\${inspectorButtonsHtml(sel)}</div>
+        <p class="muted" style="font-size:11px;margin:2px 0 0">Delete stays disabled while runs are active.</p>
+      </aside>
+    </div>\`;
+}
+
+function renderOptionC(){
+  const b4 = state.boards.filter(b => b.tier === "4x");
+  const b2 = state.boards.filter(b => b.tier === "2x");
+  const bench = byId("exp-bench");
+  const b1 = state.boards.filter(b => b.tier === "1x");
+  return \`
+    <div class="opt-c-grid">
+      <div class="opt-c-left">\${b4.map(renderTile4x).join("")}</div>
+      <div class="opt-c-right">
+        <div class="opt-c-q2">\${b2.map(renderTile2x).join("")}</div>
+        \${bench ? renderTileBenchWide(bench) : ""}
+        <div class="opt-c-q1">
+          \${b1.map(renderTile1x).join("")}
+          \${renderAddTile()}
+        </div>
+      </div>
+    </div>\`;
+}
+
+function renderPhoneHeader(){
+  const needs = state.decisionApproved ? 0 : 1;
+  if(state.opt === "A"){
+    return \`<nav class="phone-only seg-bar" aria-label="Phone view switcher">
+      <button type="button" class="seg-btn" data-pview="fleet" aria-pressed="\${state.phoneView==='fleet'}">fleet</button>
+      <button type="button" class="seg-btn" data-pview="sup" aria-pressed="\${state.phoneView==='sup'}">supervisor \${needs ? '<span class="cnt-badge">1</span>' : ''}</button>
+      <button type="button" class="seg-btn" data-pview="orch" aria-pressed="\${state.phoneView==='orch'}">orch (3)</button>
+    </nav>\`;
+  }
+  if(state.opt === "B"){
+    return \`<div class="phone-only sup-banner \${state.decisionApproved ? 'calm' : ''}">
+      <div class="sup-banner-top">
+        <span class="\${state.decisionApproved ? 'ok-txt' : 'warn-txt'}">\${state.decisionApproved ? 'SUPERVISOR · ALL CLEAR' : 'SUPERVISOR · 1 NEEDS YOU'}</span>
+        <button type="button" class="mono muted" id="toggle-b-banner" style="font-size:10.5px">\${state.phoneBannerOpen ? 'collapse ▴' : 'expand ▾'}</button>
+      </div>
+      <div class="sup-banner-row">
+        <span style="font-size:12px">\${state.decisionApproved ? 'Promotion #1456 queued (simulated)' : 'Promote #1456 to main?'}</span>
+        \${state.decisionApproved ? '' : '<button type="button" class="btn pri sm" id="approve-btn-phone">Approve</button>'}
+      </div>
+    </div>\`;
+  }
+  return "";
+}
+
+function renderPhoneBottomDock(){
+  if(state.opt !== "C") return "";
+  const needs = state.decisionApproved ? 0 : 1;
+  return \`<nav class="phone-only bottom-dock" aria-label="Phone bottom dock">
+    <button type="button" class="dock-tab" data-pview="fleet" aria-pressed="\${state.phoneView==='fleet'}">fleet</button>
+    <button type="button" class="dock-tab" data-pview="sup" aria-pressed="\${state.phoneView==='sup'}">supervisor \${needs ? '<span class="cnt-badge">1</span>' : ''}</button>
+    <button type="button" class="dock-tab" data-pview="orch" aria-pressed="\${state.phoneView==='orch'}">orch (3)</button>
+  </nav>\`;
+}
+
+function renderPhoneSheet(){
+  const sel = selectedBoard();
+  const snapTxt = state.snapshots[sel.id] ? \` · snap \${state.snapshots[sel.id]}\` : "";
+  return \`<div class="phone-sheet \${state.opt==='C'?'above-dock':''}" \${state.phoneSheetOpen ? "" : "hidden"} aria-label="Selected board sheet">
+    <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px">
+      <span class="t-id"><i class="dot sm \${sel.status}"></i><strong class="mono">\${sel.name}</strong><span class="mono muted" style="font-size:10px">\${sel.tier.replace('-tall','')}</span></span>
+      <button type="button" class="btn mono sm" id="close-phone-sheet">✕</button>
+    </div>
+    <div class="mono muted" style="font-size:10.5px;margin-bottom:8px">runs \${sel.runs}/\${sel.cap} · load \${(sel.load/100).toFixed(2)} · pin \${sel.pin}\${snapTxt}</div>
+    <div class="fc-actions" style="margin-top:0">\${inspectorButtonsHtml(sel)}</div>
+  </div>\`;
+}
+
+function render(){
+  const wsHiddenOnPhone = (state.opt === "A" || state.opt === "C") && state.phoneView === "sup";
+  const optHtml = state.opt === "A" ? renderOptionA() : (state.opt === "B" ? renderOptionB() : renderOptionC());
+  document.getElementById("root").innerHTML = \`
+    <div class="app \${state.opt === 'C' ? 'opt-c-phone' : ''}">
+      \${renderPhoneHeader()}
+      \${renderSupervisorPanel()}
+      \${renderOrchDrawer()}
+      <main class="workspace \${wsHiddenOnPhone ? 'phone-hidden' : ''}" aria-label="Fleet workspace">
+        <div class="ws-head">
+          <h1>fleet</h1>
+          <span class="ws-live"><i class="dot sm ok"></i>12s</span>
+        </div>
+        \${optHtml}
+      </main>
+      \${renderPhoneSheet()}
+      \${renderPhoneBottomDock()}
+    </div>\`;
+  bindEvents();
+}
+
+function bindEvents(){
+  document.querySelectorAll("[data-board]").forEach(el => {
+    el.addEventListener("click", () => {
+      state.selectedId = el.getAttribute("data-board");
+      if(state.opt === "B") state.drawerOpenB = true;
+      if(window.innerWidth <= 600) state.phoneSheetOpen = true;
+      logAction(\`selected \${state.selectedId} (inspector updated · simulated)\`);
+      render();
+    });
+  });
+
+  const orchToggle = document.getElementById("orch-toggle");
+  if(orchToggle) orchToggle.addEventListener("click", () => {
+    state.orchOpen = !state.orchOpen;
+    logAction(state.orchOpen ? "opened muted ORCH side-drawer (simulated)" : "closed ORCH side-drawer");
+    render();
+  });
+
+  const orchClose = document.getElementById("orch-close");
+  if(orchClose) orchClose.addEventListener("click", () => {
+    state.orchOpen = false;
+    if(state.phoneView === "orch") state.phoneView = "fleet";
+    logAction("closed ORCH side-drawer");
+    render();
+  });
+
+  const orchMute = document.getElementById("orch-mute-btn");
+  if(orchMute) orchMute.addEventListener("click", () => {
+    state.orchMuted = !state.orchMuted;
+    logAction(state.orchMuted ? "ORCH alerts muted (simulated)" : "ORCH alerts unmuted inside drawer (simulated)");
+    render();
+  });
+
+  const doApprove = () => {
+    state.decisionApproved = true;
+    const ml = byId("main-local");
+    if(ml){ ml.needsYou = false; ml.status = "ok"; ml.actionCue = ""; }
+    logAction("approved #1456 on main-local (simulated — cleared amber alert)");
+    render();
+  };
+  const appBtn = document.getElementById("approve-btn");
+  if(appBtn) appBtn.addEventListener("click", doApprove);
+  const appBtnPhone = document.getElementById("approve-btn-phone");
+  if(appBtnPhone) appBtnPhone.addEventListener("click", doApprove);
+
+  const inspBtn = document.getElementById("inspect-main-btn");
+  if(inspBtn) inspBtn.addEventListener("click", () => {
+    state.selectedId = "main-local";
+    if(state.opt === "B") state.drawerOpenB = true;
+    if(window.innerWidth <= 600){ state.phoneView = "fleet"; state.phoneSheetOpen = true; }
+    logAction("inspected main-local from supervisor card (simulated)");
+    render();
+  });
+
+  const closeB = document.getElementById("close-b-drawer");
+  if(closeB) closeB.addEventListener("click", () => {
+    state.drawerOpenB = false;
+    logAction("collapsed right inspector drawer (Option B)");
+    render();
+  });
+
+  const closeSheet = document.getElementById("close-phone-sheet");
+  if(closeSheet) closeSheet.addEventListener("click", () => {
+    state.phoneSheetOpen = false;
+    render();
+  });
+
+  const toggleBanner = document.getElementById("toggle-b-banner");
+  if(toggleBanner) toggleBanner.addEventListener("click", () => {
+    state.phoneBannerOpen = !state.phoneBannerOpen;
+    logAction(state.phoneBannerOpen ? "expanded supervisor banner on phone" : "collapsed supervisor banner on phone");
+    render();
+  });
+
+  document.querySelectorAll("[data-pview]").forEach(btn => {
+    btn.addEventListener("click", () => {
+      state.phoneView = btn.getAttribute("data-pview");
+      state.phoneSheetOpen = false;
+      state.orchOpen = (state.phoneView === "orch");
+      logAction(\`phone view switched to \${state.phoneView}\`);
+      render();
+    });
+  });
+
+  document.querySelectorAll("[data-act]").forEach(btn => {
+    btn.addEventListener("click", () => {
+      const act = btn.getAttribute("data-act");
+      const id = btn.getAttribute("data-id");
+      const b = byId(id);
+      if(!b) return;
+      if(act === "drain"){
+        if(b.sub === "draining"){
+          b.sub = b.runs > 0 ? b.runs + " runs" : "ready";
+          b.status = b.runs > 0 ? "ok" : "idle";
+          b.rightTop = "vps";
+          logAction(\`undrained \${b.name} (simulated)\`);
+        } else {
+          b.sub = "draining";
+          b.status = "warn";
+          b.rightTop = "15m";
+          b.idle = true;
+          logAction(\`started drain on \${b.name} (simulated)\`);
+        }
+      } else if(act === "snapshot"){
+        state.snapshots[b.id] = "01:50";
+        logAction(\`snapshot recorded for \${b.name} at 01:50 (simulated)\`);
+      } else if(act === "delete" && b.runs === 0){
+        state.boards = state.boards.filter(x => x.id !== id);
+        state.selectedId = state.boards[0].id;
+        state.phoneSheetOpen = false;
+        logAction(\`retired idle node \${b.name} (simulated)\`);
+      }
+      render();
+    });
+  });
+
+  const addBtn = document.getElementById("add-board-btn");
+  if(addBtn) addBtn.addEventListener("click", () => {
+    state.extraCount += 1;
+    const n = 9 + state.extraCount;
+    const nb = {
+      id:"board-" + n, name:"board-" + n, tier:"1x", subtree:1, role:"provisioned",
+      status:"idle", needsYou:false, runs:0, cap:6, queued:0, load:0,
+      pin:"f8ad805", running:"f8ad805", checked:"just now", idle:true, dashed:true,
+      sub:"ready", center:"ready", rightTop:"new"
+    };
+    state.boards.push(nb);
+    state.selectedId = nb.id;
+    logAction(\`provisioned \${nb.name} as 1× leaf (simulated)\`);
+    render();
+  });
+
+  const form = document.getElementById("sup-form");
+  if(form) form.addEventListener("submit", e => {
+    e.preventDefault();
+    const inp = document.getElementById("sup-input");
+    const txt = (inp.value || "").trim();
+    if(!txt) return;
+    state.messages.push({ who:"YOU", text:txt });
+    state.messages.push({ who:"SUPERVISOR", text:"Noted. Fleet telemetry remains quiet; no action taken (simulated)." });
+    logAction(\`sent supervisor message: "\${txt}" (simulated)\`);
+    render();
+  });
+}
+
+window.addEventListener("keydown", e => {
+  if(e.key === "Escape"){
+    let changed = false;
+    if(state.orchOpen){ state.orchOpen = false; changed = true; }
+    if(state.phoneSheetOpen){ state.phoneSheetOpen = false; changed = true; }
+    if(changed) render();
+  }
+});
+
+window.addEventListener("message", e => {
+  if(!e.data) return;
+  if(e.data.type === "set-opt"){
+    state.opt = e.data.opt;
+    state.phoneView = "fleet";
+    state.phoneSheetOpen = false;
+    state.orchOpen = false;
+    render();
+  } else if(e.data.type === "reset"){
+    resetState(state.opt);
+  }
+});
+
+resetState("A");
+<\/script>
+</body>
+</html>`;
+
+const iframe = document.getElementById("viewport");
+const statusBar = document.getElementById("status-bar");
+const simLog = document.getElementById("sim-log");
+let curOpt = "A";
+let curWidth = 1440;
+
+const baseHref = new URL("./", window.location.href).href;
+iframe.srcdoc = INNER_DOC.replace("<head>", `<head>\n<base href="${baseHref}">`);
+
+function updateMeta(){
+  statusBar.innerHTML = `<strong>Option ${curOpt}</strong> · ${curWidth}px · simulated state`;
+}
+
+document.querySelectorAll("[data-opt]").forEach(btn => {
+  btn.addEventListener("click", () => {
+    curOpt = btn.getAttribute("data-opt");
+    document.querySelectorAll("[data-opt]").forEach(b => b.setAttribute("aria-pressed", String(b === btn)));
+    iframe.contentWindow.postMessage({ type:"set-opt", opt:curOpt }, "*");
+    updateMeta();
+  });
+});
+
+document.querySelectorAll("[data-width]").forEach(btn => {
+  btn.addEventListener("click", () => {
+    curWidth = Number(btn.getAttribute("data-width"));
+    document.querySelectorAll("[data-width]").forEach(b => b.setAttribute("aria-pressed", String(b === btn)));
+    iframe.width = String(curWidth);
+    iframe.style.width = curWidth + "px";
+    updateMeta();
+  });
+});
+
+document.getElementById("reset-btn").addEventListener("click", () => {
+  iframe.contentWindow.postMessage({ type:"reset" }, "*");
+  simLog.textContent = "Simulated action log: state reset";
+});
+
+window.addEventListener("message", e => {
+  if(e.data && e.data.type === "sim-log"){
+    simLog.textContent = "Simulated action log: " + e.data.text;
+  }
+});
+</script>
+</body>
+</html>

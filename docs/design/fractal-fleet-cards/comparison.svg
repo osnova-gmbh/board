@@ -1,0 +1,252 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1620 840" width="1620" height="840">
+  <defs>
+    <style>
+      .bg { fill: #faf9f5; }
+      .surf { fill: #f3f1ea; }
+      .panel { fill: #f3f1ea; stroke: #181a18; stroke-opacity: 0.14; stroke-width: 1; }
+      .tray { fill: #f3f1ea; stroke: #181a18; stroke-opacity: 0.09; stroke-width: 1; }
+      .card { fill: #faf9f5; stroke: #181a18; stroke-opacity: 0.16; stroke-width: 1.2; }
+      .card-sel { fill: #faf9f5; stroke: #2f4f3e; stroke-width: 1.8; }
+      .card-warn { fill: #faf9f5; stroke: #b5692c; stroke-width: 1.75; }
+      .card-err { fill: #faf9f5; stroke: #b3402f; stroke-width: 1.75; }
+      .card-idle { fill: #f3f1ea; stroke: #181a18; stroke-opacity: 0.14; stroke-width: 1.1; }
+      .well { fill: #f3f1ea; stroke: #181a18; stroke-opacity: 0.08; stroke-width: 1; }
+      .msg { fill: #faf9f5; stroke: #181a18; stroke-opacity: 0.12; stroke-width: 1; }
+      .msg-warn { fill: #faf9f5; stroke: #b5692c; stroke-opacity: 0.45; stroke-width: 1; }
+      .msg-err { fill: #faf9f5; stroke: #b3402f; stroke-opacity: 0.45; stroke-width: 1; }
+      .btn-pri { fill: #2f4f3e; }
+      .btn-sec { fill: #faf9f5; stroke: #181a18; stroke-opacity: 0.24; stroke-width: 1; }
+
+      .h1 { font-family: "Newsreader", Georgia, serif; font-size: 36px; font-weight: 400; fill: #181a18; letter-spacing: -0.7px; }
+      .h-sm { font-family: "Newsreader", Georgia, serif; font-size: 26px; font-weight: 400; fill: #181a18; letter-spacing: -0.5px; }
+      .h-panel { font-family: "JetBrains Mono", Consolas, monospace; font-size: 19px; font-weight: 700; fill: #181a18; letter-spacing: -0.5px; }
+      .ui { font-family: "DM Sans", -apple-system, Segoe UI, sans-serif; fill: #181a18; }
+      .ui-m { font-family: "DM Sans", -apple-system, Segoe UI, sans-serif; fill: #181a18; fill-opacity: 0.58; }
+      .mono { font-family: "JetBrains Mono", Consolas, monospace; fill: #181a18; }
+      .mono-m { font-family: "JetBrains Mono", Consolas, monospace; fill: #181a18; fill-opacity: 0.54; }
+      .mono-ok { font-family: "JetBrains Mono", Consolas, monospace; fill: #2f4f3e; }
+      .mono-warn { font-family: "JetBrains Mono", Consolas, monospace; fill: #b5692c; }
+      .mono-err { font-family: "JetBrains Mono", Consolas, monospace; fill: #b3402f; }
+
+      .ok { fill: #2f4f3e; }
+      .warn { fill: #b5692c; }
+      .err { fill: #b3402f; }
+      .wait { fill: #2f4f3e; fill-opacity: 0.30; }
+      .slot { fill: #181a18; fill-opacity: 0.08; }
+      .hairline { stroke: #181a18; stroke-opacity: 0.14; stroke-width: 1; }
+      .tree-line { fill: none; stroke: #181a18; stroke-opacity: 0.22; stroke-width: 1.3; stroke-linecap: round; stroke-linejoin: round; }
+    </style>
+  </defs>
+<rect class="surf" x="0" y="0" width="1620" height="840"/>
+<text x="32" y="44" font-family="Newsreader, Georgia, serif" font-size="30" fill="#181a18">Fractal Fleet Cards — Options A / B / C</text>
+<text x="32" y="68" class="ui-m" font-size="13">Strict warm editorial palette · zero summary pill bar · green dot only (no status prose or thread IDs) · left-to-right 4× → 2× → 1× · calm supervisor + muted ORCH drawer.</text>
+  <g transform="translate(32, 92)">
+    <rect x="0" y="0" width="500" height="716" rx="10" fill="#faf9f5" stroke="#2f4f3e" stroke-opacity="1.0" stroke-width="2"/>
+    <text x="20" y="32" font-family="DM Sans, sans-serif" font-size="17" font-weight="700" fill="#2f4f3e">Option A (Recommended)</text>
+    <text x="20" y="52" class="ui-m" font-size="12">Stepped fractal cascade (4× | 2× | 1× columns) + bottom inspector</text>
+
+    <!-- Desktop mini schematic (316×216) -->
+    <g transform="translate(20, 72)">
+      <rect x="0" y="0" width="316" height="216" rx="6" class="surf" stroke="#181a18" stroke-opacity="0.24"/>
+      
+      <rect x="8" y="8" width="66" height="184" rx="4" fill="#faf9f5" stroke="#181a18" stroke-opacity="0.16"/>
+      <text x="14" y="22" class="mono" font-size="8" font-weight="700">sup</text>
+      <rect x="13" y="32" width="56" height="34" rx="3" fill="#b5692c" fill-opacity="0.16" stroke="#b5692c"/>
+      <rect x="13" y="138" width="56" height="22" rx="3" fill="#f3f1ea" stroke="#181a18" stroke-opacity="0.24" stroke-dasharray="2 2"/>
+      <!-- 4× left -->
+      <rect x="82" y="24" width="72" height="68" rx="4" fill="#faf9f5" stroke="#b5692c" stroke-width="1.3"/>
+      <rect x="82" y="98" width="72" height="68" rx="4" fill="#faf9f5" stroke="#2f4f3e" stroke-width="1.4"/>
+      <text x="118" y="62" text-anchor="middle" class="mono-warn" font-size="8.5" font-weight="700">4×</text>
+      <text x="118" y="136" text-anchor="middle" class="mono-ok" font-size="8.5" font-weight="700">4×</text>
+      <!-- 2× mid -->
+      <rect x="160" y="24" width="72" height="31" rx="3" fill="#faf9f5" stroke="#b3402f" stroke-width="1.3"/>
+      <rect x="160" y="61" width="72" height="31" rx="3" fill="#faf9f5" stroke="#181a18" stroke-opacity="0.2"/>
+      <rect x="160" y="98" width="72" height="31" rx="3" fill="#faf9f5" stroke="#181a18" stroke-opacity="0.2"/>
+      <rect x="160" y="135" width="72" height="31" rx="3" fill="#faf9f5" stroke="#181a18" stroke-opacity="0.2"/>
+      <text x="196" y="43" text-anchor="middle" class="mono-err" font-size="8" font-weight="700">2× down</text>
+      <text x="196" y="80" text-anchor="middle" class="mono-m" font-size="8">2×</text>
+      <!-- 1× right -->
+      <rect x="238" y="24" width="32" height="68" rx="3" fill="#faf9f5" stroke="#181a18" stroke-opacity="0.2"/>
+      <rect x="275" y="24" width="32" height="31" rx="3" fill="#faf9f5" stroke="#181a18" stroke-opacity="0.2"/>
+      <rect x="275" y="61" width="32" height="31" rx="3" fill="#faf9f5" stroke="#181a18" stroke-opacity="0.2"/>
+      <rect x="238" y="98" width="32" height="31" rx="3" fill="#f3f1ea" stroke="#b5692c" stroke-opacity="0.5"/>
+      <rect x="275" y="98" width="32" height="31" rx="3" fill="#f3f1ea" stroke="#181a18" stroke-opacity="0.2"/>
+      <rect x="238" y="135" width="32" height="31" rx="3" fill="#f3f1ea" stroke="#181a18" stroke-opacity="0.2"/>
+      <rect x="275" y="135" width="32" height="31" rx="3" fill="none" stroke="#181a18" stroke-opacity="0.25" stroke-dasharray="2 2"/>
+      <!-- Bottom docked inspector -->
+      <rect x="82" y="172" width="225" height="20" rx="3" fill="#faf9f5" stroke="#2f4f3e" stroke-opacity="0.55"/>
+      <text x="90" y="185" class="mono-ok" font-size="7.5">docked inspector · drain · snapshot</text>
+      <text x="8" y="206" class="mono-m" font-size="9">1440px desktop</text>
+    </g>
+
+    <!-- Phone mini schematic (130×216) -->
+    <g transform="translate(350, 72)">
+      <rect x="0" y="0" width="130" height="216" rx="6" class="surf" stroke="#181a18" stroke-opacity="0.24"/>
+      
+      <rect x="8" y="10" width="114" height="16" rx="4" fill="#faf9f5" stroke="#181a18" stroke-opacity="0.18"/>
+      <rect x="10" y="12" width="38" height="12" rx="3" class="ok"/>
+      <text x="29" y="21" text-anchor="middle" font-size="7" font-family="DM Sans, sans-serif" fill="#faf9f5">fleet</text>
+      <text x="72" y="21" text-anchor="middle" class="ui-m" font-size="7">sup(1)</text>
+      <text x="106" y="21" text-anchor="middle" class="ui-m" font-size="7">orch</text>
+      <rect x="8" y="34" width="114" height="44" rx="4" fill="#faf9f5" stroke="#b5692c" stroke-width="1.2"/>
+      <rect x="8" y="84" width="114" height="42" rx="4" fill="#faf9f5" stroke="#2f4f3e" stroke-width="1.2"/>
+      <rect x="8" y="132" width="114" height="24" rx="3" fill="#faf9f5" stroke="#b3402f" stroke-width="1.2"/>
+      <rect x="8" y="162" width="54" height="30" rx="3" fill="#faf9f5" stroke="#181a18" stroke-opacity="0.2"/>
+      <rect x="68" y="162" width="54" height="30" rx="3" fill="#f3f1ea" stroke="#b5692c" stroke-opacity="0.5"/>
+      <text x="8" y="206" class="mono-m" font-size="9">390px phone</text>
+    </g>
+
+    <text x="20" y="322" class="ui" font-size="13" font-weight="700">L→R Fractal Flow &amp; Inspection</text>
+    <line x1="20" y1="332" x2="480" y2="332" class="hairline"/>
+    <text x="20" y="354" class="mono-m" font-size="10.5">4× left → 2× middle/upper → 1× right/lower · zero summary pill bar</text>
+    <text x="20" y="374" class="mono-m" font-size="10.5">calm left supervisor + muted toggleable ORCH side-drawer</text>
+
+    <text x="20" y="406" class="ui" font-size="13" font-weight="700">Structure</text>
+    <text x="20" y="426" class="ui-m" font-size="12">• 3 strict left-to-right modular bands (6×4 zero-gap grid).</text>
+    <text x="20" y="446" class="ui-m" font-size="12">• 4× roots anchor left; 2× active/alert mid; 1× leaves right.</text>
+    <text x="20" y="466" class="ui-m" font-size="12">• Selecting a tile updates a quiet docked bottom inspector.</text>
+    <text x="20" y="486" class="ui-m" font-size="12">• Phone uses top segmented switcher (fleet / sup / orch).</text>
+
+    <text x="20" y="538" class="ui" font-size="13" font-weight="700">Desktop &amp; Phone Trade-offs</text>
+    <text x="20" y="558" class="ui-m" font-size="12">+ Fastest horizontal scan; zero wasted whitespace (24/24).</text>
+    <text x="20" y="578" class="ui-m" font-size="12">+ Alerts promote to top of 2× column without shifting 4×.</text>
+    <text x="20" y="598" class="ui-m" font-size="12">+ Cleanest 390px phone collapse (4× → 2× → 2-up 1×).</text>
+    <text x="20" y="618" class="ui-m" font-size="12">− Parent-child subtree grouping is implicit, not drawn.</text>
+  </g>
+  <g transform="translate(560, 92)">
+    <rect x="0" y="0" width="500" height="716" rx="10" fill="#faf9f5" stroke="#181a18" stroke-opacity="0.16" stroke-width="1.2"/>
+    <text x="20" y="32" font-family="DM Sans, sans-serif" font-size="17" font-weight="700" fill="#181a18">Option B</text>
+    <text x="20" y="52" class="ui-m" font-size="12">Explicit branching tree lanes (L→R connectors) + right drawer</text>
+
+    <!-- Desktop mini schematic (316×216) -->
+    <g transform="translate(20, 72)">
+      <rect x="0" y="0" width="316" height="216" rx="6" class="surf" stroke="#181a18" stroke-opacity="0.24"/>
+      
+      <rect x="8" y="8" width="60" height="184" rx="4" fill="#faf9f5" stroke="#181a18" stroke-opacity="0.16"/>
+      <text x="14" y="22" class="mono" font-size="8" font-weight="700">sup</text>
+      <!-- Lane 1 -->
+      <rect x="74" y="22" width="166" height="80" rx="4" fill="#faf9f5" fill-opacity="0.5" stroke="#181a18" stroke-opacity="0.14"/>
+      <rect x="80" y="30" width="46" height="64" rx="3" fill="#faf9f5" stroke="#b5692c" stroke-width="1.2"/>
+      <path class="tree-line" d="M 126 62 H 134 V 44 H 142 M 134 62 V 80 H 142"/>
+      <rect x="142" y="30" width="44" height="28" rx="3" fill="#faf9f5" stroke="#b3402f" stroke-width="1.2"/>
+      <rect x="142" y="66" width="44" height="28" rx="3" fill="#faf9f5" stroke="#181a18" stroke-opacity="0.2"/>
+      <path class="tree-line" d="M 186 44 H 196 M 186 80 H 196"/>
+      <rect x="196" y="30" width="18" height="28" rx="2" fill="#faf9f5" stroke="#181a18" stroke-opacity="0.2"/>
+      <rect x="217" y="30" width="18" height="28" rx="2" fill="#faf9f5" stroke="#181a18" stroke-opacity="0.2"/>
+      <rect x="196" y="66" width="18" height="28" rx="2" fill="#f3f1ea" stroke="#b5692c" stroke-opacity="0.5"/>
+      <rect x="217" y="66" width="18" height="28" rx="2" fill="none" stroke="#181a18" stroke-opacity="0.25" stroke-dasharray="2 2"/>
+      <!-- Lane 2 -->
+      <rect x="74" y="110" width="166" height="80" rx="4" fill="#faf9f5" fill-opacity="0.5" stroke="#181a18" stroke-opacity="0.14"/>
+      <rect x="80" y="118" width="46" height="64" rx="3" fill="#faf9f5" stroke="#2f4f3e" stroke-width="1.3"/>
+      <path class="tree-line" d="M 126 150 H 134 V 132 H 142 M 134 150 V 168 H 142"/>
+      <rect x="142" y="118" width="44" height="28" rx="3" fill="#faf9f5" stroke="#181a18" stroke-opacity="0.2"/>
+      <rect x="142" y="154" width="44" height="28" rx="3" fill="#faf9f5" stroke="#181a18" stroke-opacity="0.2"/>
+      <rect x="196" y="118" width="18" height="64" rx="2" fill="#faf9f5" stroke="#181a18" stroke-opacity="0.2"/>
+      <rect x="217" y="118" width="18" height="28" rx="2" fill="#f3f1ea" stroke="#181a18" stroke-opacity="0.2"/>
+      <rect x="217" y="154" width="18" height="28" rx="2" fill="#f3f1ea" stroke="#181a18" stroke-opacity="0.2"/>
+      <!-- Slide-over right inspector -->
+      <rect x="246" y="8" width="62" height="184" rx="4" fill="#faf9f5" stroke="#2f4f3e" stroke-width="1.2"/>
+      <text x="252" y="22" class="mono-ok" font-size="7.5" font-weight="700">inspect</text>
+      <text x="8" y="206" class="mono-m" font-size="9">1440px desktop</text>
+    </g>
+
+    <!-- Phone mini schematic (130×216) -->
+    <g transform="translate(350, 72)">
+      <rect x="0" y="0" width="130" height="216" rx="6" class="surf" stroke="#181a18" stroke-opacity="0.24"/>
+      
+      <rect x="8" y="10" width="114" height="24" rx="4" fill="#faf9f5" stroke="#b5692c" stroke-width="1.2"/>
+      <text x="14" y="25" class="mono-warn" font-size="7">sup · 1 needs you ▾</text>
+      <rect x="8" y="42" width="114" height="44" rx="4" fill="#faf9f5" stroke="#b5692c" stroke-width="1.2"/>
+      <path class="tree-line" d="M 16 86 V 168 M 16 106 H 24 M 16 136 H 24 M 16 168 H 24"/>
+      <rect x="24" y="92" width="98" height="24" rx="3" fill="#faf9f5" stroke="#b3402f" stroke-width="1.2"/>
+      <rect x="24" y="122" width="98" height="24" rx="3" fill="#faf9f5" stroke="#181a18" stroke-opacity="0.2"/>
+      <rect x="24" y="152" width="46" height="34" rx="3" fill="#faf9f5" stroke="#181a18" stroke-opacity="0.2"/>
+      <rect x="76" y="152" width="46" height="34" rx="3" fill="#f3f1ea" stroke="#b5692c" stroke-opacity="0.5"/>
+      <text x="8" y="206" class="mono-m" font-size="9">390px phone</text>
+    </g>
+
+    <text x="20" y="322" class="ui" font-size="13" font-weight="700">L→R Fractal Flow &amp; Inspection</text>
+    <line x1="20" y1="332" x2="480" y2="332" class="hairline"/>
+    <text x="20" y="354" class="mono-m" font-size="10.5">4× left → 2× middle/upper → 1× right/lower · zero summary pill bar</text>
+    <text x="20" y="374" class="mono-m" font-size="10.5">calm left supervisor + muted toggleable ORCH side-drawer</text>
+
+    <text x="20" y="406" class="ui" font-size="13" font-weight="700">Structure</text>
+    <text x="20" y="426" class="ui-m" font-size="12">• 2 explicit subtree trays with orthogonal L→R connectors.</text>
+    <text x="20" y="446" class="ui-m" font-size="12">• Root 4× left branches rightward to 2× children and 1× leaves.</text>
+    <text x="20" y="466" class="ui-m" font-size="12">• Selecting a tile opens a right slide-over inspector drawer.</text>
+    <text x="20" y="486" class="ui-m" font-size="12">• Phone shows collapsible supervisor alert + indented tree.</text>
+
+    <text x="20" y="538" class="ui" font-size="13" font-weight="700">Desktop &amp; Phone Trade-offs</text>
+    <text x="20" y="558" class="ui-m" font-size="12">+ Strongest visual model of root → worker hierarchy.</text>
+    <text x="20" y="578" class="ui-m" font-size="12">+ Deep inspector detail without taking vertical canvas height.</text>
+    <text x="20" y="598" class="ui-m" font-size="12">− Narrower cards on 1440px when right drawer stays open.</text>
+    <text x="20" y="618" class="ui-m" font-size="12">− Requires assigning every machine to a parent subtree.</text>
+  </g>
+  <g transform="translate(1088, 92)">
+    <rect x="0" y="0" width="500" height="716" rx="10" fill="#faf9f5" stroke="#181a18" stroke-opacity="0.16" stroke-width="1.2"/>
+    <text x="20" y="32" font-family="DM Sans, sans-serif" font-size="17" font-weight="700" fill="#181a18">Option C</text>
+    <text x="20" y="52" class="ui-m" font-size="12">Recursive binary mosaic (50% / 25% / 25%) + pinned supervisor focus</text>
+
+    <!-- Desktop mini schematic (316×216) -->
+    <g transform="translate(20, 72)">
+      <rect x="0" y="0" width="316" height="216" rx="6" class="surf" stroke="#181a18" stroke-opacity="0.24"/>
+      
+      <rect x="8" y="8" width="66" height="184" rx="4" fill="#faf9f5" stroke="#181a18" stroke-opacity="0.16"/>
+      <text x="14" y="22" class="mono" font-size="8" font-weight="700">sup</text>
+      <rect x="13" y="28" width="56" height="42" rx="3" fill="#2f4f3e" fill-opacity="0.10" stroke="#2f4f3e"/>
+      <text x="17" y="42" class="mono-ok" font-size="6.8" font-weight="700">pinned</text>
+      <rect x="13" y="76" width="56" height="32" rx="3" fill="#b5692c" fill-opacity="0.12" stroke="#b5692c"/>
+      <!-- Left 50% 4× heroes -->
+      <rect x="82" y="22" width="110" height="82" rx="4" fill="#faf9f5" stroke="#b5692c" stroke-width="1.3"/>
+      <rect x="82" y="110" width="110" height="82" rx="4" fill="#faf9f5" stroke="#2f4f3e" stroke-width="1.4"/>
+      <text x="137" y="66" text-anchor="middle" class="mono-warn" font-size="9" font-weight="700">4× (1/2)</text>
+      <text x="137" y="154" text-anchor="middle" class="mono-ok" font-size="9" font-weight="700">4× (1/2)</text>
+      <!-- Upper-right 25% 2× -->
+      <rect x="198" y="22" width="52" height="36" rx="3" fill="#faf9f5" stroke="#b3402f" stroke-width="1.2"/>
+      <rect x="255" y="22" width="52" height="36" rx="3" fill="#faf9f5" stroke="#181a18" stroke-opacity="0.2"/>
+      <rect x="198" y="63" width="52" height="36" rx="3" fill="#faf9f5" stroke="#181a18" stroke-opacity="0.2"/>
+      <rect x="255" y="63" width="52" height="36" rx="3" fill="#faf9f5" stroke="#181a18" stroke-opacity="0.2"/>
+      <rect x="198" y="104" width="109" height="16" rx="3" fill="#faf9f5" stroke="#181a18" stroke-opacity="0.2"/>
+      <!-- Lower-right 25% 1× 3×2 -->
+      <rect x="198" y="126" width="33" height="30" rx="2" fill="#faf9f5" stroke="#181a18" stroke-opacity="0.2"/>
+      <rect x="236" y="126" width="33" height="30" rx="2" fill="#faf9f5" stroke="#181a18" stroke-opacity="0.2"/>
+      <rect x="274" y="126" width="33" height="30" rx="2" fill="#f3f1ea" stroke="#b5692c" stroke-opacity="0.5"/>
+      <rect x="198" y="162" width="33" height="30" rx="2" fill="#f3f1ea" stroke="#181a18" stroke-opacity="0.2"/>
+      <rect x="236" y="162" width="33" height="30" rx="2" fill="#f3f1ea" stroke="#181a18" stroke-opacity="0.2"/>
+      <rect x="274" y="162" width="33" height="30" rx="2" fill="none" stroke="#181a18" stroke-opacity="0.25" stroke-dasharray="2 2"/>
+      <text x="8" y="206" class="mono-m" font-size="9">1440px desktop</text>
+    </g>
+
+    <!-- Phone mini schematic (130×216) -->
+    <g transform="translate(350, 72)">
+      <rect x="0" y="0" width="130" height="216" rx="6" class="surf" stroke="#181a18" stroke-opacity="0.24"/>
+      
+      <rect x="8" y="10" width="114" height="44" rx="4" fill="#faf9f5" stroke="#b5692c" stroke-width="1.2"/>
+      <rect x="8" y="60" width="114" height="42" rx="4" fill="#faf9f5" stroke="#2f4f3e" stroke-width="1.2"/>
+      <rect x="8" y="108" width="114" height="22" rx="3" fill="#faf9f5" stroke="#b3402f" stroke-width="1.2"/>
+      <rect x="8" y="136" width="34" height="32" rx="3" fill="#faf9f5" stroke="#181a18" stroke-opacity="0.2"/>
+      <rect x="48" y="136" width="34" height="32" rx="3" fill="#f3f1ea" stroke="#b5692c" stroke-opacity="0.5"/>
+      <rect x="88" y="136" width="34" height="32" rx="3" fill="#f3f1ea" stroke="#181a18" stroke-opacity="0.2"/>
+      <rect x="6" y="174" width="118" height="20" rx="4" fill="#faf9f5" stroke="#181a18" stroke-opacity="0.2"/>
+      <rect x="10" y="177" width="34" height="14" rx="3" class="ok"/>
+      <text x="8" y="206" class="mono-m" font-size="9">390px phone</text>
+    </g>
+
+    <text x="20" y="322" class="ui" font-size="13" font-weight="700">L→R Fractal Flow &amp; Inspection</text>
+    <line x1="20" y1="332" x2="480" y2="332" class="hairline"/>
+    <text x="20" y="354" class="mono-m" font-size="10.5">4× left → 2× middle/upper → 1× right/lower · zero summary pill bar</text>
+    <text x="20" y="374" class="mono-m" font-size="10.5">calm left supervisor + muted toggleable ORCH side-drawer</text>
+
+    <text x="20" y="406" class="ui" font-size="13" font-weight="700">Structure</text>
+    <text x="20" y="426" class="ui-m" font-size="12">• True spatial halving: 50% 4× left, 25% 2× top-R, 25% 1× low-R.</text>
+    <text x="20" y="446" class="ui-m" font-size="12">• Selected board pins to top of Supervisor panel (0 overlay).</text>
+    <text x="20" y="466" class="ui-m" font-size="12">• Mosaic stays 100% unobstructed while inspecting any node.</text>
+    <text x="20" y="486" class="ui-m" font-size="12">• Phone uses sticky bottom dock + 3-up micro leaf grid.</text>
+
+    <text x="20" y="538" class="ui" font-size="13" font-weight="700">Desktop &amp; Phone Trade-offs</text>
+    <text x="20" y="558" class="ui-m" font-size="12">+ Generous 4× canvas for flagship sparklines and dot matrices.</text>
+    <text x="20" y="578" class="ui-m" font-size="12">+ Zero layout shift or drawer overlap when selecting cards.</text>
+    <text x="20" y="598" class="ui-m" font-size="12">− Pinned inspector compresses Supervisor feed scroll height.</text>
+    <text x="20" y="618" class="ui-m" font-size="12">− 3-up 1× leaves on 390px phone are tighter tap targets.</text>
+  </g>
+</svg>
