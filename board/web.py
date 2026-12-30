@@ -25,7 +25,7 @@ from . import local_worktree, session_attach
 from . import cloudend
 from . import federation_guard
 from . import cycle, measurements, scorecard, statscache, threadcontrol
-from . import agents, batches, brief, cleanup, cloud, config, decisions, discard, events, followups, grants, holds, intake, multi_orch, openwork, orch, orders, payload, peers, periods, relay, result_cards, runsettings, permissions, policy, probes, reviewgate, rounds, runs, scratch, selfupdate, startwhen, status, steer, stats, store, super_agent, tailnet, taint, textrules, threads, trunk_webhooks, usage, useronly, waits
+from . import agents, batches, brief, cleanup, cloud, config, decisions, discard, events, followups, grants, holds, intake, multi_orch, openwork, orch, orders, payload, peers, periods, relay, result_cards, runsettings, permissions, policy, probes, reviewgate, rounds, runs, scratch, selfupdate, startwhen, status, steer, stats, store, super_agent, tailnet, taint, textrules, threads, trunk_webhooks, usage, waits
 from .engines.caps import ANTIGRAVITY, CLAUDE, CODEX, FIXTURE, PI
 
 SENDER_LIMIT = 64
@@ -1663,7 +1663,16 @@ class H(BaseHTTPRequestHandler):
         if not held:
             return self._json(409, {"error": "no message from another board waits in this thread"})
         store.save_and_push()
-        runs.start_run(tid, held[0])
+        first = held[0]
+
+        def _launch() -> None:
+            try:
+                runs.start_run(tid, first)
+            except Exception as exc:
+                store.log_decision({"thread": tid, "decision": "federation-run-start-failed", "source": "board",
+                                    "message": textrules.short(f"{type(exc).__name__}: {exc}", 200)})
+
+        threading.Thread(target=_launch, daemon=True, name=f"federation-run-{tid}").start()
         return self._json(200, {"ok": True, "released": len(held)})
 
     def _place(self, body):
@@ -3010,18 +3019,16 @@ class H(BaseHTTPRequestHandler):
                             gave = []
                         else:
                             # I1 grant-side hardening & taint flow parity with decisions.py:
-                            # orchestrator /api/send go-aheads must intersect with explicit agent asks and
-                            # never grant tainted high-impact classes without prior user approval.
-                            if "classes" in body:
-                                raw_cls = body.get("classes")
-                                if isinstance(raw_cls, list):
-                                    proposed_cls = [c for c in raw_cls if isinstance(c, str) and c in policy.BY_ID]
-                                elif isinstance(raw_cls, str):
-                                    proposed_cls = policy.known(raw_cls)
-                                else:
-                                    proposed_cls = []
+                            # orchestrator /api/send go-aheads must come strictly from explicit structured
+                            # "classes" intersected with explicit agent asks — never from loose prose fallback —
+                            # and never grant tainted high-impact classes without prior user approval.
+                            raw_cls = body.get("classes")
+                            if isinstance(raw_cls, list):
+                                proposed_cls = [c for c in raw_cls if isinstance(c, str) and c in policy.BY_ID]
+                            elif isinstance(raw_cls, str):
+                                proposed_cls = policy.known(raw_cls)
                             else:
-                                proposed_cls = useronly.go_ahead_classes(text)
+                                proposed_cls = []
                             agent_asks = decisions.agent_asked_classes(tid, before)
                             named = [c for c in proposed_cls if c in agent_asks]
                             have_now = grants.for_next(before)

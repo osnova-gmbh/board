@@ -6,10 +6,14 @@ The owner's click is a real POST to the page's route.
 """
 from __future__ import annotations
 
+import json
 import os
 from pathlib import Path
+import sqlite3
 import sys
 import tempfile
+import threading
+import time
 
 import pytest
 
@@ -66,6 +70,15 @@ def _send(worker, tid, op, payload, rev, rid):
     return worker.drain_target("vps-run")[0]
 
 
+def _wait_until(predicate, timeout=2.0, step=0.01):
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        if predicate():
+            return True
+        time.sleep(step)
+    return bool(predicate())
+
+
 def _decisions(name):
     import json
     if not store.DECISIONS_LOG.exists():
@@ -107,7 +120,7 @@ def test_federated_send_queues_but_starts_nothing_until_the_owner_clicks(node):
     post = real_post.poster(web)
     code, body = post("/api/threads/federation-run", {"thread": "T-here"})
     assert code == 200 and body["released"] == 1
-    assert started == [("T-here", "build it")]
+    assert _wait_until(lambda: started == [("T-here", "build it")])
     assert len(_decisions("federation-run-released")) == 1
     assert not store.state["threads"]["T-here"].get("federationHeld")
     code, _ = post("/api/threads/federation-run", {"thread": "T-here"})
@@ -173,7 +186,7 @@ def test_a_message_that_came_to_a_cloud_thread_waits_for_the_click_once_the_thre
 
     code, body = real_post.poster(web)("/api/threads/federation-run", {"thread": "T-moved"})
     assert code == 200 and body["released"] == 1
-    assert started == [("T-moved", "build it")]
+    assert _wait_until(lambda: started == [("T-moved", "build it")])
 
 def test_federated_create_accepts_only_boolean_cloud_and_cannot_replace_local_thread(node):
     worker, started = node
@@ -229,7 +242,7 @@ def test_cloud_message_moved_local_during_preflight_requires_a_fresh_click(node,
     assert runs.free_slots() == []
     assert "slotWait" not in thread
     assert post("/api/threads/federation-run", {"thread": tid})[0] == 200
-    assert started == [(tid, "build")]
+    assert _wait_until(lambda: started == [(tid, "build")])
 
 
 def test_federated_send_receipt_rev_matches_sqlite_when_held_locally(node):
@@ -255,3 +268,106 @@ def test_federated_send_receipt_rev_matches_sqlite_when_held_locally(node):
     found_after = store.board_store().get_thread(tid)
     assert found_after is not None and found_after[1] == send_rev + 1 and found_after[0]["federationHeld"] is True
     assert started == []
+
+
+def _simulate_peer_restart(monkeypatch) -> None:
+    """Re-run store.load(), startup identity/settings/runner normalization, and cold save_and_push()."""
+    reloaded = store.load()
+    monkeypatch.setattr(store, "state", reloaded)
+    monkeypatch.setattr(store, "_committed", {})
+    monkeypatch.setattr(store, "_database", None)
+    store._attach_identities()
+    for t in store.state["threads"].values():
+        store.check_settings(t)
+        if t.get("status") in ("paused", "stuck"):
+            t["status"] = "need"
+        eng = t.get("engine") if t.get("engine") in (store.CODEX, store.PI, store.ANTIGRAVITY) else store.CLAUDE
+        if t.get("runnerEngine", store.CODEX) != eng:
+            t["runner"] = False
+            t.pop("steerDir", None)
+    store.save_and_push()
+
+
+def test_federated_thread_rev_survives_peer_restart_and_startup_save(node, monkeypatch):
+    worker, started = node
+    tid = "T-restart-rev"
+    r_create = _send(worker, tid, "thread.create", {"title": "before restart", "cloud": False}, 0, "rr-1")
+    assert r_create["outcome"] == "acked" and r_create["receipt"]["rev"] == 1
+    r_send = _send(worker, tid, "thread.send", {"text": "queued before restart"}, 1, "rr-2")
+    assert r_send["outcome"] == "acked" and r_send["receipt"]["rev"] == 2
+    r_update = _send(worker, tid, "thread.update", {"title": "updated before restart"}, 2, "rr-3")
+    assert r_update["outcome"] == "acked" and r_update["receipt"]["rev"] == 3
+
+    found_before = store.board_store().get_thread(tid)
+    assert found_before is not None and found_before[1] == 3
+    for key in ("allowed", "displayId", "mode", "runner", "uuid"):
+        assert key in found_before[0]
+
+    # Full store reload + startup identity/settings/runner normalization + save_and_push must NOT bump rev.
+    _simulate_peer_restart(monkeypatch)
+    found_restarted = store.board_store().get_thread(tid)
+    assert found_restarted is not None and found_restarted[1] == 3
+
+    # Next thread.update with expected_rev=3 MUST succeed cleanly (rev=4), never 409 revision_conflict.
+    r_after = _send(worker, tid, "thread.update", {"title": "updated after restart"}, 3, "rr-4")
+    assert r_after["outcome"] == "acked" and r_after["http_status"] == 200
+    assert r_after["receipt"]["rev"] == 4
+    found_final = store.board_store().get_thread(tid)
+    assert found_final is not None and found_final[1] == 4 and found_final[0]["title"] == "updated after restart"
+
+    # Legacy pre-patch row missing startup defaults in SQLite must also keep rev unchanged on restart.
+    tid_legacy = "T-restart-legacy"
+    assert _send(worker, tid_legacy, "thread.create", {"title": "legacy row", "cloud": False}, 0, "rl-1")["receipt"]["rev"] == 1
+    assert _send(worker, tid_legacy, "thread.send", {"text": "legacy msg"}, 1, "rl-2")["receipt"]["rev"] == 2
+    assert _send(worker, tid_legacy, "thread.update", {"title": "legacy v3"}, 2, "rl-3")["receipt"]["rev"] == 3
+    repo = store.board_store()
+    assert isinstance(repo, SqliteBoardStore)
+    with sqlite3.connect(repo.path) as con:
+        raw_body = json.loads(con.execute("SELECT body_json FROM threads WHERE display_id=?", (tid_legacy,)).fetchone()[0])
+        for key in ("allowed", "displayId", "mode", "runner", "uuid"):
+            raw_body.pop(key, None)
+        con.execute("UPDATE threads SET body_json=? WHERE display_id=?", (json.dumps(raw_body, sort_keys=True), tid_legacy))
+        con.commit()
+
+    _simulate_peer_restart(monkeypatch)
+    found_legacy = repo.get_thread(tid_legacy)
+    assert found_legacy is not None and found_legacy[1] == 3
+    r_legacy_after = _send(worker, tid_legacy, "thread.update", {"title": "legacy v4"}, 3, "rl-4")
+    assert r_legacy_after["outcome"] == "acked" and r_legacy_after["http_status"] == 200
+    assert r_legacy_after["receipt"]["rev"] == 4
+    assert started == []
+
+
+def test_federation_run_returns_immediately_without_blocking_on_slow_start_run(node, monkeypatch):
+    worker, _started = node
+    tid = "T-async-fed-run"
+    assert _send(worker, tid, "thread.create", {"title": "slow local run", "cloud": False}, 0, "ar-1")["outcome"] == "acked"
+    store.state["threads"][tid]["driver"] = "board"
+    assert _send(worker, tid, "thread.send", {"text": "run slowly"}, 1, "ar-2")["outcome"] == "acked"
+
+    entered = threading.Event()
+    gate = threading.Event()
+    finished = threading.Event()
+    seen: list[tuple[str, str]] = []
+
+    def slow_start_run(thread_id, msg):
+        seen.append((thread_id, str(msg.get("text"))))
+        entered.set()
+        gate.wait(timeout=5.0)
+        finished.set()
+
+    monkeypatch.setattr(runs, "start_run", slow_start_run)
+    post = real_post.poster(web)
+    t0 = time.monotonic()
+    code, body = post("/api/threads/federation-run", {"thread": tid})
+    elapsed = time.monotonic() - t0
+    try:
+        assert code == 200 and body == {"ok": True, "released": 1}
+        assert elapsed < 1.0, f"_federation_run blocked for {elapsed:.2f}s"
+        assert not store.state["threads"][tid].get("federationHeld")
+        assert entered.wait(timeout=2.0), "background runs.start_run did not start"
+        assert not finished.is_set(), "runs.start_run should still be blocked on gate"
+    finally:
+        gate.set()
+    assert finished.wait(timeout=2.0), "background runs.start_run did not complete after releasing gate"
+    assert seen == [(tid, "run slowly")]
