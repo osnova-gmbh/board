@@ -587,10 +587,22 @@ def test_rolling_endpoints_and_xss_scheme_rejection(tmp_path):
         expect(ho).to_contain_text("handover ready")
         expect(ho).to_contain_text("next: codex")
 
-        # Open Plugins tab & submit install form against unimplemented 404 endpoint (real server).
+        # Open Plugins tab & submit install form against live POST /api/plugins/install (missing source -> 400).
         page.locator('#who [data-settings-tab="Plugins"]').click()
         expect(page.locator("#plugin-install-form")).to_be_visible()
         page.locator("#plugin-install-spec").fill("example-plugin")
+        page.locator("#plugin-install-btn").click()
+        expect(page.locator("#plugin-install-status")).to_contain_text("plugin source not found")
+
+        # Also verify graceful 404 handling on older servers without /api/plugins/install.
+        page.route(
+            "**/api/plugins/install",
+            lambda route: route.fulfill(
+                status=404,
+                content_type="application/json",
+                body=json.dumps({"error": "not found"}),
+            ),
+        )
         page.locator("#plugin-install-btn").click()
         expect(page.locator("#plugin-install-status")).to_contain_text("not enabled on this server yet")
 
