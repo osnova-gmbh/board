@@ -213,7 +213,15 @@ def _eligible_common(tid: str, thread: Mapping[str, Any], cfg: CompactionConfig,
     return ""
 
 
+FAILURE_BACKOFF_S = 900          # after a failed, stopped or unstartable compaction: no new attempt before this passed
+
+
 def _cooldown_remaining(thread: Mapping[str, Any], now_s: float, cfg: CompactionConfig) -> float:
+    attempt = thread.get("lastCompactionAttemptAt")
+    if isinstance(attempt, (int, float)) and attempt > 0:
+        wait = max(cfg.cooldown_s, FAILURE_BACKOFF_S) - (now_s - float(attempt))
+        if wait > 0:
+            return wait
     last_compact = thread.get("lastCompactedAt")
     if isinstance(last_compact, (int, float)) and last_compact > 0 and cfg.cooldown_s > 0:
         elapsed = now_s - float(last_compact)
@@ -282,6 +290,9 @@ def should_compact_pre_idle(
     last_compact = thread.get("lastCompactedAt")
     if isinstance(last_compact, (int, float)) and last_compact >= float(last_run):
         return False, "already_compacted_since_last_run"
+    attempt = thread.get("lastCompactionAttemptAt")
+    if isinstance(attempt, (int, float)) and attempt >= float(last_run):
+        return False, "attempted_since_last_run"
     rem = _cooldown_remaining(thread, now_s, c)
     if rem > 0:
         return False, f"cooldown:{int(rem)}s"
@@ -299,7 +310,7 @@ def claude_env(thread: Mapping[str, Any] | None = None, *, cfg: CompactionConfig
     """Environment overrides for Claude Code auto-compaction window (empty when mode='off' or window unset)."""
     c = cfg or settings(thread)
     if not c.enabled or c.claude_auto_compact_window < MIN_CLAUDE_AUTO_COMPACT_WINDOW:
-        return {}
+        return {}                # unset: runs.agent_env drops any inherited CLAUDE_CODE_AUTO_COMPACT_WINDOW
     return {"CLAUDE_CODE_AUTO_COMPACT_WINDOW": str(c.claude_auto_compact_window)}
 
 
@@ -329,7 +340,7 @@ def codex_cli_args(thread: Mapping[str, Any] | None = None, *, cfg: CompactionCo
 
 def overhead_from_fields(fields: Mapping[str, Any] | None) -> tuple[dict[str, int], float | None]:
     """Extract compaction token overhead ({in, cw, out, cr, total}) and USD from TokenCount.fields()."""
-    parts = {"in": 0, "cw": 0, "out": 0, "cr": 0, "total": 0}
+    parts = {"in": 0, "cw": 0, "out": 0, "cr": 0, "total": 0, "total_with_cr": 0}
     if not isinstance(fields, Mapping):
         return parts, None
     use = fields.get("use")
@@ -346,7 +357,8 @@ def overhead_from_fields(fields: Mapping[str, Any] | None) -> tuple[dict[str, in
             if isinstance(entry.get("usd"), (int, float)):
                 usd_total += float(entry["usd"])
                 has_usd = True
-    parts["total"] = parts["in"] + parts["cw"] + parts["out"]
+    parts["total"] = parts["in"] + parts["cw"] + parts["out"]            # uncached: the share maths keeps using it
+    parts["total_with_cr"] = parts["total"] + parts["cr"]               # what the compaction read from the cache too
     if not has_usd and isinstance(fields.get("spend"), (int, float)):
         usd_total = float(fields["spend"])
         has_usd = True
@@ -374,7 +386,7 @@ def summarize_events(
             "cold": 0,
             "unknown_cache": 0,
             "by_trigger": {},
-            "overhead_tokens": {"in": 0, "cw": 0, "out": 0, "cr": 0, "total": 0},
+            "overhead_tokens": {"in": 0, "cw": 0, "out": 0, "cr": 0, "total": 0, "total_with_cr": 0},
             "overhead_usd": 0.0,
             "run_tokens": 0,
             "run_output_tokens": 0,
@@ -409,6 +421,8 @@ def summarize_events(
         if isinstance(ov, Mapping):
             for k in ("in", "cw", "out", "cr", "total"):
                 b["overhead_tokens"][k] += max(0, int(ov.get(k) or 0))
+            b["overhead_tokens"]["total_with_cr"] += max(0, int(ov.get("total_with_cr") or 0)) or \
+                max(0, int(ov.get("total") or 0)) + max(0, int(ov.get("cr") or 0))
         if isinstance(ev.get("overheadUsd"), (int, float)):
             b["overhead_usd"] = round(b["overhead_usd"] + float(ev["overheadUsd"]), 6)
 
@@ -430,7 +444,7 @@ def summarize_events(
         elif isinstance(r.get("tokens"), (int, float)):
             b["run_tokens"] += max(0, int(r["tokens"]))
 
-    totals_overhead: dict[str, int] = {"in": 0, "cw": 0, "out": 0, "cr": 0, "total": 0}
+    totals_overhead: dict[str, int] = {"in": 0, "cw": 0, "out": 0, "cr": 0, "total": 0, "total_with_cr": 0}
     totals: dict[str, Any] = {
         "compactions": 0,
         "ok": 0,
@@ -457,7 +471,7 @@ def summarize_events(
         totals["run_tokens"] += b["run_tokens"]
         totals["run_output_tokens"] += b["run_output_tokens"]
         totals["overhead_usd"] = round(totals["overhead_usd"] + b["overhead_usd"], 6)
-        for k in ("in", "cw", "out", "cr", "total"):
+        for k in ("in", "cw", "out", "cr", "total", "total_with_cr"):
             totals_overhead[k] += b["overhead_tokens"][k]
 
     all_denom = totals["run_tokens"] + totals_overhead["total"]
