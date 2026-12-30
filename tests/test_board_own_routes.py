@@ -75,7 +75,18 @@ class OwnRoutes(unittest.TestCase):
                 self.assertEqual([c for c, _ in policy.board_own(self.python_call(route))], ["change-credentials"], route)
 
     def test_the_routes_that_are_the_users_stay_the_users(self):
-        for route in ("/api/policy", "/api/permission", "/api/settings", "/api/threads/accept", "/api/perm/answer", *PERMISSION_BRIDGE):
+        for route in (
+            "/api/policy",
+            "/api/permission",
+            "/api/settings",
+            "/api/threads/accept",
+            "/api/perm/answer",
+            "/api/plugins/install",
+            "/api/plugins/toggle",
+            "/api/plugins/action",
+            "/api/plugins/reload",
+            *PERMISSION_BRIDGE,
+        ):
             with self.subTest(route=route):
                 cmd = self.python_call(route)
                 self.assertEqual([c for c, _ in policy.board_own(cmd)], ["change-credentials"], route)

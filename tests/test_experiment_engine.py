@@ -118,6 +118,24 @@ class ExperimentEngineTests(unittest.TestCase):
         fp_drift = dict(fp, prompts_hash="deadbeef")
         self.assertEqual(generations.compare_parts(fp, fp_drift), ["prompts_hash"])
 
+    def test_generations_knobs_strip_pi_gate_and_board_run_env_vars(self) -> None:
+        injected = {
+            "BOARD_PI_GATE": '{"argv":["python"],"rules":{}}',
+            "BOARD_RUN_THREAD": "T42",
+            "BOARD_RUN_ID": "run-abc",
+            "BOARD_COMPACTION_MODE": "boundary",
+        }
+        with mock.patch.dict(os.environ, injected, clear=False):
+            knobs = generations._knobs()
+            fp = generations.fingerprint()
+        self.assertNotIn("BOARD_PI_GATE", knobs)
+        self.assertNotIn("BOARD_RUN_THREAD", knobs)
+        self.assertNotIn("BOARD_RUN_ID", knobs)
+        self.assertEqual(knobs.get("BOARD_COMPACTION_MODE"), "boundary")
+        self.assertNotIn("BOARD_PI_GATE", fp["knobs"])
+        self.assertNotIn("BOARD_RUN_THREAD", fp["knobs"])
+        self.assertNotIn("BOARD_RUN_ID", fp["knobs"])
+
     def test_five_cap_budget_and_stop_rules(self) -> None:
         caps = BudgetCaps(usd=1.0, window_share=0.10, gh_calls=0, boards=2, hours=1.0, max_real_runs=6)
         self.assertIsNone(check_budget(caps, BudgetSnapshot(usd=0.5, window_share=0.05, gh_calls=0, boards=2, hours=0.2)))

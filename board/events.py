@@ -1,5 +1,6 @@
 """Events for ORCH: how important each engine decision is (board-settings.json), and the pending events in the state."""
 import json
+import re
 import time
 from typing import Any
 from . import config, store, textrules
@@ -15,6 +16,18 @@ EVENT_WORDS = {"ask-user": "asks you", "pause": "paused", "complete": "complete"
                "pr-recovery": "PR repair needs judgement or exhausted its retries",
                "trunk-ejection": "PR ejected from Trunk Merge Queue (needs rebase/fix or a fresh thread)",
                "disk-pressure": "low disk space on board storage"}
+
+
+PLUGIN_KIND_RE = re.compile(r"^plugin:[A-Za-z0-9][A-Za-z0-9_.-]{0,63}:[A-Za-z0-9][A-Za-z0-9_.:-]{0,63}$")
+PLUGIN_EVENT_RE = PLUGIN_KIND_RE
+
+
+def known_kind(kind: str) -> bool:
+    """A built-in event word, or a plugin's own plugin:<id>:<kind> (safe characters, bounded length)."""
+    return kind in EVENT_WORDS or bool(PLUGIN_KIND_RE.fullmatch(kind))
+
+
+is_valid_kind = known_kind
 
 
 def event_settings() -> dict[str, Any]:
@@ -80,7 +93,7 @@ def record_event(tid: str, kind: str, line: str, level: str | None = None, now_s
     detail: lines the board gathered for it (a finished batch's report), sent below the event lines.
     When respect_scope is True, threads owned by an active scoped batch orchestrator route to that orchestrator's
     inbox instead of Base ORCH."""
-    if kind not in EVENT_WORDS or tid == "ORCH":
+    if not known_kind(kind) or tid == "ORCH":
         return False
     now_s = now_s or time.time()
     level = level or event_level(kind, "")

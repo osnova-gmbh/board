@@ -215,7 +215,9 @@ def load_dotenv(path: pathlib.Path | None = None, environ: Any = None) -> dict[s
 if os.environ.get("BOARD_DOTENV") != "0":
     load_dotenv()
 
-_USER_CONFIG_BASE = _default_data_dir() if IS_PACKAGED_INSTALL else _FOLDER
+_EXPLICIT_DATA = (os.environ.get("BOARD_DATA") or "").strip()
+DATA = pathlib.Path(_EXPLICIT_DATA) if _EXPLICIT_DATA else _default_data_dir()   # tests point this at a throwaway folder
+_USER_CONFIG_BASE = DATA if IS_PACKAGED_INSTALL else _FOLDER
 SETTINGS_FILE = pathlib.Path(os.environ.get("BOARD_SETTINGS") or _USER_CONFIG_BASE / "board-settings.json")
 # The user's own files stay out of the repository: the repository ships *.example versions, copied on first start.
 AUTHORITY_FILE = pathlib.Path(os.environ.get("BOARD_AUTHORITY") or _USER_CONFIG_BASE / "authority.md")
@@ -228,6 +230,7 @@ def copy_examples() -> list[str]:
     made = []
     for real, example in LOCAL_FILES:
         if not real.exists() and example.exists():
+            real.parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(example, real)
             made.append(real.name)
     return made
@@ -491,7 +494,6 @@ if _spec is None or _spec.loader is None:
     raise ImportError(f"can't load {_PKG_DIR / 'skills.py'}")
 skills = _ilu.module_from_spec(_spec)
 _spec.loader.exec_module(skills)
-DATA = pathlib.Path(os.environ.get("BOARD_DATA") or _default_data_dir())   # tests point this at a throwaway folder
 PENDING, DECISIONS, LOGS = DATA / "pending", DATA / "decisions", DATA / "logs"
 
 
