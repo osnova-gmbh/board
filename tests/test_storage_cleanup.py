@@ -1022,7 +1022,7 @@ class AgyCliHistoryCleanup(unittest.TestCase):
             pressure_override="critical", policy_override=pol,
         )
         for item in inv["categories"]["agy_cli_history"]["items"]:
-            if pathlib.Path(item["path"]) in tops:
+            if pathlib.Path(item["path"]).resolve() in {t.resolve() for t in tops}:
                 self.assertFalse(item["eligible"], item)
                 self.assertEqual(item["reason"], "credential or auth file")
         res = storage.prune(
@@ -1066,7 +1066,7 @@ class AgyCliHistoryCleanup(unittest.TestCase):
         )
         seen = 0
         for item in inv["categories"]["agy_cli_history"]["items"]:
-            if pathlib.Path(item["path"]) in tops:
+            if pathlib.Path(item["path"]).resolve() in {t.resolve() for t in tops}:   # the board names the long form of a short Windows path
                 seen += 1
                 self.assertFalse(item["eligible"], item)
                 self.assertEqual(item["reason"], "credential or auth file")
