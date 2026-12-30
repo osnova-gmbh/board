@@ -66,9 +66,11 @@ def events_box() -> dict[str, Any]:
 
 
 def record_event(tid: str, kind: str, line: str, level: str | None = None, now_s: float | None = None,
-                 detail: str = "", batch: str = "") -> bool:
+                 detail: str = "", batch: str = "", *, respect_scope: bool = True) -> bool:
     """An engine decision the orchestrator should hear about. Never about ORCH; a probe counts under its parent.
-    detail: lines the board gathered for it (a finished batch's report), sent below the event lines."""
+    detail: lines the board gathered for it (a finished batch's report), sent below the event lines.
+    When respect_scope is True, threads owned by an active scoped batch orchestrator route to that orchestrator's
+    inbox instead of Base ORCH."""
     if kind not in EVENT_WORDS or tid == "ORCH":
         return False
     now_s = now_s or time.time()
@@ -80,6 +82,12 @@ def record_event(tid: str, kind: str, line: str, level: str | None = None, now_s
             t = store.state["threads"].get(tid) or {}
         if tid == "ORCH":
             return False
+    if respect_scope:
+        from . import multi_orch
+        if multi_orch.route_event_if_scoped(tid, kind, line, level, now_s=now_s, detail=detail, batch=batch) is not None:
+            return True
+    with store.lock:
+        t = store.state["threads"].get(tid) or {}
         box = events_box()
         ev = {"thread": tid, "title": t.get("title", ""), "decision": kind, "line": textrules.short(line, 160), "at": now_s, "level": level}
         if detail:
