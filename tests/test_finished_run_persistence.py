@@ -63,10 +63,9 @@ def test_late_result_preserves_parked_message_during_sqlite_save(tmp_path: Path,
             assert store._save_generation > generation, "writer did not capture its snapshot"
             assert not store.is_committed_finished(message)
             store.background = True
-            try:
-                runs._read_run(tid, message, process.pid, log, runs.RunActivity(), runs.steer.ReplyWatch())
-            finally:
-                store.background = False
+            runs._read_run(tid, message, process.pid, log, runs.RunActivity(), runs.steer.ReplyWatch())
+        # Like the server, helper threads started by the run only mark the state dirty: a synchronous save from one of
+        # them would take a newer generation and make the held writer or the strict save below skip its snapshot.
         writer.join(timeout=10)
         assert not writer.is_alive(), "writer did not finish"
         assert not failures, failures
