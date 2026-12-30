@@ -10,6 +10,8 @@ from typing import Any
 
 from .. import agents, config
 from .caps import CAPS
+from .host import AskResult, Completed, Host, Invocation, SessionSpec
+from . import limits as recognise
 from .oneshot import PI_READ_TOOLS, reply, thinking
 from .wording import SIGNATURES as _WORDING
 from .base import RunContext, RunPlan
@@ -137,6 +139,60 @@ class Pi:
         usage.record_call_cost(call_id, info.get("cost_usd"), "pi", summary_thread or "")
         info["secs"] = round(time.time() - t0, 1)
         return final, info
+
+    def invocation(self, spec: SessionSpec, host: Host) -> Invocation:
+        """The standalone one-shot call (host.OneShotDriver): one `pi -p --mode json` run, no saved session, read-only
+        tools, no extensions or skills from the folder, the prompt on stdin. The program comes from the host: BOARD_PI
+        in its environment (Pi's cli.js, started with node, or a program), else `pi` on its PATH. A spec without a model
+        leaves Pi its own. Pi's print mode keeps no conversation, so a spec that asks to resume one is refused."""
+        if spec.session_id:
+            raise RuntimeError("pi can't resume a conversation in a one-shot call")
+        raw = str(host.environment().get("BOARD_PI") or "").strip() or host.which("pi")
+        if not raw:
+            raise RuntimeError("pi was not found on this PC")
+        if pathlib.Path(raw).suffix.lower() in (".js", ".cjs", ".mjs"):
+            node = host.which("node")
+            if not node:
+                raise RuntimeError("node was not found on this PC (BOARD_PI names Pi's cli.js)")
+            cmd = [node, raw]
+        else:
+            cmd = [raw]
+        argv = [*cmd, "-p", "--mode", "json", "--no-session", *(["--model", spec.model] if spec.model else []),
+                "--tools", PI_READ_TOOLS, "--no-extensions", "--no-skills", "--thinking", thinking(spec.effort)]
+        return Invocation(argv, spec.cwd, stdin=spec.prompt, timeout=spec.timeout)
+
+    def reply(self, spec: SessionSpec, done: Completed) -> AskResult:
+        """The reply from `pi -p --mode json`: the last assistant message's text, the run's cost, and a model error
+        (stopReason "error") as the error, read as a usage limit or an account notice when it is one."""
+        final, cost = "", 0.0
+        info: dict[str, Any] = {}
+        for line in (done.stdout or "").splitlines():
+            try:
+                ev = json.loads(line)
+            except ValueError:
+                continue
+            m = ev.get("message") if isinstance(ev, dict) and ev.get("type") == "message_end" else None
+            if not isinstance(m, dict) or m.get("role") != "assistant":
+                continue
+            c = ((m.get("usage") or {}).get("cost") or {}).get("total")
+            if isinstance(c, (int, float)):
+                cost += float(c)
+            if m.get("stopReason") == "error":
+                final, info["error"] = "", str(m.get("errorMessage") or "pi model error")[:300]
+                continue
+            text = "".join(p.get("text") or "" for p in m.get("content") or [] if isinstance(p, dict) and p.get("type") == "text")
+            if text.strip():
+                final = text.strip()
+        if cost:
+            info["cost_usd"] = round(cost, 8)
+        sig = recognise.classify("pi", info.get("error")) if info.get("error") else {}
+        if sig.get("kind") in ("limit", "quota"):
+            info["usage_limit"], info["error"] = sig.get("when") or "unknown time", "usage limit"
+        elif sig:
+            info["account"] = sig["kind"]
+        if not final and not info.get("error"):
+            info["error"] = f"pi exited with code {done.returncode}" if done.returncode else "pi gave no answer"
+        return AskResult(final, info)
 
 
 ENGINE = Pi()

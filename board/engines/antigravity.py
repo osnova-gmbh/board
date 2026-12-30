@@ -13,6 +13,8 @@ from .base import RunContext, RunPlan
 from . import gate as launcher
 from .git import GIT_SAFE
 from .caps import CAPS
+from .host import AskResult, Completed, Host, Invocation, SessionSpec
+from . import limits as recognise
 from .wording import SIGNATURES as _WORDING
 
 EFFORT = {"low": "low", "medium": "medium", "high": "high", "xhigh": "xhigh", "ultra": "max", "max": "max"}
@@ -334,6 +336,63 @@ class Antigravity:
         if retry_resp or retry_info.get("usage_limit") or retry_info.get("account"):
             return retry_resp, retry_info
         return "", info if "denied actions" in str(info.get("error") or "") else retry_info
+
+    DECIDER_PREFIX = ("Do not run shell commands or modify files; reply directly from the prompt (or read-only file "
+                      "inspection if needed).\n\n")
+
+    def invocation(self, spec: SessionSpec, host: Host) -> Invocation:
+        """The standalone one-shot call (host.OneShotDriver): one headless agy stream-json turn with the decision
+        engine's read-only permissions (scoped git metadata reads; commands, writes, network and MCP tools denied), the
+        prompt as one user line on stdin. The program comes from the host, never from the board's settings. A spec with
+        a session_id resumes that conversation."""
+        exe = host.which("agy")
+        if not exe:
+            raise RuntimeError("agy (the Antigravity CLI) was not found on this PC")
+        settings: dict[str, Any] = {"permissions": decider_permissions(spec.cwd)}
+        if spec.cwd:
+            settings["trustedWorkspaces"] = [spec.cwd]
+        argv = [exe, "--input-format", "stream-json", "--output-format", "stream-json", "--disable-slash-commands",
+                *(["--conversation", spec.session_id] if spec.session_id else []),
+                *(["--model", spec.model] if spec.model else []),
+                # agy's own model with its own effort, as Engine.ask runs it; a slug that ends in its effort takes none
+                *(["--effort", EFFORT.get(spec.effort, "low")] if spec.model and not MODEL_EFFORT.search(spec.model) else []),
+                "--settings", json.dumps(settings), "-p="]
+        line = json.dumps({"event": "user", "message": {"content": self.DECIDER_PREFIX + spec.prompt}})
+        return Invocation(argv, spec.cwd, stdin=line + "\n", timeout=spec.timeout)
+
+    def reply(self, spec: SessionSpec, done: Completed) -> AskResult:
+        """The reply from agy's stream-json result event: its response, or its error read as a usage limit or an
+        account notice when it is one (denied actions say which)."""
+        err_text = ""
+        for raw in (done.stdout or "").splitlines():
+            try:
+                ev = json.loads(raw)
+            except ValueError:
+                continue
+            if not isinstance(ev, dict) or ev.get("event") != "result":
+                continue
+            body = ev.get("result")
+            body = body if isinstance(body, dict) else {}
+            if body.get("status", "SUCCESS") == "SUCCESS":
+                resp = str(body.get("response") or "")
+                if resp.strip():
+                    return AskResult(resp, {})
+                denied = body.get("denied_actions") or []
+                denied = denied if isinstance(denied, list) else [denied]
+                err_text = str(body.get("error") or (f"denied actions: {denied}" if denied else ""))
+            else:
+                err_text = str(body.get("error") or body.get("response") or "")
+        err_text = (err_text or (done.stderr or "")).strip()
+        sig = recognise.classify("antigravity", err_text) if err_text else {}
+        if sig.get("kind") in ("limit", "quota"):
+            return AskResult("", {"usage_limit": sig.get("when") or "unknown time", "error": "usage limit"})
+        if sig:
+            return AskResult("", {"error": err_text[:300], "account": sig["kind"]})
+        if err_text:
+            return AskResult("", {"error": err_text[:300]})
+        if done.returncode:
+            return AskResult("", {"error": f"exit {done.returncode}"})
+        return AskResult("", {"error": "Antigravity gave no answer"})
 
     def transcript(self, sid: str | None) -> str:
         return transcript(sid)

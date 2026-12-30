@@ -12,6 +12,8 @@ from typing import Any
 from .. import agents, config, grants, permissions, policy, store
 from .base import RunContext, RunPlan
 from .caps import CAPS
+from .host import AskResult, Completed, Host, Invocation, SessionSpec
+from . import limits as recognise
 from .oneshot import ENGINE_READ_TOOLS
 from . import wording
 from .wording import SIGNATURES as _WORDING
@@ -160,6 +162,52 @@ class Claude:
             return self.ask(prompt, cwd, effort=effort, model=model, summary_thread=summary_thread)
         info["secs"] = round(time.time() - t0, 1)
         return final, info
+
+    def invocation(self, spec: SessionSpec, host: Host) -> Invocation:
+        """The standalone one-shot call (host.OneShotDriver): `claude -p` with the decision engine's short system prompt,
+        read-only tools (Read, Grep, Glob), no MCP servers, JSON out, the prompt on stdin. The program comes from the
+        host, never from the board's settings. A spec with a session_id resumes that conversation; else none is saved."""
+        exe = host.which("claude")
+        if not exe:
+            raise RuntimeError("claude was not found on this PC")
+        tools = ",".join(ENGINE_READ_TOOLS)
+        argv = [exe, "-p", *(["--model", spec.model] if spec.model else []),
+                "--effort", agents.claude_effort(spec.effort), "--output-format", "json",
+                *(["--resume", spec.session_id] if spec.session_id else ["--no-session-persistence"]),
+                "--strict-mcp-config", "--permission-mode", "default", "--system-prompt", DECIDER_SYSTEM,
+                "--tools", tools, "--allowedTools", tools,
+                "--disallowedTools", "Edit,MultiEdit,Write,NotebookEdit,SendMessage,ListAgents"]
+        return Invocation(argv, spec.cwd, stdin=spec.prompt, env=decider_env(step=False), timeout=spec.timeout)
+
+    def reply(self, spec: SessionSpec, done: Completed) -> AskResult:
+        """The reply from `claude -p --output-format json`: its result, its cost, and a usage limit or an account notice
+        (a model the account refuses, a sign-in that no longer holds) as the error."""
+        try:
+            out = json.loads((done.stdout or "").strip().splitlines()[-1])
+        except (IndexError, ValueError):
+            out = {}
+        if not isinstance(out, dict):
+            out = {}
+        said = str(out.get("result") or "")
+        final = "" if out.get("is_error") else said.strip()
+        info: dict[str, Any] = {}
+        if out.get("total_cost_usd") is not None:
+            info["cost_usd"] = out["total_cost_usd"]
+        at_limit = recognise.notice(said) or recognise.notice((done.stderr or "").strip()[-300:]) \
+            or (recognise.notice((done.stdout or "").strip()[-300:]) if not out else "")
+        if at_limit:
+            final = ""
+        if not final:
+            tail = (done.stdout or "")[-8000:] + "\n" + (done.stderr or "")[-8000:]
+            sig = recognise.classify("claude", said.strip() or (done.stderr or "").strip())
+            if at_limit or wording.SAYS_LIMIT.search(tail) or sig.get("kind") in ("limit", "quota"):
+                info["usage_limit"], info["error"] = at_limit or sig.get("when") or "unknown time", "usage limit"
+            else:
+                if sig:
+                    info["account"] = sig["kind"]
+                info["error"] = (f"claude exited with code {done.returncode}" if done.returncode
+                                 else (said.strip()[:300] or "claude gave no answer"))
+        return AskResult(final, info)
 
     def version(self) -> tuple[int, ...] | None:
         """The installed Claude Code's version as a tuple, or None where it can't be read. Asked again after VERSION_TTL."""
