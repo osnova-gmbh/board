@@ -2284,3 +2284,17 @@ class AdditiveUiSurfacesAndDefectFixes(unittest.TestCase):
         self.assertIn('id="tab-plugins"', HTML)
         self.assertIn('id="settings-plugins"', HTML)
 
+    def test_browser_additive_ui_surfaces_import_does_not_open_default_store(self):
+        import sys
+
+        probe = (
+            "import importlib.util, sys; "
+            f"spec = importlib.util.spec_from_file_location('probe_additive', {str(ROOT / 'tests' / 'browser' / 'test_additive_ui_surfaces.py')!r}); "
+            "mod = importlib.util.module_from_spec(spec); "
+            "spec.loader.exec_module(mod); "
+            "assert 'board.store' not in sys.modules, 'board.store imported at collection time'"
+        )
+        res = subprocess.run([sys.executable, "-c", probe], capture_output=True, text=True, timeout=30)
+        self.assertEqual(res.returncode, 0, res.stderr or res.stdout)
+
+

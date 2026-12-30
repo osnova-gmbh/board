@@ -3687,6 +3687,40 @@ class SqliteBoardStore:
                 raise RuntimeError(f"result card {card_id} vanished after settle")
             return self._result_card_row(updated), True
 
+    @staticmethod
+    def read_recorded_pid_records(db_path: Path) -> list[tuple[Any, Any]]:
+        """Read-only snapshot of (pid, started) pairs persisted in threads and active runs."""
+        records: list[tuple[Any, Any]] = []
+        if not db_path.is_file():
+            return records
+        con: sqlite3.Connection | None = None
+        try:
+            con = sqlite3.connect(f"{db_path.resolve().as_uri()}?mode=ro", uri=True, timeout=2.0)
+            tables = {str(r[0]) for r in con.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+            if "threads" in tables:
+                for (body_json,) in con.execute("SELECT body_json FROM threads"):
+                    try:
+                        body = json.loads(body_json)
+                    except (TypeError, ValueError):
+                        continue
+                    if isinstance(body, dict):
+                        records.append((body.get("pid"), body.get("pidStarted")))
+            if "runs" in tables:
+                for (payload_json,) in con.execute("SELECT payload_json FROM runs WHERE state = 'active'"):
+                    try:
+                        payload = json.loads(payload_json)
+                    except (TypeError, ValueError):
+                        continue
+                    if isinstance(payload, dict):
+                        records.append((payload.get("pid"), payload.get("pidStarted")))
+                        records.append((payload.get("watcher_pid"), payload.get("watcher_started")))
+        except (OSError, sqlite3.Error):
+            return records
+        finally:
+            if con is not None:
+                con.close()
+        return records
+
 
 def thread_rollup_summary(
     thread_id: str,

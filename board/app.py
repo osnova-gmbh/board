@@ -266,6 +266,10 @@ _active_claim: list[tuple[Server, IO[str]]] = []
 def _terminate(_signum, _frame) -> None:
     """SIGTERM (update-board.sh, a service stop, kill): leave through the normal exit, so the state is written once more
     (store._shutdown_flush runs at exit) instead of the process vanishing mid-write."""
+    try:
+        plugins.stop_all()
+    except Exception as ex:      # a plugin that fails to stop must not keep the board from leaving
+        print(f"plugins did not stop cleanly: {ex}", file=sys.stderr)
     sys.exit(0)
 
 

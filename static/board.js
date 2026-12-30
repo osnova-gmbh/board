@@ -1595,6 +1595,8 @@
   let pluginsState={loaded:false,busy:false,data:null,err:"",status:"",installStatus:"",installBusy:false};
   function renderPlugins(){
     const box=$("settings-plugins"); if(!box) return;
+    const prevSpec=$("plugin-install-spec")?$("plugin-install-spec").value:pluginsState.installDraft||"";
+    pluginsState.installDraft=prevSpec;
     const d=pluginsState.data, list=Array.isArray(d?.plugins)?d.plugins:[], sum=d?.summary||{total:list.length,enabled:list.filter(p=>p.enabled).length,running:list.filter(p=>p.running).length};
     const rows=list.length?list.map(p=>{
       const card=p.card&&typeof p.card==="object"?p.card:null;
@@ -1611,22 +1613,25 @@
       +(pluginsState.err?`<p class="plugin-err" role="alert">${esc(pluginsState.err)}</p>`:"")
       +(pluginsState.status?`<p class="who-note" id="plugins-status" role="status">${esc(pluginsState.status)}</p>`:`<p class="who-note" id="plugins-status" role="status">Toggle built-in or discovered plugins. External plugins stay disabled until enabled here.</p>`)
       +`<div class="plugin-list">${rows}</div></article>`
-      +`<form class="settings-card" id="plugin-install-form"><h3>Install plugin</h3><p class="who-note">Install a plugin from a local path or package spec (optional server capability).</p><div class="settings-inline"><input id="plugin-install-spec" name="spec" autocomplete="off" spellcheck="false" aria-label="Plugin path or package spec" placeholder="path/to/plugin.py or package spec"><button type="submit" class="button" id="plugin-install-btn"${pluginsState.installBusy?" disabled":""}>Install</button></div><p class="who-note" id="plugin-install-status" role="status">${esc(pluginsState.installStatus||"")}</p></form>`;
+      +`<form class="settings-card" id="plugin-install-form"><h3>Install plugin</h3><p class="who-note">Install a plugin from a local path or package spec (optional server capability).</p><div class="settings-inline"><input id="plugin-install-spec" name="spec" autocomplete="off" spellcheck="false" aria-label="Plugin path or package spec" placeholder="path/to/plugin.py or package spec" value="${esc(pluginsState.installDraft||"")}"><button type="submit" class="button" id="plugin-install-btn"${pluginsState.installBusy?" disabled":""}>Install</button></div><p class="who-note" id="plugin-install-status" role="status">${esc(pluginsState.installStatus||"")}</p></form>`;
     const form=$("plugin-install-form");
     if(form) form.onsubmit=async e=>{
       e.preventDefault();
       const inp=$("plugin-install-spec"), spec=(inp?.value||"").trim();
+      pluginsState.installDraft=spec;
       if(!spec){ pluginsState.installStatus="Enter a plugin path or package spec first."; renderPlugins(); return; }
       pluginsState.installBusy=true; pluginsState.installStatus="Installing…"; renderPlugins();
       try{
-        const r=await fetchWithin("/api/plugins/install",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({spec,path:spec}),cache:"no-store"},SLOW_WAIT);
+        const r=await fetchWithin("/api/plugins/install",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({source:spec,spec,path:spec}),cache:"no-store"},SLOW_WAIT);
         const j=await r.json().catch(()=>({}));
         if(r.status===404||r.status===405){
           pluginsState.installStatus="Install endpoint (/api/plugins/install) is not enabled on this server yet.";
         }else if(!r.ok){
           pluginsState.installStatus=j.error||("Install failed (HTTP "+r.status+")");
         }else{
-          pluginsState.installStatus=j.message||("Installed "+spec);
+          pluginsState.installStatus=j.message||("Installed "+(j.plugin?.name||j.id||spec));
+          pluginsState.installDraft="";
+          const curInp=$("plugin-install-spec"); if(curInp) curInp.value="";
           pluginsState.installBusy=false;
           await loadPlugins();
           return;
@@ -2547,7 +2552,11 @@
     const feed=orchDrawerState.feed, orchs=Array.isArray(orchDrawerState.orchs?.orchestrators)?orchDrawerState.orchs.orchestrators:[];
     const items=Array.isArray(feed?.feed)?feed.feed.slice(0,4):[];
     const feedHtml=feed?`<div class="panel-drawer-meta">mode: ${esc(feed.mode||superMode)} · ticks: ${esc(feed.tick_count||0)} · noise filtered: ${esc(feed.noise_filtered||0)}</div>`
-      +(items.length?items.map(it=>`<div class="panel-drawer-meta">T${esc(it.tier??0)} · ${esc(it.summary||it.headline||it.kind||"update")}</div>`).join(""):""):"";
+      +(items.length?items.map(it=>{
+        const head=it.title||it.summary||it.headline||it.kind||"update";
+        const msg=it.message&&it.message!==head?` — ${it.message}`:"";
+        return `<div class="panel-drawer-meta">T${esc(it.tier??0)} · ${esc(head)}${esc(msg)}</div>`;
+      }).join(""):""):"";
     const orchHtml=orchs.length?orchs.map(o=>{
       const oid=String(o.orch_id||""), isBase=oid==="base"||o.role==="base", status=String(o.status||"active");
       const scope=Array.isArray(o.scope_thread_ids)?o.scope_thread_ids:[];
@@ -2585,6 +2594,7 @@
   async function toggleSuperMode(){
     const pill=$("supermode-pill"); if(!pill) return;
     const next=superMode==="active"?"shadow":"active";
+    if(next==="active"&&!confirm("Switch Super supervisor from shadow to active mode?\n\nIn active mode, Super executes autonomous supervisor actions instead of logging counterfactuals.")) return;
     pill.disabled=true;
     try{
       const r=await fetchWithin("/api/super/mode",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({mode:next}),cache:"no-store"},10000);
@@ -2625,7 +2635,8 @@
         const lbl=esc(a.label||a.kind||rawRef||"artifact");
         return href?`<a class="panel-drawer-link" href="${esc(href)}" target="_blank" rel="noopener noreferrer">${lbl}</a>`:`<span>${lbl}${rawRef&&a.label?": "+esc(rawRef):""}</span>`;
       }).join(" · ")}</div>`:"";
-      const btnHtml=isOpen?`<div class="panel-drawer-row">${(acts.length?acts:[{id:"settle",label:"Settle",rec:true}]).map(a=>`<button type="button" class="panel-drawer-btn${a.rec?" primary":""}" data-settle-card="${esc(c.card_id)}" data-settle-action="${esc(a.id||"settle")}" data-settle-status="settled">${esc(a.label||"Settle")}</button>`).join("")}${acts.length?`<button type="button" class="panel-drawer-btn" data-settle-card="${esc(c.card_id)}" data-settle-action="${esc(acts[0].id||"settle")}" data-settle-status="settled">Settle</button>`:""}<button type="button" class="panel-drawer-btn" data-settle-card="${esc(c.card_id)}" data-settle-action="dismiss" data-settle-status="dismissed">Dismiss</button></div>`
+      const actButtons=acts.map(a=>`<button type="button" class="panel-drawer-btn" data-settle-card="${esc(c.card_id)}" data-settle-action="${esc(a.id||"settle")}" data-settle-status="settled" title="Mark this card settled as ${esc(a.label||a.id||"settle")} (records settlement only; does not execute the action)">Mark settled as: ${esc(a.label||a.id||"settle")}</button>`).join("");
+      const btnHtml=isOpen?`<div class="panel-drawer-row"><button type="button" class="panel-drawer-btn primary" data-settle-card="${esc(c.card_id)}" data-settle-action="settle" data-settle-status="settled">Settle</button>${actButtons}<button type="button" class="panel-drawer-btn" data-settle-card="${esc(c.card_id)}" data-settle-action="dismiss" data-settle-status="dismissed">Dismiss</button></div>`
         :(c.settlement?`<div class="panel-drawer-meta">settled (${esc(c.settlement.action_id||st)}) by ${esc(c.settlement.actor||"user")}</div>`:"");
       return `<div class="panel-drawer-item" data-result-card="${esc(c.card_id)}"><div class="panel-drawer-item-h"><b>${esc(c.title||"Result card")}</b><span class="panel-drawer-pill${isOpen?" open":" active"}">${esc(st)}</span></div>`
         +(c.summary?`<div class="panel-drawer-note">${esc(c.summary)}</div>`:"")

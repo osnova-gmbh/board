@@ -948,7 +948,7 @@ class H(BaseHTTPRequestHandler):
             from . import federation
             self._json(200, federation.fleet_view())
         elif self.path == "/api/usage":
-            self._json(200, usage.summary())
+            self._json(200, {**usage.summary(), "compaction": usage.compaction_summary()})
         elif url.path == "/api/file":
             # a file link in an answer, read in the board's own reader: only from the thread's folder or repositories,
             # never a secret (board/filelinks.py)
@@ -1067,9 +1067,16 @@ class H(BaseHTTPRequestHandler):
                 return self._json(404, {"error": "no such baseline"})
             except Exception as e:
                 return self._json(500, {"error": f"couldn't count the period: {type(e).__name__}"})
-        elif self.path == "/api/folders":
-            # the new-thread form's folder list: where threads worked, the most recent first, and the default
-            self._json(200, {"folders": threads.recent_folders(), "default": threads.default_folder()})
+        elif url.path == "/api/folders":
+            # the new-thread form's folder list: recent + configured host work roots, plus optional scoped ?browse=<path>
+            pq = parse_qs(url.query, keep_blank_values=True)
+            browse = pq["browse"][0] if "browse" in pq else None
+            try:
+                self._json(200, threads.folders_payload(browse=browse))
+            except PermissionError as exc:
+                self._json(403, {"error": str(exc)})
+            except ValueError as exc:
+                self._json(400, {"error": str(exc)})
         elif self.path == "/api/engines":
             # the new-thread form's choice: the board's default engine, which engines this PC can run, and the models
             # Codex offers this account (only those work: any other ends its run at once)
@@ -2216,6 +2223,33 @@ class H(BaseHTTPRequestHandler):
                 return self._json(200, {"ok": True, **plugins.reload()})
             except Exception as e:
                 return self._json(500, {"error": f"plugin reload failed: {type(e).__name__}"})
+        if self.path == "/api/plugins/install":
+            from . import plugins
+            if not self._authed:
+                return self._json(403, {"error": "only the board page may do this"})
+            source = body.get("source") if body.get("source") is not None else body.get("path")
+            force = body.get("force", False)
+            if not isinstance(source, str) or not source.strip() or "\0" in source:
+                return self._json(400, {"error": "source must be a non-empty local directory or .zip path"})
+            if not isinstance(force, bool):
+                return self._json(400, {"error": "force must be a boolean"})
+            try:
+                res = plugins.install_plugin(source.strip(), force=force)
+            except FileExistsError as e:
+                return self._json(409, {"error": str(e)})
+            except (FileNotFoundError, ValueError) as e:
+                return self._json(400, {"error": str(e)})
+            except RuntimeError as e:
+                return self._json(409, {"error": str(e)})
+            except Exception as e:
+                return self._json(500, {"error": f"plugin install failed: {type(e).__name__}"})
+            return self._json(200, {
+                "ok": True,
+                "id": res["id"],
+                "manifest": res["manifest"],
+                "plugin": res["plugin"],
+                "card": res["plugin"].get("card"),
+            })
         if self.path == "/api/session-attach/steer":
             if not self._authed:
                 return self._json(403, {"error": "only the board page may do this"})
