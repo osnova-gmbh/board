@@ -9,7 +9,7 @@ import shutil
 import sys
 from typing import Any
 
-from .. import agents, config, grants, permissions, policy, store
+from .. import agents, compaction, config, grants, permissions, policy, store
 from .base import RunContext, RunPlan
 from .caps import CAPS
 from .host import AskResult, Completed, Host, Invocation, SessionSpec
@@ -79,8 +79,9 @@ class Claude:
             # a Codex, Pi or Antigravity thread moved to Claude: the first Claude run gets where it stands and the earlier history
             text = self.handover(t, tid) + MESSAGE_MARK + text
         argv = agents.claude_args(tid, t, text, run_id)
+        compact_env = compaction.claude_env(t)
         if t.get("kind") == "probe":
-            return RunPlan(argv, prompt=text)
+            return RunPlan(argv, prompt=text, env=compact_env)
         # steerable: steer_runner.py keeps Claude's stdin open (stream-json input), so a message sent while it
         # works goes into the same conversation instead of stopping the run (board/steer.py)
         rdir = ctx.run_dir()
@@ -94,7 +95,7 @@ class Claude:
                                    "writes_raw": agents.SHELL_WRITES_RAW}
         (rdir / "run.json").write_text(json.dumps(cfg), encoding="utf-8")
         return RunPlan(ctx.runner_args(self.caps.runner, rdir / "run.json"),
-                       runner_engine="claude", steer_dir=cfg["steer_dir"], stop_file=cfg["stop_file"], planned=bool(switch))
+                       env=compact_env, runner_engine="claude", steer_dir=cfg["steer_dir"], stop_file=cfg["stop_file"], planned=bool(switch))
 
     def ask(self, prompt: str, cwd: str, *, effort: str = "low", model: str = "",
             summary_thread: str | None = None, step: bool = False) -> tuple[str, dict[str, Any]]:
@@ -302,6 +303,7 @@ class Claude:
         with store.lock:                             # what the thread's row shows: what its latest run asks for
             t["runModel"], t["runEffort"], t["runNotes"] = model, effort, notes
         args += ["--model", model, "--effort", effort]
+        args += compaction.claude_cli_args(t)
         args += ["--output-format", "stream-json", "--verbose",
                  "--permission-mode", agents.thread_mode(t), "--permission-prompts", "host",
                  "--permission-prompt-tool", "mcp__board__approve", "--mcp-config", agents.mcp_config(tid, run_id),
