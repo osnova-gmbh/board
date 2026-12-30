@@ -405,6 +405,55 @@ class RunsIntegrationTests(unittest.TestCase):
         # Re-running auto_compact_due immediately must NOT re-trigger (already compacted + cooldown)
         self.assertEqual(runs.auto_compact_due(now_s=now + 60.0), [])
 
+    def test_compact_reply_with_only_model_usage_and_cost_records_real_tokens(self):
+        now = 5000.0
+        store.state["threads"]["T1"] = {
+            "id": "T1", "title": "idle thread", "cwd": str(TMP), "driver": "board",
+            "engine": "claude", "ccid": "cc-1", "status": "need", "needs": "", "run": "idle",
+            "lastContextTokens": 260_000, "lastRunEndedAt": now - 3100.0,
+            "compaction": {"mode": "pre_idle", "pre_idle_threshold_tokens": 200_000, "experiment_arm": "E-004:pre_idle"},
+        }
+        self.assertEqual(runs.auto_compact_due(now_s=now), ["T1"])
+        proc = self.spawned[0][1]
+        proc.lines = [{"type": "result", "is_error": False, "total_cost_usd": 0.9, "modelUsage": {
+            "claude-opus-5-5": {"inputTokens": 20, "cacheCreationInputTokens": 30_000,
+                                "cacheReadInputTokens": 250_000, "outputTokens": 4000, "costUSD": 0.9}}}]
+        proc.done.set()
+        self.assertTrue(proc.waiting.wait(5))
+        proc.worker.join(5)
+        ev = usage.compaction_events(self.ledger)[0]
+        self.assertEqual((ev["overheadTokens"]["out"], ev["overheadTokens"]["cw"], ev["overheadTokens"]["cr"]),
+                         (4000, 30_000, 250_000))
+        self.assertGreater(ev["overheadTokens"]["total"], 0)
+        self.assertAlmostEqual(ev["overheadUsd"], 0.9, places=4)
+
+    def test_compact_reply_with_nested_usage_and_cost_only_keeps_the_cost(self):
+        now = 5000.0
+        store.state["threads"]["T1"] = {
+            "id": "T1", "title": "idle thread", "cwd": str(TMP), "driver": "board",
+            "engine": "claude", "ccid": "cc-1", "status": "need", "needs": "", "run": "idle",
+            "lastContextTokens": 260_000, "lastRunEndedAt": now - 3100.0,
+            "compaction": {"mode": "pre_idle", "pre_idle_threshold_tokens": 200_000},
+        }
+        self.assertEqual(runs.auto_compact_due(now_s=now), ["T1"])
+        proc = self.spawned[0][1]
+        proc.lines = [{"type": "result", "is_error": False, "total_cost_usd": 0.9,
+                       "usage": {"input_tokens": 10, "output_tokens": 500, "cache_read_input_tokens": 90_000}}]
+        proc.done.set()
+        self.assertTrue(proc.waiting.wait(5))
+        proc.worker.join(5)
+        ev = usage.compaction_events(self.ledger)[0]
+        self.assertEqual(ev["overheadTokens"]["out"], 500)
+        self.assertAlmostEqual(ev["overheadUsd"], 0.9, places=4)
+
+    def test_engine_auto_overhead_is_not_the_context_read_as_input(self):
+        got = runs._engine_auto_overhead({"type": "system", "subtype": "compact_boundary",
+                                          "compact_metadata": {"pre_tokens": 150_000}})
+        self.assertEqual((got["in"], got["out"], got["total"]), (0, 0, 0))
+        got = runs._engine_auto_overhead({"compact_metadata": {"pre_tokens": 150_000, "usage": {
+            "input_tokens": 5, "output_tokens": 700, "cache_read_input_tokens": 140_000}}})
+        self.assertEqual((got["in"], got["out"], got["cr"], got["total"]), (5, 700, 140_000, 705))
+
     def test_pending_boundary_compact_runs_on_auto_compact_due_once_deciding_clears(self):
         now = 6000.0
         store.state["threads"]["T3"] = {
@@ -574,7 +623,8 @@ class EngineAutoCompactionTests(unittest.TestCase):
         store.state["messages"].append(m)
         lines = [
             {"type": "system", "subtype": "init", "model": "claude-x"},
-            {"type": "system", "subtype": "compact_boundary", "compact_metadata": {"trigger": "auto", "pre_tokens": 180_000}},
+            {"type": "system", "subtype": "compact_boundary", "compact_metadata": {"trigger": "auto", "pre_tokens": 180_000,
+                                                                                         "usage": {"input_tokens": 12, "output_tokens": 900, "cache_read_input_tokens": 170_000}}},
             {"type": "result", "is_error": False, "result": "DONE: x\nLEFT: y\nNEEDS YOU: nothing", "session_id": "s1",
              "modelUsage": {"claude-x": {"inputTokens": 10, "outputTokens": 5}}},
         ]
@@ -592,8 +642,9 @@ class EngineAutoCompactionTests(unittest.TestCase):
         self.assertEqual(booked[0]["trigger"], "engine_auto")
         self.assertEqual(booked[0]["pre_context_tokens"], 180_000)
         ov = booked[0]["overhead_tokens"]
-        self.assertGreater(ov["total"], 0)
+        self.assertEqual((ov["in"], ov["out"], ov["cr"]), (12, 900, 170_000))     # never the context read as new input
         self.assertEqual(ov["total_with_cr"], ov["total"] + ov["cr"])
+        self.assertIsNone(booked[0].get("overhead_usd"))
 
 
 class RunSettingsTests(unittest.TestCase):

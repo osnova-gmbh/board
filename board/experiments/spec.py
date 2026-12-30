@@ -130,6 +130,13 @@ def _split_top_level(text: str, sep: str = ",") -> list[str]:
     return parts
 
 
+def _unquote_key(raw: str) -> str:
+    s = raw.strip()
+    if len(s) >= 2 and s[0] == s[-1] and s[0] in ("'", '"'):
+        return s[1:-1]
+    return s
+
+
 def _parse_scalar(raw: str) -> Any:
     s = raw.strip()
     if not s:
@@ -143,7 +150,7 @@ def _parse_scalar(raw: str) -> Any:
             key, sep, val = item.partition(":")
             if not sep:
                 raise SpecError(f"invalid inline mapping entry: {item!r}")
-            out[str(_parse_scalar(key))] = _parse_scalar(val)
+            out[_unquote_key(key)] = _parse_scalar(val)
         return out
     if s.startswith("[") and s.endswith("]"):
         inner = s[1:-1].strip()
@@ -200,7 +207,7 @@ def _parse_yaml_subset(text: str) -> dict[str, Any]:
             key, sep, val = content.partition(":")
             if not sep:
                 raise SpecError(f"invalid YAML line: {content!r}")
-            k = key.strip()
+            k = _unquote_key(key)
             v = val.strip()
             i += 1
             if v:
@@ -217,8 +224,42 @@ def _parse_yaml_subset(text: str) -> dict[str, Any]:
     return parsed
 
 
+_YAML12_BOOL_RE = re.compile(r"^(?:true|True|TRUE|false|False|FALSE)$")
+_YAML12_LOADER_CACHE: type[Any] | None = None
+
+
+def _yaml12_loader(yaml_mod: Any) -> type[Any]:
+    """Return a SafeLoader subclass using YAML 1.2 booleans and string-preserving mapping keys."""
+    global _YAML12_LOADER_CACHE
+    if _YAML12_LOADER_CACHE is not None:
+        return _YAML12_LOADER_CACHE
+
+    class _Yaml12SafeLoader(yaml_mod.SafeLoader):
+        def construct_mapping(self, node: Any, deep: bool = False) -> dict[Any, Any]:
+            if isinstance(node, yaml_mod.MappingNode):
+                self.flatten_mapping(node)
+                node.value = [
+                    (
+                        yaml_mod.ScalarNode("tag:yaml.org,2002:str", k.value, k.start_mark, k.end_mark, k.style)
+                        if isinstance(k, yaml_mod.ScalarNode) and k.tag == "tag:yaml.org,2002:bool"
+                        else k,
+                        v,
+                    )
+                    for k, v in node.value
+                ]
+            return super().construct_mapping(node, deep=deep)
+
+    _Yaml12SafeLoader.yaml_implicit_resolvers = {
+        ch: [(tag, rx) for tag, rx in resolvers if tag != "tag:yaml.org,2002:bool"]
+        for ch, resolvers in yaml_mod.SafeLoader.yaml_implicit_resolvers.items()
+    }
+    _Yaml12SafeLoader.add_implicit_resolver("tag:yaml.org,2002:bool", _YAML12_BOOL_RE, list("tTfF"))
+    _YAML12_LOADER_CACHE = _Yaml12SafeLoader
+    return _Yaml12SafeLoader
+
+
 def parse_yaml_or_json(text: str) -> dict[str, Any]:
-    """Parse JSON or YAML (uses PyYAML when installed, else built-in strict YAML subset)."""
+    """Parse JSON or YAML 1.2 (uses PyYAML SafeLoader when installed, else built-in strict YAML subset)."""
     stripped = text.strip()
     if stripped.startswith("{"):
         data = json.loads(stripped)
@@ -229,7 +270,7 @@ def parse_yaml_or_json(text: str) -> dict[str, Any]:
         import yaml  # type: ignore[import-untyped]
     except ImportError:
         return _parse_yaml_subset(text)
-    loaded = yaml.safe_load(text)
+    loaded = yaml.load(text, Loader=_yaml12_loader(yaml))  # noqa: S506 - SafeLoader subclass with YAML 1.2 booleans
     if not isinstance(loaded, dict):
         raise SpecError("experiment spec root must be a mapping")
     return loaded

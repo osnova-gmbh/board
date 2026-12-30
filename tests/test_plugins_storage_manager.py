@@ -618,5 +618,201 @@ class PluginsHttpApiTests(unittest.TestCase):
         self.assertEqual(len(self.backend.prune_calls), prunes_before)
 
 
+PLUGIN_SOURCE = """
+from board import plugins
+
+class {cls}(plugins.BasePlugin):
+    manifest = plugins.PluginManifest(id="{pid}", name="{pid}", version="1.0", description="found", default_enabled=True)
+
+{tail}
+"""
+
+
+def _plugin_source(pid: str, tail: str = "PLUGIN = {cls}()") -> str:
+    cls = "P" + pid.replace("-", "_").replace("x", "X")
+    return PLUGIN_SOURCE.format(cls=cls, pid=pid, tail=tail.format(cls=cls))
+
+
+class _DiscoveryBase(unittest.TestCase):
+    def setUp(self) -> None:
+        self.work = pathlib.Path(tempfile.mkdtemp(prefix="board-plug-find-"))
+        self.data_dir = self.work / "data"
+        self.data_dir.mkdir()
+        self.settings_file = self.work / "board-settings.json"
+        self.settings_file.write_text(json.dumps({"plugins": {}}), encoding="utf-8")
+        self._old_settings, self._old_data = config.SETTINGS_FILE, config.DATA
+        config.SETTINGS_FILE, config.DATA = self.settings_file, self.data_dir
+        self.addCleanup(self._restore)
+        self.registry = plugins.PluginRegistry(data_root=self.data_dir)
+        self.ext = self.data_dir / "plugins" / "ext"
+
+    def _restore(self) -> None:
+        self.registry.stop_all()
+        config.SETTINGS_FILE, config.DATA = self._old_settings, self._old_data
+
+    def set_discovery(self, on: bool | None) -> None:
+        cfg: dict[str, Any] = {} if on is None else {plugins.LOCAL_DIR_SETTING: on}
+        self.settings_file.write_text(json.dumps({"plugins": cfg}), encoding="utf-8")
+
+    def write_ext(self, name: str, text: str) -> pathlib.Path:
+        self.ext.mkdir(parents=True, exist_ok=True)
+        path = self.ext / name
+        path.write_text(text, encoding="utf-8")
+        return path
+
+
+class EntryPointDiscoveryTests(_DiscoveryBase):
+    def setUp(self) -> None:
+        super().setUp()
+        site = self.work / "site"
+        site.mkdir()
+        (site / "ep_good_plugin.py").write_text(_plugin_source("ep-good", "def make():\n    return {cls}()"), encoding="utf-8")
+        (site / "ep_broken_plugin.py").write_text("raise RuntimeError('broken on import')\n", encoding="utf-8")
+        (site / "ep_wrong_plugin.py").write_text("THING = object()\n", encoding="utf-8")
+        dist = site / "board_fake_plugins-1.0.dist-info"
+        dist.mkdir()
+        (dist / "METADATA").write_text("Metadata-Version: 2.1\nName: board-fake-plugins\nVersion: 1.0\n", encoding="utf-8")
+        (dist / "entry_points.txt").write_text(
+            "[board.plugins]\ngood = ep_good_plugin:make\nbroken = ep_broken_plugin:PLUGIN\n"
+            "wrong = ep_wrong_plugin:THING\nmissing = ep_not_there:PLUGIN\n", encoding="utf-8")
+        sys.path.insert(0, str(site))
+        self.addCleanup(self._unload, site)
+
+    @staticmethod
+    def _unload(site: pathlib.Path) -> None:
+        sys.path.remove(str(site))
+        for name in ("ep_good_plugin", "ep_broken_plugin", "ep_wrong_plugin"):
+            sys.modules.pop(name, None)
+
+    def test_a_good_entry_point_registers_off_and_every_bad_one_is_reported_not_raised(self) -> None:
+        found = plugins.discover_external(self.registry)
+        self.assertEqual(found["added"], ["ep-good"])
+        self.assertEqual(sorted(found["errors"]), ["entry-point:broken", "entry-point:missing", "entry-point:wrong"])
+        self.assertIn("broken on import", found["errors"]["entry-point:broken"])
+        manifest = self.registry.get("ep-good").manifest
+        self.assertEqual(manifest.source, "entry-point")
+        self.assertFalse(manifest.default_enabled, "the plugin asked to start by itself; a discovered one never does")
+        self.assertFalse(self.registry.is_enabled("ep-good"))
+        self.assertFalse(self.registry.view()["plugins"][0]["running"])
+
+    def test_a_discovered_id_never_replaces_a_registered_plugin(self) -> None:
+        clash = plugins.PluginManifest(id="ep-good", name="mine", version="9", description="built in")
+        own = _DummyPlugin()
+        own.manifest = clash
+        self.registry.register(own)
+        found = plugins.discover_external(self.registry)
+        self.assertEqual(found["added"], [])
+        self.assertIn("already registered", found["errors"]["entry-point:ep-good"])
+        self.assertEqual(self.registry.get("ep-good").manifest.version, "9")
+
+    def test_reload_forgets_and_finds_again_without_touching_builtins(self) -> None:
+        self.registry.register(_DummyPlugin())
+        plugins.discover_external(self.registry)
+        first = self.registry.list_ids()
+        self.registry.set_enabled("ep-good", True, persist=False)
+        self.assertTrue(self.registry.view(plugin_id="ep-good")["plugin"]["running"])
+        result = plugins.reload_external(self.registry)
+        self.assertEqual(result["added"], ["ep-good"])
+        self.assertEqual(self.registry.list_ids(), first)
+        self.assertFalse(self.registry.view(plugin_id="ep-good")["plugin"]["running"], "a reloaded plugin starts only when enabled in settings")
+
+
+class LocalDirectoryDiscoveryTests(_DiscoveryBase):
+    def test_off_by_default_nothing_is_read_or_run(self) -> None:
+        marker = self.work / "ran.txt"
+        self.write_ext("loud.py", _plugin_source("loud", f"open({str(marker)!r}, 'w').close()\nPLUGIN = {{cls}}()"))
+        for setting in (None, False, "true", 1):
+            with self.subTest(setting=setting):
+                self.settings_file.write_text(json.dumps({"plugins": {} if setting is None else {plugins.LOCAL_DIR_SETTING: setting}}), encoding="utf-8")
+                self.assertEqual(plugins.discover_external(self.registry), {"added": [], "errors": {}})
+        self.assertFalse(marker.exists())
+        self.assertEqual(self.registry.list_ids(), [])
+
+    def test_opted_in_files_register_disabled_until_toggled(self) -> None:
+        self.write_ext("alpha-one.py", _plugin_source("alpha-one"))
+        self.write_ext("beta.py", _plugin_source("beta", "def create_plugin():\n    return {cls}()"))
+        self.write_ext("notes.txt", "not python")
+        self.set_discovery(True)
+        found = plugins.discover_external(self.registry)
+        self.assertEqual(sorted(found["added"]), ["alpha-one", "beta"])
+        self.assertEqual(found["errors"], {})
+        for pid in ("alpha-one", "beta"):
+            self.assertEqual(self.registry.get(pid).manifest.source, "local")
+            self.assertFalse(self.registry.is_enabled(pid))
+        self.assertEqual(self.registry.list_ids(), ["alpha-one", "beta"])
+        info = self.registry.set_enabled("beta", True)
+        self.assertTrue(info["running"])
+        saved = json.loads(self.settings_file.read_text(encoding="utf-8"))["plugins"]
+        self.assertIs(saved["beta"]["enabled"], True)
+        self.assertIs(saved[plugins.LOCAL_DIR_SETTING], True, "toggling keeps the discovery switch")
+
+    def test_symlinks_odd_names_and_broken_files_are_skipped_with_a_reason(self) -> None:
+        outside = self.work / "outside.py"
+        outside.write_text(_plugin_source("sneaky"), encoding="utf-8")
+        self.write_ext("fine.py", _plugin_source("fine"))
+        self.write_ext("Upper.py", _plugin_source("upper"))
+        self.write_ext("crash.py", "raise SystemExit(3)\n")
+        self.write_ext("empty.py", "X = 1\n")
+        try:
+            os.symlink(outside, self.ext / "linked.py")
+        except (OSError, NotImplementedError):
+            self.skipTest("symbolic links are not available here")
+        self.set_discovery(True)
+        found = plugins.discover_external(self.registry)
+        self.assertEqual(found["added"], ["fine"])
+        self.assertEqual(sorted(found["errors"]), ["local:Upper.py", "local:crash.py", "local:empty.py", "local:linked.py"])
+        self.assertIn("symbolic link", found["errors"]["local:linked.py"])
+        self.assertIsNone(self.registry.get("sneaky"))
+
+    def test_a_symlinked_plugin_folder_is_not_followed(self) -> None:
+        real = self.work / "elsewhere"
+        real.mkdir()
+        (real / "x.py").write_text(_plugin_source("x-plug"), encoding="utf-8")
+        self.ext.parent.mkdir(parents=True, exist_ok=True)
+        try:
+            os.symlink(real, self.ext, target_is_directory=True)
+        except (OSError, NotImplementedError):
+            self.skipTest("symbolic links are not available here")
+        self.set_discovery(True)
+        found = plugins.discover_external(self.registry)
+        self.assertEqual(found["added"], [])
+        self.assertIn("symbolic link", next(iter(found["errors"].values())))
+
+    def test_the_switch_is_no_plugin_id(self) -> None:
+        with self.assertRaises(ValueError):
+            plugins.PluginManifest(id=plugins.LOCAL_DIR_SETTING, name="x", version="1", description="x")
+
+
+class PluginReloadHttpTests(PluginsHttpApiTests):
+    """POST /api/plugins/reload over the same real server: the page's only, no restart needed to see a new file."""
+
+    def test_reload_is_the_pages_and_finds_new_and_removed_plugins(self) -> None:
+        self.assertNotIn("/api/plugins/reload", web.AGENT_PATHS)
+        self.assertNotIn("/api/plugins/reload", web.RELAY_ACTIONS)
+        self.assertTrue(web.needs_user("/api/plugins/reload", {}))
+        self.assertEqual(self.req("POST", "/api/plugins/reload", {}, authed=False)[0], 403)
+
+        ext = self.data_dir / "plugins" / "ext"
+        ext.mkdir(parents=True)
+        (ext / "late.py").write_text(_plugin_source("late"), encoding="utf-8")
+        status, body = self.req("POST", "/api/plugins/reload", {})
+        self.assertEqual((status, body["added"]), (200, []), "folder discovery is off until the setting says true")
+
+        self.settings_file.write_text(json.dumps({"plugins": {plugins.LOCAL_DIR_SETTING: True}}), encoding="utf-8")
+        status, body = self.req("POST", "/api/plugins/reload", {})
+        self.assertEqual(status, 200, body)
+        self.assertEqual(body["added"], ["late"])
+        self.assertIn("late", body["plugins"])
+        self.assertIn("storage-manager", body["plugins"])
+        _, view = self.req("GET", "/api/plugins?id=late")
+        self.assertEqual(view["plugin"]["source"], "local")
+        self.assertFalse(view["plugin"]["enabled"])
+
+        (ext / "late.py").unlink()
+        status, body = self.req("POST", "/api/plugins/reload", {})
+        self.assertEqual((status, body["removed"], body["added"]), (200, ["late"], []))
+        self.assertEqual(self.req("GET", "/api/plugins?id=late")[0], 404)
+
+
 if __name__ == "__main__":
     unittest.main()

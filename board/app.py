@@ -271,9 +271,10 @@ def _terminate(_signum, _frame) -> None:
 
 def release_for_restart() -> None:
     """Close the HTTP listening socket and data-folder lock immediately before process replacement."""
-    from . import federation
+    from . import federation, keyhole
     plugins.stop_all()
     federation.stop_active()
+    keyhole.stop_active()
     while _active_claim:
         srv, lock = _active_claim.pop()
         try:
@@ -485,6 +486,8 @@ def main() -> None:
         web.resume_answers()
         from . import federation
         federation.start_if_enabled()
+        from . import keyhole
+        keyhole.start_if_enabled()                          # only with "keyhole": {"enabled": true}
         from . import fleet_autoscale
         fleet_autoscale.start_if_enabled(config.DATA)       # only with "fleet": {"autoscale": true}
     quiet.STARTED.set()

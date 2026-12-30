@@ -349,13 +349,20 @@ def fixture_work(t) -> bool:
     return str(t.get("engine") or "") == engines.FIXTURE
 
 
+def fleet_mode() -> bool:
+    """BOARD_FLEET_MODE=1: an experiment fleet board, where nothing may start work nobody asked for."""
+    return os.environ.get("BOARD_FLEET_MODE", "").strip().lower() in ("1", "true", "yes", "on")
+
+
 def skip_fixture_review(tid, t, msg, kind) -> bool:
     """An automatic review of fixture-agent work never starts: there is no real work to judge, and every reviewer
     engine is a real, paid one (the fixture agent itself can't review). The gate counts the kind as accepted for this
     work, so it doesn't ask again for the same run. Under the lock."""
-    if not (automatic(msg) and fixture_work(t)):
+    fleet = fleet_mode() and automatic(msg)
+    if not (automatic(msg) and (fixture_work(t) or fleet)):
         return False
-    why = f"no automatic {kind} review: the work was done by the fixture agent, and a review would run on a real engine"
+    why = (f"no automatic {kind} review: this is an experiment fleet board (BOARD_FLEET_MODE=1)" if fleet else
+           f"no automatic {kind} review: the work was done by the fixture agent, and a review would run on a real engine")
     t.setdefault("gateAccepted", {})[kind] = {"by": "board", "at": store.now(), "why": why,
                                               "work": (reviewgate.last_work(tid) or {}).get("id", "")}
     msg.update(state="answered", answeredAt=store.now(), answer=why[0].upper() + why[1:] + ".")
