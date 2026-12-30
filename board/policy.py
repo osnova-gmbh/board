@@ -38,6 +38,9 @@ IS_PACKAGED_INSTALL = (
 def _default_user_config_base() -> pathlib.Path:
     if not IS_PACKAGED_INSTALL:
         return HERE
+    explicit_data = (os.environ.get("BOARD_DATA") or "").strip()
+    if explicit_data:
+        return pathlib.Path(explicit_data)
     if sys.platform == "win32":
         base = pathlib.Path(os.environ.get("LOCALAPPDATA") or pathlib.Path.home() / "AppData" / "Local")
         return base / "board"

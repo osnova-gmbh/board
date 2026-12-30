@@ -141,10 +141,35 @@ def _seed_board(data: Path) -> None:
         created_at=_stamp(now),
     )
     db.upsert_result_card(card.model_dump(mode="json"))
+    mobile_card = result_cards.ResultCard(
+        card_id="rc-t42-mobile-check",
+        thread_id="T42",
+        turn_id="turn-2",
+        kind="review",
+        title="Mobile drawer layout verification",
+        summary="Open card kept available for 390x844 drawer inspection.",
+        status="open",
+        artifacts=[
+            result_cards.CardArtifact(kind="link", label="preview", ref="https://example.com/mobile"),
+        ],
+        actions=[
+            result_cards.CardAction(id="approve_mobile", label="Approve", rec=True),
+        ],
+        created_at=_stamp(now + 1),
+    )
+    db.upsert_result_card(mobile_card.model_dump(mode="json"))
 
 
 def _launch_browser(pw):
     return pw.chromium.launch(executable_path=os.getenv("BOARD_CHROMIUM"))
+
+
+def _context_opts(url: str, width: int, height: int) -> dict:
+    opts: dict = {"base_url": url, "viewport": {"width": width, "height": height}}
+    if os.getenv("BOARD_RECORD_UAT") == "1":
+        opts["record_video_dir"] = str(OUT)
+        opts["record_video_size"] = {"width": width, "height": height}
+    return opts
 
 
 def test_additive_ui_surfaces_live_desktop_and_mobile(tmp_path):
@@ -157,7 +182,7 @@ def test_additive_ui_surfaces_live_desktop_and_mobile(tmp_path):
         errors: list[str] = []
 
         # --- Desktop 1440x900 ---
-        context = browser.new_context(base_url=url, viewport={"width": 1440, "height": 900})
+        context = browser.new_context(**_context_opts(url, 1440, 900))
         page = context.new_page()
         page.add_init_script("localStorage.setItem('board.view', 'chat')")
         page.on("pageerror", lambda exc: errors.append(f"pageerror: {exc}"))
@@ -213,6 +238,8 @@ def test_additive_ui_surfaces_live_desktop_and_mobile(tmp_path):
         expect(act_btn).to_have_text("Mark settled as: Approve")
         generic_settle = cards_drawer.locator('[data-settle-card="rc-t42-xss-check"][data-settle-action="settle"]')
         expect(generic_settle).to_have_text("Settle")
+        expect(cards_drawer.locator('[data-settle-card="rc-t42-xss-check"][data-settle-action="dismiss"]')).to_have_text("Dismiss")
+        page.screenshot(path=OUT / "phase-b-cards-desktop-1440.png", animations="disabled")
         with page.expect_response(lambda r: "/api/cards/rc-t42-xss-check/settle" in r.url and r.ok) as settle_resp:
             generic_settle.click()
         settled_payload = settle_resp.value.json()
@@ -264,17 +291,31 @@ def test_additive_ui_surfaces_live_desktop_and_mobile(tmp_path):
             super_pill.click()
         expect(super_pill).to_have_text("super: shadow")
 
+        # Force a Super digest tick so the feed is deterministically populated before opening the drawer.
+        tick_json = page.evaluate(
+            """async () => {
+                const r = await fetch('/api/super/tick', {
+                    method: 'POST',
+                    headers: {'Content-Type': 'application/json'},
+                    body: JSON.stringify({force_digest: true}),
+                });
+                return {ok: r.ok, status: r.status, body: await r.json()};
+            }"""
+        )
+        assert tick_json["ok"], tick_json
+
         orch_btn = page.locator("#orchdrawer-key")
         with page.expect_response(lambda r: "/api/orchestrators" in r.url and r.ok):
             orch_btn.click()
         orch_drawer = page.locator("#panel-orch-drawer")
         expect(orch_drawer).to_be_visible()
-        # Verify Super feed displays human-readable title/message rather than bare kind.
+        # Unconditionally verify the first Super feed item's title and message appear in the drawer.
         feed_data = page.request.get("/api/super/feed?limit=4").json()
-        if feed_data.get("feed"):
-            first_item = feed_data["feed"][0]
-            if first_item.get("title"):
-                expect(orch_drawer).to_contain_text(first_item["title"])
+        assert feed_data.get("feed"), feed_data
+        first_item = feed_data["feed"][0]
+        assert first_item.get("title") and first_item.get("message"), first_item
+        expect(orch_drawer).to_contain_text(first_item["title"])
+        expect(orch_drawer).to_contain_text(first_item["message"])
         expect(orch_drawer.locator(f'[data-orch-row="{spawned_id}"]')).to_be_visible()
         retire_btn = orch_drawer.locator(f'[data-retire-orch="{spawned_id}"]')
         expect(retire_btn).to_be_visible()
@@ -321,7 +362,7 @@ def test_additive_ui_surfaces_live_desktop_and_mobile(tmp_path):
         context.close()
 
         # --- Mobile 390x844 ---
-        m_context = browser.new_context(base_url=url, viewport={"width": 390, "height": 844})
+        m_context = browser.new_context(**_context_opts(url, 390, 844))
         mpage = m_context.new_page()
         mpage.add_init_script("localStorage.setItem('board.view', 'chat')")
         mpage.on("pageerror", lambda exc: errors.append(f"mobile pageerror: {exc}"))
@@ -333,6 +374,31 @@ def test_additive_ui_surfaces_live_desktop_and_mobile(tmp_path):
 
         # Mobile composer placeholder truncation + welcome card screenshot.
         mpage.screenshot(path=OUT / "phase-b-mobile-welcome-390.png", animations="disabled")
+
+        # Mobile Result Cards drawer screenshot (open card showing Settle, Mark settled as: Approve, Dismiss).
+        with mpage.expect_response(lambda r: "/api/threads/T42/cards" in r.url and r.ok):
+            mpage.locator("#cardskey").click()
+        m_cards = mpage.locator("#panel-cards-drawer")
+        expect(m_cards).to_be_visible()
+        expect(m_cards.locator('[data-settle-card="rc-t42-mobile-check"][data-settle-action="settle"]')).to_have_text("Settle")
+        expect(m_cards.locator('[data-settle-card="rc-t42-mobile-check"][data-settle-action="approve_mobile"]')).to_have_text("Mark settled as: Approve")
+        expect(m_cards.locator('[data-settle-card="rc-t42-mobile-check"][data-settle-action="dismiss"]')).to_have_text("Dismiss")
+        assert mpage.evaluate("document.documentElement.scrollWidth <= 390")
+        mpage.screenshot(path=OUT / "phase-b-cards-mobile-390.png", animations="disabled")
+
+        # Mobile Orchestrator drawer feed screenshot.
+        mpage.goto("/#ORCH")
+        expect(mpage.locator("#orchdrawer-key")).to_be_visible(timeout=20000)
+        with mpage.expect_response(lambda r: "/api/orchestrators" in r.url and r.ok):
+            mpage.locator("#orchdrawer-key").click()
+        m_orch = mpage.locator("#panel-orch-drawer")
+        expect(m_orch).to_be_visible()
+        expect(m_orch).to_contain_text(first_item["title"])
+        expect(m_orch).to_contain_text(first_item["message"])
+        assert mpage.evaluate("document.documentElement.scrollWidth <= 390")
+        mpage.screenshot(path=OUT / "phase-b-orch-mobile-390.png", animations="disabled")
+        mpage.goto("/#T42")
+        expect(mpage.locator("#panel-meta")).to_be_visible(timeout=20000)
 
         # Mobile Settings tabs: all 5 tabs fit within 390px viewport width.
         mpage.locator("#menu-btn").click()
@@ -521,13 +587,75 @@ def test_rolling_endpoints_and_xss_scheme_rejection(tmp_path):
         expect(ho).to_contain_text("handover ready")
         expect(ho).to_contain_text("next: codex")
 
-        # Open Plugins tab & submit install form against unimplemented 404 endpoint (real server).
+        # Open Plugins tab & submit install form against live POST /api/plugins/install (missing source -> 400).
         page.locator('#who [data-settings-tab="Plugins"]').click()
         expect(page.locator("#plugin-install-form")).to_be_visible()
         page.locator("#plugin-install-spec").fill("example-plugin")
+        page.locator("#plugin-install-btn").click()
+        expect(page.locator("#plugin-install-status")).to_contain_text("plugin source not found")
+
+        # Also verify graceful 404 handling on older servers without /api/plugins/install.
+        page.route(
+            "**/api/plugins/install",
+            lambda route: route.fulfill(
+                status=404,
+                content_type="application/json",
+                body=json.dumps({"error": "not found"}),
+            ),
+        )
         page.locator("#plugin-install-btn").click()
         expect(page.locator("#plugin-install-status")).to_contain_text("not enabled on this server yet")
 
         assert page.evaluate("window.__xss || 0") == 0
         assert not pageerrors, pageerrors
         browser.close()
+
+
+def test_plugin_install_draft_survives_reload_and_clears_on_install(tmp_path):
+    """Typed text in #plugin-install-spec survives Reload plugins and clears after a successful install."""
+    _seed_board(tmp_path)
+
+    with server(tmp_path) as (url, _), sync_playwright() as pw:
+        browser = _launch_browser(pw)
+        page = browser.new_page(base_url=url, viewport={"width": 1440, "height": 900})
+        page.add_init_script("localStorage.setItem('board.view', 'chat')")
+        errors: list[str] = []
+        page.on("pageerror", lambda exc: errors.append(f"pageerror: {exc}"))
+        page.on("console", lambda msg: errors.append(f"console: {msg.text}") if msg.type == "error" else None)
+
+        page.goto("/#T42")
+        expect(page.locator("#panel-meta")).to_be_visible(timeout=20000)
+
+        page.locator("#menu-btn").click()
+        page.get_by_role("menuitem", name="Settings", exact=True).click()
+        with page.expect_response(lambda r: r.url.endswith("/api/plugins") and r.ok):
+            page.locator('#who [data-settings-tab="Plugins"]').click()
+        expect(page.locator('#settings-plugins [data-plugin-id="storage-manager"]')).to_be_visible()
+
+        spec_input = page.locator("#plugin-install-spec")
+        spec_input.fill("local/my_plugin.py")
+        expect(spec_input).to_have_value("local/my_plugin.py")
+
+        # Clicking Reload plugins triggers live POST /api/plugins/reload + re-render; draft must stay intact.
+        with page.expect_response(lambda r: r.url.endswith("/api/plugins/reload") and r.ok):
+            page.locator("#plugins-reload").click()
+        expect(page.locator("#plugins-status")).to_contain_text("Reloaded plugins")
+        expect(page.locator("#plugin-install-spec")).to_have_value("local/my_plugin.py")
+
+        # A successful 200 install clears #plugin-install-spec after reloading the plugin list.
+        page.route(
+            "**/api/plugins/install",
+            lambda route: route.fulfill(
+                status=200,
+                content_type="application/json",
+                body=json.dumps({"ok": True, "message": "Installed local/my_plugin.py"}),
+            ),
+        )
+        with page.expect_response(lambda r: r.url.endswith("/api/plugins") and r.ok):
+            page.locator("#plugin-install-btn").click()
+        expect(page.locator("#plugin-install-status")).to_contain_text("Installed local/my_plugin.py")
+        expect(page.locator("#plugin-install-spec")).to_have_value("")
+
+        assert not errors, errors
+        browser.close()
+

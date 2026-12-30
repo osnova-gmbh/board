@@ -18,12 +18,16 @@ EVENT_WORDS = {"ask-user": "asks you", "pause": "paused", "complete": "complete"
                "disk-pressure": "low disk space on board storage"}
 
 
-PLUGIN_KIND_RE = re.compile(r"^plugin:[A-Za-z0-9][A-Za-z0-9_.-]{0,63}:[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$")
+PLUGIN_KIND_RE = re.compile(r"^plugin:[A-Za-z0-9][A-Za-z0-9_.-]{0,63}:[A-Za-z0-9][A-Za-z0-9_.:-]{0,63}$")
+PLUGIN_EVENT_RE = PLUGIN_KIND_RE
 
 
 def known_kind(kind: str) -> bool:
     """A built-in event word, or a plugin's own plugin:<id>:<kind> (safe characters, bounded length)."""
-    return kind in EVENT_WORDS or bool(PLUGIN_KIND_RE.match(kind))
+    return kind in EVENT_WORDS or bool(PLUGIN_KIND_RE.fullmatch(kind))
+
+
+is_valid_kind = known_kind
 
 
 def event_settings() -> dict[str, Any]:

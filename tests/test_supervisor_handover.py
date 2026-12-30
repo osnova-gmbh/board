@@ -318,17 +318,23 @@ class SqlitePersistence(unittest.TestCase):
             self.assertEqual(sh.read_db_lock_state(store1, tmp), {})
 
             # Additive migration check: dropping the table and reopening restores it without bumping user_version.
-            with sqlite3.connect(db_path) as con:
+            con = sqlite3.connect(db_path)
+            try:
                 ver_before = con.execute("PRAGMA user_version").fetchone()[0]
                 con.execute("DROP TABLE supervisor_handover")
                 con.commit()
+            finally:
+                con.close()
             store1 = SqliteBoardStore(db_path)
-            with sqlite3.connect(db_path) as con:
+            con = sqlite3.connect(db_path)
+            try:
                 self.assertEqual(con.execute("PRAGMA user_version").fetchone()[0], ver_before)
                 exists = con.execute(
                     "SELECT 1 FROM sqlite_master WHERE type='table' AND name='supervisor_handover'"
                 ).fetchone()
                 self.assertIsNotNone(exists)
+            finally:
+                con.close()
 
             dec = sh.evaluate_handover("antigravity", 2.0, ORDER, HEALTHY, {}, T0)
             self.assertTrue(dec.trigger)
