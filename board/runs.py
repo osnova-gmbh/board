@@ -1721,7 +1721,7 @@ def _read_run(
                         tid, run_id, engine=_start_eng, model=tokens.model_hint,
                         trigger="engine_auto", mode=_cfg_ac.mode, ok=True, cache_state="warm",
                         pre_context_tokens=_pre_ac,
-                        overhead_tokens={"in": _pre_ac, "cw": 0, "out": 0, "cr": 0, "total": _pre_ac, "total_with_cr": _pre_ac},
+                        overhead_tokens=_engine_auto_overhead(ev),
                         reason=str(ev.get("subtype") or ev.get("type") or "engine_auto"),
                         experiment_arm=_cfg_ac.experiment_arm,
                     )
@@ -2617,6 +2617,25 @@ def start_compact(tid, msg):
     threading.Thread(target=_compact_wait, args=(tid, msg, p, log_path, before, orch_row), daemon=True).start()
 
 
+def _engine_auto_overhead(ev: dict[str, Any]) -> dict[str, int]:
+    """Tokens the engine's own compaction used, when its boundary event reports them; zeros otherwise (the summary
+    ran inside the turn, whose usage the run's own ledger holds). The context it read is pre_context_tokens, never
+    counted here as uncached input."""
+    meta: dict[str, Any] = ev["compact_metadata"] if isinstance(ev.get("compact_metadata"), dict) else {}
+    u: dict[str, Any] = meta["usage"] if isinstance(meta.get("usage"), dict) else {}
+    def n(*keys: str) -> int:
+        for k in keys:
+            v = u.get(k)
+            if isinstance(v, (int, float)) and not isinstance(v, bool) and v > 0:
+                return int(v)
+        return 0
+    parts = {"in": n("input_tokens", "inputTokens"), "cw": n("cache_creation_input_tokens", "cacheCreationInputTokens"),
+             "out": n("output_tokens", "outputTokens"), "cr": n("cache_read_input_tokens", "cacheReadInputTokens")}
+    parts["total"] = parts["in"] + parts["cw"] + parts["out"]
+    parts["total_with_cr"] = parts["total"] + parts["cr"]
+    return parts
+
+
 def _compact_wait(tid, msg, p, log_path, before, orch_row):
     try:
         p.wait(1800)
@@ -2649,7 +2668,8 @@ def _compact_wait(tid, msg, p, log_path, before, orch_row):
         models = list(end.data["model_usage"] or {}) if end is not None else []
         if models:                                       # the model it really ran on, as Claude reports it
             usage.seen(rid, {"type": "board.engine", "model": models[0]})
-    tokens = usage.TokenCount()
+    tokens = usage.TokenCount(fresh=True)               # one compact call: its modelUsage is its own share
+    cost_usd = None
     for line in raw.splitlines():
         try:
             ev = json.loads(line)
@@ -2657,7 +2677,11 @@ def _compact_wait(tid, msg, p, log_path, before, orch_row):
             continue
         if isinstance(ev, dict):
             tokens.see(ev)
+            if ev.get("type") == "result" and isinstance(ev.get("total_cost_usd"), (int, float)):
+                cost_usd = float(ev["total_cost_usd"])
     overhead_tokens, overhead_usd = compaction.overhead_from_fields(tokens.fields())
+    if overhead_usd is None and cost_usd is not None and cost_usd >= 0:
+        overhead_usd = round(cost_usd, 6)
     # What the compaction run read is the context BEFORE it (not what is left): after a good one the thread's
     # context is unknown until its next turn measures it. The summary the agent wrote (its output) is the estimate.
     post_ctx = int(overhead_tokens.get("out") or 0) or None
