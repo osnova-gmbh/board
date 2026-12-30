@@ -40,8 +40,8 @@ READ_LIMIT = 4 * 1024 * 1024                           # bytes read per call: a 
 
 # How each desktop app treats a session whose headless writer is still running (the doc says where this comes from).
 LIVE = {
-    CLAUDE: "after_exit",       # Claude Desktop refuses to import a CLI session whose writer is running (waits ~5 s)
-    CODEX: "queue",             # one writer per thread; `codex queue` hands a message to the running thread meanwhile
+    CLAUDE: "after_exit",       # Claude Desktop imports even a session a headless `claude -p` still writes: stop it first
+    CODEX: "queue",             # one writer per thread; `codex queue` stores a message the thread answers at its next turn
     ANTIGRAVITY: "after_exit",  # the desktop app has no conversation link; `agy --conversation` once the turn ended
     PI: "after_exit",           # no lock: a second writer would branch the same file, so wait for the run to end
 }
@@ -75,8 +75,8 @@ def resume_target(engine: str, session_id: str, cwd: str = "") -> dict[str, Any]
     cli             the argv that resumes it in a terminal (run it in cli_cwd)
     fork_cli        the argv that continues a copy, leaving the headless session alone ([] when the CLI has none)
     live            what happens while the headless process still runs: "after_exit" (stop it or let it end first),
-                    "queue" (a message can be handed to the running session meanwhile)
-    queue_cli       the argv that hands a message to the running session (live == "queue"), "{message}" as placeholder
+                    "queue" (a message can be stored now; the session answers it at its next turn, not mid-turn)
+    queue_cli       the argv that stores a message for the session's next turn (live == "queue"), "{message}" as placeholder
     pitfalls        what goes wrong in practice"""
     sid = check_session_id(engine, session_id)
     out: dict[str, Any] = {"engine": engine, "session_id": sid, "cli_cwd": cwd or "", "live": LIVE[engine],
@@ -85,8 +85,9 @@ def resume_target(engine: str, session_id: str, cwd: str = "") -> dict[str, Any]
         out.update(desktop_app="Claude Desktop (Code tab)", desktop_uri=f"claude://resume?session={sid}",
                    cli=[CLAUDE, "--resume", sid], fork_cli=[CLAUDE, "--resume", sid, "--fork-session"],
                    pitfalls=[
-                       "the desktop app imports the session only once the CLI process that writes it has exited "
-                       "(it reads the CLI's own registry of running sessions and refuses a running writer)",
+                       "the desktop app refuses only sessions in the CLI's registry of running sessions; a headless "
+                       "`claude -p` run is not in it, so the app imports the session even mid-turn and two processes then "
+                       "write it: stop or finish the headless run before opening the link",
                        "the desktop app must be signed in to the same account and organisation as the CLI; another "
                        "one asks before it takes the session over",
                        "the session belongs to its working folder: resume it from cli_cwd, or the CLI will not find it",
@@ -360,7 +361,7 @@ def attach_descriptor(engine: str, session_id: str, cwd: str = "", *, thread: di
     shape     "board" for a Board run log, else the engine's transcript format
     live      a process still writes it
     send      how a follow-up gets in: "steer" (drop {"id","text"} into steer_dir: the running runner takes it at the
-              next tool boundary), "queue" (codex queue into the running thread), "resume" (nothing runs: start the
+              next tool boundary), "queue" (codex queue: answered at the thread's next turn), "resume" (nothing runs: start the
               next turn on this session id), "wait" (a process outside Board writes it and takes no input)
     resume    resume_target(...): the desktop link and CLI commands"""
     sid = check_session_id(engine, session_id)
