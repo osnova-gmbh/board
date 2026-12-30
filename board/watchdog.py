@@ -194,7 +194,6 @@ def check_pr_recovery(now_s: float | None = None, *, limit: int = PR_BATCH) -> d
                 or t.get("status") == "done"
                 or t.get("kind") in ("review", "probe")
                 or t.get("hold")
-                or t.get("held")
                 or t.get("adoptedPr")
             ):
                 continue
@@ -543,7 +542,7 @@ def check_cloud_observe(
             in_procs = tid in store.procs
         if in_procs or (t_snap is not None and t_snap.get("run") == "running"):
             continue
-        if t_snap and (t_snap.get("held") or (t_snap.get("hold") and t_snap.get("status") == "done")):
+        if t_snap and t_snap.get("hold") and t_snap.get("status") == "done":
             continue
         if t_snap is None or t_snap.get("status") == "done":
             pid, started = cloudturns._watcher_identity(record, t_snap or {}, run_id)
@@ -582,7 +581,6 @@ def check_cloud_observe(
                 or t.get("run") == "running"
                 or tid in store.procs
                 or t.get("status") == "done"
-                or t.get("held")
             ):
                 continue
             needs = str(t.get("needs") or "")
@@ -963,7 +961,6 @@ def check_stalled_threads(now_s: float | None = None, *, limit: int = THREAD_BAT
                                     t.get("status") != "done"
                                     and t.get("kind") != "probe"
                                     and t.get("driver") in ("board", None)
-                                    and not t.get("held")
                                     and not holds.hold_of(t)
                                 ):
                                     t["cutOff"] = m["id"]
@@ -1034,7 +1031,7 @@ def check_stalled_threads(now_s: float | None = None, *, limit: int = THREAD_BAT
             # Skip threads actively snoozed, explicitly held, or holding a legitimate active wait condition.
             if store.ts(t.get("snoozeUntil")) > now or holds.hold_of(t):
                 continue
-            if any(t.get(k) for k in ("held", "startWhen", "waitFor", "handoff", "waitingReview", "waitingProbe", "waitingWinVerify")):
+            if any(t.get(k) for k in ("startWhen", "waitFor", "handoff", "waitingReview", "waitingProbe", "waitingWinVerify")):
                 continue
             if isinstance(t.get("trunkQueue"), dict) and t["trunkQueue"].get("state") == "queued":
                 continue

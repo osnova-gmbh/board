@@ -1472,8 +1472,10 @@ class H(BaseHTTPRequestHandler):
         ok = startwhen.discard(tid, by)
         return self._json(200 if ok else 409, {"ok": ok, "discarded": ok})
 
-    def _stop_thread(self, tid: str, why: str, by: str) -> dict[str, Any]:
+    def _stop_thread(self, tid: str, why: str, by: str, *, force: bool = False) -> dict[str, Any]:
         """The one way a stop ends a thread's run (board/threadcontrol.py stop_one). Sends no turn."""
+        if force:
+            return threadcontrol.stop_one(tid, why, by, force=True)
         return threadcontrol.stop_one(tid, why, by)
 
     def _control(self, body):
@@ -1664,22 +1666,12 @@ class H(BaseHTTPRequestHandler):
         """Release a held thread on the Waiting tab and prepare how it resumes. Under store.lock."""
         self._lift_hold(tid, t)
         t.pop("snoozeUntil", None)
-        was_legacy_held = bool(t.pop("held", None))
-        if was_legacy_held:
-            t["options"], t["needs"], t["updated"] = [], "", store.now()
-            held_msg = next((m for m in store.state["messages"]
-                             if m.get("thread") == tid and m.get("state") == "held"), None)
-            if held_msg is not None:
-                held_msg["state"] = "queued"
-                t["status"] = "working"
-                store.log_decision({"thread": tid, "decision": "start-held", "source": "user"})
-                return ("start_msg", held_msg)
         queued_msg = next((m for m in store.state["messages"]
                            if m.get("thread") == tid and m.get("state") == "queued"), None)
         if queued_msg is not None:
             t["updated"] = store.now()
             return ("after_send", queued_msg)
-        return ("enqueue", HELD_START if was_legacy_held else holds.RELEASE_TEXT)
+        return ("enqueue", holds.RELEASE_TEXT)
 
     def _waiting_release_hold(self, body: dict[str, Any]) -> None:
         """POST /api/waiting/release-hold: immediately release and resume all held threads on the Waiting tab
@@ -1756,28 +1748,19 @@ class H(BaseHTTPRequestHandler):
                     then_text = str(w.get("then") or "").strip() or "Go on with what your last report lists as left."
                     waits.end(tid, t, "you force-started all waiting threads", "user")
                     self._lift_hold(tid, t)
-                    was_legacy_held = bool(t.pop("held", None))
                     t.pop("snoozeUntil", None)
                     t.pop("limit", None)
                     t.pop("parked", None)
                     t.pop("handoff", None)
                     t["updated"] = store.now()
                     mutated_under_lock = True
-                    if was_legacy_held:
-                        t["options"], t["needs"] = [], ""
-                        held_msg = next((m for m in messages if m.get("thread") == tid and m.get("state") == "held"), None)
-                        if held_msg is not None:
-                            held_msg["state"] = "queued"
-                            t["status"] = "working"
-                            actions.append((tid, "start_msg", held_msg, "force"))
-                            continue
                     queued_msg = next((m for m in messages if m.get("thread") == tid and m.get("state") == "queued"), None)
                     if queued_msg is not None:
                         actions.append((tid, "after_send", queued_msg, "force"))
                     else:
                         actions.append((tid, "enqueue", then_text, "force"))
                     continue
-                if t.get("held") or holds.hold_of(t):
+                if holds.hold_of(t):
                     kind, item = self._prepare_waiting_held_resume(tid, t)
                     mutated_under_lock = True
                     actions.append((tid, kind, item, "held"))
@@ -2455,7 +2438,8 @@ class H(BaseHTTPRequestHandler):
                     return (400, {"error": "type a message first"})
                 if t.get("driver") != "board":
                     return (409, {"error": t.get("driverNote") or "this thread isn't run from the board yet"})
-                words_close = (self._authed and tid != "ORCH" and t.get("status") != "done" and not t.get("held")
+                words_close = (self._authed and tid != "ORCH" and t.get("status") != "done"
+                               and not (holds.hold_of(t) or {}).get("legacyProposal")
                                and textrules.close_request(text))
             if self._authed and local_worktree.answer(tid, text):
                 return (200, {"ok": True})
@@ -2508,13 +2492,15 @@ class H(BaseHTTPRequestHandler):
                 t = store.state["threads"].get(tid)
                 if not t:
                     return (400, {"error": "unknown thread"})
-                if t.get("held"):
+                h_prop = holds.hold_of(t)
+                if h_prop and h_prop.get("legacyProposal"):
                     was_held = True
-                    # proposed by an agent: nothing runs until the user starts it (needs_user keeps agents out of here)
+                    # migrated legacy agent proposal: nothing runs until the user starts or discards it
                     if text not in (HELD_START, HELD_DISCARD):
                         return (409, {"error": "this thread was proposed by an agent: start it or discard it first"})
-                    first = next((m for m in store.state["messages"] if m["thread"] == tid and m["state"] == "held"), None)
-                    t.pop("held", None)
+                    first = next((m for m in store.state["messages"]
+                                  if m["thread"] == tid and m["state"] in ("queued", "held")), None)
+                    holds.lift(t, "user")
                     t["options"], t["needs"], t["updated"] = [], "", store.now()
                     if text == HELD_DISCARD:
                         if first:
@@ -3056,7 +3042,7 @@ class H(BaseHTTPRequestHandler):
             with store.lock:
                 placed.update(uuid=store.state["threads"][tid]["uuid"], displayId=tid)
             for note in notes:              # each also goes on the thread's runs' ledger rows (usage.record_start)
-                store.log_decision({"thread": tid, "decision": "brief-field-ignored", "source": "board", "held": False,
+                store.log_decision({"thread": tid, "decision": "brief-field-ignored", "source": "board",
                                     "message": note})
             if lane == "intake":
                 with store.lock:
@@ -3066,7 +3052,7 @@ class H(BaseHTTPRequestHandler):
                     text = (store.state["threads"][tid].get("startWhen") or {}).get("text", "")
                 return (200, {"ok": True, "thread": tid, "waiting": text, **placed})
             if not self._page_or_supervisor():
-                store.log_decision({"thread": tid, "decision": "thread-proposed", "source": "agent", "held": False,
+                store.log_decision({"thread": tid, "decision": "thread-proposed", "source": "agent",
                                     "message": textrules.short(title, 120)})
             if not tsize:            # the caller gave no triage size: the board estimated one, and says so
                 with store.lock:
@@ -3301,7 +3287,8 @@ class H(BaseHTTPRequestHandler):
             return self._json(200, {"ok": True})
         if self.path == "/api/stop":
             by = self._creator() if self._relayed else "user"
-            self._stop_thread(thread_id, "stopped by you" if by == "user" else f"stopped by {by}", by)
+            force = bool(body.get("force"))
+            self._stop_thread(thread_id, "stopped by you" if by == "user" else f"stopped by {by}", by, force=force)
             store.save_and_push()
             return self._json(200, {"ok": True})
         if self.path == "/api/stop-all":           # Settings -> Stop all agents, or Working tab bulk Stop
@@ -3352,6 +3339,7 @@ class H(BaseHTTPRequestHandler):
                         continue
                     if t.get("status") == "done":
                         continue
+                    runs._clear_stop_loops(t)
                     if not holds.hold_of(t):
                         holds.put(tid, t, why, "user", stop=True)
                         holds.log(tid, "hold", holds.hold_of(t), "user", stop_all=True)
@@ -3388,11 +3376,9 @@ class H(BaseHTTPRequestHandler):
                         continue
                     if tid == "ORCH":
                         h = holds.hold_of(t)
-                        if not (h or t.get("held")):
+                        if not h:
                             continue
-                        if h:
-                            self._lift_hold(tid, t)
-                        t.pop("held", None)
+                        self._lift_hold(tid, t)
                         if str(t.get("needs") or "").startswith(("the run was stopped:", "the run broke off:", "the run went silent")):
                             t["needs"] = ""
                         queued_msg = runs._next_queued("ORCH")
@@ -3417,10 +3403,10 @@ class H(BaseHTTPRequestHandler):
                         resume_skip(tid, "it is snoozed")
                         continue
                     h = holds.hold_of(t)
-                    if not h and not t.get("held"):
+                    if not h:
                         resume_skip(tid, "it isn't held any more")
                         continue
-                    if h and holds.hard_reason(t):
+                    if holds.hard_reason(t):
                         # owner holds, stop orders, customer, production and website threads stay held
                         resume_skip(tid, "a bulk resume never lifts this kind of hold: use the thread's own Resume")
                         continue
@@ -3428,14 +3414,6 @@ class H(BaseHTTPRequestHandler):
                         # its cloud task asked a question: only the user's written answer goes on (it lifts the
                         # hold too), and a resume would send the board's words to it as that answer
                         resume_skip(tid, "its cloud task waits for your written answer: write it to the thread")
-                        continue
-                    if not h:
-                        # Legacy held proposal (no hold record): release it the way the Waiting tab used to.
-                        kind, item = self._prepare_waiting_held_resume(tid, t)
-                        if kind in ("start_msg", "after_send"):
-                            to_resume.append((tid, "", item))
-                        else:
-                            to_resume.append((tid, str(item), None))
                         continue
                     # Any hold on the Paused tab resumes with the same button: the user's own and the system's
                     # (orchestrator, board). The row says who held it; pressing Resume is the user's override.
@@ -3483,7 +3461,7 @@ class H(BaseHTTPRequestHandler):
                         continue
                     snoozed_now = store.ts(t.get("snoozeUntil")) > now_s
                     sw = startwhen.waiting(t)
-                    if sw and not sw.get("blocked") and not holds.hold_of(t) and not t.get("held"):
+                    if sw and not sw.get("blocked") and not holds.hold_of(t):
                         if snoozed_now:
                             t.pop("snoozeUntil", None)
                         to_start.append(tid)

@@ -71,6 +71,8 @@ def lift(t: Thread, by: str) -> dict[str, Any] | None:
     if h and any(o.get("label") == RELEASE_LABEL for o in t.get("options") or []):
         t["options"] = [o for o in t["options"] if o.get("label") != RELEASE_LABEL]
     if h:
+        t.pop("cloudCancel", None)
+        t.pop("stoppedBy", None)
         t["updated"] = store.now()
     return h if isinstance(h, dict) else None
 

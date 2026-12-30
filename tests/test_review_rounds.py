@@ -191,7 +191,7 @@ class TabClassification(Base):
             ({"limit": {"until": "2099-01-01T00:00:00Z", "rest": "brake", "why": "brake: 40 decisions"}}, [], [], "waiting"),
             ({"limit": {"until": "2099-01-01T00:00:00Z", "when": "4:30am"}}, [], [], "need"),
             ({"slotWait": {"reason": "cloud_runs_max", "limit": 2}}, [{"state": "queued"}], [], "waiting"),
-            ({"held": True}, [{"state": "held"}], [], "paused"),
+            ({"hold": {"by": "user", "stop": True, "legacyProposal": True}}, [{"state": "queued"}], [], "paused"),
             ({"hold": {"by": "orch"}}, [{"state": "queued"}], [], "paused"),
             ({"hold": {"by": "user"}}, [{"state": "queued"}], [], "paused"),
             ({"hold": {"by": "user"}, "snoozeUntil": "2099-01-01T00:00:00Z"}, [{"state": "queued"}], [], "waiting"),

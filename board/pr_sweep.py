@@ -49,7 +49,7 @@ def cloud_folder(repo):
 def enabled():
     with store.lock:
         orch = store.state["threads"].get("ORCH") or {}
-        return config.setting("ci_watch", True) is not False and not (orch.get("hold") or orch.get("held"))
+        return config.setting("ci_watch", True) is not False and not orch.get("hold")
 
 
 def threshold(name, default):
@@ -202,7 +202,7 @@ def _owner_wait(tid, *, allow_parked=False, pr_key=""):
         return "the owning thread is closed"
     if status.asks_user(tid, t):
         return "the owner is waiting for the user's answer"
-    if t.get("hold") or t.get("held"):
+    if t.get("hold"):
         return "the owner is on hold"
     for field, what in (("waitingReview", "a review"), ("waitingProbe", "a probe"),
                         ("waitingWinVerify", "verification"), ("slotWait", "a free slot")):

@@ -17,7 +17,7 @@ from functools import wraps
 from typing import Any
 from . import retries
 from . import (agents, batches, brakes, buttons, cloud, cloudmerge, compaction, config, continuity, decisions, engines, grants, holds, intake, limits, orch, orders, ownbranches, peers, permissions, probes, prompts, reviewgate, reviews,
-               status, steer, store, summaries, textrules, usage)
+               status, steer, store, summaries, taint, textrules, usage)
 from . import cloudend, cloudoverflow, local_worktree, quiet, quota, senders, skills_check, winverify
 from . import federation_guard
 from . import hostmem
@@ -1612,6 +1612,9 @@ def _read_run(
         run_account_gen = _run_account_gen.pop(run_id, None)
         if run_account_gen is None and not resume:
             run_account_gen = continuity.account_generation(_start_eng)
+        _t_cwd = str(_t_start.get("cwd") or "")
+        if not resume:
+            _t_start.pop("runTaint", None)
         run_started_at = str(msg.get("startedAt") or ("" if resume else store.now()))
     token_where, token_at = "cloud" if cloud_run else "local", store.ts(run_started_at)
     tokens = usage.TokenCount(fresh=is_fresh, resumed_codex=resumed_codex, session_id=init_session,
@@ -1623,6 +1626,7 @@ def _read_run(
     expected = skills_check.claude_plugins(str(msg.get("text") or "")) if engines.engine_of(store.state["threads"][tid]) == engines.CLAUDE else []
     turn = skills_check.TurnOne()
     push_tracker = ownbranches.PushTracker(tid)
+    taint_tracker = taint.Tracker(cwd=_t_cwd)
     start, carry = resume_point(tid, run_id, log_path) if resume else (0, None)
     if carry is not None:
         try:
@@ -1730,6 +1734,11 @@ def _read_run(
         for command in (() if quiet else ownbranches.commands_in_event(ev)):
             ownbranches.record(tid, command)             # the branches this thread makes are its own to clean up
         push_tracker.see(ev, record=not quiet)           # record confirmed successful pushes separately from branch creation
+        if taint_tracker.see(ev):
+            with store.lock:
+                _t_live = store.state["threads"].get(tid)
+                if _t_live is not None:
+                    _t_live["runTaint"] = taint_tracker.record()
         if cloud_run and not quiet:
             # a cloud session has no command check in front of it: each shell command it starts is read by the board's
             # check as the relay brings it, and what the policy keeps back is recorded (board/engines/cloud.py)
@@ -2047,9 +2056,16 @@ def _read_run(
         # A stopped/failed snapshot may already be saving before its committed-ID
         # index is published. Preserve its identity before changing completion fields.
         store.preserve_finished(msg)
+        if taint_tracker.tainted:
+            taint_rec = taint_tracker.record()
+            msg["taint"] = taint_rec
+            t["lastRunTaint"] = {"run": msg.get("id"), "sources": list(taint_tracker.sources)}
+        else:
+            msg["taintChecked"] = True
         if expected:
             msg["skillReceipts"] = {name: turn.verified(name) for name in expected}
         if current:
+            t.pop("runTaint", None)
             store.procs.pop(tid, None)
             refresh_local_running()
         for o in (store.state["messages"] if current else ()):   # handed to the runner but never confirmed: it runs next
@@ -2160,7 +2176,7 @@ def _read_run(
             continuity.record_turn(tid, msg, eng, run_id)
         except Exception:
             logging.exception("Could not record turn for %s (%s)", tid, run_id)
-        if to_cloud and not paused and t.get("cloud"):
+        if to_cloud and not paused and t.get("cloud") and msg.get("state") != "stopped":
             # the agent moved its thread to the cloud while this run went (the user asked it to): the message goes
             # again, first in line, to the thread's cloud session
             store.state["messages"].append({"id": uuid.uuid4().hex[:10], "thread": tid, "text": msg["text"],
@@ -2421,7 +2437,7 @@ def _read_run(
         retry = None
         if (current and msg.get("brokeOff") and not t.get("handoff") and not msg.get("limit") and not t.get("limit") and not nxt and not hands_back
                 and (tid != "ORCH" or resume) and not stop_held(t) and not isinstance(t.get("hold"), dict)
-                and not t.get("held") and t.get("status") != "done"):
+                and t.get("status") != "done"):
             n, due = retries.schedule_run(t, msg, "crash", AUTO_BACKOFF)
             if due:
                 retry = (AUTO_BACKOFF[n - 1], n)
@@ -2723,11 +2739,37 @@ def can_steer(tid, t, m=None):
     return steer.can_steer(tid, t, m)
 
 
-def stop_run(tid, by="user"):
-    """Stop one thread's run: the runner interrupts its turn softly, a plain run is killed with its process tree. A
-    Claude cloud thread's turn runs on in its claude.ai session after the watcher here ends, so the stop goes into the
-    session at once as well (cloud.stop_session), never queued behind the turn it stops; so does a session that went
-    on after the thread's last run ended without its result (board/cloudend.py)."""
+def _clear_stop_loops(t: dict[str, Any]) -> None:
+    """Drop all automatic retry, recovery, rest and observation loops when a thread is explicitly stopped.
+    Under store.lock."""
+    for key in ("autoContinue", "cutOff", "limit", "retry", "redecideAtStart", "deciding",
+                "observingCloud", "cloudObservedPending", "slotWait"):
+        t.pop(key, None)
+
+
+def _finish_stopped_state(tid: str, expected_proc: Any = None) -> None:
+    """Immediately transition a stopped thread out of running state once its process is gone or killed."""
+    with store.lock:
+        if expected_proc is not None and store.procs.get(tid) is expected_proc:
+            store.procs.pop(tid, None)
+            refresh_local_running()
+        t = store.state["threads"].get(tid)
+        if t is not None and tid not in store.procs:
+            if t.get("run") == "running":
+                t["run"] = "idle"
+            if t.get("status") == "working":
+                t["status"] = "need"
+            t.pop("stopping", None)
+            t["updated"] = store.now()
+
+
+def stop_run(tid, by="user", *, force: bool = False):
+    """Stop one thread's run: with `force=True` or on a plain run, kill the full process tree immediately and
+    transition state to idle; a steerable runner without `force` gets its stop file plus a hard-kill fallback.
+    Clears all retry/recovery/auto-resume loops (`autoContinue`, `cutOff`, `limit`, `retry`, `redecideAtStart`,
+    `deciding`, `observingCloud`, `cloudObservedPending`, `slotWait`) so a user-stopped thread never silently
+    restarts. Cloud threads also signal/mark remote cancellation (Claude session stop order; Codex cloud guard
+    cancellation mark; Antigravity cancel mark)."""
     if tid == "ORCH":
         intake.stop()                # the orchestrator's intake run stops with it
     with store.lock:
@@ -2735,7 +2777,13 @@ def stop_run(tid, by="user"):
         m = next((m for m in store.state["messages"] if m["thread"] == tid and m["state"] == "running"), None)
         if m:
             m["state"], m["stoppedBy"] = "stopped", by    # (stopped on purpose, unlike a turn a restart cut off)
+            if force or p is None:
+                m["answeredAt"] = m.get("answeredAt") or store.now()
         t = store.state["threads"].get(tid) or {}
+        if t:
+            _clear_stop_loops(t)
+            t["stoppedBy"] = by
+            t["stoppedAt"] = store.now()
         rhand = None
         if not p and not m and t.get("kind") == "review" and not t.get("reviewDone"):
             # a review whose run just ended without a verdict and was queued again on another engine: the restart is
@@ -2743,16 +2791,24 @@ def stop_run(tid, by="user"):
             # message is stopped and the review hands back, so no restart follows and the parent no longer waits
             q = next((x for x in store.state["messages"] if x["thread"] == tid and x["state"] == "queued" and x.get("review")), None)
             if q:
-                q.update(state="stopped", answeredAt=store.now())
+                q.update(state="stopped", stoppedBy=by, answeredAt=store.now())
                 t["run"] = "idle"
                 parent, s = reviews.review_handback(tid, t, q)
                 rhand = (parent, s, t.get("reviewKind") or q.get("review") or "review", q.get("answer") or "")
-        if p or m or t.get("run") == "running":
+        was_live = bool(p or m or t.get("run") == "running")
+        if was_live:
             t["stopping"] = True
-        cloud_sid = (str(t.get("cloudSid") or "") if t.get("cloud") and (p or m or t.get("run") == "running")
-                     and cloud.provider(t) == engines.CLAUDE else "")
+        is_cloud = bool(t.get("cloud"))
+        prov = cloud.provider(t) if is_cloud else ""
+        run_id = str(t.get("runId") or "")
+        if is_cloud and (was_live or t.get("cloudSid") or run_id):
+            if m is not None:
+                m["remoteCancelRequested"] = True
+            t["cloudCancel"] = {"by": by, "at": store.now(), "run": run_id, "provider": prov}
+        cloud_sid = (str(t.get("cloudSid") or "") if is_cloud and was_live and prov == engines.CLAUDE else "")
         if not cloud_sid and not p and not m and tid != "ORCH":
             cloud_sid = cloudend.loose(tid, t)      # no run going, but its session went on after the last one ended
+        codex_cancel = bool(is_cloud and prov == engines.CODEX and tid != "ORCH")
         store.invalidate_decision(t)
         stop_file = str(t.get("cloudStopFile") or (t.get("stopFile") if t.get("runner") else "") or "")
         pid_started = t.get("pidStarted")
@@ -2762,15 +2818,22 @@ def stop_run(tid, by="user"):
             reviews.deliver_review(rhand[0], tid, rhand[2], rhand[1], rhand[3], True)
     if cloud_sid:
         cloudend.start_send(tid, cloud_sid, by)
-    if stop_file and p:
+    if codex_cancel:
+        from . import cloudturns
+        try:
+            cloudturns.mark_cancelled(tid, by=by, run_id=run_id)
+        except Exception:
+            logging.warning("cloudturns.mark_cancelled failed for %s", tid)
+    if stop_file and p and not force:
         pid = p.pid
 
         def force_stop():
             with store.lock:
                 if store.procs.get(tid) is not p:
                     return
-            if pid_started is not None and peers.started(pid) == pid_started:
+            if pid_started is None or peers.started(pid) == pid_started:
                 kill_tree(p)
+                _finish_stopped_state(tid, expected_proc=p)
 
         try:
             pathlib.Path(stop_file).write_text("stop", encoding="utf-8")
@@ -2779,7 +2842,17 @@ def stop_run(tid, by="user"):
             return
         threading.Timer(20, force_stop).start()
     elif p:
-        kill_tree(p)
+        if stop_file:
+            try:
+                pathlib.Path(stop_file).write_text("stop", encoding="utf-8")
+            except OSError:
+                pass
+        if pid_started is None or peers.started(p.pid) in (None, pid_started):
+            kill_tree(p)
+        if force:
+            _finish_stopped_state(tid, expected_proc=p)
+    else:
+        _finish_stopped_state(tid)
 
 
 def restart_blockers() -> list[str]:
@@ -2953,7 +3026,7 @@ def auto_continue(tid, mid, n):
             if t.get("status") != "done" and not stop_held(t):
                 t["needs"] = blocked
             return
-        if stop_held(t) or isinstance(t.get("hold"), dict) or t.get("held") or t.get("limit") or t.get("status") == "done":
+        if stop_held(t) or isinstance(t.get("hold"), dict) or t.get("limit") or t.get("status") == "done":
             t["status"], t["needs"] = "need", "the run broke off: continue it, or ask where it stood"
             should_save = True
     if should_save:
@@ -2978,7 +3051,7 @@ def stop_held(t) -> bool:
 
 def _cloud_observation_wait(t) -> bool:
     return bool(t.get("cloud") and cloud.provider(t) == engines.CODEX
-                and (t.get("cloudObservedPending") or t.get("hold") or t.get("held")))
+                and (t.get("cloudObservedPending") or t.get("hold")))
 
 
 def stranded(now_s=None) -> list[tuple[str, dict]]:

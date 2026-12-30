@@ -660,7 +660,7 @@ def _can_return(parent: str, pt: Thread, pm: Message | None, revision: int) -> b
     # cannot undo a later closure, including a closure followed by a manual reopen.
     standalone = pm is None or (not pm.get("review") and "reviewRevision" not in pm)
     return (store.state["threads"].get(parent) is pt and pt.get("decisionRevision", 0) == revision
-            and not (pt.get("waitFor") or pt.get("waitingReview") or pt.get("discarded") or pt.get("held")
+            and not (pt.get("waitFor") or pt.get("waitingReview") or pt.get("discarded")
                      or holds.hold_of(pt) or startwhen.waiting(pt) or status.asks_user(parent, pt))
             and (pt.get("status") != "done" or standalone)
             and (pm is None or (pm.get("state") == "answered" and status.is_latest(parent, pm))))
@@ -671,7 +671,7 @@ def _busy_since(parent: str, pt: Thread, revision: int) -> bool:
     and nothing else changed (the same decision revision; no stop, question, wait, hold or close). Its findings then
     go to it after that work instead of being dropped: every finding goes back to the building thread by itself."""
     return (store.state["threads"].get(parent) is pt and pt.get("decisionRevision", 0) == revision
-            and not (pt.get("waitFor") or pt.get("waitingReview") or pt.get("discarded") or pt.get("held")
+            and not (pt.get("waitFor") or pt.get("waitingReview") or pt.get("discarded")
                      or holds.hold_of(pt) or startwhen.waiting(pt) or status.asks_user(parent, pt))
             and pt.get("status") != "done")
 
@@ -685,8 +685,9 @@ def route_empty_review(tid: str, t: Thread, msg: Message, kind: str, seen: dict[
     if t.get("run") == "running" or any(m["thread"] == tid and not m.get("review") and m.get("state") == "queued"
                                         for m in store.state["messages"]):
         return False
-    if t.get("heldAsk") or any(p.get("thread") == tid and p.get("state") in ("waiting", "deciding")
-                               for p in store.state.get("permissions", [])):
+    from . import stops
+    if stops.pending_ask(t) or any(p.get("thread") == tid and p.get("state") in ("waiting", "deciding")
+                                   for p in store.state.get("permissions", [])):
         return False
     if isinstance(t.get("limit"), dict) and t["limit"].get("rest") == "stuck":
         t.pop("limit", None)       # the review decision supersedes this automatic no-progress wake-up

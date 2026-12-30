@@ -207,7 +207,7 @@ def _awaited_park_pr(park: dict[str, Any], repo: str = "") -> str:
 
 
 def _available(tid: str, t: dict[str, Any], now_s: float | None = None) -> bool:
-    return not (tid in store.procs or t.get("run") == "running" or t.get("status") == "done" or t.get("held")
+    return not (tid in store.procs or t.get("run") == "running" or t.get("status") == "done"
                 or t.get("deciding") or t.get("limit") or holds.hold_of(t) or status.asks_user(tid, t)
                 or _snoozed(t, now_s) or cloudturns.reason(tid, t))
 

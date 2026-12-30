@@ -1025,7 +1025,7 @@ def test_stop_projection_http_and_restart(tmp_path, viewport_width):
     })
     expected = {"T1": ("hold", "user"), "T2": ("hold", "orchestrator"), "T3": ("needs", "orchestrator"),
                 "T4": ("wait", "board"), "T5": ("wait", "board"), "T6": ("hold", "user"),
-                "T7": ("needs", "user"), "T8": ("wait", "board"), "T9": ("hold", "user")}
+                "T7": ("hold", "user"), "T8": ("wait", "board"), "T9": ("hold", "user")}
     expected.update({"T10": ("wait", "board"), "T11": ("wait", "board")})
     threads = {tid: {"id": tid, "title": f"Projection {tid}", "status": "need", "driver": "board",
                      "run": "idle", "updated": stamp, **patch} for tid, patch in patches.items()}
