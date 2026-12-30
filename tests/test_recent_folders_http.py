@@ -47,3 +47,67 @@ class RecentFolders(HTTPBoard):
 
     def test_no_history_or_setting_uses_the_folder_above_board(self):
         self.assertEqual(self.folders(), {'folders': [], 'default': str(ROOT.parent)})
+
+
+class FreshVpsFolders(HTTPBoard):
+    """Fresh VPS folder discovery via codex_dirs / default_folder and scoped ?browse=<path>."""
+
+    def prepare_environment(self, env):
+        self.work_root = self.data / 'work'
+        self.project_a = self.work_root / 'alpha'
+        self.project_b = self.work_root / 'beta'
+        self.nested = self.project_a / 'sub'
+        self.outside = self.data / 'outside-secret'
+        for folder in (self.project_a, self.project_b, self.nested, self.outside, self.work_root / '.git'):
+            folder.mkdir(parents=True)
+        self.missing_root = self.data / 'missing-work-root'
+        if 'unconfigured' in self._testMethodName:
+            settings = {}
+        else:
+            settings = {
+                'codex_dirs': [str(self.missing_root), str(self.work_root), str(self.work_root)],
+                'default_folder': str(self.work_root),
+            }
+        (self.data / 'settings.json').write_text(json.dumps(settings), encoding='utf-8')
+
+    def prepare_seed(self, seed):
+        seed['threads'] = {'ORCH': seed['threads']['ORCH']}
+
+    def _get(self, path, *, expected=200):
+        _, raw = self.request(path, expected=expected)
+        return json.loads(raw)
+
+    def test_fresh_vps_returns_configured_codex_dirs_and_default_without_thread_history(self):
+        result = self._get('/api/folders')
+        self.assertEqual([os.path.normcase(p) for p in result['folders']],
+                         [os.path.normcase(str(self.work_root))])
+        self.assertEqual(os.path.normcase(result['default']), os.path.normcase(str(self.work_root)))
+
+    def test_scoped_browse_lists_allowed_subdirectories_and_parent(self):
+        from urllib.parse import quote
+        result = self._get('/api/folders?browse=' + quote(str(self.work_root), safe=''))
+        self.assertEqual(result['parent'], None)
+        self.assertEqual([e['name'] for e in result['entries']], ['alpha', 'beta'])
+
+        sub = self._get('/api/folders?browse=' + quote(str(self.project_a), safe=''))
+        self.assertEqual(os.path.normcase(sub['parent']), os.path.normcase(str(self.work_root.resolve())))
+        self.assertEqual([e['name'] for e in sub['entries']], ['sub'])
+
+    def test_scoped_browse_rejects_traversal_outside_and_invalid_paths(self):
+        from urllib.parse import quote
+        for bad in (
+            str(self.outside),
+            str(self.work_root / '..' / 'outside-secret'),
+            str(self.work_root) + '/..',
+        ):
+            err = self._get('/api/folders?browse=' + quote(bad, safe=''), expected=403)
+            self.assertIn('error', err)
+
+        for malformed in ('relative/path', r'\\server\share', str(self.work_root / 'does-not-exist')):
+            err = self._get('/api/folders?browse=' + quote(malformed, safe=''), expected=400)
+            self.assertIn('error', err)
+
+    def test_unconfigured_vps_browse_fails_closed_with_403(self):
+        from urllib.parse import quote
+        err = self._get('/api/folders?browse=' + quote(str(self.work_root), safe=''), expected=403)
+        self.assertIn('no allowed work roots', err['error'])
