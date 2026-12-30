@@ -24,10 +24,38 @@ DEFAULT_PORT_START = 7900
 DEFAULT_PORT_END = 7999
 VPS_EXP_PORT_START = 7840
 VPS_EXP_PORT_END = 7849
+# Ports of the real Main and Staging boards: an experiment must never bind or be pointed at them.
+PRODUCTION_PORTS = frozenset({7820, 7821})
+_PRODUCTION_DATA_NAMES = frozenset({"board-data"})
+_COMPACTION_ENV_KEYS = (
+    "BOARD_COMPACTION_MODE",
+    "CLAUDE_CODE_AUTO_COMPACT_WINDOW",
+    "CLAUDE_AUTOCOMPACT_PCT_OVERRIDE",
+    "DISABLE_AUTO_COMPACT",
+    "DISABLE_COMPACT",
+)
 
 
 class ExpFleetError(RuntimeError):
     """Raised when experiment fleet operations fail."""
+
+
+def default_home(name: str) -> pathlib.Path:
+    """Scratch location for experiment state, outside any board checkout and its data folder."""
+    import tempfile
+    return pathlib.Path(tempfile.gettempdir()) / "board-experiments" / name
+
+
+def reject_production_data(path: pathlib.Path, repo_root: pathlib.Path) -> pathlib.Path:
+    """Return the resolved path, or raise when it is a production board-data folder or inside the checkout's data/."""
+    resolved = pathlib.Path(path).expanduser().resolve()
+    root = pathlib.Path(repo_root).resolve()
+    prod = root / "data"
+    if resolved == prod or resolved.is_relative_to(prod) or any(
+        part in _PRODUCTION_DATA_NAMES for part in resolved.parts
+    ):
+        raise ExpFleetError(f"refusing production data folder for an experiment: {resolved}")
+    return resolved
 
 
 def _registry_path(fleet_home: pathlib.Path) -> pathlib.Path:
@@ -59,6 +87,9 @@ def allocate_port(
     start: int = DEFAULT_PORT_START,
     end: int = DEFAULT_PORT_END,
 ) -> int:
+    clash = sorted(p for p in PRODUCTION_PORTS if start <= p <= end)
+    if clash:
+        raise ExpFleetError(f"port range {start}-{end} includes production board port {clash[0]}")
     for port in range(start, end + 1):
         if port in used:
             continue
@@ -169,6 +200,9 @@ def _build_env(
     if use_fixture:
         env.setdefault("BOARD_FIXTURE_DECIDER_MODE", "stub")
         env.setdefault("BOARD_FIXTURE_TURNS", "1")
+    # An arm without compaction must not inherit the parent's compaction knobs (E-002/AA-001 would silently differ).
+    for key in _COMPACTION_ENV_KEYS:
+        env.pop(key, None)
     comp = arm_cfg.get("compaction")
     if isinstance(comp, str) and comp.strip():
         comp_raw: dict[str, Any] = {"mode": comp.strip().lower()}
@@ -252,6 +286,51 @@ def up(
     reg = load_registry(fleet_home)
     used_ports = {int(b["port"]) for b in reg["boards"].values() if b.get("port")}
     launched: list[dict[str, Any]] = []
+    try:
+        _launch_all(
+            reg=reg, launched=launched, used_ports=used_ports, exp_id=exp_id, arms=arms, fleet_home=fleet_home,
+            repo_root=repo_root, base_sha=base_sha, copies=copies, use_fixture=use_fixture, use_fake_gh=use_fake_gh,
+            use_worktree=use_worktree, port_start=port_start, port_end=port_end, base_settings=base_settings,
+            wait_ready=wait_ready,
+        )
+    except BaseException:
+        # A later arm failed: stop the arms already started so no half-fleet keeps running or holds ports.
+        _rollback(fleet_home, [str(e["name"]) for e in launched])
+        raise
+    return launched
+
+
+def _rollback(fleet_home: pathlib.Path, names: list[str]) -> None:
+    reg = load_registry(fleet_home)
+    for name in names:
+        entry = reg["boards"].pop(name, None)
+        if entry:
+            _stop_entry(entry)
+            wt, root = entry.get("worktree") or "", entry.get("repo_root") or ""
+            if wt and root:
+                _remove_worktree(pathlib.Path(root), pathlib.Path(wt))
+    save_registry(fleet_home, reg)
+
+
+def _launch_all(
+    *,
+    reg: dict[str, Any],
+    launched: list[dict[str, Any]],
+    used_ports: set[int],
+    exp_id: str,
+    arms: dict[str, dict[str, Any]],
+    fleet_home: pathlib.Path,
+    repo_root: pathlib.Path,
+    base_sha: str,
+    copies: int,
+    use_fixture: bool,
+    use_fake_gh: bool,
+    use_worktree: bool,
+    port_start: int,
+    port_end: int,
+    base_settings: dict[str, Any] | None,
+    wait_ready: bool,
+) -> None:
     for arm_name, arm_cfg in arms.items():
         for idx in range(copies):
             name = f"{exp_id}-{arm_name}-{idx}"
@@ -310,6 +389,8 @@ def up(
             kwargs: dict[str, Any] = {}
             if os.name == "nt":
                 kwargs["creationflags"] = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+            else:
+                kwargs["start_new_session"] = True  # own process group: down can stop the board and its children
             proc = subprocess.Popen(
                 [sys.executable, "-I", str(board_cwd / "server.py")],
                 cwd=str(board_cwd),
@@ -335,24 +416,45 @@ def up(
                 "arm": arm_name,
                 "use_fixture": use_fixture,
                 "started": time.time(),
+                "identity": _pid_identity(proc.pid),
             }
             reg["boards"][name] = entry
+            launched.append(entry)
             save_registry(fleet_home, reg)
             if wait_ready:
-                try:
-                    health = _wait_health(port)
-                    entry["running_commit"] = str(health.get("running") or "")
-                    save_registry(fleet_home, reg)
-                except ExpFleetError:
-                    down(fleet_home=fleet_home, exp_id=exp_id)
-                    raise
-            launched.append(entry)
-    return launched
+                health = _wait_health(port)
+                entry["running_commit"] = str(health.get("running") or "")
+                save_registry(fleet_home, reg)
+
+
+def _proc_stat(pid: int) -> list[str] | None:
+    """Fields of /proc/<pid>/stat after the command name (Linux only)."""
+    try:
+        raw = pathlib.Path(f"/proc/{pid}/stat").read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return None
+    return raw.rsplit(")", 1)[-1].split()
+
+
+def _pid_identity(pid: int) -> str:
+    """Start time of the process: a recycled pid has a different one. Empty where /proc is unavailable."""
+    stat = _proc_stat(pid)
+    return stat[19] if stat and len(stat) > 19 else ""
+
+
+def _same_process(entry: dict[str, Any]) -> bool:
+    """True unless the recorded pid now belongs to a different process than the one the fleet launched."""
+    want = str(entry.get("identity") or "")
+    pid = int(entry.get("pid") or 0)
+    return not want or _pid_identity(pid) == want
 
 
 def _pid_alive(pid: int) -> bool:
     if pid <= 0:
         return False
+    stat = _proc_stat(pid)
+    if stat is not None and stat and stat[0] == "Z":
+        return False  # exited, not yet reaped
     if os.name == "nt":
         try:
             out = subprocess.check_output(
@@ -435,41 +537,76 @@ def down(fleet_home: pathlib.Path, exp_id: str = "", *, remove_worktrees: bool =
         if exp_id and entry.get("exp") != exp_id:
             keep[name] = entry
             continue
-        pid = int(entry.get("pid") or 0)
-        if _pid_alive(pid):
-            if os.name == "nt":
-                subprocess.run(["taskkill", "/PID", str(pid), "/T", "/F"], check=False, capture_output=True)
-            else:
-                try:
-                    os.kill(pid, signal.SIGTERM)
-                except OSError:
-                    pass
-                deadline = time.monotonic() + 5.0
-                while _pid_alive(pid) and time.monotonic() < deadline:
-                    time.sleep(0.1)
-                if _pid_alive(pid):
-                    try:
-                        os.kill(pid, getattr(signal, "SIGKILL", signal.SIGTERM))
-                    except OSError:
-                        pass
+        _stop_entry(entry)
         wt = entry.get("worktree") or ""
         root = entry.get("repo_root") or ""
         if remove_worktrees and wt and root:
             _remove_worktree(pathlib.Path(root), pathlib.Path(wt))
         stopped.append(name)
     reg["boards"] = keep
+    ports = reg.get("remote_ports")
+    if isinstance(ports, dict):
+        for target in list(ports):
+            if isinstance(ports[target], dict):
+                for eid in [e for e in ports[target] if not exp_id or e == exp_id]:
+                    ports[target].pop(eid, None)
     save_registry(fleet_home, reg)
     return stopped
 
 
-def vps_dispatch_plan(target: str, exp_id: str, arms: dict[str, Any]) -> dict[str, Any]:
-    """Build a VPS relay/port-partitioned launch plan without sending unsolicited remote traffic."""
-    ports = {}
-    for idx, arm_name in enumerate(sorted(arms)):
-        port = VPS_EXP_PORT_START + idx
-        if port > VPS_EXP_PORT_END:
-            raise ExpFleetError(f"VPS experiment port range {VPS_EXP_PORT_START}-{VPS_EXP_PORT_END} exhausted")
-        ports[arm_name] = port
+def _stop_entry(entry: dict[str, Any]) -> None:
+    """Stop one launched board and its process group, but only if the pid is still the process we started."""
+    pid = int(entry.get("pid") or 0)
+    if not _pid_alive(pid) or not _same_process(entry):
+        return
+    if sys.platform == "win32":
+        subprocess.run(["taskkill", "/PID", str(pid), "/T", "/F"], check=False, capture_output=True)
+        return
+
+    def _signal(sig: int) -> None:
+        try:
+            # start_new_session made the board its own group leader; kill the whole group, never a foreign one.
+            if os.getpgid(pid) == pid:
+                os.killpg(pid, sig)
+            else:
+                os.kill(pid, sig)
+        except OSError:
+            pass
+
+    _signal(signal.SIGTERM)
+    deadline = time.monotonic() + 5.0
+    while _pid_alive(pid) and time.monotonic() < deadline:
+        time.sleep(0.1)
+    if _pid_alive(pid) and _same_process(entry):
+        _signal(getattr(signal, "SIGKILL", signal.SIGTERM))
+
+
+def vps_dispatch_plan(
+    target: str, exp_id: str, arms: dict[str, Any], *, fleet_home: pathlib.Path | None = None
+) -> dict[str, Any]:
+    """Build a remote port-partitioned launch plan without sending unsolicited remote traffic.
+
+    With fleet_home the allocation is recorded per target, so two experiments planned for the same target never
+    share a port; the same experiment planned again keeps its ports.
+    """
+    reg = load_registry(fleet_home) if fleet_home is not None else {"boards": {}}
+    held: dict[str, dict[str, int]] = {}
+    if isinstance(reg.get("remote_ports"), dict) and isinstance(reg["remote_ports"].get(target), dict):
+        held = {e: dict(m) for e, m in reg["remote_ports"][target].items() if isinstance(m, dict)}
+    mine = {a: int(p) for a, p in held.get(exp_id, {}).items() if a in arms}
+    taken = {int(p) for e, m in held.items() if e != exp_id for p in m.values()} | set(mine.values())
+    ports: dict[str, int] = dict(mine)
+    for arm_name in sorted(arms):
+        if arm_name in ports:
+            continue
+        free = next((p for p in range(VPS_EXP_PORT_START, VPS_EXP_PORT_END + 1) if p not in taken), None)
+        if free is None:
+            raise ExpFleetError(f"remote experiment port range {VPS_EXP_PORT_START}-{VPS_EXP_PORT_END} exhausted")
+        ports[arm_name] = free
+        taken.add(free)
+    if fleet_home is not None:
+        reg.setdefault("remote_ports", {}).setdefault(target, {})[exp_id] = ports
+        save_registry(fleet_home, reg)
     return {
         "place": "vps",
         "target": target,

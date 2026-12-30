@@ -29,7 +29,7 @@ class BudgetCaps:
             gh_calls=float(raw["gh_calls"]),
             boards=int(raw["boards"]),
             hours=float(raw["hours"]),
-            max_real_runs=max_real_runs,
+            max_real_runs=int(raw.get("max_real_runs", max_real_runs)),
         )
 
 
@@ -55,8 +55,8 @@ def check_budget(caps: BudgetCaps, snap: BudgetSnapshot) -> str | None:
         return f"budget cap hit: gh_calls {snap.gh_calls} > {int(caps.gh_calls)}"
     if snap.boards > caps.boards:
         return f"budget cap hit: boards {snap.boards} > {caps.boards}"
-    if snap.real_runs > caps.max_real_runs:
-        return f"budget cap hit: real_runs {snap.real_runs} > {caps.max_real_runs}"
+    if snap.real_runs >= caps.max_real_runs:
+        return f"budget cap hit: real_runs {snap.real_runs} >= {caps.max_real_runs}"
     if snap.hours >= caps.hours:
         return f"budget cap hit: hours {snap.hours:.2f} >= {caps.hours:.2f}"
     return None

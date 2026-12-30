@@ -1,12 +1,16 @@
 """Tests for Experiment Engine v1: specs, budgets, Turn-1 preflight abort gate, stamps, fleet mode and runner."""
 from __future__ import annotations
 
+import dataclasses
 import json
 import os
 import pathlib
+import runpy
+import socket
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from unittest import mock
 
@@ -421,7 +425,7 @@ class ExperimentEngineTests(unittest.TestCase):
         # Runner attaches #1538 compaction summary automatically on E-004 paired runs.
         res = runner.run_paired_tasks(
             e004,
-            [{"id": "t1"}],
+            [{"id": f"t{i}"} for i in range(15)],  # 15 tasks x 2 repeats = the 30 pairs the rule names
             executor=lambda _t, arm, _c: {"passed": True, "cost_usd": 1.0 if arm == "control" else 0.7},
             probe=lambda arm, _c, expect: verify_turn1_events(
                 [{"type": "system", "subtype": "init"}, {"type": "result"}],
@@ -439,6 +443,348 @@ class ExperimentEngineTests(unittest.TestCase):
         self.assertEqual(res.verdict, "confirmed")
         self.assertEqual(res.numbers["compaction"]["totals"]["compactions"], 1)
         self.assertEqual(res.numbers["compaction"]["by_arm"][0]["arm"], "E-004:boundary")
+
+    # --- audit hardening: production guard, verdict integrity, budget stops, isolation -------------------------
+
+    def _write_policy(self, **fields: object) -> pathlib.Path:
+        path = self.tmp / "policy.json"
+        path.write_text(json.dumps(fields), encoding="utf-8")
+        return path
+
+    def test_spec_rejects_production_names_declared_in_policy(self) -> None:
+        spec = load_spec(ROOT / "docs" / "experiments" / "E-002" / "spec.yaml")
+        guarded = dataclasses.replace(spec, workload={**spec.workload, "repo": "Acme-Billing-Core"})
+        policy_path = self._write_policy(production_names=["acme-billing-core"])
+        with mock.patch.dict(os.environ, {"BOARD_POLICY": str(policy_path)}):
+            errs = validate_spec(guarded)
+            clean = validate_spec(spec)
+        self.assertTrue(any("acme-billing-core" in e and "forbidden" in e for e in errs), errs)
+        self.assertEqual(clean, [])
+
+    def test_paired_rule_cannot_confirm_below_the_named_sample_size(self) -> None:
+        rule = "reject if Opus wins 21 or more of 30 pairs; adopt if not and cost ratio <= 0.6; else inconclusive"
+        verdict, nums = runner.evaluate_paired_rule(
+            rule, control_wins=1, variant_wins=2, ties=2, control_cost=10.0, variant_cost=1.0
+        )
+        self.assertEqual(verdict, "inconclusive")
+        self.assertEqual(nums["required_pairs"], 30)
+        verdict, _ = runner.evaluate_paired_rule(
+            "adopt if variant wins significantly",
+            control_wins=0, variant_wins=6, ties=0, control_cost=1.0, variant_cost=1.0, min_pairs=30,
+        )
+        self.assertEqual(verdict, "inconclusive")
+        verdict, _ = runner.evaluate_paired_rule(
+            "adopt if variant wins significantly",
+            control_wins=0, variant_wins=6, ties=0, control_cost=1.0, variant_cost=1.0,
+        )
+        self.assertEqual(verdict, "confirmed")
+
+    def _small_spec(self, tasks: int, **budget: float):
+        base = load_spec(ROOT / "docs" / "experiments" / "E-002" / "spec.yaml")
+        return dataclasses.replace(
+            base,
+            workload={**base.workload, "repeats": 1, "task_count": tasks},
+            case_study=True,
+            budget={**base.budget, **budget},
+        )
+
+    def _run_small(self, spec, executor):
+        return runner.run_paired_tasks(
+            spec,
+            [{"id": f"t{i}"} for i in range(int(spec.workload["task_count"]))],
+            executor=executor,
+            probe=lambda _a, _c, _e: Turn1Receipt(ok=True, terminal_seen=True),
+            ledger_path=self.ledger,
+            evidence_dir=self.evidence,
+        )
+
+    def test_budget_stop_before_required_pairs_is_inconclusive_not_confirmed(self) -> None:
+        spec = self._small_spec(5, usd=1.0)
+        res = self._run_small(spec, lambda _t, arm, _c: {"passed": arm != "control", "cost_usd": 0.3 if arm != "control" else 1.0})
+        self.assertEqual(res.verdict, "inconclusive")
+        self.assertLess(res.numbers["pairs"], res.numbers["expected_pairs"])
+        self.assertIn("budget cap hit", res.reason)
+
+    def test_final_slot_lost_runs_invalidate_the_run(self) -> None:
+        spec = self._small_spec(4)  # 8 slots: the 20% lost-run limit is first exceeded by the final slot
+        calls = {"n": 0}
+
+        def executor(_t: dict, _arm: str, _c: dict) -> dict:
+            calls["n"] += 1
+            return {"passed": True, "cost_usd": 0.01, "lost": calls["n"] >= 7}
+
+        res = self._run_small(spec, executor)
+        self.assertEqual(calls["n"], 8)
+        self.assertEqual(res.verdict, "invalid")
+        self.assertIn("lost runs exceeded 20%", res.reason)
+
+    def test_final_slot_budget_overrun_is_recorded(self) -> None:
+        spec = self._small_spec(2, usd=1.0)  # 4 slots; only the final one crosses the cap
+        calls = {"n": 0}
+
+        def executor(_t: dict, _arm: str, _c: dict) -> dict:
+            calls["n"] += 1
+            return {"passed": True, "cost_usd": 2.0 if calls["n"] == 4 else 0.1}
+
+        res = self._run_small(spec, executor)
+        self.assertEqual(calls["n"], 4)
+        self.assertIn("budget cap hit: usd", res.reason)
+        rows = [json.loads(line) for line in self.ledger.read_text(encoding="utf-8").splitlines()]
+        self.assertEqual(rows[-1]["status"], "stopped")
+
+    def test_real_run_cap_stops_dispatch_and_hits_the_cap_exactly(self) -> None:
+        spec = self._small_spec(5, max_real_runs=2)
+        calls = {"n": 0}
+
+        def executor(_t: dict, _arm: str, _c: dict) -> dict:
+            calls["n"] += 1
+            return {"passed": True, "cost_usd": 0.01, "real_run": True}
+
+        res = self._run_small(spec, executor)
+        self.assertEqual(calls["n"], 2)
+        self.assertIn("real_runs", res.reason)
+        self.assertEqual(res.verdict, "inconclusive")
+        self.assertEqual(BudgetCaps.from_dict(spec.budget).max_real_runs, 2)
+
+    def test_behaviour_hash_ignores_venv_git_and_local_settings(self) -> None:
+        root = self.tmp / "checkout"
+        (root / ".venv" / "lib").mkdir(parents=True)
+        (root / ".git").mkdir()
+        (root / "node_modules" / "x").mkdir(parents=True)
+        (root / "board-data").mkdir()
+        (root / "board").mkdir()
+        (root / "board" / "core.py").write_text("X = 1\n", encoding="utf-8")
+        base = generations._behaviour_hash(root)
+        for rel, body in (
+            (".venv/lib/dep.py", "Y = 1\n"),
+            (".git/hooks.py", "Z = 1\n"),
+            ("node_modules/x/i.json", "{}"),
+            ("board-data/state.json", "{}"),
+            ("policy.json", '{"production_names": ["a"]}'),
+            ("board-settings.json", '{"agents": "x"}'),
+            ("authority.md", "# mine"),
+            ("data/ledger.json", "{}"),
+        ):
+            target = root / rel
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_text(body, encoding="utf-8")
+        self.assertEqual(generations._behaviour_hash(root), base)
+        (root / "board" / "core.py").write_text("X = 2\n", encoding="utf-8")
+        self.assertNotEqual(generations._behaviour_hash(root), base)
+
+    def test_replay_script_cannot_escape_the_repository(self) -> None:
+        repo = self.tmp / "replay-repo"
+        repo.mkdir()
+        marker = self.tmp / "ran.txt"
+        outside = self.tmp / "outside.py"
+        outside.write_text(f"import pathlib; pathlib.Path({str(marker)!r}).write_text('x')\n", encoding="utf-8")
+        base = load_spec(ROOT / "docs" / "experiments" / "E-001" / "spec.yaml")
+        (repo / "link.py").symlink_to(outside) if os.name == "posix" else None
+        attempts = ["../outside.py", str(outside)] + (["link.py"] if os.name == "posix" else [])
+        for rel in attempts:
+            spec = dataclasses.replace(base, workload={"replay": rel})
+            res = runner.run_replay(spec, repo_root=repo, ledger_path=self.ledger)
+            self.assertEqual(res.verdict, "invalid", rel)
+            self.assertIn("escapes the repository", res.reason)
+        self.assertFalse(marker.exists())
+
+    def test_turn1_tuple_format_skill_events_are_paired_and_checked(self) -> None:
+        expect = Turn1Expectation(expected_skill="core:review-work")
+        good = verify_turn1_events(
+            [
+                ("t", "tool_use Skill", json.dumps({"skill": "core:review-work"})),
+                ("t", "tool_result", "loaded"),
+                {"type": "result"},
+            ],
+            expect,
+            observed_env={"BOARD_NO_FAILOVER": "1"},
+        )
+        self.assertTrue(good.ok, good.reason)
+        self.assertEqual(good.skills_succeeded, ("core:review-work",) if isinstance(good.skills_succeeded, tuple) else ["core:review-work"])
+        no_result = verify_turn1_events(
+            [("t", "tool_use Skill", json.dumps({"skill": "core:review-work"})), {"type": "result"}],
+            expect,
+            observed_env={"BOARD_NO_FAILOVER": "1"},
+        )
+        self.assertFalse(no_result.ok)
+        self.assertIn("tool_result", no_result.reason)
+        unreadable = verify_turn1_events(
+            [("t", "tool_use Skill", "not json"), {"type": "result"}], expect, observed_env={"BOARD_NO_FAILOVER": "1"}
+        )
+        self.assertFalse(unreadable.ok)
+        self.assertIn("without a readable skill name", unreadable.reason)
+        errored = verify_turn1_events(
+            [
+                ("t", "tool_use Skill", {"skill": "core:review-work"}),
+                ("t", "tool_result", "Unknown skill: core:review-work"),
+                {"type": "result"},
+            ],
+            expect,
+            observed_env={"BOARD_NO_FAILOVER": "1"},
+        )
+        self.assertFalse(errored.ok)
+
+    def test_turn1_fails_closed_when_no_failover_is_not_observed(self) -> None:
+        events = [{"type": "system", "subtype": "init"}, {"type": "result"}]
+        for env in (None, {}, {"BOARD_COMPACTION_MODE": "off"}):
+            rec = verify_turn1_events(events, Turn1Expectation(), observed_env=env)
+            self.assertFalse(rec.ok)
+            self.assertIn("BOARD_NO_FAILOVER not observed", rec.reason)
+        self.assertTrue(verify_turn1_events(events, Turn1Expectation(), observed_env={"BOARD_NO_FAILOVER": "1"}).ok)
+        self.assertTrue(verify_turn1_events(events, Turn1Expectation(no_failover=False)).ok)
+
+    def test_arm_without_compaction_does_not_inherit_compaction_env(self) -> None:
+        leak = {
+            "BOARD_COMPACTION_MODE": "boundary",
+            "CLAUDE_CODE_AUTO_COMPACT_WINDOW": "400000",
+            "CLAUDE_AUTOCOMPACT_PCT_OVERRIDE": "50",
+            "DISABLE_AUTO_COMPACT": "1",
+            "KEEP_ME": "yes",
+        }
+        env = exp_fleet._build_env(
+            name="E-002-control-0", exp_id="E-002", arm="control", port=7900, data_dir=self.tmp / "d",
+            settings_file=self.tmp / "s.json", policy_file=self.tmp / "p.json", authority_file=self.tmp / "a.md",
+            use_fixture=True, fake_gh_env={}, arm_cfg={"effort": "low"}, base_env=leak,
+        )
+        for key in leak:
+            if key != "KEEP_ME":
+                self.assertNotIn(key, env)
+        self.assertEqual(env["KEEP_ME"], "yes")
+        env_on = exp_fleet._build_env(
+            name="n", exp_id="E-004", arm="boundary", port=7901, data_dir=self.tmp / "d",
+            settings_file=self.tmp / "s.json", policy_file=self.tmp / "p.json", authority_file=self.tmp / "a.md",
+            use_fixture=True, fake_gh_env={}, arm_cfg={"compaction": "boundary"}, base_env=leak,
+        )
+        self.assertEqual(env_on["BOARD_COMPACTION_MODE"], "boundary")
+
+    def test_remote_ports_are_tracked_across_experiments_and_released(self) -> None:
+        home = self.tmp / "remote-home"
+        first = exp_fleet.vps_dispatch_plan("board-2", "E-002", {"control": {}, "sonnet": {}}, fleet_home=home)
+        second = exp_fleet.vps_dispatch_plan("board-2", "E-004", {"control": {}, "boundary": {}}, fleet_home=home)
+        self.assertEqual(set(first["arms"].values()), {7840, 7841})
+        self.assertEqual(set(second["arms"].values()), {7842, 7843})
+        again = exp_fleet.vps_dispatch_plan("board-2", "E-002", {"control": {}, "sonnet": {}}, fleet_home=home)
+        self.assertEqual(again["arms"], first["arms"])
+        other_target = exp_fleet.vps_dispatch_plan("board-3", "E-004", {"control": {}}, fleet_home=home)
+        self.assertEqual(other_target["arms"], {"control": 7840})
+        exp_fleet.down(home, exp_id="E-002")
+        third = exp_fleet.vps_dispatch_plan("board-2", "AA-001", {"a": {}, "b": {}}, fleet_home=home)
+        self.assertEqual(set(third["arms"].values()), {7840, 7841})
+        with self.assertRaises(exp_fleet.ExpFleetError):
+            exp_fleet.vps_dispatch_plan("board-2", "E-009", {f"a{i}": {} for i in range(7)}, fleet_home=home)
+
+    def test_experiment_state_refuses_production_data_and_ports(self) -> None:
+        for bad in (ROOT / "data", ROOT / "data" / "exp-fleet", self.tmp / "board-data", self.tmp / "board-data" / "x"):
+            with self.assertRaises(exp_fleet.ExpFleetError):
+                exp_fleet.reject_production_data(bad, ROOT)
+        ok = exp_fleet.reject_production_data(self.tmp / "scratch", ROOT)
+        self.assertEqual(ok, (self.tmp / "scratch").resolve())
+        for start, end in ((7820, 7820), (7821, 7830), (7810, 7825)):
+            with self.assertRaises(exp_fleet.ExpFleetError):
+                exp_fleet.allocate_port(set(), start=start, end=end)
+
+    def test_experiment_clis_default_outside_production_and_reject_it(self) -> None:
+        for name in ("exp_fleet.py", "experiment.py"):
+            ns = runpy.run_path(str(ROOT / "scripts" / name), run_name="not_main")
+            self.assertIn("main", ns)
+        default_fleet = exp_fleet.default_home("fleet")
+        default_data = exp_fleet.default_home("data")
+        for d in (default_fleet, default_data):
+            self.assertFalse(d.resolve().is_relative_to((ROOT / "data").resolve()))
+        spec_path = ROOT / "docs" / "experiments" / "E-002" / "spec.yaml"
+        fleet_cli = ROOT / "scripts" / "exp_fleet.py"
+        proc = subprocess.run(
+            [sys.executable, "-I", str(fleet_cli), "--fleet-home", str(ROOT / "data" / "exp-fleet"), "status"],
+            capture_output=True, text=True, timeout=60,
+        )
+        self.assertEqual(proc.returncode, 1)
+        self.assertIn("production data", proc.stderr)
+        proc = subprocess.run(
+            [sys.executable, "-I", str(ROOT / "scripts" / "experiment.py"), "--data", str(ROOT / "data"), "check", str(spec_path)],
+            capture_output=True, text=True, timeout=60,
+        )
+        self.assertEqual(proc.returncode, 1)
+        self.assertIn("production data", proc.stderr)
+        # E-002 has 2 arms and a boards cap of 4: 3 copies would need 6 boards and must not launch anything.
+        home = self.tmp / "cap-home"
+        proc = subprocess.run(
+            [sys.executable, "-I", str(fleet_cli), "--fleet-home", str(home), "up", str(spec_path), "--copies", "3"],
+            capture_output=True, text=True, timeout=60,
+        )
+        self.assertEqual(proc.returncode, 1)
+        self.assertIn("exceeds budget boards cap 4", proc.stderr)
+        self.assertEqual(exp_fleet.status(home), [])
+
+    def _fake_repo(self, name: str, *, child_pid_file: pathlib.Path | None = None) -> pathlib.Path:
+        repo = self.tmp / name
+        repo.mkdir()
+        child = ""
+        if child_pid_file is not None:
+            child = (
+                "import subprocess, sys, pathlib\n"
+                "kid = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(120)'])\n"
+                f"pathlib.Path({str(child_pid_file)!r}).write_text(str(kid.pid))\n"
+            )
+        (repo / "server.py").write_text(
+            "import http.server, json, os\n" + child +
+            "class H(http.server.BaseHTTPRequestHandler):\n"
+            "    def do_GET(self):\n"
+            "        body = json.dumps({'ok': True, 'running': 'fake'}).encode()\n"
+            "        self.send_response(200); self.send_header('Content-Length', str(len(body))); self.end_headers()\n"
+            "        self.wfile.write(body)\n"
+            "    def log_message(self, *a): pass\n"
+            "http.server.HTTPServer(('127.0.0.1', int(os.environ['BOARD_PORT'])), H).serve_forever()\n",
+            encoding="utf-8",
+        )
+        return repo
+
+    @unittest.skipUnless(os.name == "posix", "process groups are a POSIX feature")
+    def test_fleet_down_stops_the_process_group_and_refuses_a_recycled_pid(self) -> None:
+        kid_file = self.tmp / "kid.pid"
+        repo = self._fake_repo("grp-repo", child_pid_file=kid_file)
+        home = self.tmp / "grp-home"
+        boards = exp_fleet.up(
+            exp_id="E-900", arms={"a": {}}, fleet_home=home, repo_root=repo, use_fake_gh=False,
+            port_start=7930, port_end=7939,
+        )
+        pid = boards[0]["pid"]
+        deadline = time.monotonic() + 10
+        while not kid_file.is_file() and time.monotonic() < deadline:
+            time.sleep(0.05)
+        kid = int(kid_file.read_text(encoding="utf-8"))
+        self.assertEqual(os.getpgid(pid), pid)
+        self.assertEqual(os.getpgid(kid), pid)
+        self.assertTrue(boards[0]["identity"])
+        # A registry entry whose pid was recycled by another process must not be killed.
+        reg = exp_fleet.load_registry(home)
+        reg["boards"]["E-900-a-0"]["identity"] = "1"
+        exp_fleet.save_registry(home, reg)
+        exp_fleet.down(home, exp_id="E-900")
+        self.assertTrue(exp_fleet._pid_alive(pid))
+        reg["boards"]["E-900-a-0"]["identity"] = boards[0]["identity"]
+        exp_fleet.save_registry(home, reg)
+        exp_fleet.down(home, exp_id="E-900")
+        end = time.monotonic() + 10
+        while (exp_fleet._pid_alive(pid) or exp_fleet._pid_alive(kid)) and time.monotonic() < end:
+            time.sleep(0.05)
+        self.assertFalse(exp_fleet._pid_alive(pid))
+        self.assertFalse(exp_fleet._pid_alive(kid))
+
+    @unittest.skipUnless(os.name == "posix", "process groups are a POSIX feature")
+    def test_fleet_up_rolls_back_started_arms_when_a_later_arm_fails(self) -> None:
+        repo = self._fake_repo("rb-repo")
+        home = self.tmp / "rb-home"
+        with socket.socket() as sock:
+            sock.bind(("127.0.0.1", 0))
+            port = sock.getsockname()[1]
+        with self.assertRaises(exp_fleet.ExpFleetError):
+            exp_fleet.up(
+                exp_id="E-901", arms={"a": {}, "b": {}}, fleet_home=home, repo_root=repo, use_fake_gh=False,
+                port_start=port, port_end=port,  # one port: the second arm cannot be placed
+            )
+        self.assertEqual(exp_fleet.load_registry(home)["boards"], {})
+        with self.assertRaises(OSError):
+            socket.create_connection(("127.0.0.1", port), timeout=1).close()
 
     def test_store_orphan_start_notes_do_not_corrupt_reviews_import(self) -> None:
         """Startup orphan decision logging must not trigger a circular reviews import via generations."""

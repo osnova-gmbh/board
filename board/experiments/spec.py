@@ -294,17 +294,10 @@ def load_spec(path: pathlib.Path) -> ExperimentSpec:
 
 
 def _production_names() -> list[str]:
-    try:
-        from .. import policy
-        names = getattr(policy, "production_repos", None)
-        if callable(names):
-            return [str(x).lower() for x in names() if x]
-        raw = policy.load().get("production_repos") if hasattr(policy, "load") else []
-        if isinstance(raw, list):
-            return [str(x).lower() for x in raw if x]
-    except Exception:
-        return []
-    return []
+    """Names the user's policy declares as production (policy key production_names)."""
+    from .. import policy
+    raw = policy.load().get("production_names")
+    return [str(x).strip().lower() for x in raw if isinstance(x, str) and x.strip()] if isinstance(raw, list) else []
 
 
 def _factor_key(factor: dict[str, Any]) -> str:

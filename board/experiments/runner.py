@@ -58,8 +58,13 @@ def evaluate_paired_rule(
     ties: int,
     control_cost: float,
     variant_cost: float,
+    min_pairs: int = 0,
 ) -> tuple[str, dict[str, Any]]:
-    """Apply the written paired comparison rule arithmetically and return (verdict, stats)."""
+    """Apply the written paired comparison rule arithmetically and return (verdict, stats).
+
+    A rule that names its sample ("... of 30 pairs") or a caller-supplied min_pairs can only confirm once that many
+    pairs were scored; a smaller sample is inconclusive however good it looks.
+    """
     pairs = control_wins + variant_wins + ties
     cost_ratio = round(variant_cost / control_cost, 4) if control_cost > 0 else 1.0
     p_val = round(exact_sign_test_p(control_wins, variant_wins), 6)
@@ -75,16 +80,18 @@ def evaluate_paired_rule(
     }
     m_rej = _OPUS_WIN_REJECT_RE.search(rule)
     m_cost = _COST_RATIO_RE.search(rule)
+    required = max(int(min_pairs), int(m_rej.group(2)) if m_rej else 0)
+    nums["required_pairs"] = required
     if m_rej:
         rej_wins = int(m_rej.group(1))
         if control_wins >= rej_wins:
             return ("refuted", nums)
-        if m_cost and cost_ratio <= float(m_cost.group(1)) and pairs > 0:
+        if m_cost and cost_ratio <= float(m_cost.group(1)) and pairs > 0 and pairs >= required:
             return ("confirmed", nums)
         return ("inconclusive", nums)
     if pairs > 0 and p_val <= 0.05 and control_wins > variant_wins:
         return ("refuted", nums)
-    if pairs > 0 and exact_sign_test_p(variant_wins, control_wins) <= 0.05:
+    if pairs > 0 and pairs >= required and exact_sign_test_p(variant_wins, control_wins) <= 0.05:
         return ("confirmed", nums)
     return ("inconclusive", nums)
 
@@ -117,7 +124,18 @@ def run_replay(
         append_event(ledger_path, {"id": spec.id, "status": "invalid", "verdict": "invalid", "reason": res.reason})
         return res
     script_rel = str(spec.workload.get("replay") or "").strip()
-    script_path = repo_root / script_rel
+    script_path = (repo_root / script_rel).resolve() if script_rel else repo_root
+    if script_rel and not script_path.is_relative_to(repo_root.resolve()):
+        res = ResultRecord(
+            id=spec.id,
+            verdict="invalid",
+            numbers={},
+            generations={},
+            spent={},
+            reason=f"replay script escapes the repository: {script_rel}",
+        )
+        append_event(ledger_path, {"id": spec.id, "status": "invalid", "verdict": "invalid", "reason": res.reason})
+        return res
     if not script_rel or not script_path.is_file():
         res = ResultRecord(
             id=spec.id,
@@ -257,34 +275,35 @@ def run_paired_tasks(
 
     repeats = int(spec.workload.get("repeats") or 1)
     schedule = build_paired_schedule(tasks, arm_names, repeats=repeats, seed=seed)
+    expected_pairs = len(tasks) * repeats
     append_event(ledger_path, {"id": spec.id, "status": "running", "scheduled": len(schedule)})
 
     outcomes: dict[str, dict[str, dict[str, Any]]] = {}
     spent_usd = 0.0
     lost_runs = 0
     total_runs = 0
+    real_runs = 0
     stop_verdict = ""
     stop_reason = ""
+
+    def _stop_hit() -> tuple[str, str] | None:
+        snap = BudgetSnapshot(
+            usd=max(spent_usd, collect_spend_from_usage(arm_data_dirs or [])),
+            window_share=window_share_fn() if window_share_fn else 0.0,
+            gh_calls=count_gh_calls(gh_logs or []),
+            boards=len(arm_names),
+            real_runs=real_runs,
+            hours=(time.monotonic() - t0) / 3600.0,
+            lost_runs=lost_runs,
+            total_runs=total_runs,
+        )
+        return check_stop_rules(caps, snap)
 
     for slot in schedule:
         if not abort.can_dispatch():
             stop_verdict, stop_reason = "invalid", abort.reason
             break
-        elapsed_h = (time.monotonic() - t0) / 3600.0
-        ledger_usd = collect_spend_from_usage(arm_data_dirs or [])
-        gh_calls = count_gh_calls(gh_logs or [])
-        w_share = window_share_fn() if window_share_fn else 0.0
-        snap = BudgetSnapshot(
-            usd=max(spent_usd, ledger_usd),
-            window_share=w_share,
-            gh_calls=gh_calls,
-            boards=len(arm_names),
-            real_runs=0,
-            hours=elapsed_h,
-            lost_runs=lost_runs,
-            total_runs=total_runs,
-        )
-        hit = check_stop_rules(caps, snap)
+        hit = _stop_hit()
         if hit is not None:
             stop_verdict, stop_reason = hit
             break
@@ -296,11 +315,18 @@ def run_paired_tasks(
         spent_usd += float(result.get("cost_usd") or 0.0)
         if result.get("lost"):
             lost_runs += 1
+        if result.get("real_run"):
+            real_runs += 1
         t1_receipt = result.get("turn1_receipt")
         if isinstance(t1_receipt, Turn1Receipt) and not abort.record_receipt(arm_name, str(task["id"]), t1_receipt):
             stop_verdict, stop_reason = "invalid", abort.reason
             break
         outcomes.setdefault(slot["pair_id"], {})[arm_name] = result
+        # Re-check after every slot, the last one included: a final-slot overrun or lost-run spike must not slip by.
+        hit = _stop_hit()
+        if hit is not None:
+            stop_verdict, stop_reason = hit
+            break
 
     # Compute pair-level arithmetic verdict (unless aborted invalid before scoring).
     elapsed_h = round((time.monotonic() - t0) / 3600.0, 4)
@@ -342,8 +368,10 @@ def run_paired_tasks(
             ties=ties,
             control_cost=c_cost,
             variant_cost=v_cost,
+            min_pairs=expected_pairs,
         )
         nums["tasks_started"] = total_runs
+        nums["expected_pairs"] = expected_pairs
         if arm_data_dirs and (
             spec.factor.get("setting") == "compaction" or any("compaction" in cfg for cfg in spec.arms.values())
         ):
@@ -351,11 +379,12 @@ def run_paired_tasks(
         if spec.id.startswith("AA-"):
             # A/A sanity pass: requires at least one completed pair, no early stop, and no large gap.
             pairs = c_wins + v_wins + ties
-            if stop_verdict == "stopped" or pairs == 0:
+            if (stop_verdict == "stopped" and pairs < expected_pairs) or pairs == 0:
                 verdict = "inconclusive"
             else:
                 verdict = "confirmed" if abs(c_wins - v_wins) <= max(2, int(0.4 * pairs)) else "invalid"
-        elif stop_verdict == "stopped" and (c_wins + v_wins + ties) == 0:
+        elif stop_verdict == "stopped" and (c_wins + v_wins + ties) < expected_pairs:
+            # Stopped before the planned sample was scored: whatever the partial numbers say, it is not a verdict.
             verdict = "inconclusive"
         res = ResultRecord(
             id=spec.id,

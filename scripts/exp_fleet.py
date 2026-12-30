@@ -18,7 +18,8 @@ from board.experiments import spec as exp_spec  # noqa: E402
 
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__)
-    ap.add_argument("--fleet-home", default=str(ROOT / "data" / "exp-fleet"))
+    ap.add_argument("--fleet-home", default=str(exp_fleet.default_home("fleet")),
+                    help="registry and per-board state; must not be inside production data/ or a board-data folder")
     ap.add_argument("--repo-root", default=str(ROOT))
     sub = ap.add_subparsers(dest="command", required=True)
 
@@ -53,15 +54,21 @@ def main(argv: list[str] | None = None) -> int:
     vp.add_argument("--target", default="board-2")
 
     args = ap.parse_args(argv)
-    fleet_home = pathlib.Path(args.fleet_home)
     repo_root = pathlib.Path(args.repo_root)
 
     try:
+        fleet_home = exp_fleet.reject_production_data(pathlib.Path(args.fleet_home), repo_root)
         if args.command == "up":
             loaded = exp_spec.load_spec(pathlib.Path(args.spec))
             errs = exp_spec.validate_spec(loaded)
             if errs:
                 print("\n".join(f"spec error: {e}" for e in errs), file=sys.stderr)
+                return 1
+            wanted = len(loaded.arms) * args.copies
+            cap = int(loaded.budget["boards"])
+            if args.copies < 1 or wanted > cap:
+                print(f"spec error: {wanted} boards ({len(loaded.arms)} arms x {args.copies} copies) exceeds "
+                      f"budget boards cap {cap}", file=sys.stderr)
                 return 1
             launched = exp_fleet.up(
                 exp_id=loaded.id,
@@ -99,7 +106,7 @@ def main(argv: list[str] | None = None) -> int:
             print(json.dumps({"stopped": stopped}, indent=2))
         elif args.command == "vps-plan":
             loaded = exp_spec.load_spec(pathlib.Path(args.spec))
-            print(json.dumps(exp_fleet.vps_dispatch_plan(args.target, loaded.id, loaded.arms), indent=2))
+            print(json.dumps(exp_fleet.vps_dispatch_plan(args.target, loaded.id, loaded.arms, fleet_home=fleet_home), indent=2))
     except (exp_fleet.ExpFleetError, exp_spec.SpecError, ValueError) as exc:
         print(f"exp_fleet {args.command}: {exc}", file=sys.stderr)
         return 1
