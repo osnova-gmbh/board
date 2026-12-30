@@ -26,7 +26,7 @@ import math
 import os
 import pathlib
 import tempfile
-from collections.abc import Iterable, Mapping
+from collections.abc import Callable, Iterable, Mapping
 from dataclasses import asdict, dataclass
 from typing import Any
 
@@ -34,6 +34,9 @@ STATE_FILE = "supervisor-handover-state.json"
 DEFAULT_THRESHOLD_PCT = 5.0
 MAX_THRESHOLD_PCT = 50.0
 DEFAULT_LOCK_HOURS = 6.0
+MAX_LOCK_HOURS = 8760.0
+MIN_TIMESTAMP = 0.0
+MAX_TIMESTAMP = 253402300799.0
 
 Now = float | _dt.datetime | None
 
@@ -111,7 +114,10 @@ def supervisor_order(settings: Mapping[str, Any] | None) -> list[str]:
 def _finite_float(value: Any) -> float | None:
     if isinstance(value, bool) or not isinstance(value, (int, float)):
         return None
-    val = float(value)
+    try:
+        val = float(value)
+    except (TypeError, ValueError, OverflowError):
+        return None
     return val if math.isfinite(val) else None
 
 
@@ -132,7 +138,7 @@ def _number(settings: Mapping[str, Any] | None, key: str, default: float, *, sec
                 return default
             try:
                 value = float(raw)
-            except (TypeError, ValueError):
+            except (TypeError, ValueError, OverflowError):
                 return default
             return value if math.isfinite(value) else default
     return default
@@ -145,7 +151,7 @@ def handover_threshold_pct(settings: Mapping[str, Any] | None) -> float:
 
 def handover_lock_hours(settings: Mapping[str, Any] | None) -> float:
     value = _number(settings, "supervisor_handover_lock_hours", DEFAULT_LOCK_HOURS, section_key="lock_hours")
-    return max(0.0, value)
+    return min(MAX_LOCK_HOURS, max(0.0, value))
 
 
 def handover_config(settings: Mapping[str, Any] | None) -> dict[str, Any]:
@@ -188,20 +194,36 @@ def _epoch(now: Now) -> float:
     if isinstance(now, _dt.datetime):
         if now.tzinfo is None:
             now = now.replace(tzinfo=_dt.UTC)
-        return now.timestamp()
-    return float(now)
+        try:
+            secs = now.timestamp()
+        except (OverflowError, OSError, ValueError) as exc:
+            raise ValueError("timestamp out of range") from exc
+    else:
+        parsed = _finite_float(now)
+        if parsed is None:
+            raise ValueError("timestamp must be a finite number")
+        secs = parsed
+    if not math.isfinite(secs) or not (MIN_TIMESTAMP <= secs <= MAX_TIMESTAMP):
+        raise ValueError("timestamp out of range")
+    return secs
 
 
 def _iso(secs: float) -> str:
-    return _dt.datetime.fromtimestamp(secs, _dt.UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+    if not math.isfinite(secs) or not (MIN_TIMESTAMP <= secs <= MAX_TIMESTAMP):
+        raise ValueError("timestamp out of range")
+    d = _dt.datetime(1970, 1, 1, tzinfo=_dt.UTC) + _dt.timedelta(seconds=secs)
+    return d.strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
-def _parse(stamp: Any) -> float | None:
-    finite = _finite_float(stamp)
-    if finite is not None:
-        return finite
-    if isinstance(stamp, (int, float, bool)):
+def parse_timestamp(stamp: Any) -> float | None:
+    """Parse a bounded UTC timestamp (epoch int/float or ISO-8601 string), or None if invalid/out of range."""
+    if isinstance(stamp, bool):
         return None
+    if isinstance(stamp, (int, float)):
+        finite = _finite_float(stamp)
+        if finite is None or not (MIN_TIMESTAMP <= finite <= MAX_TIMESTAMP):
+            return None
+        return finite
     if not isinstance(stamp, str) or not stamp.strip():
         return None
     try:
@@ -210,7 +232,16 @@ def _parse(stamp: Any) -> float | None:
         return None
     if d.tzinfo is None:
         d = d.replace(tzinfo=_dt.UTC)
-    return d.timestamp()
+    try:
+        secs = d.timestamp()
+    except (OverflowError, OSError, ValueError):
+        return None
+    if not math.isfinite(secs) or not (MIN_TIMESTAMP <= secs <= MAX_TIMESTAMP):
+        return None
+    return secs
+
+
+_parse = parse_timestamp
 
 
 def remaining_of(reading: Any) -> float | None:
@@ -369,6 +400,7 @@ def record_handover(decision: HandoverDecision, settings: Mapping[str, Any] | No
     """The lock state to persist once a handover fired."""
     secs = _epoch(now)
     stamp = _iso(secs)
+    next_secs = min(MAX_TIMESTAMP, max(MIN_TIMESTAMP, secs + handover_lock_hours(settings) * 3600.0))
     state: dict[str, Any] = {
         "last_fired_at": stamp,
         "last_triggered_at": stamp,
@@ -376,7 +408,7 @@ def record_handover(decision: HandoverDecision, settings: Mapping[str, Any] | No
         "to_engine": decision.to_engine,
         "remaining_pct": decision.remaining_pct,
         "reason": decision.reason,
-        "next_allowed_at": _iso(secs + handover_lock_hours(settings) * 3600.0),
+        "next_allowed_at": _iso(next_secs),
     }
     if brief:
         state["brief"] = brief
@@ -533,17 +565,35 @@ def _items(values: Iterable[Any] | None) -> list[str]:
     return out
 
 
-def _section(title: str, values: list[str]) -> list[str]:
+def _section(
+    title: str,
+    values: list[str],
+    *,
+    fence_untrusted: Callable[[str, list[str]], list[str]] | None = None,
+) -> list[str]:
     lines = [f"## {title}", ""]
-    lines += [f"- {v}" for v in values] if values else ["- none"]
+    if not values:
+        lines.append("- none")
+    elif fence_untrusted is not None:
+        lines += fence_untrusted(title, [f"- {v}" for v in values])
+    else:
+        lines += [f"- {v}" for v in values]
     lines.append("")
     return lines
 
 
-def render_handover_brief(decision: HandoverDecision, *, generation: int | None = None,
-                          open_threads: Iterable[Any] | None = None, open_prs: Iterable[Any] | None = None,
-                          directives: Iterable[str] | None = None, next_actions: Iterable[str] | None = None,
-                          now: Now = None) -> str:
+def render_handover_brief(
+    decision: HandoverDecision,
+    *,
+    generation: int | None = None,
+    open_threads: Iterable[Any] | None = None,
+    open_prs: Iterable[Any] | None = None,
+    directives: Iterable[str] | None = None,
+    next_actions: Iterable[str] | None = None,
+    now: Now = None,
+    fence_rule: str = "",
+    fence_untrusted: Callable[[str, list[str]], list[str]] | None = None,
+) -> str:
     """A deterministic Markdown brief for the next supervisor ("Board N+1" when the current generation N is given)."""
     title = f"Board {generation + 1}" if generation is not None else "Next supervisor"
     remaining = "unknown" if decision.remaining_pct is None else f"{decision.remaining_pct:g}%"
@@ -557,8 +607,12 @@ def render_handover_brief(decision: HandoverDecision, *, generation: int | None 
         f"- Reason: {decision.reason}",
         "",
     ]
-    lines += _section("Open threads", _items(open_threads))
-    lines += _section("Open pull requests", _items(open_prs))
+    thread_items = _items(open_threads)
+    pr_items = _items(open_prs)
+    if fence_rule and (thread_items or pr_items):
+        lines += [fence_rule, ""]
+    lines += _section("Open threads", thread_items, fence_untrusted=fence_untrusted)
+    lines += _section("Open pull requests", pr_items, fence_untrusted=fence_untrusted)
     lines += _section("Standing directives", _items(directives))
     lines += _section("Next actions", _items(next_actions))
     return "\n".join(lines).rstrip() + "\n"

@@ -3896,6 +3896,7 @@ class H(BaseHTTPRequestHandler):
         if self.path in ("/api/supervisor/handover/check", "/api/supervisor/handover/trigger"):
             if not self._page_or_supervisor():
                 return self._json(403, {"error": "only the board page or a signed supervisor controls supervisor handover"})
+            from . import supervisor_handover as _sh
             raw_settings = body.get("settings")
             if raw_settings is not None and not isinstance(raw_settings, dict):
                 return self._json(400, {"error": "settings must be an object"})
@@ -3907,57 +3908,60 @@ class H(BaseHTTPRequestHandler):
                 return self._json(400, {"error": "engine must be a string"})
             engine_arg = (raw_engine or "").strip()
             rem_arg = body["remaining_pct"] if "remaining_pct" in body else orch._UNSET
+            if rem_arg is not orch._UNSET and rem_arg is not None:
+                if isinstance(rem_arg, bool):
+                    return self._json(400, {"error": "remaining_pct must be a finite number or quota object"})
+                if isinstance(rem_arg, (int, float)) and _sh._finite_float(rem_arg) is None:
+                    return self._json(400, {"error": "remaining_pct must be a finite number or quota object"})
             if self.path == "/api/supervisor/handover/check":
                 raw_lock = body.get("lock_state") if "lock_state" in body else body.get("lock")
                 if raw_lock is not None and not isinstance(raw_lock, dict):
                     return self._json(400, {"error": "lock_state must be an object"})
+                if isinstance(raw_lock, dict) and raw_lock.get("next_allowed_at") not in (None, ""):
+                    if _sh.parse_timestamp(raw_lock.get("next_allowed_at")) is None:
+                        return self._json(400, {"error": "lock_state.next_allowed_at must be a valid UTC timestamp within 1970..9999"})
                 raw_now = body.get("now")
                 now_arg: Any = None
                 if raw_now is not None:
-                    if isinstance(raw_now, bool):
-                        return self._json(400, {"error": "now must be a finite number or ISO timestamp"})
-                    if isinstance(raw_now, (int, float)):
-                        import math as _math
-                        if not _math.isfinite(float(raw_now)):
-                            return self._json(400, {"error": "now must be a finite number or ISO timestamp"})
-                        now_arg = float(raw_now)
-                    elif isinstance(raw_now, str):
-                        from . import supervisor_handover as _sh
-                        parsed_now = _sh._parse(raw_now)
-                        if parsed_now is None:
-                            return self._json(400, {"error": "now must be a finite number or ISO timestamp"})
-                        now_arg = parsed_now
-                    else:
-                        return self._json(400, {"error": "now must be a finite number or ISO timestamp"})
+                    parsed_now = _sh.parse_timestamp(raw_now)
+                    if parsed_now is None:
+                        return self._json(400, {"error": "now must be a valid UTC timestamp within 1970..9999"})
+                    now_arg = parsed_now
                 lock_arg = raw_lock if raw_lock is not None else orch._UNSET
-                res = orch.supervisor_handover_check(
-                    settings=raw_settings,
-                    engine=engine_arg,
-                    quotas=raw_quotas,
-                    remaining_pct=rem_arg,
-                    lock_state=lock_arg,
-                    now=now_arg,
-                )
+                try:
+                    res = orch.supervisor_handover_check(
+                        settings=raw_settings,
+                        engine=engine_arg,
+                        quotas=raw_quotas,
+                        remaining_pct=rem_arg,
+                        lock_state=lock_arg,
+                        now=now_arg,
+                    )
+                except (ValueError, OverflowError) as exc:
+                    return self._json(400, {"error": str(exc)})
                 return self._json(200, res)
             raw_gen = body.get("generation")
-            if raw_gen is not None and (isinstance(raw_gen, bool) or not isinstance(raw_gen, int)):
-                return self._json(400, {"error": "generation must be an integer"})
+            if raw_gen is not None and (isinstance(raw_gen, bool) or not isinstance(raw_gen, int) or not (0 <= raw_gen <= 1_000_000)):
+                return self._json(400, {"error": "generation must be an integer between 0 and 1000000"})
             for list_field in ("open_threads", "open_prs", "directives", "next_actions"):
                 val = body.get(list_field)
                 if val is not None and not isinstance(val, list):
                     return self._json(400, {"error": f"{list_field} must be a list"})
-            code, res = orch.supervisor_handover_trigger(
-                settings=raw_settings,
-                engine=engine_arg,
-                quotas=raw_quotas,
-                remaining_pct=rem_arg,
-                actor=self._creator(),
-                generation=raw_gen,
-                open_threads=body.get("open_threads"),
-                open_prs=body.get("open_prs"),
-                directives=body.get("directives"),
-                next_actions=body.get("next_actions"),
-            )
+            try:
+                code, res = orch.supervisor_handover_trigger(
+                    settings=raw_settings,
+                    engine=engine_arg,
+                    quotas=raw_quotas,
+                    remaining_pct=rem_arg,
+                    actor=self._creator(),
+                    generation=raw_gen,
+                    open_threads=body.get("open_threads"),
+                    open_prs=body.get("open_prs"),
+                    directives=body.get("directives"),
+                    next_actions=body.get("next_actions"),
+                )
+            except (ValueError, OverflowError) as exc:
+                return self._json(400, {"error": str(exc)})
             return self._json(code, res)
         if (settle_match := _CARD_SETTLE_RE.match(self.path.split("?", 1)[0])) is not None:
             if not self._page_or_supervisor():

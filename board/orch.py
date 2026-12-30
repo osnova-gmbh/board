@@ -724,6 +724,7 @@ def supervisor_handover_trigger(
             "brief": "",
         }
     threads_for_brief = _handover_open_threads() if open_threads is None else open_threads
+    marker = fence.new_marker()
     brief_text = supervisor_handover.render_handover_brief(
         decision,
         generation=generation,
@@ -732,6 +733,8 @@ def supervisor_handover_trigger(
         directives=directives,
         next_actions=next_actions,
         now=now,
+        fence_rule=fence.RULE,
+        fence_untrusted=lambda label, rows: fence.lines(label, rows, marker),
     )
     acquired, stored_lock = supervisor_handover.try_acquire_lock(
         repo,
