@@ -31,7 +31,7 @@ KEEP_MAX = 500                  # cached answers kept, at most
 RATE_LIMITED = re.compile(r"(?i)rate limit|HTTP 403: API rate|secondary rate")
 _WRITE_FLAGS = frozenset({"-X", "--method", "-f", "-F", "--field", "--raw-field", "--input"})
 _DIFF_VIEW_FIELDS = frozenset({"files", "additions", "deletions", "headRefName", "headRefOid", "state", "url", "statusCheckRollup"})
-_HEX40 = re.compile(r"^[0-9a-f]{40}$", re.IGNORECASE)
+_HEX40 = re.compile(r"^[0-9a-f]{40,64}$", re.IGNORECASE)
 
 
 def _run(args: list[str], cwd: str | None, timeout: float) -> tuple[int, str, str]:

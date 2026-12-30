@@ -53,7 +53,7 @@ from .engines.caps import ANTIGRAVITY, CODEX
 # Underscores are valid anywhere in branch names (e.g., _win_fix, feat/win_acl_fix).
 REQUEST = re.compile(
     r"(?im)^[ \t>*_`-]*WINDOWS[ \t]+VERIFY[ \t]+REQUEST[*_`]*[ \t]*:[ \t*`]*"
-    r"([\w.-]+/[\w.-]+)@([A-Za-z0-9_][A-Za-z0-9._/-]*)[*`]*[ \t]+[*`]*([0-9a-f]{40})\b([^\r\n]*)"
+    r"([\w.-]+/[\w.-]+)@([A-Za-z0-9_][A-Za-z0-9._/-]*)[*`]*[ \t]+[*`]*([0-9a-f]{40,64})\b([^\r\n]*)"
 )
 PROTECTED = re.compile(r"^(?:main|master|staging|production|prod|release.*)$", re.I)
 SAFE_BRANCH = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9._/-]{0,199}$")
@@ -664,7 +664,7 @@ def _fetch_head(staging: pathlib.Path, branch: str) -> tuple[str, str]:
         if rc:
             return "", f"could not fetch {branch} in staging: {_single_line_safe(output, 160)}"
         rc, sha = _git(staging, "rev-parse", "--verify", f"{ref}^{{commit}}", timeout=15.0)
-        if rc or not re.fullmatch(r"[a-f0-9]{40}", sha):
+        if rc or not re.fullmatch(r"[a-f0-9]{40,64}", sha):
             return "", f"could not resolve fetched commit for {branch}"
         return sha, ""
     finally:
@@ -1167,7 +1167,7 @@ def verify_branch(
         return fail_early("refused", f"repository {repo} is not bound to thread {tid}")
     if not _repo_matches_staging(target_staging, repo):
         return fail_early("refused", f"configured staging checkout {target_staging} does not match repository {repo}")
-    if sha and not re.fullmatch(r"[0-9a-f]{40}", sha):
+    if sha and not re.fullmatch(r"[0-9a-f]{40,64}", sha):
         return fail_early("refused", f"invalid commit sha {sha!r}: expected full 40-character hex SHA")
 
     with _VERIFY_LOCK:
@@ -1812,7 +1812,7 @@ def trigger_api(
         return 400, {"error": "repo must be in owner/repo format"}
     if not _safe_branch(branch):
         return 400, {"error": f"branch {branch!r} is protected or invalid"}
-    if sha and not re.fullmatch(r"[0-9a-fA-F]{40}", sha):
+    if sha and not re.fullmatch(r"[0-9a-fA-F]{40,64}", sha):
         return 400, {"error": "sha must be a 40-character hex commit SHA"}
     test_tuple = tuple(tests or ())
     if len(test_tuple) > settings()["max_tests"] or any(not _safe_test_spec(spec) for spec in test_tuple):

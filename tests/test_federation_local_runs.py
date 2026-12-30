@@ -230,3 +230,28 @@ def test_cloud_message_moved_local_during_preflight_requires_a_fresh_click(node,
     assert "slotWait" not in thread
     assert post("/api/threads/federation-run", {"thread": tid})[0] == 200
     assert started == [(tid, "build")]
+
+
+def test_federated_send_receipt_rev_matches_sqlite_when_held_locally(node):
+    worker, started = node
+    tid = "T-rev-sync"
+    r_create = _send(worker, tid, "thread.create", {"title": "local held", "cloud": False}, 0, "rs-1")
+    assert r_create["outcome"] == "acked" and r_create["http_status"] == 200
+    assert r_create["receipt"]["rev"] == 1
+
+    r_send = _send(worker, tid, "thread.send", {"text": "queued local task"}, 1, "rs-2")
+    assert r_send["outcome"] == "acked" and r_send["http_status"] == 200
+    send_rev = r_send["receipt"]["rev"]
+    assert send_rev == 2
+    found = store.board_store().get_thread(tid)
+    assert found is not None and found[1] == send_rev
+    assert store.state["threads"][tid]["federationHeld"] is True
+
+    r_update = _send(worker, tid, "thread.update", {"title": "local held updated"}, send_rev, "rs-3")
+    assert r_update["outcome"] == "acked" and r_update["http_status"] == 200
+    assert r_update["receipt"]["rev"] == send_rev + 1
+    assert store.state["threads"][tid]["title"] == "local held updated"
+    assert store.state["threads"][tid]["federationHeld"] is True
+    found_after = store.board_store().get_thread(tid)
+    assert found_after is not None and found_after[1] == send_rev + 1 and found_after[0]["federationHeld"] is True
+    assert started == []
