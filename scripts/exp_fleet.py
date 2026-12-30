@@ -104,7 +104,7 @@ def main(argv: list[str] | None = None) -> int:
                 print(f"unknown fleet board: {args.board}", file=sys.stderr)
                 return 1
             body = json.loads(args.payload)
-            print(json.dumps(exp_fleet.send_http(entry, args.path, body), indent=2))
+            print(json.dumps(exp_fleet.send_http(entry, args.path, body, fleet_home=fleet_home), indent=2))
         elif args.command == "collect":
             print(json.dumps(exp_fleet.collect(fleet_home, args.exp, pathlib.Path(args.dest)), indent=2))
         elif args.command == "down":

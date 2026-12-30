@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import dataclasses
+import functools
 import json
 import os
 import pathlib
@@ -1436,6 +1437,90 @@ class ExperimentEngineTests(unittest.TestCase):
         self.assertEqual(exp_fleet.load_registry(home)["boards"].get(name), replacement)
         exp_fleet._rollback(home, [name], "other-launch")
         self.assertNotIn(name, exp_fleet.load_registry(home)["boards"])
+
+    def test_build_env_scrubs_every_inherited_board_var_but_the_safe_allowlist(self) -> None:
+        env = exp_fleet._build_env(
+            name="E-955-a-0", exp_id="E-955", arm="a", port=7955, data_dir=self.tmp / "d",
+            settings_file=self.tmp / "s.json", policy_file=self.tmp / "p.json", authority_file=self.tmp / "a.md",
+            use_fixture=True, fake_gh_env={}, arm_cfg={},
+            base_env={"BOARD_PI_GATE": '{"argv":["python"],"rules":{}}', "BOARD_RUN_THREAD": "T42",
+                      "BOARD_RUN_ID": "run-1", "BOARD_PORT": "7820", "BOARD_DATA": "/prod/board-data",
+                      "BOARD_TEST_WORKERS": "4", "PATH": "/bin"},
+        )
+        for leaked in ("BOARD_PI_GATE", "BOARD_RUN_THREAD", "BOARD_RUN_ID"):
+            self.assertNotIn(leaked, env)
+        self.assertEqual(env["BOARD_PORT"], "7955")
+        self.assertEqual(env["BOARD_DATA"], str(self.tmp / "d"))
+        self.assertEqual(env["BOARD_TEST_WORKERS"], "4")
+        self.assertEqual(env["PATH"], "/bin")
+
+    def test_fixture_payload_and_settings_cannot_weaken_a_fixture_board(self) -> None:
+        entry = {"name": "E-956-a-0", "port": 7956, "use_fixture": True}
+        bad = [
+            {"agents": "codex"},
+            {"default_where": "cloud"},
+            {"continuity": {"enabled": True}},
+            {"continuity": True},
+            {"fixture_agent": {"enabled": False}},
+            {"fixture_agent": "off"},
+            {"fixture_agent": {"enabled": True, "cmd": "/usr/bin/real-agent"}},
+            {"settings": {"agents": "claude"}},
+            {"brief": {"default_where": "vps"}},
+        ]
+        for payload in bad:
+            with self.subTest(payload=payload), self.assertRaises(exp_fleet.ExpFleetError):
+                exp_fleet._check_fixture_payload(entry, payload)
+        for ok in ({"agents": "fixture-agent", "default_where": "local", "continuity": {"enabled": False}},
+                   {"fixture_agent": {"enabled": True, "decision": "auto"}}, {"title": "t", "engine": "fixture-agent"}):
+            exp_fleet._check_fixture_payload(entry, ok)
+        # A fixture arm's non-dict fixture_agent becomes an enabled dict, and a command override is dropped.
+        for raw in ("off", None, ["x"], {"enabled": False, "cmd": "/usr/bin/real-agent"}):
+            with self.subTest(fixture_agent=raw):
+                merged = exp_fleet._arm_settings({}, {"fixture_agent": raw}, use_fixture=True)
+                self.assertEqual(merged["fixture_agent"]["enabled"], True)
+                self.assertNotIn("cmd", merged["fixture_agent"])
+                self.assertEqual(merged["agents"], "fixture-agent")
+
+    def test_send_and_down_stay_off_production_ports_and_foreign_data_folders(self) -> None:
+        me = {"pid": os.getpid(), "identity": exp_fleet._pid_identity(os.getpid())}
+        for port in sorted(exp_fleet.PRODUCTION_PORTS):
+            with self.subTest(port=port), self.assertRaises(exp_fleet.ExpFleetError) as cm:
+                exp_fleet.send_http({"name": "E-957-a-0", "port": port, **me}, "/api/stop-all", {"force": True})
+            self.assertIn("production port", str(cm.exception))
+        home = self.tmp / "dd-home"
+        inside = home / "E-957" / "a-0" / "data"
+        outside = self.tmp / "elsewhere" / "data"
+        prod = self.tmp / "board-data"
+        for d in (inside, outside, prod):
+            (d / "runtime").mkdir(parents=True)
+            (d / "runtime" / "relay-key").write_text("b" * 64, encoding="utf-8")
+        self.assertEqual(exp_fleet._entry_data_dir({"data_dir": str(inside)}, home), inside)
+        self.assertIsNone(exp_fleet._entry_data_dir({"data_dir": str(outside)}, home))
+        self.assertIsNone(exp_fleet._entry_data_dir({"data_dir": str(prod)}))
+        self.assertEqual(exp_fleet._db_live_pids({"data_dir": str(outside)}, home), [])
+        # A relay key in a folder outside the fleet home is never used: no cookie and no usable key fails closed.
+        with socket.socket() as sock:
+            sock.bind(("127.0.0.1", 0))
+            free_port = sock.getsockname()[1]
+        with self.assertRaises(exp_fleet.ExpFleetError) as cm:
+            exp_fleet.send_http({"name": "E-957-a-0", "port": free_port, "data_dir": str(outside), **me},
+                                "/api/stop-all", {"force": True}, fleet_home=home)
+        self.assertIn("no session cookie or relay key", str(cm.exception))
+
+    def test_only_verified_or_launched_server_process_groups_are_signalled(self) -> None:
+        verified = {100, 300}
+        same = verified.__contains__
+        alive = {100, 200, 300}
+        with mock.patch.object(exp_fleet, "_pid_alive", side_effect=lambda p: p in alive):
+            ok = functools.partial(exp_fleet._signalable_group, still_same=same, server_pgid=400, my_pgid=50)
+            self.assertTrue(ok(100, {100, 101}))        # leader is a verified target
+            self.assertFalse(ok(200, {200, 201}))       # leader alive but unverified (recycled or foreign)
+            self.assertFalse(ok(250, {250, 251}))       # leader gone and not the launched server: a stranger's group
+            self.assertTrue(ok(400, {401}))             # the launched server's group after the server exited
+            self.assertFalse(ok(50, {50}))              # never our own group
+            self.assertFalse(ok(1, {1}))
+            alive.add(400)
+            self.assertFalse(ok(400, {401}))            # server pgid with a live, unverified leader: not ours now
 
     def test_nonfinite_budget_caps_are_rejected(self) -> None:
         for bad in (float("nan"), float("inf"), float("-inf")):
