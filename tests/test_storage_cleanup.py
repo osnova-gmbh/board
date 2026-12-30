@@ -1033,6 +1033,52 @@ class AgyCliHistoryCleanup(unittest.TestCase):
         for top in tops:
             self.assertTrue((top / "junk.bin").exists())
 
+    def test_agy_cli_empty_ssh_keys_and_dotenv_variants_preserved_at_every_depth(self) -> None:
+        agy_root = self.work / ".gemini" / "antigravity-cli"
+        cache_dir = agy_root / "brain"
+        cache_dir.mkdir(parents=True)
+        names = [
+            "id_ecdsa", "id_dsa", "id_ecdsa_sk", "id_ed25519_sk",
+            ".env.local", ".env.production", ".env.staging", ".env.test",
+        ]
+        keep: list[pathlib.Path] = []
+        tops: list[pathlib.Path] = []
+        for i, fname in enumerate(names):
+            top = cache_dir / f"session-empty-{i}"
+            folder = top / "a" / "b"
+            folder.mkdir(parents=True)
+            f = folder / fname
+            f.write_bytes(b"")
+            keep.append(f)
+            tops.append(top)
+            (top / "junk.bin").write_bytes(b"j" * 256)
+        for top in tops:
+            _age_tree(top, 60 * DAY)
+
+        pol = storage.storage_policy({"agy_cli_cleanup": True})
+        inv = storage.inventory(
+            repo_roots=[], scratch_dirs=[], cache_paths={}, include_global_caches=False,
+            agy_cli_dir=agy_root, categories=("agy_cli_history",),
+            pressure_override="critical", policy_override=pol,
+        )
+        seen = 0
+        for item in inv["categories"]["agy_cli_history"]["items"]:
+            if pathlib.Path(item["path"]) in tops:
+                seen += 1
+                self.assertFalse(item["eligible"], item)
+                self.assertEqual(item["reason"], "credential or auth file")
+        self.assertEqual(seen, len(tops))
+        res = storage.prune(
+            dry_run=False, repo_roots=[], scratch_dirs=[], cache_paths={},
+            include_global_caches=False, agy_cli_dir=agy_root,
+            categories=("agy_cli_history",), pressure_override="critical", policy_override=pol,
+        )
+        self.assertEqual(res["removed"], [])
+        for f in keep:
+            self.assertTrue(f.exists(), f"must preserve {f}")
+        for top in tops:
+            self.assertTrue(top.is_dir() and (top / "junk.bin").exists())
+
     def test_agy_cli_recheck_blocks_newly_active_thread_and_opt_out(self) -> None:
         agy_root = self.work / ".gemini" / "antigravity-cli"
         conv_dir = agy_root / "conversations"
