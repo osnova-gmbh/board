@@ -732,6 +732,8 @@ def test_keyhole_policy_rules_bare_host_and_percent_encoded_path_enforcement(tmp
             "/svc/local-api//admin/keys",
             "/svc/local-api/./admin/keys",
             "/svc/local-api/admin%2fkeys",
+            "/svc/local-api/admin;x/keys",
+            "/svc/local-api/admin%3bx/keys",
         ):
             r = proxy.handle_request(method="GET", request_path=bypass_path, headers={"X-Keyhole-Lease": lease_local})
             assert r.status == 403, f"expected 403 for {bypass_path}, got {r.status} ({r.deny_reason})"
@@ -740,6 +742,7 @@ def test_keyhole_policy_rules_bare_host_and_percent_encoded_path_enforcement(tmp
         for bad_path in (
             "/svc/local-api/v1/%2e%2e/admin/keys",
             "/svc/local-api/v1/%252e%252e/admin/keys",
+            "/svc/local-api/v1/..;foo/admin/keys",
             "/svc/local-api/admin%00/keys",
             "/svc/local-api/admin%5ckeys",
         ):
