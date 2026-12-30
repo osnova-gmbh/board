@@ -254,7 +254,8 @@ def engine_fallback(
         return True                    # the account refuses the model, not the engine: the review stays on Claude
     from_cloud = bool(rt.get("cloud"))
     src_cloud = cloud.provider(rt) if from_cloud else ""
-    if sig and sig.get("kind") in continuity.KINDS:
+    # a thread-scoped ending (an Antigravity cloud VM limit) moves the review on but never marks the account out
+    if sig and sig.get("kind") in continuity.KINDS and sig.get("scope") != continuity.THREAD_SCOPE:
         mark_sig = {**sig, "engine": src_cloud} if from_cloud and src_cloud else sig
         continuity.mark_out(mark_sig)             # no tid: no "its threads move" event, a review has no thread to move
     tried = list(rt.get("engineTries") or [])

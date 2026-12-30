@@ -3,7 +3,8 @@ account refuses, a lost session. Pure text work, no board imports. The board's o
 about a notice) stays in board/limits.py and board/continuity.py, which re-export these under their old names.
 
   classify(engine, text)   what the end of a run says, or {}. Only a short text counts (a report that talks about
-                           limits is none), and every engine has its own signatures (engines/wording.py)
+                           limits is none), and every engine has its own signatures (engines/wording.py). An
+                           Antigravity cloud VM limit is the thread's (scope "thread"), never the account's
   from_log(engine, log)    the same for the CLI's own error events at the end of a run's log
   notice(text)             the reset a usage-limit notice names ('4:30am (Europe/Berlin)'), 'unknown time', or ''
   until(when, now, ...)    when to try again, as a stamp; the host passes what it knows of the account's reset
@@ -28,6 +29,11 @@ ACCOUNT = {
     "antigravity-cloud": ANTIGRAVITY,
 }
 MAX_TEXT = 600                       # a longer text is a report, not the CLI's notice
+VM_SCOPE = "thread"                  # continuity.THREAD_SCOPE: the thread moves on, the account is never marked out
+VM_DAILY, VM_CONCURRENT = "daily_compute", "concurrent_env"
+VM_MAX_TEXT = 1500                   # the cloud runner's own VM-limit error: the CLI's line plus the runner's note
+VM_CONCURRENT_SECS = 10 * 60         # a running-environment refusal: the cloud lane is tried again this soon
+PACIFIC = "America/Los_Angeles"      # where Antigravity's daily VM allowance resets, at midnight
 SESSION = "session"                  # what ends a run on the thread's own conversation or remote session, not the account
 SESSION_LOST = re.compile(r"(?i)\b(session not found|no conversation found with session id|"
                           r"cloud startup did not produce a verified remote session)\b")
@@ -185,10 +191,51 @@ def classify_trailing(engine: str, text: str | None, *, known_reset: KnownReset 
     return {}
 
 
+def vm_limit_kind(text: str | None) -> str:
+    """daily_compute, concurrent_env or "": which of Antigravity's cloud VM limits the text is (token quota is "")."""
+    if not text:
+        return ""
+    s = str(text)
+    if wording.AGY_VM_CONCURRENT.search(s):
+        return VM_CONCURRENT
+    if not any(p.search(s) for p in wording.AGY_VM_DAILY):
+        return ""
+    return "" if wording.AGY_VM_TOKEN_WORDS.search(s) and not wording.AGY_VM_STRONG.search(s) else VM_DAILY
+
+
+def next_pacific_midnight(now: float | None = None) -> float:
+    """Epoch seconds of the next 00:00 America/Los_Angeles (US clocks change at 02:00, so midnight exists once a day)."""
+    import datetime as dt
+    try:
+        from zoneinfo import ZoneInfo
+        tz: dt.tzinfo = ZoneInfo(PACIFIC)
+    except Exception:                       # no tz database: standard time, never a wrong DST guess later
+        tz = dt.timezone(dt.timedelta(hours=-8), "PST")
+    local = dt.datetime.fromtimestamp(time.time() if now is None else now, tz)
+    return dt.datetime.combine(local.date() + dt.timedelta(days=1), dt.time(0), tzinfo=tz).timestamp()
+
+
+def vm_signal(engine: str, text: str | None, now: float | None = None) -> dict[str, Any]:
+    """An Antigravity cloud VM limit as a thread-scoped signal, or {}. The VM lane's limit is not the account's: the
+    cloud thread moves on (overflow), and the antigravity account, with its token quota and local runs, stays in."""
+    if account(engine) != ANTIGRAVITY:
+        return {}
+    collapsed = " ".join((text or "").split())
+    kind = vm_limit_kind(collapsed) if len(collapsed) <= VM_MAX_TEXT else ""
+    if not kind:
+        return {}
+    t = time.time() if now is None else now
+    at = next_pacific_midnight(t) if kind == VM_DAILY else t + VM_CONCURRENT_SECS
+    return {"engine": engine, "kind": "capacity", "when": "", "until": stamp(at), "scope": VM_SCOPE, "vmLimit": kind}
+
+
 def classify(engine: str, text: str | None, *, known_reset: KnownReset | None = None) -> dict[str, Any]:
     """{} when text is no account notice of this engine; else {"engine", "kind", "when", "until"}: kind one of
     limit, quota, auth, model, capacity, when the reset as the notice says it ('' when it names none), until when to
     try this engine again (known_reset: what the host knows of the account's reset, see until)."""
+    vm = vm_signal(engine, text)
+    if vm:
+        return vm
     trailing = classify_trailing(engine, text, known_reset=known_reset)
     if trailing:
         return trailing
