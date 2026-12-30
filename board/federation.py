@@ -1067,7 +1067,10 @@ def reconcile_live_mutation(mutation: dict[str, Any]) -> None:
                 fresh = None
     if fresh is not None:
         # a message from another board only queues here: it starts no local run without the owner's click
-        federation_guard.hold(tid, fresh)
+        if fresh.get("federationHeld"):
+            federation_guard.log_held(tid, fresh)
+        else:
+            federation_guard.hold(tid, fresh)
     store.save_and_push()
 
 

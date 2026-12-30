@@ -11,7 +11,7 @@ from __future__ import annotations
 import threading
 from typing import Any
 
-from . import store, textrules
+from . import db, store, textrules
 
 
 def is_remote(msg: dict[str, Any]) -> bool:
@@ -33,15 +33,18 @@ def _mark(tid: str, msg: dict[str, Any]) -> bool:
         msg["federationHeld"] = True
         t["federationHeld"] = True                    # the page shows "run it here" on the thread's card
         if first and not t.get("needs"):
-            t["needs"] = "a message from another board waits: click to run it on this machine"
+            t["needs"] = db.FEDERATION_HELD_NEEDS
     return first
 
 
-def _log_held(tid: str, msg: dict[str, Any]) -> None:
+def log_held(tid: str, msg: dict[str, Any]) -> None:
     store.log_decision({"thread": tid, "decision": "federation-run-held", "source": "rule",
                         "message": textrules.short(msg.get("text"), 200),
                         "reason": ("a message from another board never reaches the orchestrator" if tid == "ORCH" else
                                    "it came through federation: no local run starts without a click here")})
+
+
+_log_held = log_held
 
 
 def waits(tid: str, msg: dict[str, Any]) -> bool:

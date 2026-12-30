@@ -137,7 +137,7 @@ def reconcile(row, now):
     head = str(info.get("headRefOid") or "")
     if (pr_state != "OPEN" or info.get("isCrossRepository") is not False or info.get("isDraft")
             or row["branch"].startswith("exp/") or info.get("headRefName") != row["branch"] or info.get("baseRefName") != row["base"]
-            or not re.fullmatch("[0-9a-f]{40}", head)):
+            or not re.fullmatch("[0-9a-f]{40,64}", head)):
         return
     with store.lock:
         live = store.state["threads"].get(tid)

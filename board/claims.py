@@ -117,7 +117,7 @@ def claim(repo, scope, tid="", sha=""):
     try:
         if not re.fullmatch(r"[\w.-]+/[\w.-]+", repo) or not (
             (not sha and lease.scope.isdecimal()) or
-            (re.fullmatch("[0-9a-f]{40}", sha) and re.fullmatch(r"main|nightly-\d+-[\w-]+", lease.scope))
+            (re.fullmatch("[0-9a-f]{40,64}", sha) and re.fullmatch(r"main|nightly-\d+-[\w-]+", lease.scope))
         ):
             raise ValueError("invalid claim target")
         if production.skip(lease.repo, "repair lease"):

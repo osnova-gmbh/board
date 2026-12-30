@@ -267,7 +267,7 @@ def strip_stale_complete_options(opts: list[dict[str, Any]] | None) -> list[dict
 
 
 _PR_REPO_RE = re.compile(r"^[\w.-]+/[\w.-]+$")
-_PR_SHA_RE = re.compile(r"^[0-9a-f]{40}$", re.I)
+_PR_SHA_RE = re.compile(r"^[0-9a-f]{40,64}$", re.I)
 
 
 def bind_pr(

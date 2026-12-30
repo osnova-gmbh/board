@@ -27,6 +27,7 @@ REMOTE_THREAD_CREATE_FIELDS = frozenset({"title", "needs", "status", "engine", "
 REMOTE_THREAD_UPDATE_FIELDS = frozenset({"title", "needs", "status", "tags", "note", "labels"})
 REMOTE_SEND_FIELDS = frozenset({"text", "message_id", "status", "spend_usd"})
 REMOTE_ALLOWED_STATUSES = frozenset({"open", "working", "need"})
+FEDERATION_HELD_NEEDS = "a message from another board waits: click to run it on this machine"
 
 
 def canonical(value: Any) -> str:
@@ -2654,6 +2655,7 @@ class SqliteBoardStore:
                     raise ValueError("empty message text")
                 message_id = str(payload.get("message_id") or f"rm-{uuid.uuid4().hex[:10]}")
                 msg_seq = int(con.execute("SELECT COALESCE(MAX(seq), -1) + 1 FROM messages").fetchone()[0])
+                held_local = not body.get("cloud")
                 # Force queued state and non-user federation principal so remote words never confer user go-aheads.
                 msg: dict[str, Any] = {
                     "id": message_id,
@@ -2667,6 +2669,11 @@ class SqliteBoardStore:
                     "at": stamp,
                     "requestId": request_id,
                 }
+                if held_local:
+                    msg["federationHeld"] = True
+                    body["federationHeld"] = True
+                    if not body.get("needs"):
+                        body["needs"] = FEDERATION_HELD_NEEDS
                 if "spend_usd" in payload:
                     raw_spend = payload["spend_usd"]
                     if not isinstance(raw_spend, (int, float)) or isinstance(raw_spend, bool) or raw_spend < 0:
