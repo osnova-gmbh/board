@@ -3749,7 +3749,10 @@ class SqliteBoardStore:
         raw_rem = state.get("remaining_pct")
         remaining_pct: float | None = None
         if raw_rem is not None and not isinstance(raw_rem, bool) and isinstance(raw_rem, (int, float)):
-            val = float(raw_rem)
+            try:
+                val = float(raw_rem)
+            except (TypeError, ValueError, OverflowError):
+                val = math.nan
             if math.isfinite(val):
                 remaining_pct = val
         reason = str(state.get("reason") or "")
