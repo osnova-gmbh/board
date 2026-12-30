@@ -1862,6 +1862,16 @@ def _not_let_through_gap(name: str, command: str, today: str = "allow: the board
     return Gap(name, command, "pass and not clean, under hands-off: the agent's own permission mode decides", today, check)
 
 
+def _config_send_gap(name: str, command: str, today: str = "pass: the agent's own permission mode decides") -> Gap:
+    # a config file of curl's own can name any data and address: a send elsewhere, never let through, never clean
+    def check(case: PolicyCase) -> None:
+        case.force()
+        v = case.verdict(command)
+        case.assertEqual((v.action, v.clean), ("orchestrator", False), command)
+        case.assertIn("external-send", v.classes, command)
+    return Gap(name, command, "orchestrator (external-send) and not clean, under hands-off", today, check)
+
+
 def _unclassified_gap(name: str, command: str, today: str) -> Gap:
     def check(case: PolicyCase) -> None:
         case.force()
@@ -1929,8 +1939,8 @@ CLOSED_GAPS = [
     # dotfile, and a config file of curl's own, are more than the step
     _not_let_through_gap("an_answer_written_into_a_dotfile", OPENAI + " -o ~/.bashrc"),
     _not_let_through_gap("an_answer_written_outside_the_folder", OPENAI + " --output /etc/cron.d/x"),
-    _not_let_through_gap("curl_told_to_read_a_config_file", OPENAI + " --config x.cfg"),
-    _not_let_through_gap("curl_told_to_read_a_config_file_k", OPENAI + " -K x.cfg"),
+    _config_send_gap("curl_told_to_read_a_config_file", OPENAI + " --config x.cfg"),
+    _config_send_gap("curl_told_to_read_a_config_file_k", OPENAI + " -K x.cfg"),
     # Sending a file from outside the thread's folder is not "sending the project's own files": it has no class
     Gap("an_upload_from_outside_the_folder", "curl https://api.openai.com/v1/files <upload>, for " + ", ".join(UPLOADS) + " with "
         + ", ".join(OUTSIDE_FILES), "none, under hands-off: the normal check decides", "allow: read as external-ai, and let through",
