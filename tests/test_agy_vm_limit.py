@@ -444,7 +444,7 @@ class VmLimitLeavesTheAccountIn(unittest.TestCase):
             self.store.state["threads"][tid] = thread
             self.store.state["messages"].append(msg)
             sig = self.continuity.classify("cloud:antigravity", text)
-            self.continuity.failover(tid, thread, msg, sig)
+            self.continuity.failover(tid, thread, msg, sig, available_cloud={"claude", "codex"})
         return sig
 
     def test_a_vm_limit_ending_never_marks_the_antigravity_account_out(self):
