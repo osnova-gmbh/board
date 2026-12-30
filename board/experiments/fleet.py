@@ -827,25 +827,8 @@ def _db_live_pids(entry: dict[str, Any]) -> list[int]:
         seen.add(raw_pid)
         found.append(raw_pid)
 
-    # All SQL stays in board/db.py: thread bodies are read read-only, active runs through the store adapter.
-    def _json_dict(raw: Any) -> dict[str, Any]:
-        try:
-            value = json.loads(raw)
-        except (TypeError, ValueError):
-            return {}
-        return value if isinstance(value, dict) else {}
-
-    for _display_id, body_json in db.SqliteBoardStore.read_thread_bodies_readonly(db_path) or []:
-        body = _json_dict(body_json)
-        _maybe_add(body.get("pid"), body.get("pidStarted"))
-    try:
-        active_runs = db.SqliteBoardStore(db_path).list_active_cloud_guards(limit=1000)
-    except (OSError, ValueError, db.sqlite3.Error):
-        active_runs = []
-    for run in active_runs:
-        payload = _json_dict(run.get("payload_json"))
-        _maybe_add(payload.get("pid"), payload.get("pidStarted"))
-        _maybe_add(payload.get("watcher_pid"), payload.get("watcher_started"))
+    for raw_pid, raw_started in db.SqliteBoardStore.read_recorded_pid_records(db_path):
+        _maybe_add(raw_pid, raw_started)
     return found
 
 
