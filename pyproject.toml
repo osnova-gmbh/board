@@ -1,3 +1,7 @@
+[build-system]
+requires = ["hatchling>=1.25"]
+build-backend = "hatchling.build"
+
 [project]
 name = "board"
 version = "0.1.0"
@@ -5,6 +9,25 @@ description = "A local control panel for coding agents: threads, permission card
 requires-python = ">=3.11"
 dependencies = ["pydantic>=2.0,<3", "cryptography>=42.0", "tzdata; sys_platform == 'win32'", "pywinpty>=3.0.2,<4; sys_platform == 'win32'"]
 license = "MIT"
+
+[project.scripts]
+board = "board.cli:main"
+
+[tool.hatch.build.targets.wheel]
+packages = ["board"]
+exclude = [
+    "**/__pycache__",
+    "**/*.pyc",
+    "**/*.pyo",
+]
+
+[tool.hatch.build.targets.wheel.force-include]
+"static" = "board/_assets/static"
+"prompts" = "board/_assets/prompts"
+"board-settings.example.json" = "board/_assets/board-settings.example.json"
+"authority.example.md" = "board/_assets/authority.example.md"
+"policy.example.json" = "board/_assets/policy.example.json"
+"deploy/vps" = "board/_assets/deploy/vps"
 
 [dependency-groups]
 # Everything an agent needs to test and check the board locally: `uv sync` installs it into .venv with the above.
@@ -19,9 +42,6 @@ dev = [
     "ruff>=0.6",
     "mypy==2.5.0",
 ]
-
-[tool.uv]
-package = false
 
 [tool.ruff]
 line-length = 140

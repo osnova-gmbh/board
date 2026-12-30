@@ -25,9 +25,11 @@ from itertools import pairwise
 from typing import Any, NamedTuple
 
 # the board's own folder; the command hook runs this file from a copy (board/agents.py runtime) and names the folder
-HERE = pathlib.Path(os.environ.get("BOARD_HOME") or pathlib.Path(__file__).resolve().parent.parent)
+_PKG_DIR = pathlib.Path(__file__).resolve().parent
+HERE = pathlib.Path(os.environ.get("BOARD_HOME") or _PKG_DIR.parent)
 POLICY_FILE = HERE / "policy.json"                  # the user's own (stays out of git)
-EXAMPLE_FILE = HERE / "policy.example.json"         # shipped; copied on first start
+_REPO_EXAMPLE = HERE / "policy.example.json"
+EXAMPLE_FILE = _REPO_EXAMPLE if _REPO_EXAMPLE.exists() else (_PKG_DIR / "_assets" / "policy.example.json")  # shipped; copied on first start
 FORCED: dict[str, Any] | None = None                # tests set this instead of a file
 
 
@@ -35,10 +37,13 @@ def provider_cli() -> str:
     """The VPS provider's CLI. Its name is written only in the adapter file in deploy/vps, which the command check's
     runtime copy holds next to this file. Without a name this file does not load: the command check then asks instead of
     letting provider commands through unchecked."""
-    for path in sorted((pathlib.Path(__file__).resolve().parent.parent / "deploy" / "vps").glob("*.py")):
-        found = re.search(r'^CLI = "([\w.-]+)"', path.read_text(encoding="utf-8"), re.M)
-        if found:
-            return found.group(1)
+    for folder in (_PKG_DIR.parent / "deploy" / "vps", _PKG_DIR / "_assets" / "deploy" / "vps"):
+        if not folder.is_dir():
+            continue
+        for path in sorted(folder.glob("*.py")):
+            found = re.search(r'^CLI = "([\w.-]+)"', path.read_text(encoding="utf-8"), re.M)
+            if found:
+                return found.group(1)
     raise RuntimeError("no provider CLI named: the adapter file in deploy/vps is missing")
 
 

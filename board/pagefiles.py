@@ -44,10 +44,19 @@ def head() -> str | None:
         return cid
 
 
+def _read_disk_or_asset(rel: str) -> bytes:
+    path = REPO / rel
+    if path.is_file():
+        return path.read_bytes()
+    if REPO == config.HERE:
+        return config.read_asset_bytes(rel)
+    return path.read_bytes()
+
+
 def read(rel: str) -> bytes:
     """Only fixed paths from the server's own table. Serialize misses so concurrent reloads share one git call."""
     if os.environ.get("BOARD_PAGE_FROM_DISK") == "1":
-        return (REPO / rel).read_bytes()
+        return _read_disk_or_asset(rel)
     cid = selfupdate.START or head()
     if cid:
         key = (cid, rel)
@@ -64,7 +73,7 @@ def read(rel: str) -> bytes:
             tree = _git("ls-tree", cid, "--", rel) if r is not None and not selfupdate.START else None
             if tree is None or tree.returncode or tree.stdout:
                 raise OSError(f"Cannot read {rel} at {cid}")
-    return (REPO / rel).read_bytes()
+    return _read_disk_or_asset(rel)
 
 
 def reset() -> None:
