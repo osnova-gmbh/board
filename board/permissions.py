@@ -980,7 +980,14 @@ def _route(t: dict[str, Any] | None, req: dict[str, Any], *, guard_only: bool = 
         if v.action == "orchestrator":
             tainted = taint.downgrade_for_classes(t, list(v.need), have=grants.current(t, run, command=command))
             if tainted:
-                return "card", {"policy": {"classes": list(v.need), "why": taint.card_reason(v.why, t, tainted)}}
+                return "card", {
+                    "taintDowngraded": True,
+                    "policy": {
+                        "classes": list(v.need),
+                        "why": taint.card_reason(v.why, t, tainted),
+                        "taintDowngraded": True,
+                    },
+                }
             return "orchestrator", {"classes": list(v.need), "why": v.why}
         if v.classes and v.clean:
             # every step in it is the agent's own under the policy, or has its go-ahead, and nothing else rides along
@@ -1139,7 +1146,13 @@ def false_alarm(t: dict[str, Any] | None, req: dict[str, Any]) -> bool:
 def orchestrator_may_answer(t: dict[str, Any] | None, req: dict[str, Any]) -> tuple[bool, str]:
     """(may it, why): the card's every kind of step is the agent's or the orchestrator's under the policy now, or it
     is a false alarm (see false_alarm). Any other card stays the user's. Not under the lock: it may run git."""
-    classes = list((req.get("policy") or {}).get("classes") or [])
+    pol = req.get("policy") or {}
+    classes = list(pol.get("classes") or [])
+    if req.get("taintDowngraded") or pol.get("taintDowngraded"):
+        return False, "taint flow rule downgraded this card to user confirmation"
+    tainted = taint.downgrade_for_classes(t, classes)
+    if tainted:
+        return False, taint.summary_reason(taint.active_taint(t), tainted)
     if classes and all(policy.tier(c) in (policy.T, policy.O) for c in classes):
         return True, "the policy gives this to the agent or the orchestrator: " + titles(classes)
     if false_alarm(t, req):
@@ -1281,6 +1294,8 @@ def take_request(raw: dict[str, Any], f: pathlib.Path | None = None) -> str:
             return ""
         with policy.gh_memo(memo or {}):
             what, more = route(t, req)
+        if more.get("taintDowngraded"):
+            req["taintDowngraded"] = True
         if more.get("policy"):
             req["policy"] = more["policy"]
             if always_kinds(req):

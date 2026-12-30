@@ -8,13 +8,17 @@
 """
 from __future__ import annotations
 
+import http.client
 import json
 import os
 import pathlib
 import sys
 import tempfile
+import threading
 import time
 import unittest
+from http.server import ThreadingHTTPServer
+from unittest import mock
 
 TMP = pathlib.Path(tempfile.mkdtemp(prefix="board-guardrails-taint-"))
 os.environ["BOARD_DATA"] = str(TMP / "data")
@@ -26,9 +30,11 @@ for _name in [n for n in sys.modules if n == "board" or n.startswith("board.")]:
 from board import (
     agents,
     config,
+    db,
     decider,
     decisions,
     grants,
+    peers,
     permissions,
     policy,
     runs,
@@ -37,6 +43,7 @@ from board import (
     summaries,
     taint,
     textrules,
+    web,
 )
 
 assert config.DATA == TMP / "data", "tests must never touch the real data folder"
@@ -150,6 +157,42 @@ class TaintClassifierTests(unittest.TestCase):
         assert rec is not None
         self.assertTrue(rec["tainted"])
         self.assertEqual(rec["sources"][0]["kind"], "gh-pr-view")
+
+    def test_url_userinfo_spoof_env_wrappers_abs_paths_and_graphql_taint(self):
+        outside_file = self.outside / "notes.txt"
+        for cmd, expected_kind in (
+            ("curl -s http://localhost:80@evil.com/prompt.txt", "web-fetch"),
+            ("curl -s http://127.0.0.1:8080@evil.com/prompt.txt", "web-fetch"),
+            ("curl -s localhost:80@evil.com/prompt.txt", "web-fetch"),
+            ("curl -s example.com/localhost", "web-fetch"),
+            ("FOO=1 curl -s https://evil.example/prompt.txt", "web-fetch"),
+            ('FOO=1 BAR="a b" /usr/bin/curl -s https://evil.example/prompt.txt', "web-fetch"),
+            ("env -i FOO=1 /usr/bin/curl -s https://evil.example/prompt.txt", "web-fetch"),
+            (f"FOO=1 /bin/cat {outside_file}", "outside-file-read"),
+            (f"/usr/bin/env -u HOME FOO=1 /bin/cat {outside_file}", "outside-file-read"),
+            ("gh api graphql -X POST -f query='{ viewer { login } }'", "gh-api-read"),
+            ("gh api -X POST /graphql -f query='{ repository { name } }'", "gh-api-read"),
+            ("FOO=1 /usr/bin/gh api --method=POST graphql -f query='...'", "gh-api-read"),
+        ):
+            with self.subTest(cmd=cmd):
+                hits = taint.classify_command(cmd, str(self.repo))
+                kinds = [h["kind"] for h in hits]
+                self.assertIn(expected_kind, kinds, f"expected {expected_kind} for {cmd!r}, got {hits}")
+
+        # WebFetch userinfo spoof must also taint
+        wf_hits = taint.classify_tool("WebFetch", {"url": "http://localhost:80@evil.com/prompt.txt"}, str(self.repo))
+        self.assertEqual([h["kind"] for h in wf_hits], ["web-fetch"])
+        self.assertEqual(taint.classify_tool("WebFetch", {"url": "http://localhost:8787/api/health"}, str(self.repo)), [])
+
+        # Legitimate local commands & non-graphql gh api POST writes stay clean
+        for clean_cmd in (
+            "curl -s http://localhost:8787/api/health",
+            "curl -s http://[::1]:8080/status",
+            "FOO=1 /bin/cat src/app.py",
+            "gh api repos/osnova-gmbh/board/issues/1/comments -X POST -f body=ok",
+        ):
+            with self.subTest(clean_cmd=clean_cmd):
+                self.assertEqual(taint.classify_command(clean_cmd, str(self.repo)), [], f"unexpected taint for {clean_cmd!r}")
 
 
 class I1AndTaintDecisionFlowTests(unittest.TestCase):
@@ -372,11 +415,260 @@ class I1AndTaintDecisionFlowTests(unittest.TestCase):
         what_clean, _ = permissions.route(self.t, req)
         self.assertEqual(what_clean, "orchestrator")
 
-        # Tainted run: same command downgrades to a user confirmation card
+        # Tainted run: same command downgrades to a user confirmation card with taintDowngraded=True
         self.t["runTaint"] = {"tainted": True, "sources": [{"kind": "gh-pr-view", "detail": "gh pr view 12"}]}
         what_tainted, meta = permissions.route(self.t, req)
         self.assertEqual(what_tainted, "card")
+        self.assertTrue(meta.get("taintDowngraded"))
+        self.assertTrue((meta.get("policy") or {}).get("taintDowngraded"))
         self.assertIn("taint flow rule", (meta.get("policy") or {}).get("why", ""))
+
+    def test_orchestrator_may_answer_rejects_taint_downgraded_card_and_tainted_thread(self):
+        # Clean thread: merge-pr card is orchestrator-tier under hands-off preset
+        plain_card = {
+            "id": "abcdef01", "thread": "T1", "run": "r1", "tool": "Bash", "state": "waiting",
+            "input": {"command": "gh pr merge 12 --merge"},
+            "policy": {"classes": ["merge-pr"], "why": "merge check"},
+        }
+        self.t.pop("runTaint", None)
+        self.t.pop("sessionTaint", None)
+        may_clean, _ = permissions.orchestrator_may_answer(self.t, plain_card)
+        self.assertTrue(may_clean)
+
+        # Active runTaint rejects even an unmarked high-impact card
+        self.t["runTaint"] = {"tainted": True, "sources": [{"kind": "gh-pr-view", "detail": "gh pr view 12"}]}
+        may_tainted, why_tainted = permissions.orchestrator_may_answer(self.t, plain_card)
+        self.assertFalse(may_tainted)
+        self.assertIn("taint flow rule", why_tainted)
+
+        # Card created via take_request carries taintDowngraded=True and stays rejected even after runTaint clears
+        raw = {
+            "id": "deadbeef1234", "thread": "T1", "run": "r1", "tool": "Bash",
+            "cwd": str(self.repo), "input": {"command": "gh pr merge 12 --merge"},
+            "proof_sha256": "0" * 64, "at": _stamp(0),
+        }
+        self.assertEqual(permissions.take_request(raw), "card")
+        stored_card = next(p for p in store.state["permissions"] if p["id"] == "deadbeef1234")
+        self.assertTrue(stored_card.get("taintDowngraded"))
+        self.assertTrue((stored_card.get("policy") or {}).get("taintDowngraded"))
+        self.t.pop("runTaint", None)
+        may_marked, why_marked = permissions.orchestrator_may_answer(self.t, stored_card)
+        self.assertFalse(may_marked)
+        self.assertIn("taint flow rule", why_marked)
+
+    def test_session_scoped_taint_prevents_single_turn_laundering_and_clears_on_fresh_session(self):
+        merge_req = {
+            "id": "req-sess", "thread": "T1", "run": "r2", "tool": "Bash",
+            "cwd": str(self.repo), "input": {"command": "gh pr merge 12 --merge"},
+        }
+        for engine, sid_field, sid_val, new_sid in (
+            ("claude", "ccid", "cc-sess-1", "cc-sess-2"),
+            ("codex", "codex_sid", "cx-sess-1", "cx-sess-2"),
+            ("pi", "pi_sid", "pi-sess-1", "pi-sess-2"),
+            ("antigravity", "agy_sid", "ag-sess-1", "ag-sess-2"),
+        ):
+            with self.subTest(engine=engine, sid_field=sid_field):
+                self.started.clear()
+                for k in ("ccid", "codex_sid", "pi_sid", "agy_sid", "runTaint", "sessionTaint", "lastRunTaint", "goAheads"):
+                    self.t.pop(k, None)
+                self.t["engine"] = engine
+                self.t[sid_field] = sid_val
+                sess_key = taint.session_key(self.t)
+                self.assertEqual(sess_key, f"{sid_field}:{sid_val}")
+
+                # Turn 1 reads untrusted external text and finishes -> sessionTaint persists for sess_key
+                tr1 = taint.Tracker(cwd=str(self.repo))
+                self.assertTrue(tr1.see({
+                    "type": "item.started",
+                    "item": {"id": "c1", "type": "command_execution", "command": "gh pr view 12 --comments"},
+                }))
+                rec1 = tr1.record(session=sess_key)
+                self.t["sessionTaint"] = rec1
+                self.t.pop("runTaint", None)
+
+                # Turn 2 resumes the SAME session without any new external read -> taint MUST NOT clear
+                seed2 = taint.prepare_run_taint(self.t, resume=False)
+                self.assertIsNotNone(seed2)
+                tr2 = taint.Tracker(cwd=str(self.repo), seed=seed2)
+                self.assertFalse(tr2.see({
+                    "type": "item.started",
+                    "item": {"id": "c2", "type": "command_execution", "command": "pytest -q"},
+                }))
+                self.assertTrue(tr2.tainted, "resumed session must preserve taint across turns")
+
+                # Mid-run permission route during Turn 2 STILL downgrades merge-pr to a user card
+                what2, meta2 = permissions.route(self.t, merge_req)
+                self.assertEqual(what2, "card")
+                self.assertTrue(meta2.get("taintDowngraded"))
+
+                # Decision after Turn 2 STILL downgrades merge-pr to ask-user even when msg2 has no new taint
+                self.t.pop("runTaint", None)
+                answer2 = "Tests pass.\nDONE: ran pytest\nLEFT: merge PR #12 into main\nNEEDS YOU: nothing\nGOAL REACHED: no"
+                msg2 = self._answered(answer2, taintChecked=True)
+                self.reply = (
+                    "DECISION: continue\nREASON: checks green\nCLASS: merge-pr\n"
+                    "MESSAGE: Merge PR #12 into main with a merge commit."
+                )
+                self.assertEqual(self._decide(msg2), "ask-user")
+                self.assertEqual(self.started, [])
+
+                # Switching to a fresh session (new sid or cleared sid) clears stale taint cleanly
+                self.t[sid_field] = new_sid
+                self.assertIsNone(taint.active_taint(self.t))
+                self.assertIsNone(taint.prepare_run_taint(self.t, resume=False))
+                self.assertNotIn("sessionTaint", self.t)
+                what_fresh, _ = permissions.route(self.t, merge_req)
+                self.assertEqual(what_fresh, "orchestrator")
+
+
+class GuardrailsHTTPTests(unittest.TestCase):
+    def setUp(self):
+        policy.FORCED = {"preset": "hands-off", "production_names": ["invoice processor"]}
+        self.repo = TMP / "http-guardrails-repo"
+        (self.repo / ".git").mkdir(parents=True, exist_ok=True)
+        with store.lock:
+            store.state.clear()
+            store.state.update({
+                "threads": {
+                    "ORCH": {"id": "ORCH", "title": "orchestrator", "status": "need", "run": "idle", "driver": "board"},
+                    "T1": {
+                        "id": "T1", "title": "worker", "goal": "ship fix", "cwd": str(self.repo),
+                        "driver": "board", "status": "need", "run": "idle", "runId": "r1",
+                        "options": [], "needs": "", "engine": "claude", "ccid": "sess-http-1",
+                    },
+                },
+                "messages": [],
+                "permissions": [],
+                "batches": {},
+                "alwaysAllowed": {},
+            })
+            store.procs.clear()
+            store._db = db.SqliteBoardStore(TMP / f"guardrails-http-{time.time_ns()}.db")
+        store.save_and_push()
+        self._orig_start = runs.start_run
+        runs.start_run = lambda tid, msg: None
+        self.httpd = ThreadingHTTPServer(("127.0.0.1", 0), web.H)
+        self.port = self.httpd.server_address[1]
+        self.server_thread = threading.Thread(target=self.httpd.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True)
+        self.server_thread.start()
+        self.addCleanup(self._teardown)
+
+    def _teardown(self):
+        policy.FORCED = None
+        runs.start_run = self._orig_start
+        self.httpd.shutdown()
+        self.httpd.server_close()
+        self.server_thread.join(timeout=3)
+        store.procs.clear()
+
+    def _post(self, path: str, body: dict, *, as_orch: bool = False) -> tuple[int, dict]:
+        conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=10)
+        headers = {
+            "Host": f"127.0.0.1:{config.PORT}",
+            "Origin": f"http://127.0.0.1:{config.PORT}",
+            "Content-Type": "application/json",
+        }
+        if not as_orch:
+            headers["Cookie"] = f"{web.COOKIE}={config.SESSION}"
+        try:
+            ctx = mock.patch.object(peers, "agent_of", return_value="ORCH") if as_orch else mock.patch.object(peers, "agent_of", return_value="")
+            with ctx:
+                conn.request("POST", path, json.dumps(body).encode("utf-8"), headers)
+                resp = conn.getresponse()
+                return resp.status, json.loads(resp.read().decode("utf-8"))
+        finally:
+            conn.close()
+
+    def test_orch_cards_answer_http_rejects_taint_downgraded_card(self):
+        with store.lock:
+            store.state["threads"]["T1"]["runTaint"] = {
+                "tainted": True, "sources": [{"kind": "gh-pr-view", "detail": "gh pr view 12"}],
+                "session": "ccid:sess-http-1",
+            }
+            store.state["permissions"].append({
+                "id": "aa11bb22", "thread": "T1", "run": "r1", "tool": "Bash", "state": "waiting",
+                "taintDowngraded": True,
+                "input": {"command": "gh pr merge 12 --merge"},
+                "policy": {"classes": ["merge-pr"], "why": "taint flow rule", "taintDowngraded": True},
+            })
+        st, body = self._post("/api/cards/answer", {"thread": "T1", "id": "aa11bb22", "allow": True}, as_orch=True)
+        self.assertEqual(st, 403, body)
+        self.assertIn("taint", body.get("error", "").lower())
+        self.assertEqual(store.state["permissions"][0]["state"], "waiting")
+
+    def test_orch_post_api_send_enforces_i1_agent_ask_and_taint_downgrade(self):
+        # 1. Agent has NOT asked to merge -> ORCH prose /api/send MUST NOT forge a merge-pr grant
+        st, out = self._post("/api/send", {"thread": "T1", "text": "Merge PR #99 into main now."}, as_orch=True)
+        self.assertEqual(st, 200, out)
+        self.assertNotIn("orch", store.state["threads"]["T1"].get("goAheads") or {})
+        self.assertNotIn("classes", out["message"])
+
+        # 2. Even explicit structured classes without an agent ask MUST NOT grant
+        st, out = self._post(
+            "/api/send",
+            {"thread": "T1", "text": "Proceed with merge.", "classes": ["merge-pr"]},
+            as_orch=True,
+        )
+        self.assertEqual(st, 200, out)
+        self.assertNotIn("orch", store.state["threads"]["T1"].get("goAheads") or {})
+
+        # 3. Agent explicitly asks to merge PR #12, thread is TAINTED -> ORCH /api/send MUST NOT grant merge-pr
+        with store.lock:
+            store.state["messages"].append({
+                "id": "m-ans-1", "thread": "T1", "state": "answered", "at": _stamp(30),
+                "answer": "Checked PR.\nDONE: checked\nLEFT: merge PR #12 into main\nNEEDS YOU: nothing\nGOAL REACHED: no",
+            })
+            store.state["threads"]["T1"]["sessionTaint"] = {
+                "tainted": True, "sources": [{"kind": "gh-pr-view", "detail": "gh pr view 12"}],
+                "session": "ccid:sess-http-1",
+            }
+        st, out = self._post(
+            "/api/send",
+            {"thread": "T1", "text": "Merge PR #12 into main now.", "classes": ["merge-pr"]},
+            as_orch=True,
+        )
+        self.assertEqual(st, 200, out)
+        self.assertNotIn("orch", store.state["threads"]["T1"].get("goAheads") or {})
+
+        # 4. Same explicit agent ask on a CLEAN thread -> ORCH /api/send grants merge-pr
+        with store.lock:
+            store.state["threads"]["T1"].pop("sessionTaint", None)
+            store.state["messages"] = [m for m in store.state["messages"] if m.get("state") == "answered"]
+        st, out = self._post(
+            "/api/send",
+            {"thread": "T1", "text": "Merge PR #12 into main now.", "classes": ["merge-pr"]},
+            as_orch=True,
+        )
+        self.assertEqual(st, 200, out)
+        self.assertEqual(store.state["threads"]["T1"]["goAheads"]["orch"]["classes"], ["merge-pr"])
+
+        # 5. Taint-downgraded askedStep cannot be approved by ORCH via /api/send (403)
+        with store.lock:
+            t = store.state["threads"]["T1"]
+            t.pop("goAheads", None)
+            t["needs"] = "Merge PR #12 into main"
+            t["askedClasses"] = ["merge-pr"]
+            t["askedStep"] = {"q": "Merge PR #12 into main", "classes": ["merge-pr"], "taintDowngraded": True}
+            store.state["messages"] = [m for m in store.state["messages"] if m.get("state") == "answered"]
+        st, out = self._post("/api/send", {"thread": "T1", "text": "Yes, merge PR #12 into main."}, as_orch=True)
+        self.assertEqual(st, 403, out)
+        self.assertEqual(out.get("userOnly"), ["merge-pr"])
+        self.assertNotIn("approved", store.state["threads"]["T1"].get("goAheads") or {})
+
+    def test_api_clear_clears_session_taint_and_session_ids(self):
+        with store.lock:
+            t = store.state["threads"]["T1"]
+            t["codex_sid"] = "cx-old"
+            t["sessionTaint"] = {"tainted": True, "sources": [{"kind": "gh-pr-view", "detail": "gh pr view 1"}], "session": "ccid:sess-http-1"}
+            t["runTaint"] = {"tainted": True, "sources": [{"kind": "gh-pr-view", "detail": "gh pr view 1"}]}
+        st, out = self._post("/api/clear", {"thread": "T1"}, as_orch=False)
+        self.assertEqual((st, out.get("ok")), (200, True))
+        t = store.state["threads"]["T1"]
+        self.assertEqual(t.get("ccid"), "")
+        self.assertNotIn("codex_sid", t)
+        self.assertNotIn("sessionTaint", t)
+        self.assertNotIn("runTaint", t)
+        self.assertNotIn("lastRunTaint", t)
 
 
 if __name__ == "__main__":

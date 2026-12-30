@@ -542,6 +542,58 @@ def current_turn(tid: str, t: Thread, msg: Message, revision: int | None) -> boo
                         for m in store.state["messages"]))
 
 
+def agent_asked_classes(tid: str, t: dict[str, Any], summ: dict[str, Any] | None = None) -> set[str]:
+    """Structured action classes the thread's agent explicitly asked for (LEFT/NEEDS/OPTIONS, asked fields,
+    held cards, or active permission cards). Call under store.lock."""
+    asked_set: set[str] = set()
+    summary = summ
+    if summary is None:
+        last_msg = next(
+            (m for m in reversed(store.state.get("messages") or ())
+             if isinstance(m, dict) and m.get("thread") == tid and m.get("state") == "answered" and not m.get("review")),
+            None,
+        )
+        if last_msg is not None and last_msg.get("answer"):
+            summary = textrules.parse_summary(str(last_msg.get("answer") or ""))
+        else:
+            summary = {
+                "needs": t.get("needs") or "",
+                "left": t.get("left") or "",
+                "options": t.get("options") or (),
+            }
+    for fld in ("needs", "left"):
+        val = str(summary.get(fld) or "").strip()
+        if val and not textrules.is_none(val):
+            asked_set.update(useronly.named_classes(val))
+    for opt in summary.get("options") or ():
+        if isinstance(opt, dict):
+            for key in ("label", "text"):
+                val = str(opt.get(key) or "").strip()
+                if val:
+                    asked_set.update(useronly.named_classes(val))
+    t_asked = str(t.get("asked") or "").strip()
+    if t_asked and not textrules.is_none(t_asked):
+        asked_set.update(useronly.named_classes(t_asked))
+    for c in t.get("askedClasses") or ():
+        if c in policy.BY_ID:
+            asked_set.add(c)
+    for card in (*permissions.held_cards(t.get("askedStep")), *permissions.held_cards(stops.pending_ask(t))):
+        for c in card.get("classes") or ():
+            if c in policy.BY_ID:
+                asked_set.add(c)
+    run_id = str(t.get("runId") or "")
+    for p in store.state.get("permissions") or ():
+        if not isinstance(p, dict) or p.get("thread") != tid:
+            continue
+        p_run = str(p.get("run") or "")
+        if run_id and p_run and p_run != run_id:
+            continue
+        for c in (p.get("policy") or {}).get("classes") or ():
+            if c in policy.BY_ID:
+                asked_set.add(c)
+    return asked_set
+
+
 def decide_next(tid: str, msg: Message, summ: Summary, *, expected_revision: int | None = None) -> str | None:
     """The decision engine: exactly one decision for a finished run. Returns the decision kind (or None/'superseded',
     or 'engine-failed' when every engine attempt failed)."""
@@ -2016,10 +2068,13 @@ def apply_decision(tid: str, t: Thread, msg: Message, summ: Summary, d: Decision
         tainted_hi = taint.downgrade_classes(t, msg, declared, message, have=have_now)
         if tainted_hi:
             taint_why = taint.summary_reason(taint_info, tainted_hi)
-            held = {"q": message, "at": store.now(), "why": taint_why, "classes": tainted_hi}
+            held = {"q": message, "at": store.now(), "why": taint_why, "classes": tainted_hi, "taintDowngraded": True}
             kind, reason = "ask-user", reason + " · " + taint_why
             hq = held_question(held, t)
-            d["held_step"] = hq["held_step"]
+            held_step = dict(hq["held_step"]) if isinstance(hq.get("held_step"), dict) else hq["held_step"]
+            if isinstance(held_step, dict):
+                held_step["taintDowngraded"] = True
+            d["held_step"] = held_step
             d["ask_user"], d["options"], d["asked"] = hq["ask_user"], hq["options"], hq.get("asked", [])
             d["blocked"] = message
     # "complete" becomes "accept as done" on the board, so it has to be true by the agent's own words: its lines say
@@ -2277,40 +2332,6 @@ def apply_decision(tid: str, t: Thread, msg: Message, summ: Summary, d: Decision
     told = False
     mid = uuid.uuid4().hex[:10]
 
-    def _agent_asked_classes() -> set[str]:
-        asked_set: set[str] = set()
-        for fld in ("needs", "left"):
-            val = str(summ.get(fld) or "").strip()
-            if val and not textrules.is_none(val):
-                asked_set.update(useronly.named_classes(val))
-        for opt in summ.get("options") or ():
-            if isinstance(opt, dict):
-                for key in ("label", "text"):
-                    val = str(opt.get(key) or "").strip()
-                    if val:
-                        asked_set.update(useronly.named_classes(val))
-        t_asked = str(t.get("asked") or "").strip()
-        if t_asked and not textrules.is_none(t_asked):
-            asked_set.update(useronly.named_classes(t_asked))
-        for c in t.get("askedClasses") or ():
-            if c in policy.BY_ID:
-                asked_set.add(c)
-        for card in (*permissions.held_cards(t.get("askedStep")), *permissions.held_cards(stops.pending_ask(t))):
-            for c in card.get("classes") or ():
-                if c in policy.BY_ID:
-                    asked_set.add(c)
-        run_id = str(t.get("runId") or "")
-        for p in store.state.get("permissions") or ():
-            if not isinstance(p, dict) or p.get("thread") != tid:
-                continue
-            p_run = str(p.get("run") or "")
-            if run_id and p_run and p_run != run_id:
-                continue
-            for c in (p.get("policy") or {}).get("classes") or ():
-                if c in policy.BY_ID:
-                    asked_set.add(c)
-        return asked_set
-
     def commit() -> None:
         nonlocal told
         if gate.get("stop"):
@@ -2326,7 +2347,7 @@ def apply_decision(tid: str, t: Thread, msg: Message, summ: Summary, d: Decision
                 grants.user_said(t, policy.known(who), quote, store.state["messages"])
             # I1 grant-side hardening: orchestrator go-aheads come strictly from the structured CLASS field
             # intersected with explicit agent asks — never from loose prose regex on the engine's message.
-            agent_asks = _agent_asked_classes()
+            agent_asks = agent_asked_classes(tid, t, summ)
             named = [c for c in declared if c in agent_asks]
             if taint_info:
                 named = [c for c in named if c not in taint.HIGH_IMPACT_CLASSES]

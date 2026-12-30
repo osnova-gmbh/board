@@ -1613,8 +1613,7 @@ def _read_run(
         if run_account_gen is None and not resume:
             run_account_gen = continuity.account_generation(_start_eng)
         _t_cwd = str(_t_start.get("cwd") or "")
-        if not resume:
-            _t_start.pop("runTaint", None)
+        _taint_seed = taint.prepare_run_taint(_t_start, resume=resume, review=bool(msg.get("review")))
         run_started_at = str(msg.get("startedAt") or ("" if resume else store.now()))
     token_where, token_at = "cloud" if cloud_run else "local", store.ts(run_started_at)
     tokens = usage.TokenCount(fresh=is_fresh, resumed_codex=resumed_codex, session_id=init_session,
@@ -1626,7 +1625,7 @@ def _read_run(
     expected = skills_check.claude_plugins(str(msg.get("text") or "")) if engines.engine_of(store.state["threads"][tid]) == engines.CLAUDE else []
     turn = skills_check.TurnOne()
     push_tracker = ownbranches.PushTracker(tid)
-    taint_tracker = taint.Tracker(cwd=_t_cwd)
+    taint_tracker = taint.Tracker(cwd=_t_cwd, seed=_taint_seed)
     start, carry = resume_point(tid, run_id, log_path) if resume else (0, None)
     if carry is not None:
         try:
@@ -1643,6 +1642,8 @@ def _read_run(
             call_kind = str(carry.get("helperCallKind") or "")
             if isinstance(carry.get("helperCalls"), dict):
                 helper_calls = {str(k): dict(v) for k, v in carry["helperCalls"].items() if isinstance(v, dict)}
+            if isinstance(carry.get("taint"), dict):
+                taint_tracker.ingest_record(carry["taint"])
         except (KeyError, TypeError, ValueError, AttributeError):
             start, carry, tokens, act.tools, watch.pending, watch.in_report = (
                 0, None, usage.TokenCount(fresh=is_fresh, resumed_codex=resumed_codex, session_id=init_session,
@@ -1665,6 +1666,8 @@ def _read_run(
             if expected:
                 snapshot["skills"] = {"called": sorted(turn.called), "ids": sorted(turn.ids),
                                       "failed": turn.failed, "ended": turn.ended}
+            if taint_tracker.tainted:
+                snapshot["taint"] = taint_tracker.record()
             _keep_place(tid, run_id, snapshot)
 
     def caught_up():
@@ -1738,7 +1741,8 @@ def _read_run(
             with store.lock:
                 _t_live = store.state["threads"].get(tid)
                 if _t_live is not None:
-                    _t_live["runTaint"] = taint_tracker.record()
+                    _live_sess = "" if msg.get("review") else taint.session_key(_t_live)
+                    _t_live["runTaint"] = taint_tracker.record(session=_live_sess)
         if cloud_run and not quiet:
             # a cloud session has no command check in front of it: each shell command it starts is read by the board's
             # check as the relay brings it, and what the policy keeps back is recorded (board/engines/cloud.py)
@@ -2057,11 +2061,23 @@ def _read_run(
         # index is published. Preserve its identity before changing completion fields.
         store.preserve_finished(msg)
         if taint_tracker.tainted:
-            taint_rec = taint_tracker.record()
+            sess_key = "" if msg.get("review") else taint.session_key(t)
+            taint_rec = taint_tracker.record(session=sess_key)
             msg["taint"] = taint_rec
-            t["lastRunTaint"] = {"run": msg.get("id"), "sources": list(taint_tracker.sources)}
+            t["lastRunTaint"] = {
+                "run": msg.get("id"),
+                "sources": list(taint_tracker.sources),
+                **({"session": sess_key} if sess_key else {}),
+            }
+            if current and sess_key:
+                t["sessionTaint"] = taint_rec
         else:
             msg["taintChecked"] = True
+            if current and not msg.get("review"):
+                cur_sess = taint.session_key(t)
+                prev_sess = t.get("sessionTaint")
+                if isinstance(prev_sess, dict) and (not cur_sess or prev_sess.get("session") != cur_sess):
+                    t.pop("sessionTaint", None)
         if expected:
             msg["skillReceipts"] = {name: turn.verified(name) for name in expected}
         if current:

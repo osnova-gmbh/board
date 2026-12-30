@@ -71,6 +71,7 @@ class EveryRouteRefusesWhoItCantName(HTTPBoard):
 class AThreadsOwnWordsAreNoGoAhead(HTTPBoard):
     def prepare_seed(self, seed):
         seed["threads"]["T5"].pop("hold")
+        seed["threads"]["T5"]["asked"] = "commit and push the changes to the feature branch"
 
     def test_only_orchestrator_words_grant_orchestrator_steps(self):
         # A real live process holds the target busy, so these requests exercise admission
