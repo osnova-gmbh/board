@@ -1,0 +1,30 @@
+# Cogit Messaging Gateway (cogit-messaging) systemd service template for Board VPS federation.
+# Built from osnova-gmbh/cogit-core: packages/agent-messaging/go/cmd/cogit-messaging/
+# Install binary to /usr/local/bin/cogit-messaging and place config/secrets under /etc/cogit-messaging/ (0600).
+[Unit]
+Description=Cogit Messaging Gateway for Board VPS Federation
+Documentation=https://github.com/osnova-gmbh/board/blob/main/docs/vps.md
+Wants=network-online.target
+After=network-online.target tailscaled.service board.service
+
+[Service]
+Type=simple
+User=cogit-messaging
+Group=cogit-messaging
+WorkingDirectory=/var/lib/cogit-messaging
+# Optional root/service-only secrets file (chmod 0600, owned by cogit-messaging).
+EnvironmentFile=-/etc/cogit-messaging/secrets.env
+ExecStart=/usr/local/bin/cogit-messaging -config /etc/cogit-messaging/config.json
+Restart=on-failure
+RestartSec=3
+TimeoutStopSec=30
+LimitNOFILE=65536
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/var/lib/cogit-messaging
+UMask=0077
+
+[Install]
+WantedBy=multi-user.target
