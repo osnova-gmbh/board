@@ -1,0 +1,19 @@
+id: AA-001
+title: A/A fixture sanity check for experiment fleet and runner
+parent: none
+mode: paired_tasks
+hypothesis: Two identical fixture_agent boards produce matching generations, zero spend, zero GitHub calls and no systematic arm gap
+factor: {setting: claude_routing}
+arms:
+  control: {claude_routing: true}
+  check: {claude_routing: true}
+workload: {tasks: fixture-aa-smoke, rev: 1, repeats: 1, task_count: 5}
+unit: task pair
+primary: first-pass success
+guardrails: [cost per thread, gh calls, generation equality]
+rule: confirmed if abs(control_wins - variant_wins) <= 2 and generations match; else invalid
+sample: 5 pairs; A/A instrumentation sanity check only
+treatment_check: identical generation id on both arms and zero fake_gh log entries
+budget: {usd: 0, window_share: 0.0, gh_calls: 0, boards: 2, hours: 1}
+where: local
+status: proposed

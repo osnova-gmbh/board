@@ -7,6 +7,7 @@ import collections
 from contextvars import ContextVar
 import datetime
 import json
+import logging
 import os
 import pathlib
 import queue
@@ -1472,6 +1473,18 @@ def last_user_message(tid: str | None, msgs: list[dict[str, Any]]) -> dict[str, 
 
 def log_decision(entry: dict[str, Any]) -> None:
     entry["at"] = now()
+    if "gen" not in entry:
+        try:
+            from . import generations
+            gen = generations.current()
+            if gen:
+                entry["gen"] = gen
+        except Exception as exc:
+            logging.getLogger(__name__).debug("generation stamp skipped: %s", type(exc).__name__)
+    if exp := os.environ.get("BOARD_EXP_ID"):
+        entry.setdefault("exp", exp)
+    if arm := os.environ.get("BOARD_EXP_ARM"):
+        entry.setdefault("arm", arm)
     thread = entry.get("thread")
     from .status import lifecycle_decision_source
     point_source = lifecycle_decision_source(entry)

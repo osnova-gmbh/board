@@ -53,7 +53,7 @@ from .engines.usage import (  # (re-exported: pure parsing & differencing moved 
 )
 
 LEDGER = config.DATA / "usage.jsonl"
-DIMS = ("engine", "model", "effort", "repo", "where", "kind", "serviceTier")
+DIMS = ("engine", "model", "effort", "repo", "where", "kind", "serviceTier", "gen", "exp", "arm")
 GUESS_FIELD = {"repo": "cwd"}                  # a repository is a guess when the folder it comes from is
 PERIODS = {"day": (24, 3600), "week": (7, 86400), "month": (30, 86400)}   # buckets, seconds per bucket
 _lock = threading.Lock()
@@ -279,8 +279,14 @@ def record_start(tid: str, run_id: str, t: dict[str, Any], msg: dict[str, Any] |
         notes = [*(t.get("briefNotes") or []), *((t.get("runNotes") or []) if row["engine"] == engines.CLAUDE else [])]
         if notes:
             row["notes"] = notes
-        if gen := _safe(generations.record):
+        if gen := _safe(generations.current):
             row["gen"] = gen
+        exp = t.get("exp") or os.environ.get("BOARD_EXP_ID")
+        arm = t.get("arm") or os.environ.get("BOARD_EXP_ARM")
+        if exp:
+            row["exp"] = str(exp)
+        if arm:
+            row["arm"] = str(arm)
         gone = missing(row)
         if gone:
             row["missing"] = gone
@@ -330,7 +336,7 @@ def record_call(kind: str, facts: dict[str, Any], cwd: str = "", thread: str = "
         gone = missing(row)
         if gone:
             row["missing"] = gone
-        row.update(callId=cid, gen=generations._last)
+        row.update(callId=cid, gen=_safe(generations.current) or generations._last)
         _append([row])
     _safe(go)
     return cid
@@ -354,7 +360,7 @@ def record_call_use(kind: str, facts: dict[str, Any], tc: TokenCount, thread: st
             row["thread"] = thread
         if got.get("spend") is not None:
             row["spend"] = got["spend"]
-        row.update(callId=call_id, gen=generations._last)
+        row.update(callId=call_id, gen=_safe(generations.current) or generations._last)
         _append([row])
     _safe(go)
 
@@ -1019,7 +1025,7 @@ def _fill_tokens(runs: dict[str, dict[str, Any]]) -> None:
 
 def _value(r: dict[str, Any], dim: str) -> str:
     v = r.get(dim)
-    if dim == "model" and not v:
+    if dim in ("model", "gen", "exp", "arm") and not v:
         return "(unknown)"
     return str(v) if v not in (None, "") else "(unknown)"
 

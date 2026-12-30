@@ -1,0 +1,428 @@
+"""Unified replay and paired task-set experiment runner (E-001, E-002, E-004, AA-001).
+
+Verdicts are pure arithmetic on the rule declared in the spec — never an LLM interpretation.
+"""
+from __future__ import annotations
+
+import json
+import math
+import pathlib
+import random
+import re
+import subprocess
+import sys
+import time
+from collections.abc import Callable
+from typing import Any
+
+from .. import generations
+from .budget import BudgetCaps, BudgetSnapshot, check_stop_rules, collect_spend_from_usage, count_gh_calls
+from .preflight import PreflightAbortController, Turn1Expectation, Turn1Receipt
+from .spec import ExperimentSpec, ResultRecord, append_event, validate_spec, write_result
+
+_OPUS_WIN_REJECT_RE = re.compile(r"reject\s+if\s+\w+\s+wins\s+(\d+)\s+or\s+more\s+of\s+(\d+)", re.I)
+_COST_RATIO_RE = re.compile(r"cost\s+ratio\s*<=\s*([0-9.]+)", re.I)
+
+
+def exact_sign_test_p(wins: int, losses: int) -> float:
+    """One-sided exact binomial sign test P[Binomial(wins + losses, 0.5) >= wins]."""
+    n = wins + losses
+    if n <= 0:
+        return 1.0
+    total = sum(math.comb(n, k) for k in range(wins, n + 1))
+    return total / (2**n)
+
+
+def extract_compaction_metrics(log_path: pathlib.Path) -> dict[str, Any]:
+    """Extract compaction & cache-reuse telemetry from one run JSONL log (used by E-004)."""
+    events = 0
+    pre_tokens: list[int] = []
+    post_tokens: list[int] = []
+    cache_read = 0
+    cache_write = 0
+    cold_rewrites = 0
+    if not log_path.is_file():
+        return {
+            "compact_events": 0,
+            "pre_tokens": [],
+            "post_tokens": [],
+            "cache_read_tokens": 0,
+            "cache_write_tokens": 0,
+            "cold_rewrites": 0,
+        }
+    for line in log_path.read_text(encoding="utf-8", errors="replace").splitlines():
+        try:
+            ev = json.loads(line)
+        except ValueError:
+            continue
+        if not isinstance(ev, dict):
+            continue
+        if (ev.get("type") == "system" and ev.get("subtype") == "compact_boundary") or ev.get("type") in (
+            "compact_compacted",
+            "thread.compacted",
+            "auto_compaction_end",
+        ):
+            events += 1
+            meta_raw = ev.get("compact_metadata")
+            meta: dict[str, Any] = meta_raw if isinstance(meta_raw, dict) else ev
+            if isinstance(meta.get("pre_tokens"), int):
+                pre_tokens.append(meta["pre_tokens"])
+            if isinstance(meta.get("post_tokens"), int):
+                post_tokens.append(meta["post_tokens"])
+        usage = ev.get("usage")
+        if isinstance(usage, dict):
+            cr = int(usage.get("cache_read_input_tokens") or 0)
+            cw = int(usage.get("cache_creation_input_tokens") or 0)
+            cache_read += cr
+            cache_write += cw
+            if cw > 50_000 and cw > cr:
+                cold_rewrites += 1
+    return {
+        "compact_events": events,
+        "pre_tokens": pre_tokens,
+        "post_tokens": post_tokens,
+        "cache_read_tokens": cache_read,
+        "cache_write_tokens": cache_write,
+        "cold_rewrites": cold_rewrites,
+    }
+
+
+def evaluate_paired_rule(
+    rule: str,
+    *,
+    control_wins: int,
+    variant_wins: int,
+    ties: int,
+    control_cost: float,
+    variant_cost: float,
+) -> tuple[str, dict[str, Any]]:
+    """Apply the written paired comparison rule arithmetically and return (verdict, stats)."""
+    pairs = control_wins + variant_wins + ties
+    cost_ratio = round(variant_cost / control_cost, 4) if control_cost > 0 else 1.0
+    p_val = round(exact_sign_test_p(control_wins, variant_wins), 6)
+    nums: dict[str, Any] = {
+        "pairs": pairs,
+        "control_wins": control_wins,
+        "variant_wins": variant_wins,
+        "ties": ties,
+        "control_cost_usd": round(control_cost, 4),
+        "variant_cost_usd": round(variant_cost, 4),
+        "cost_ratio": cost_ratio,
+        "sign_test_p_control_better": p_val,
+    }
+    m_rej = _OPUS_WIN_REJECT_RE.search(rule)
+    m_cost = _COST_RATIO_RE.search(rule)
+    if m_rej:
+        rej_wins = int(m_rej.group(1))
+        if control_wins >= rej_wins:
+            return ("refuted", nums)
+        if m_cost and cost_ratio <= float(m_cost.group(1)) and pairs > 0:
+            return ("confirmed", nums)
+        return ("inconclusive", nums)
+    if pairs > 0 and p_val <= 0.05 and control_wins > variant_wins:
+        return ("refuted", nums)
+    if pairs > 0 and exact_sign_test_p(variant_wins, control_wins) <= 0.05:
+        return ("confirmed", nums)
+    return ("inconclusive", nums)
+
+
+def build_paired_schedule(tasks: list[dict[str, Any]], arms: list[str], *, repeats: int = 1, seed: int = 0) -> list[dict[str, Any]]:
+    """Build reproducible interleaved task-pair schedule with randomized within-pair arm order."""
+    rng = random.Random(seed)  # noqa: S311 - deterministic experiment randomization, not crypto
+    schedule: list[dict[str, Any]] = []
+    for rep in range(repeats):
+        for task in tasks:
+            order = list(arms)
+            rng.shuffle(order)
+            for arm in order:
+                schedule.append({"task": task, "arm": arm, "repeat": rep, "pair_id": f"{task['id']}-r{rep}"})
+    return schedule
+
+
+def run_replay(
+    spec: ExperimentSpec,
+    *,
+    repo_root: pathlib.Path,
+    ledger_path: pathlib.Path,
+    exp_dir: pathlib.Path | None = None,
+    timeout_s: float = 600.0,
+) -> ResultRecord:
+    """Wrap an existing tests/*_on_history.py or *_replay.py script behind the uniform ResultRecord."""
+    errs = validate_spec(spec)
+    if errs:
+        res = ResultRecord(id=spec.id, verdict="invalid", numbers={}, generations={}, spent={}, reason="; ".join(errs))
+        append_event(ledger_path, {"id": spec.id, "status": "invalid", "verdict": "invalid", "reason": res.reason})
+        return res
+    script_rel = str(spec.workload.get("replay") or "").strip()
+    script_path = repo_root / script_rel
+    if not script_rel or not script_path.is_file():
+        res = ResultRecord(
+            id=spec.id,
+            verdict="invalid",
+            numbers={},
+            generations={},
+            spent={},
+            reason=f"replay script not found: {script_rel}",
+        )
+        append_event(ledger_path, {"id": spec.id, "status": "invalid", "verdict": "invalid", "reason": res.reason})
+        return res
+    extra_args = [str(a) for a in (spec.workload.get("args") or [])]
+    append_event(ledger_path, {"id": spec.id, "status": "running", "mode": "replay", "script": script_rel})
+    t0 = time.monotonic()
+    done = subprocess.run(
+        [sys.executable, "-I", str(script_path), *extra_args],
+        cwd=str(repo_root),
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        timeout=timeout_s,
+    )
+    elapsed_h = (time.monotonic() - t0) / 3600.0
+    parsed: dict[str, Any] = {"exit_code": done.returncode}
+    for line in reversed((done.stdout or "").splitlines()):
+        s = line.strip()
+        if s.startswith("{") and s.endswith("}"):
+            try:
+                obj = json.loads(s)
+                if isinstance(obj, dict):
+                    parsed.update(obj)
+                    break
+            except ValueError:
+                continue
+    verdict = "inconclusive" if done.returncode == 0 else "invalid"
+    if isinstance(parsed.get("verdict"), str) and parsed["verdict"] in ("confirmed", "refuted", "inconclusive", "invalid"):
+        verdict = parsed["verdict"]
+    gen_id = generations.current()
+    res = ResultRecord(
+        id=spec.id,
+        verdict=verdict,
+        numbers=parsed,
+        generations={"replay": gen_id},
+        spent={"usd": 0.0, "window_share": 0.0, "gh_calls": 0, "hours": round(elapsed_h, 4)},
+        reason="" if done.returncode == 0 else f"replay exited {done.returncode}: {(done.stderr or '').strip()[:240]}",
+    )
+    append_event(ledger_path, {"id": spec.id, "status": "decided", "verdict": res.verdict, "numbers": res.numbers})
+    if exp_dir is not None:
+        write_result(exp_dir, res)
+    return res
+
+
+TaskExecutor = Callable[[dict[str, Any], str, dict[str, Any]], dict[str, Any]]
+ProbeFn = Callable[[str, dict[str, Any], Turn1Expectation], Turn1Receipt]
+
+
+def run_paired_tasks(
+    spec: ExperimentSpec,
+    tasks: list[dict[str, Any]],
+    *,
+    executor: TaskExecutor,
+    probe: ProbeFn,
+    ledger_path: pathlib.Path,
+    evidence_dir: pathlib.Path,
+    exp_dir: pathlib.Path | None = None,
+    arm_generations: dict[str, dict[str, Any]] | None = None,
+    arm_data_dirs: list[pathlib.Path] | None = None,
+    gh_logs: list[pathlib.Path] | None = None,
+    window_share_fn: Callable[[], float] | None = None,
+    expect_for_arm: Callable[[str, dict[str, Any]], Turn1Expectation] | None = None,
+    seed: int = 0,
+) -> ResultRecord:
+    """Execute a paired task-set experiment with probe gate, 5-cap budget stops and arithmetic verdict."""
+    errs = validate_spec(spec)
+    if errs:
+        res = ResultRecord(id=spec.id, verdict="invalid", numbers={}, generations={}, spent={}, reason="; ".join(errs))
+        append_event(ledger_path, {"id": spec.id, "status": "invalid", "verdict": "invalid", "reason": res.reason})
+        return res
+
+    arm_names = list(spec.arms.keys())
+    control_arm, variant_arm = arm_names[0], arm_names[1]
+    caps = BudgetCaps.from_dict(spec.budget)
+    abort = PreflightAbortController(spec.id, evidence_dir)
+    t0 = time.monotonic()
+
+    append_event(ledger_path, {"id": spec.id, "status": "canary", "arms": arm_names})
+
+    # Verify non-factor fingerprint equality between arms when provided.
+    drifted: list[str] = []
+    gen_ids: dict[str, str] = {}
+    if arm_generations:
+        for name, fp in arm_generations.items():
+            gen_ids[name] = str(fp.get("gen") or "")
+        if not spec.id.startswith("AA-") and len(spec.arms) >= 2:
+            ignore = {"settings_hash", "knobs"} if spec.factor.get("setting") else set()
+            ignore |= {"knobs"} if spec.factor.get("env") else set()
+            drifted = generations.compare_parts(arm_generations[control_arm], arm_generations[variant_arm], ignore=ignore)
+        elif spec.id.startswith("AA-"):
+            drifted = generations.compare_parts(arm_generations[control_arm], arm_generations[variant_arm])
+
+    # Probe every arm BEFORE scheduling any task work.
+    for arm_name in arm_names:
+        expect = expect_for_arm(arm_name, spec.arms[arm_name]) if expect_for_arm else Turn1Expectation()
+        receipt = probe(arm_name, spec.arms[arm_name], expect)
+        if not abort.record_receipt(arm_name, "canary", receipt):
+            res = ResultRecord(
+                id=spec.id,
+                verdict="invalid",
+                numbers={"tasks_started": 0},
+                generations=gen_ids,
+                spent={"usd": 0.0, "window_share": 0.0, "gh_calls": 0, "hours": round((time.monotonic() - t0) / 3600.0, 4)},
+                reason=f"canary failed: {abort.reason}",
+            )
+            append_event(ledger_path, {"id": spec.id, "status": "invalid", "verdict": "invalid", "reason": res.reason})
+            if exp_dir is not None:
+                write_result(exp_dir, res)
+            return res
+
+    if drifted:
+        res = ResultRecord(
+            id=spec.id,
+            verdict="invalid",
+            numbers={"tasks_started": 0, "drifted": drifted},
+            generations=gen_ids,
+            spent={"usd": 0.0, "window_share": 0.0, "gh_calls": 0, "hours": round((time.monotonic() - t0) / 3600.0, 4)},
+            reason=f"non-factor fingerprint drift: {', '.join(drifted)}",
+        )
+        append_event(ledger_path, {"id": spec.id, "status": "invalid", "verdict": "invalid", "reason": res.reason})
+        if exp_dir is not None:
+            write_result(exp_dir, res)
+        return res
+
+    repeats = int(spec.workload.get("repeats") or 1)
+    schedule = build_paired_schedule(tasks, arm_names, repeats=repeats, seed=seed)
+    append_event(ledger_path, {"id": spec.id, "status": "running", "scheduled": len(schedule)})
+
+    outcomes: dict[str, dict[str, dict[str, Any]]] = {}
+    spent_usd = 0.0
+    lost_runs = 0
+    total_runs = 0
+    stop_verdict = ""
+    stop_reason = ""
+
+    for slot in schedule:
+        if not abort.can_dispatch():
+            stop_verdict, stop_reason = "invalid", abort.reason
+            break
+        elapsed_h = (time.monotonic() - t0) / 3600.0
+        ledger_usd = collect_spend_from_usage(arm_data_dirs or [])
+        gh_calls = count_gh_calls(gh_logs or [])
+        w_share = window_share_fn() if window_share_fn else 0.0
+        snap = BudgetSnapshot(
+            usd=max(spent_usd, ledger_usd),
+            window_share=w_share,
+            gh_calls=gh_calls,
+            boards=len(arm_names),
+            real_runs=0,
+            hours=elapsed_h,
+            lost_runs=lost_runs,
+            total_runs=total_runs,
+        )
+        hit = check_stop_rules(caps, snap)
+        if hit is not None:
+            stop_verdict, stop_reason = hit
+            break
+
+        task = slot["task"]
+        arm_name = slot["arm"]
+        result = executor(task, arm_name, spec.arms[arm_name])
+        total_runs += 1
+        spent_usd += float(result.get("cost_usd") or 0.0)
+        if result.get("lost"):
+            lost_runs += 1
+        t1_receipt = result.get("turn1_receipt")
+        if isinstance(t1_receipt, Turn1Receipt) and not abort.record_receipt(arm_name, str(task["id"]), t1_receipt):
+            stop_verdict, stop_reason = "invalid", abort.reason
+            break
+        outcomes.setdefault(slot["pair_id"], {})[arm_name] = result
+
+    # Compute pair-level arithmetic verdict (unless aborted invalid before scoring).
+    elapsed_h = round((time.monotonic() - t0) / 3600.0, 4)
+    if stop_verdict == "invalid":
+        res = ResultRecord(
+            id=spec.id,
+            verdict="invalid",
+            numbers={"tasks_started": total_runs},
+            generations=gen_ids,
+            spent={
+                "usd": round(max(spent_usd, collect_spend_from_usage(arm_data_dirs or [])), 4),
+                "window_share": window_share_fn() if window_share_fn else 0.0,
+                "gh_calls": count_gh_calls(gh_logs or []),
+                "hours": elapsed_h,
+            },
+            invalid_runs=lost_runs,
+            reason=stop_reason,
+        )
+    else:
+        c_wins = v_wins = ties = 0
+        c_cost = v_cost = 0.0
+        for pair in outcomes.values():
+            if control_arm not in pair or variant_arm not in pair:
+                continue
+            cr, vr = pair[control_arm], pair[variant_arm]
+            c_ok, v_ok = bool(cr.get("passed")), bool(vr.get("passed"))
+            c_cost += float(cr.get("cost_usd") or 0.0)
+            v_cost += float(vr.get("cost_usd") or 0.0)
+            if c_ok and not v_ok:
+                c_wins += 1
+            elif v_ok and not c_ok:
+                v_wins += 1
+            else:
+                ties += 1
+        verdict, nums = evaluate_paired_rule(
+            spec.rule,
+            control_wins=c_wins,
+            variant_wins=v_wins,
+            ties=ties,
+            control_cost=c_cost,
+            variant_cost=v_cost,
+        )
+        nums["tasks_started"] = total_runs
+        if spec.id.startswith("AA-"):
+            # A/A sanity pass: requires at least one completed pair, no early stop, and no large gap.
+            pairs = c_wins + v_wins + ties
+            if stop_verdict == "stopped" or pairs == 0:
+                verdict = "inconclusive"
+            else:
+                verdict = "confirmed" if abs(c_wins - v_wins) <= max(2, int(0.4 * pairs)) else "invalid"
+        elif stop_verdict == "stopped" and (c_wins + v_wins + ties) == 0:
+            verdict = "inconclusive"
+        res = ResultRecord(
+            id=spec.id,
+            verdict=verdict,
+            numbers=nums,
+            generations=gen_ids,
+            spent={
+                "usd": round(max(spent_usd, collect_spend_from_usage(arm_data_dirs or [])), 4),
+                "window_share": window_share_fn() if window_share_fn else 0.0,
+                "gh_calls": count_gh_calls(gh_logs or []),
+                "hours": elapsed_h,
+            },
+            invalid_runs=lost_runs,
+            reason=stop_reason,
+        )
+    status = "stopped" if stop_verdict == "stopped" else ("invalid" if res.verdict == "invalid" else "decided")
+    append_event(ledger_path, {"id": spec.id, "status": status, "verdict": res.verdict, "numbers": res.numbers, "reason": res.reason})
+    if exp_dir is not None:
+        write_result(exp_dir, res)
+    return res
+
+
+def render_summary_md(ledger_path: pathlib.Path) -> str:
+    """Render a concise one-page Markdown summary table from data/experiments.jsonl."""
+    latest: dict[str, dict[str, Any]] = {}
+    if ledger_path.is_file():
+        for line in ledger_path.read_text(encoding="utf-8", errors="replace").splitlines():
+            try:
+                row = json.loads(line)
+            except ValueError:
+                continue
+            eid = str(row.get("id") or "")
+            if eid:
+                latest[eid] = row
+    lines = ["# Experiments", "", "| ID | Status | Verdict | Reason |", "|---|---|---|---|"]
+    for eid in sorted(latest):
+        row = latest[eid]
+        lines.append(
+            f"| {eid} | {row.get('status', '')} | {row.get('verdict', '')} | {str(row.get('reason', '')).replace('|', '/')} |"
+        )
+    return "\n".join(lines) + "\n"

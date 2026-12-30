@@ -1,0 +1,19 @@
+id: E-004
+title: Auto-compaction ON vs OFF on multi-step work threads
+parent: AA-001
+mode: paired_tasks
+hypothesis: Compaction ON at 400k reduces total cost per thread by at least 20% via lower cache reads and cold-cache rewrites without losing first-pass success
+factor: {setting: compaction}
+arms:
+  control: {compaction: {mode: off}}
+  boundary: {compaction: {mode: boundary, boundary_threshold_tokens: 275000, claude_auto_compact_window: 400000, claude_use_cli_flag: true}}
+workload: {tasks: board-long-context, rev: 1, repeats: 2, task_count: 15}
+unit: task pair
+primary: cost per accepted thread
+guardrails: [first-pass success, compact_events, pre_post_tokens, cache_read_tokens, cold_rewrites, file_rereads, compaction_token_share]
+rule: reject if control wins 21 or more of 30 pairs; adopt if not and cost ratio <= 0.8; else inconclusive
+sample: 30 pairs; case study if fewer than 10 pairs executed
+treatment_check: Turn-1 compaction env/mode receipt (BOARD_COMPACTION_MODE / DISABLE_AUTO_COMPACT / CLAUDE_CODE_AUTO_COMPACT_WINDOW) matching PR #1538 board/compaction.py and BOARD_NO_FAILOVER=1
+budget: {usd: 250, window_share: 0.10, gh_calls: 0, boards: 4, hours: 12}
+where: vps
+status: proposed
