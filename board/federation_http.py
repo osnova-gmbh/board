@@ -19,7 +19,28 @@ import time
 from typing import Any
 from urllib.parse import parse_qs, unquote, urlsplit
 
-from . import db, fence, intake, mobile_auth, peers, store
+from . import (
+    agents,
+    cleanup,
+    config,
+    db,
+    fence,
+    intake,
+    mobile_auth,
+    payload,
+    peers,
+    permissions,
+    scorecard,
+    statscache,
+    stats,
+    status,
+    store,
+    super_agent,
+    threadcontrol,
+    threads,
+    usage,
+)
+from .engines.caps import CODEX, FIXTURE
 from .federation import QuotaDigestManager
 from .federation_crypto import (
     HEADER,
@@ -68,12 +89,34 @@ def _query_param(qs: dict[str, list[str]], name: str) -> str | None:
         raise ValueError(f"repeated {name}")
     return vals[0]
 READ_ROLES = frozenset({"peer", "manager", "master", "owner"})
+CONTROL_ROLES = frozenset({"manager", "master", "owner"})
+PERMISSION_DECIDE_ROLES = frozenset({"owner"})
+VALID_TABS = frozenset({"need", "working", "waiting", "paused", "done", "all"})
+VALID_STATS_PERIODS = frozenset({"day", "week", "month"})
+GATEWAY_OPERATIONS = (
+    "board.command.thread.create",
+    "board.command.thread.update",
+    "board.command.thread.status",
+    "board.command.thread.send",
+    "board.command.thread.delete",
+    "board.command.command.noop",
+    "board.changes.pull",
+    "board.thread.messages",
+    "board.quota.digest",
+    "board.state.snapshot",
+    "board.folders.list",
+    "board.engines.list",
+    "board.permission.decide",
+    "board.thread.stop",
+    "board.super.feed",
+    "board.stats.summary",
+)
 OP_ROLES: dict[str, frozenset[str]] = {
-    "command.noop": frozenset({"manager", "master", "owner"}),
-    "thread.create": frozenset({"manager", "master", "owner"}),
-    "thread.update": frozenset({"manager", "master", "owner"}),
-    "thread.status": frozenset({"manager", "master", "owner"}),
-    "thread.send": frozenset({"manager", "master", "owner"}),
+    "command.noop": CONTROL_ROLES,
+    "thread.create": CONTROL_ROLES,
+    "thread.update": CONTROL_ROLES,
+    "thread.status": CONTROL_ROLES,
+    "thread.send": CONTROL_ROLES,
     "thread.delete": frozenset({"owner"}),
 }
 
@@ -482,6 +525,208 @@ class RemoteFederationHandler(BaseHTTPRequestHandler):
 
         self._send_json(404, {"error": "not found"})
 
+    def _gateway_state_snapshot(self, envelope: dict[str, Any]) -> tuple[int, dict[str, Any]]:
+        lazy_raw = envelope.get("lazy", False)
+        if not isinstance(lazy_raw, bool):
+            return 400, {"error": "lazy must be a boolean"}
+        tab_raw = envelope.get("tab")
+        tab: str | None = None
+        if tab_raw is not None:
+            if not isinstance(tab_raw, str) or tab_raw.strip() not in VALID_TABS:
+                return 400, {"error": "tab must be need, working, waiting, paused, done, or all"}
+            tab = tab_raw.strip()
+        tid_raw = envelope.get("thread_id")
+        tid: str | None = None
+        if tid_raw is not None:
+            if not isinstance(tid_raw, str) or not tid_raw.strip():
+                return 400, {"error": "thread_id must be a non-empty string"}
+            tid = tid_raw.strip()
+        with store.lock:
+            store.clear_expired_snoozes()
+            all_threads = store.state.get("threads") or {}
+            if tid is not None and tid not in all_threads:
+                return 404, {"error": f"thread not found: {tid}"}
+            now_s = time.time()
+            msgs = store.state.get("messages") or []
+            perms = store.state.get("permissions") or []
+            tab_counts: dict[str, int] = {"need": 0, "working": 0, "paused": 0, "waiting": 0, "done": 0, "all": 0}
+            for k, t in all_threads.items():
+                if k == "ORCH" or not isinstance(t, dict):
+                    continue
+                t_tab = status.board_tab(t, msgs, perms, now_s)
+                tab_counts[t_tab] = tab_counts.get(t_tab, 0) + 1
+                tab_counts["all"] += 1
+            if tid is not None:
+                page = payload.page_state(store.state, only_tid=tid)
+            elif tab is not None:
+                page = payload.page_state(store.state, tabs={tab})
+            else:
+                page = payload.page_state(store.state, lazy=lazy_raw)
+        return 200, {"board_id": self.server.board_id, "tabs": tab_counts, "state": page}
+
+    def _gateway_folders_list(self, envelope: dict[str, Any]) -> tuple[int, dict[str, Any]]:
+        browse_raw = envelope.get("browse")
+        if browse_raw is not None and not isinstance(browse_raw, str):
+            return 400, {"error": "browse must be a string"}
+        try:
+            data = threads.folders_payload(browse=browse_raw)
+        except PermissionError as exc:
+            return 403, {"error": str(exc)}
+        except ValueError as exc:
+            return 400, {"error": str(exc)}
+        return 200, {"board_id": self.server.board_id, **data}
+
+    def _gateway_engines_list(self) -> tuple[int, dict[str, Any]]:
+        offered = config.codex_catalog()
+        listed = list(agents.ENGINES)
+        if agents.fixture_enabled():
+            listed.append(FIXTURE)
+        engine_rows: list[dict[str, Any]] = [{"name": name, "missing": agents.engine_missing(name)} for name in listed]
+        for row in engine_rows:
+            if row["name"] == CODEX and offered:
+                row["models"] = offered
+        return 200, {"board_id": self.server.board_id, "default": agents.threads_engine(), "engines": engine_rows}
+
+    def _gateway_permission_decide(self, key: Any, envelope: dict[str, Any]) -> tuple[int, dict[str, Any]]:
+        principal_issuer = str(getattr(getattr(key, "principal", None), "issuer", "") or "").strip().lower()
+        if key.role not in PERMISSION_DECIDE_ROLES or principal_issuer not in ("federation", "browser", "user", "owner"):
+            return 403, {"error": "only owner-role principals may decide permissions"}
+        pid = str(envelope.get("id") or "").strip()
+        if not pid:
+            return 400, {"error": "permission id is required"}
+        allow_raw = envelope.get("allow")
+        if not isinstance(allow_raw, bool):
+            return 400, {"error": "allow must be a boolean"}
+        always_raw = envelope.get("always", False)
+        if not isinstance(always_raw, bool):
+            return 400, {"error": "always must be a boolean"}
+        scope = str(envelope.get("scope") or "").strip().lower()
+        if scope not in ("", "thread", "all"):
+            return 400, {"error": "scope must be empty, 'thread', or 'all'"}
+        clean = _sanitize_remote_payload({"message": str(envelope.get("message") or "")})
+        message = str(clean.get("message") or "")[:2000]
+        with store.lock:
+            req = next((r for r in store.state["permissions"] if r["id"] == pid and r["state"] == "waiting"), None)
+            if not req:
+                return 409, {"error": "already answered", "id": pid}
+            req["state"] = "allowed" if allow_raw else "denied"
+            req["decidedAt"] = store.now()
+            if message:
+                req["message"] = message
+            legacy = not req.get("proof_sha256")
+            permissions.card_answered(req, allow_raw, always_raw, scope == "all", message)
+            if allow_raw:
+                permissions.engine_step_ran(req)
+            decided_state = str(req["state"])
+        if legacy:
+            config.DECISIONS.mkdir(parents=True, exist_ok=True)
+            (config.DECISIONS / f"{pid}.json").write_text(
+                json.dumps({"allow": allow_raw, "message": message if allow_raw else permissions.no_message(req)}),
+                encoding="utf-8",
+            )
+        try:
+            (config.PENDING / f"{pid}.json").unlink()
+        except FileNotFoundError:
+            pass
+        store.save_and_push()
+        return 200, {"board_id": self.server.board_id, "ok": True, "id": pid, "state": decided_state}
+
+    def _gateway_thread_stop(self, key: Any, envelope: dict[str, Any]) -> tuple[int, dict[str, Any]]:
+        if key.role not in CONTROL_ROLES:
+            return 403, {"error": f"role {key.role!r} is not permitted for thread.stop"}
+        tid = str(envelope.get("thread_id") or "").strip()
+        if not tid:
+            return 400, {"error": "thread_id is required"}
+        force_raw = envelope.get("force", False)
+        if not isinstance(force_raw, bool):
+            return 400, {"error": "force must be a boolean"}
+        clean = _sanitize_remote_payload({"why": str(envelope.get("why") or "")})
+        why = " ".join(str(clean.get("why") or "").split())[:200] or "stopped via federation gateway"
+        with store.lock:
+            exists = tid in store.state["threads"]
+        if not exists:
+            return 404, {"error": f"thread not found: {tid}"}
+        by = "user" if key.role == "owner" else key.principal.id
+        res = threadcontrol.stop_one(tid, why, by, force=force_raw)
+        store.save_and_push()
+        return 200, {"board_id": self.server.board_id, "ok": True, "thread_id": tid, "force": force_raw, **res}
+
+    def _gateway_super_feed(self, envelope: dict[str, Any]) -> tuple[int, dict[str, Any]]:
+        try:
+            limit = _int_param(envelope.get("limit"), default=20, lo=1, hi=200, clamp=True)
+        except ValueError:
+            return 400, {"error": "invalid limit"}
+        raw_tier = envelope.get("tier")
+        tier_val: int | None = None
+        if raw_tier is not None:
+            try:
+                tier_val = _int_param(raw_tier, default=0, lo=0, hi=2)
+            except ValueError:
+                return 400, {"error": "tier must be 0, 1, or 2"}
+        inc_cf = envelope.get("include_counterfactuals", True)
+        if not isinstance(inc_cf, bool):
+            return 400, {"error": "include_counterfactuals must be a boolean"}
+        feed = super_agent.get_feed(limit=limit, tier=tier_val, include_counterfactuals=inc_cf)
+        return 200, {"board_id": self.server.board_id, **feed}
+
+    def _gateway_stats_summary(self, envelope: dict[str, Any]) -> tuple[int, dict[str, Any]]:
+        period = str(envelope.get("period") or "week").strip().lower()
+        if period not in VALID_STATS_PERIODS:
+            return 400, {"error": "period must be day, week, or month"}
+        by = str(envelope.get("by") or "engine").strip().lower()
+        if by not in usage.DIMS:
+            return 400, {"error": f"unsupported stats dimension: {by}"}
+        raw_filters = envelope.get("filters")
+        if raw_filters is not None and not isinstance(raw_filters, dict):
+            return 400, {"error": "filters must be an object"}
+        filters: dict[str, list[str]] = {d: [] for d in usage.DIMS}
+        if isinstance(raw_filters, dict):
+            for d in usage.DIMS:
+                val = raw_filters.get(d)
+                if val is None:
+                    continue
+                if isinstance(val, list) and all(isinstance(x, str) for x in val):
+                    filters[d] = list(val)
+                else:
+                    return 400, {"error": f"filter {d!r} must be a list of strings"}
+        facts = statscache.current()
+        if facts is not None:
+            out: dict[str, Any] = dict(usage.stats(period, by, filters, facts["runs"], facts["at"]))
+            out.update(
+                metrics=stats.report(period, filters, facts["stats"], facts["at"], facts["legacy"]),
+                usage=facts["usage"],
+                cleanup=facts["cleanup"],
+                scorecard=scorecard.report(facts, 1 if period == "day" else 7, filters, ""),
+            )
+        else:
+            out = dict(usage.stats(period, by, filters))
+            out.update(
+                metrics=stats.report(period, filters),
+                usage=usage.summary(),
+                cleanup=cleanup.totals(),
+            )
+        return 200, {"board_id": self.server.board_id, "period": period, "by": by, "stats": out}
+
+    def _deliver_gateway_outcome(
+        self,
+        deliver_result: Callable[[dict[str, Any]], None],
+        code: int,
+        body: dict[str, Any],
+    ) -> None:
+        gw_status = (
+            "delivered" if code == 200 else
+            "conflict" if code == 409 else
+            "expired" if code == 410 else
+            "rejected" if code in (400, 401, 403, 404, 422) else
+            "retry"
+        )
+        inner_receipt = self._sign_if_configured(body) if code == 200 else body
+        deliver_result({
+            "status": gw_status,
+            "recipient_http_status": code,
+            "receipt": inner_receipt,
+        })
+
     def _handle_gateway_deliver(self, raw: bytes, *, submission: bool) -> None:
         if self._refuse_local_agent():
             return
@@ -630,6 +875,83 @@ class RemoteFederationHandler(BaseHTTPRequestHandler):
                 "recipient_http_status": 200,
                 "receipt": inner_receipt,
             })
+            return
+
+        if operation == "board.state.snapshot":
+            if inner_op != "state.snapshot":
+                self._send_json(400, {"error": "gateway operation disagrees with inner op"})
+                return
+            if key.role not in READ_ROLES:
+                self._send_json(403, {"error": "forbidden"})
+                return
+            code, body = self._gateway_state_snapshot(envelope)
+            self._deliver_gateway_outcome(deliver_result, code, body)
+            return
+
+        if operation == "board.folders.list":
+            if inner_op != "folders.list":
+                self._send_json(400, {"error": "gateway operation disagrees with inner op"})
+                return
+            if key.role not in READ_ROLES:
+                self._send_json(403, {"error": "forbidden"})
+                return
+            code, body = self._gateway_folders_list(envelope)
+            self._deliver_gateway_outcome(deliver_result, code, body)
+            return
+
+        if operation == "board.engines.list":
+            if inner_op != "engines.list":
+                self._send_json(400, {"error": "gateway operation disagrees with inner op"})
+                return
+            if key.role not in READ_ROLES:
+                self._send_json(403, {"error": "forbidden"})
+                return
+            code, body = self._gateway_engines_list()
+            self._deliver_gateway_outcome(deliver_result, code, body)
+            return
+
+        if operation == "board.permission.decide":
+            if inner_op != "permission.decide":
+                self._send_json(400, {"error": "gateway operation disagrees with inner op"})
+                return
+            code, body = self._gateway_permission_decide(key, envelope)
+            if code == 403:
+                self._send_json(403, body)
+                return
+            self._deliver_gateway_outcome(deliver_result, code, body)
+            return
+
+        if operation == "board.thread.stop":
+            if inner_op != "thread.stop":
+                self._send_json(400, {"error": "gateway operation disagrees with inner op"})
+                return
+            code, body = self._gateway_thread_stop(key, envelope)
+            if code == 403:
+                self._send_json(403, body)
+                return
+            self._deliver_gateway_outcome(deliver_result, code, body)
+            return
+
+        if operation == "board.super.feed":
+            if inner_op != "super.feed":
+                self._send_json(400, {"error": "gateway operation disagrees with inner op"})
+                return
+            if key.role not in READ_ROLES:
+                self._send_json(403, {"error": "forbidden"})
+                return
+            code, body = self._gateway_super_feed(envelope)
+            self._deliver_gateway_outcome(deliver_result, code, body)
+            return
+
+        if operation == "board.stats.summary":
+            if inner_op != "stats.summary":
+                self._send_json(400, {"error": "gateway operation disagrees with inner op"})
+                return
+            if key.role not in READ_ROLES:
+                self._send_json(403, {"error": "forbidden"})
+                return
+            code, body = self._gateway_stats_summary(envelope)
+            self._deliver_gateway_outcome(deliver_result, code, body)
             return
 
         if not operation.startswith("board.command.") or operation != f"board.command.{inner_op}":

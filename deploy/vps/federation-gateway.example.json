@@ -1,0 +1,70 @@
+{
+  "_about": "Example Board federation configuration using carrier 'cogit_gateway' (primary VPS carrier). Copy the 'federation' object into board-settings.json and place private keys/tokens ONLY in <DATA>/runtime/federation-keys.json (chmod 0600).",
+  "federation": {
+    "mode": "master",
+    "board_id": "board-main",
+    "remote_host": "127.0.0.1",
+    "remote_port": 7825,
+    "peers": {
+      "board-1": {
+        "carrier": "cogit_gateway",
+        "gateway_url": "https://board-1.<tailnet>.ts.net:8443",
+        "recipient_id": "board:board-1",
+        "tenant_id": "default",
+        "key_id": "board-main.00000000",
+        "peer_public_key_b64": "<ed25519-public-key-b64u-of-board-1>",
+        "require_signed_receipts": true,
+        "timeout_s": 10.0,
+        "max_inflight_threads": 8
+      }
+    },
+    "trusted_keys": [
+      {
+        "key_id": "board-main.00000000",
+        "issuer_board": "board-main",
+        "public_key_b64": "<ed25519-public-key-b64u-of-caller>",
+        "role": "master"
+      },
+      {
+        "key_id": "owner-phone.00000000",
+        "issuer_board": "owner-phone",
+        "public_key_b64": "<ed25519-public-key-b64u-of-owner-device>",
+        "role": "owner"
+      }
+    ],
+    "quota_digest": {
+      "enabled": true,
+      "interval_s": 60.0
+    }
+  },
+  "_runtime_credentials_path": "<DATA>/runtime/federation-keys.json",
+  "_runtime_credentials_mode": "0600",
+  "_runtime_credentials_example": {
+    "node_private_key_b64": "<ed25519-private-seed-b64u-for-this-board>",
+    "gateway_auth_token": "<bearer-token-presented-by-cogit-messaging-to-remote-v1-gateway>",
+    "peers": {
+      "board-1": {
+        "private_key_b64": "<ed25519-private-seed-b64u-for-outbound-signing>",
+        "gateway_token": "<ml-dsa-jwt-for-cogit-messaging-gateway>"
+      }
+    }
+  },
+  "gateway_operations": [
+    "board.command.thread.create",
+    "board.command.thread.update",
+    "board.command.thread.status",
+    "board.command.thread.send",
+    "board.command.thread.delete",
+    "board.command.command.noop",
+    "board.changes.pull",
+    "board.thread.messages",
+    "board.quota.digest",
+    "board.state.snapshot",
+    "board.folders.list",
+    "board.engines.list",
+    "board.permission.decide",
+    "board.thread.stop",
+    "board.super.feed",
+    "board.stats.summary"
+  ]
+}
