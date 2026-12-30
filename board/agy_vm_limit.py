@@ -381,6 +381,17 @@ def refusal(decision: Mapping[str, Any]) -> str:
             f"The allowance resets at midnight Pacific ({decision.get('resetAt')}).")
 
 
+class AgyVmLimitError(RuntimeError):
+    """A new Antigravity cloud VM must not launch (plan_run's pre-flight refusal). Carries the overflow decision, so the
+    run's start routes it (a fallback engine, or a hold until the reset or cooldown) instead of retrying blindly, and
+    the full refusal text, which is never cut."""
+
+    def __init__(self, decision: Mapping[str, Any], message: str | None = None) -> None:
+        self.decision = dict(decision)
+        self.message = message or refusal(decision)
+        super().__init__(self.message)
+
+
 def view(now: float | None = None, path: str | os.PathLike[str] | None = None,
          accounts: Mapping[str, Any] | None = None, settings: Mapping[str, Any] | None = None) -> dict[str, Any]:
     """GET /api/quota's agyCloudVm: today's launches, the measured limit, the overflow target and the next reset."""

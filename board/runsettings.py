@@ -13,7 +13,7 @@ import tempfile
 import threading
 from typing import Any
 
-from . import agents, compaction, config, diskjobs, engines, federation, policy, pr_sweep, reset_schedule, rounds, runs, selfupdate, store, trunk_webhooks
+from . import agents, agy_vm_limit, compaction, config, diskjobs, engines, federation, policy, pr_sweep, reset_schedule, rounds, runs, selfupdate, store, trunk_webhooks
 
 ENGINES = [engines.CODEX, engines.CLAUDE, engines.ANTIGRAVITY, engines.PI]
 _save_lock = threading.Lock()
@@ -143,6 +143,13 @@ def catalog() -> list[dict[str, Any]]:
         _s("continuity.cost_caps_usd.codex.per_day", "Limits & Safety", "Codex per-day cap (USD, API-equivalent; 0 = none)", "number", 0, min=0),
         _s("continuity.cost_caps_usd.antigravity.per_thread", "Limits & Safety", "Antigravity per-thread cap (USD, API-equivalent; 0 = none)", "number", 0, min=0),
         _s("continuity.cost_caps_usd.antigravity.per_day", "Limits & Safety", "Antigravity per-day cap (USD, API-equivalent; 0 = none)", "number", 0, min=0),
+        _s("agy_cloud_vm.vm_daily_limit", "Limits & Safety", "Antigravity cloud VMs: daily launch limit (0 = none)", "int", 0, min=0, max=100000),
+        _s("agy_cloud_vm.overflow_policy", "Limits & Safety", "Antigravity cloud VMs: past the limit", "choice", "auto",
+           options=list(agy_vm_limit.POLICIES)),
+        _s("agy_cloud_vm.fallbacks", "Limits & Safety", "Antigravity cloud VMs: fallback engines (in order)", "order",
+           list(agy_vm_limit.DEFAULT_FALLBACKS), options=[engines.CLAUDE, engines.CODEX]),
+        _s("agy_cloud_vm.local_min_free_mb", "Limits & Safety", "Antigravity cloud VMs: free memory a local run needs (MB)", "int",
+           agy_vm_limit.DEFAULT_LOCAL_MIN_FREE_MB, min=256, max=1048576),
         _s("storage.warn_free_gb", "Limits & Safety", "Low-disk warning threshold (GB)", "number", 15, min=0, max=10000),
         _s("storage.critical_free_gb", "Limits & Safety", "Low-disk critical threshold (GB)", "number", 5, min=0, max=10000),
         _s("storage.warn_pct_max_free_gb", "Limits & Safety", "Low-disk warning % ceiling (GB; 0 = uncapped)", "number", 50, min=0, max=10000),
