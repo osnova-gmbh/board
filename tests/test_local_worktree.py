@@ -54,7 +54,7 @@ def repo(tmp_path, monkeypatch):
     t = {"cwd": str(local), "run": "idle", "status": "working"}
     msg = {"id": "m1", "thread": "T648", "text": "Implement the task", "state": "pending", "principal": "user"}
     monkeypatch.setattr(store, "state", {"threads": {"T648": t}, "messages": [msg]})
-    monkeypatch.setattr(store, "save_and_push", lambda: None)
+    monkeypatch.setattr(store, "save_and_push", lambda *a, **k: None)
     return t, msg, local, source
 
 
@@ -291,7 +291,7 @@ def boards(tmp_path, monkeypatch):
     t = {"cwd": str(main_dir), "run": "idle", "status": "working"}
     msg = {"id": "m1", "thread": "T648", "text": "Fix the board", "state": "pending", "principal": "board"}
     monkeypatch.setattr(store, "state", {"threads": {"T648": t}, "messages": [msg]})
-    monkeypatch.setattr(store, "save_and_push", lambda: None)
+    monkeypatch.setattr(store, "save_and_push", lambda *a, **k: None)
     return t, msg, main_dir, staging_dir, source
 
 

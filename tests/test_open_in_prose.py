@@ -252,7 +252,7 @@ class SummaryArrivesLate(unittest.TestCase):
     def setUp(self):
         self._state, self._log, self._save, self._can = store.state, store.log_decision, store.save_and_push, buttons.release_possible
         store.log_decision = lambda e: None
-        store.save_and_push = lambda: None                 # never the real state file
+        store.save_and_push = lambda *a, **k: None                 # never the real state file
         buttons.release_possible = lambda cwd, a, s="": (False, "the repository has no git remote")
         self.logged = []
         store.log_decision = self.logged.append
@@ -469,7 +469,7 @@ class MadeUpQuestionsAtStart(unittest.TestCase):
 
     def setUp(self):
         self._state, self._log, self._save, self._can = store.state, store.log_decision, store.save_and_push, buttons.release_possible
-        store.save_and_push = lambda: None                 # never the real state file
+        store.save_and_push = lambda *a, **k: None                 # never the real state file
         buttons.release_possible = lambda cwd, a, s="": (False, "the repository has no git remote")
         self.logged = []
         store.log_decision = self.logged.append

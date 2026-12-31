@@ -61,7 +61,7 @@ class Base(unittest.TestCase):
         self.orch_reply = {"state": "answered", "answer": "T01: sent it the fix."}   # how ORCH's run on a round ends
         rounds.threads.enqueue = self.fake_enqueue
         rounds.PR_CHECK = lambda pr: self.prs.get(pr, "")
-        store.save_and_push = lambda: None
+        store.save_and_push = lambda *a, **k: None
         self.n = 0
 
     def fake_enqueue(self, tid, text, **kw):

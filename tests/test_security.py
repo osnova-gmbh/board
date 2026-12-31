@@ -373,7 +373,7 @@ class PromptsOnStdin(unittest.TestCase):
         msg = {"id": "m1", "thread": "T1", "text": "hi", "state": "queued"}
         store.state["messages"].append(msg)
         config.CLAUDE = r"C:\npm\claude.cmd"
-        store.save_and_push = lambda: None
+        store.save_and_push = lambda *a, **k: None
         try:
             runs.start_run("T1", msg)
         finally:

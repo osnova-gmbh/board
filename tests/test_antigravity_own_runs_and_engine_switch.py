@@ -342,7 +342,7 @@ class TestOrchEngineSwitchLiveHTTP:
         })
         store.procs.clear()
         monkeypatch.setattr(agents, "engine_missing", lambda _e: "")
-        monkeypatch.setattr(store, "save_and_push", lambda: None)
+        monkeypatch.setattr(store, "save_and_push", lambda *a, **k: None)
         probed: list[str] = []      # the cloud capability probe starts the agy CLI three times: a local thread's switch must not wait for it
         monkeypatch.setattr("board.engines.antigravity_cloud.missing", lambda: probed.append("agy") or "")
 

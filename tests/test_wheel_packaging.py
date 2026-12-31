@@ -81,6 +81,9 @@ def test_asset_helpers_work_in_editable_and_simulated_wheel_layout(tmp_path, mon
     monkeypatch.setattr(config, "HERE", fake_site)
     monkeypatch.setattr(config, "_PACKAGED_ASSETS", fake_assets)
     monkeypatch.setattr(pagefiles, "REPO", fake_site)
+    # An installed wheel has no git commit it started from; another test in the same process may have marked one
+    # (selfupdate.mark_start), which makes pagefiles insist on reading the page from git.
+    monkeypatch.setattr(pagefiles.selfupdate, "START", "")
     pagefiles.reset()
     try:
         assert config.read_asset_bytes("static/index.html") == b"<html>wheel-ok</html>"

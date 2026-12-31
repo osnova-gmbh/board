@@ -40,7 +40,7 @@ class StepFailover(unittest.TestCase):
         self.patch(decider, "FALLBACKS", {name: self.runner(name) for name in self.replies})
         self.answers: list[tuple[str, bool]] = []
         self.patch(permissions, "answer_file", lambda req, allow, message=None: self.answers.append((req["id"], allow)))
-        self.patch(store, "save_and_push", lambda: None)
+        self.patch(store, "save_and_push", lambda *a, **k: None)
         store.DECISIONS_LOG.unlink(missing_ok=True)
         self.thread = {"id": "T413", "title": "retry invoices", "cwd": str(TMP), "goal": "open the tested PR",
                        "status": "need", "run": "running", "runId": "r1"}
