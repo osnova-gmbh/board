@@ -1370,10 +1370,13 @@ def test_light_selection_keeps_users_of_a_changed_helper_and_names_what_it_leave
     assert any(r.startswith("light run: ") and left[0] in r for r in light["deferred_risks"]), light["deferred_risks"]
 
 
-def test_light_list_json_prints_only_json_on_stdout() -> None:
+def test_light_list_json_prints_only_json_on_stdout(tmp_path: pathlib.Path) -> None:
     """The affected-tests job parses `--light --list --json` output: the light-run note goes to stderr."""
-    out = subprocess.run([sys.executable, "-I", str(ROOT / "scripts" / "pre_pr_check.py"), "--light", "--list", "--json",
+    # Exercise a real parent diff without tying this output contract to the size of the current PR.
+    _, local = _setup_mini_repo(tmp_path)
+    _commit_change(local, "tests/test_app.py", "def test_sum():\n    assert 1 + 1 == 2\n", "change one test")
+    out = subprocess.run([sys.executable, "-I", str(local / "scripts" / "pre_pr_check.py"), "--light", "--list", "--json",
                           "--base", "HEAD^1"],
-                         cwd=str(ROOT), capture_output=True, text=True, timeout=120)
+                         cwd=str(local), capture_output=True, text=True, timeout=120)
     assert out.returncode == 0, out.stderr
     json.loads(out.stdout)
