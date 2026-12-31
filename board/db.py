@@ -370,6 +370,68 @@ class SqliteBoardStore:
     )
 
     # The fleet registry (board/fleet.py, docs/fleet.md): one row per server of the board's own fleet.
+    _COMPONENT_LEASES_DDL = (
+        """CREATE TABLE IF NOT EXISTS component_leases (
+            component_id TEXT PRIMARY KEY,
+            role TEXT NOT NULL,
+            pid INTEGER NOT NULL,
+            proc_start_ns INTEGER NOT NULL,
+            epoch INTEGER NOT NULL,
+            code_sha TEXT NOT NULL DEFAULT '',
+            status TEXT NOT NULL,
+            telemetry_error TEXT NOT NULL DEFAULT '',
+            heartbeat_at INTEGER NOT NULL,
+            lease_until INTEGER NOT NULL,
+            updated_at INTEGER NOT NULL
+        )""",
+        "CREATE INDEX IF NOT EXISTS component_leases_role ON component_leases(role, lease_until)",
+    )
+
+    _COMMANDS_OUTBOX_DDL = (
+        """CREATE TABLE IF NOT EXISTS commands_outbox (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            kind TEXT NOT NULL,
+            target_role TEXT NOT NULL,
+            thread_id TEXT NOT NULL DEFAULT '',
+            run_id TEXT NOT NULL DEFAULT '',
+            payload_json TEXT NOT NULL,
+            dedupe_key TEXT UNIQUE,
+            claimed_by TEXT NOT NULL DEFAULT '',
+            claim_epoch INTEGER NOT NULL DEFAULT 0,
+            lease_until INTEGER NOT NULL DEFAULT 0,
+            attempts INTEGER NOT NULL DEFAULT 0,
+            max_attempts INTEGER NOT NULL DEFAULT 8,
+            status TEXT NOT NULL DEFAULT 'pending',
+            last_error TEXT NOT NULL DEFAULT '',
+            created_at INTEGER NOT NULL,
+            updated_at INTEGER NOT NULL
+        )""",
+        "CREATE INDEX IF NOT EXISTS commands_outbox_target_role ON commands_outbox(target_role, status, lease_until, id)",
+    )
+
+    _RUN_LEASES_DDL = (
+        """CREATE TABLE IF NOT EXISTS run_leases (
+            run_id TEXT PRIMARY KEY,
+            thread_id TEXT NOT NULL,
+            mode TEXT NOT NULL,
+            agent_pid INTEGER,
+            agent_start_ns INTEGER,
+            control_endpoint TEXT NOT NULL DEFAULT '',
+            remote_session_id TEXT NOT NULL DEFAULT '',
+            log_path TEXT NOT NULL,
+            last_event_seq INTEGER NOT NULL DEFAULT 0,
+            log_offset INTEGER NOT NULL DEFAULT 0,
+            watchdog_id TEXT NOT NULL DEFAULT '',
+            watchdog_epoch INTEGER NOT NULL DEFAULT 0,
+            watchdog_lease_ms INTEGER NOT NULL DEFAULT 0,
+            state TEXT NOT NULL,
+            created_at INTEGER NOT NULL,
+            updated_at INTEGER NOT NULL
+        )""",
+        "CREATE INDEX IF NOT EXISTS run_leases_state ON run_leases(state, watchdog_lease_ms)",
+        "CREATE INDEX IF NOT EXISTS run_leases_thread_id ON run_leases(thread_id, state)",
+    )
+
     _FLEET_DDL = (
         """CREATE TABLE IF NOT EXISTS fleet_machines (
             name TEXT PRIMARY KEY,
@@ -641,6 +703,9 @@ class SqliteBoardStore:
                                ("fleet_snapshots", self._FLEET_LIFECYCLE_DDL), ("resources", self._RESOURCES_DDL),
                                ("policy_rules", self._POLICY_RULES_DDL), ("resource_grants", self._RESOURCE_GRANTS_DDL),
                                ("result_cards", self._RESULT_CARDS_DDL),
+                               ("component_leases", self._COMPONENT_LEASES_DDL),
+                               ("commands_outbox", self._COMMANDS_OUTBOX_DDL),
+                               ("run_leases", self._RUN_LEASES_DDL),
                                ("supervisor_handover", self._SUPERVISOR_HANDOVER_DDL)):
                 if con.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (table,)).fetchone() is None:
                     con.execute("BEGIN IMMEDIATE")
