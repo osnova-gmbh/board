@@ -3401,7 +3401,7 @@ ${statCard(m,"failovers","moved to another engine",false,Object.entries(n.failov
     const ticks=[0,1,2,3,4].map(k=>top*k/4);
     const grid=ticks.map(v=>`<line class="sc-tg" x1="${L}" x2="${W-R}" y1="${f1(y(v))}" y2="${f1(y(v))}"/><text class="sc-ty" x="${L-6}" y="${f1(y(v)+3.5)}">${scNum(Math.round(v*100)/100)}</text>`).join("");
     const every=Math.max(1,Math.ceil(n/Math.max(2,Math.floor(pw/(narrow?52:64)))));
-    const xl=pts.map((p,i)=>(n-1-i)%every===0?`<text class="sc-tx" x="${f1(x(i))}" y="${H-8}">${esc(p.label)}</text>`:"").join("");
+    const xl=pts.map((p,i)=>(n-1-i)%every===0?`<text class="sc-tx" x="${f1(i===n-1?W-R:x(i))}" y="${H-8}"${i===n-1?' text-anchor="end"':i===0?' text-anchor="start"':""}>${esc(p.label)}</text>`:"").join("");
     const runs=[]; let cur=[];
     pts.forEach((p,i)=>{ if(p&&p.threads>0&&p.decisionsPerThread!=null) cur.push([x(i),y(+p.decisionsPerThread)]); else if(cur.length){ runs.push(cur); cur=[]; } });
     if(cur.length) runs.push(cur);
