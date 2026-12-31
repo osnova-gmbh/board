@@ -1,6 +1,6 @@
 """Structural reliability watchdog for Board.
 
-Runs six bounded, single-purpose invariant checkers so threads, PRs, cloud guards,
+Runs five bounded, single-purpose invariant checkers so threads, PRs, cloud guards,
 delivery receipts, and scheduled/nightly CI signals recover automatically instead of staying silently stranded:
 
   1. check_pr_recovery       - active-repo open/conflicted/ejected PR recovery
@@ -8,7 +8,6 @@ delivery receipts, and scheduled/nightly CI signals recover automatically instea
   3. check_delivery_receipts - undelivered messages, pending inbox receipts, stale remoteWait
   4. check_stalled_threads   - orphaned working/running threads and 3-retry park/outage resurfacing
   5. check_nightly_ci        - scheduled/nightly fuzz, mutation, and video UAT failure auto-dispatch
-  6. check_zombie_reconciler - merged/complete/superseded zombies closed, orphaned handoffs continued or escalated
 
 Concurrency and isolation invariants:
   - store.lock is ALWAYS released before subprocess, git, network, or SQLite I/O.
@@ -47,7 +46,6 @@ from . import (
     pr_recovery,
     pr_sweep,
     production,
-    reconciler,
     rounds,
     runs,
     senders,
@@ -879,10 +877,12 @@ def check_stalled_threads(now_s: float | None = None, *, limit: int = THREAD_BAT
 
     - Recovers orphaned run='running' threads whose recorded PID+start timestamp is verifiably gone
       (read-only liveness check via store.gone outside store.lock; never signals sibling processes).
-    - Reconciles exhausted 3-round handoffs via rounds.reconcile_handoffs().
+    - Reconciles exhausted 3-round handoffs via rounds.reconcile_handoffs(), and continues (then escalates to Super)
+      orphaned handoffs no round listed.
     - Resurfaces expired snoozes, stagnant holds/brakes/parks, and unrecoverable 3-retry park/outage states
       to Needs You with recovery options.
     - Clears dangling waitingReview / waitingProbe links and resurfaces long-idle phantom 'working' threads.
+    - Runs the decision engine's pass over finished-but-open threads (decisions.reconcile_complete_threads).
     """
     now = CLOCK() if now_s is None else now_s
     budget = max(1, int(limit))
@@ -978,16 +978,28 @@ def check_stalled_threads(now_s: float | None = None, *, limit: int = THREAD_BAT
                 })
             store.save_and_push()
 
+    # 2b. The decision engine's pass over finished-but-open threads, before any handoff is continued: merged, superseded
+    #     and verified complete ones are closed or surfaced, held or unexplained ones escalated to Super, and stale PR
+    #     states refreshed (ci_watch on), so a thread whose PR merged meanwhile is closed rather than sent another run.
+    finished: dict[str, Any] = {}
+    decisions.reconcile_complete_threads(now_s=now, limit=budget, probe_prs=ciwatch.on(), report=finished)
+    report["completeReconciled"] = int(finished.get("completeRepaired") or 0)
+    report["finishedClosed"] = int(finished.get("closed") or 0)
+    report["finishedSurfaced"] = int(finished.get("surfaced") or 0)
+    report["finishedEscalated"] = int(finished.get("escalated") or 0)
+    report["prsProbed"] = int(finished.get("prsProbed") or 0)
+
     # 3. Reconcile exhausted 3-round handoffs, stagnant parks/holds/brakes, 3-retry park/outages, and idle-working rows.
     dirty = False
     exhausted_tids: list[str] = []
     idle_working_tids: list[str] = []
     ready = cloud.available_providers()          # probed outside the lock (CLI checks)
+    continues: list[dict[str, Any]] = []
     with store.lock:
         handoffs_before = {tid for tid, t in store.state["threads"].items() if isinstance(t, dict) and t.get("handoff")}
-        if rounds.reconcile_handoffs(now, available_cloud=ready):
+        if rounds.reconcile_handoffs(now, available_cloud=ready, continues=continues):
             handoffs_after = {tid for tid, t in store.state["threads"].items() if isinstance(t, dict) and t.get("handoff")}
-            report["handoffsEscalated"] = len(handoffs_before - handoffs_after)
+            report["handoffsEscalated"] = len(handoffs_before - handoffs_after) - len(continues)
             dirty = True
 
         stagnant = status.surface_stagnant_at_start()
@@ -1105,14 +1117,12 @@ def check_stalled_threads(now_s: float | None = None, *, limit: int = THREAD_BAT
             })
     if dirty:
         store.save_and_push()
+    if continues:                                # orphaned handoffs go on through the decision engine (outside the lock)
+        report["handoffsContinued"] = len(decisions.continue_handoffs(continues))
 
     # 4. Recover rows stuck saying "the orchestrator is deciding this…" (reuses decisions.stale_deciding).
     stale_dec = decisions.stale_deciding()
     report["staleDecidingRecovered"] = len(stale_dec)
-
-    # 5. Reconcile idle threads with complete=False despite merged PR or lastDecision.kind=='complete'.
-    reconciled_complete = decisions.reconcile_complete_threads(now_s=now, limit=budget)
-    report["completeReconciled"] = len(reconciled_complete)
 
     return report
 
@@ -1137,21 +1147,6 @@ def check_nightly_ci(
     return ciwatch.check_nightly_signals(now, limit=budget, force=force)
 
 
-# ---- 6. Zombie & handoff reconciler ------------------------------------------------------------------------------------
-
-
-def check_zombie_reconciler(now_s: float | None = None, *, force: bool = False) -> dict[str, Any]:
-    """Bounded sweep of finished-but-open, superseded and orphaned-handoff threads (board/reconciler.py); throttled by
-    its own interval_s unless force. Counts only: the planned list stays out of the health snapshot."""
-    res = reconciler.run(CLOCK() if now_s is None else now_s, force=force)
-    out: dict[str, Any] = {k: res[k] for k in ("closed", "surfaced", "continued", "escalated") if k in res}
-    out["probed"] = len(res.get("probed") or [])
-    out["ran"] = bool(res.get("ran"))
-    if res.get("reason"):
-        out["skippedReason"] = str(res["reason"])
-    return out
-
-
 # ---- Watchdog orchestration, cadence, and health telemetry -----------------------------------------------------------
 
 
@@ -1161,14 +1156,13 @@ INVARIANTS: tuple[tuple[str, Callable[..., dict[str, Any]]], ...] = (
     ("delivery_receipts", check_delivery_receipts),
     ("stalled_threads", check_stalled_threads),
     ("nightly_ci", check_nightly_ci),
-    ("zombie_reconciler", check_zombie_reconciler),
 )
 
 
 def _action_count(result: dict[str, Any]) -> int:
     total = 0
     for key, val in result.items():
-        if key in ("checked", "skipped", "detected", "duplicatesSkipped", "probed"):
+        if key in ("checked", "skipped", "detected", "duplicatesSkipped", "prsProbed"):
             continue
         if isinstance(val, int) and not isinstance(val, bool):
             total += val
