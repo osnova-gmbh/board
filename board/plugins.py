@@ -1431,6 +1431,8 @@ TEMPLATE_ASSET_DIR = "plugins/template"
 TEMPLATE_FILES = ("plugin.json", "plugin.py", "README.md", "tests/test_plugin.py")
 _TEMPLATE_ID, _TEMPLATE_CLASS, _TEMPLATE_NAME = "my-plugin", "MyPlugin", "My Plugin"
 _TEMPLATE_DESCRIPTION = "A standard Board plugin template."
+_TEMPLATE_TOKENS = re.compile("|".join(re.escape(t) for t in sorted(
+    (_TEMPLATE_DESCRIPTION, _TEMPLATE_CLASS, _TEMPLATE_NAME, _TEMPLATE_ID), key=len, reverse=True)))
 
 
 def _plugin_class_name(plugin_id: str) -> str:
@@ -1482,6 +1484,7 @@ def init_plugin_template(
             raise FileExistsError(f"target directory is not empty: {dest} (pass --force to overwrite)")
 
     class_name = _plugin_class_name(plugin_id)
+    replacements = {_TEMPLATE_DESCRIPTION: desc, _TEMPLATE_CLASS: class_name, _TEMPLATE_NAME: display, _TEMPLATE_ID: plugin_id}
     rendered: dict[str, str] = {}
     for rel in TEMPLATE_FILES:
         text = config.read_asset_text(f"{TEMPLATE_ASSET_DIR}/{rel}")
@@ -1490,8 +1493,7 @@ def init_plugin_template(
             manifest.update({"id": plugin_id, "name": display, "description": desc})
             text = json.dumps(manifest, indent=2, ensure_ascii=False) + "\n"
         else:
-            text = (text.replace(_TEMPLATE_DESCRIPTION, desc).replace(_TEMPLATE_CLASS, class_name)
-                    .replace(_TEMPLATE_NAME, display).replace(_TEMPLATE_ID, plugin_id))
+            text = _TEMPLATE_TOKENS.sub(lambda m: replacements[m.group(0)], text)   # one pass: inserted text is never rewritten
         rendered[rel] = text
     validate_manifest(json.loads(rendered["plugin.json"]))
 
