@@ -190,7 +190,12 @@ def estimate(target: Row, histories: list[Row], end: str, now: float,
     for tier, indices in (("exact", (0, 1, 2, 3)), ("pooled repositories", (0, 1, 2)), ("pooled repositories and engines", (0, 2))):
         samples = []
         cohort = events = competing = 0
-        for e in pool:
+        tier_pool = pool
+        if index is not None:
+            # the pool already shares (reopened, size, where); the tier adds the engine, then the repository
+            extra = [i for i in indices if i not in (0, 2)]
+            tier_pool = [e for e in pool if all(e["dimensions"][i] == dims[i] for i in extra)] if extra else pool
+        for e in tier_pool:
             start = e["created"]
             if (
                 e is target
@@ -200,7 +205,7 @@ def estimate(target: Row, histories: list[Row], end: str, now: float,
                 or e["reopened"] != target["reopened"]
             ):
                 continue
-            if any(dims[i] != e["dimensions"][i] for i in indices) or e.get("launch", now + 1) > min(now, start + age):
+            if (index is None and any(dims[i] != e["dimensions"][i] for i in indices)) or e.get("launch", now + 1) > min(now, start + age):
                 continue
             # Cohort support is measured before conditioning on survival to
             # this age. Only matching survivors enter the residual curve.
