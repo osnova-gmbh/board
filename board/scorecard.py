@@ -9,6 +9,38 @@ from . import cycle, measurements as m, periods, stats, statsview, tokenstats, u
 from .measurements import Row
 
 
+def _sig(facts: Row, name: str) -> tuple[int, int]:
+    """Which list of the facts a memo was made from, and how long it was (a caller that appends to it gets a new one)."""
+    value = facts.get(name) or ()
+    return id(value), len(value)
+
+
+def _memo(facts: Row, key: Any, build: Any) -> Any:
+    """What every window of one snapshot reads the same way, worked out once per snapshot (the facts never change)."""
+    cache = facts.setdefault("_memo", {})
+    if key not in cache:
+        cache[key] = build()
+    return cache[key]
+
+
+def _decisions_of(facts: Row, *kinds: str) -> list[Row]:
+    """The decision lines of these kinds, in the log's order."""
+    return _memo(facts, ("decisions", kinds, _sig(facts, "decisions")), lambda: [d for d in facts.get("decisions") or [] if d.get("decision") in kinds])
+
+
+def _timed(facts: Row, key: str) -> tuple[list[float], list[Row]]:
+    """A list of decision lines sorted by time, with their times, for reading one window by bisection."""
+    def build() -> tuple[list[float], list[Row]]:
+        pairs = sorted(((periods._at(d), i, d) for i, d in enumerate(facts.get(key) or [])), key=lambda x: (x[0], x[1]))
+        return [a for a, _, _ in pairs], [d for _, _, d in pairs]
+    return _memo(facts, ("timed", key, _sig(facts, key)), build)
+
+
+def _between(facts: Row, key: str, lo: float, hi: float) -> list[Row]:
+    times, lines = _timed(facts, key)
+    return lines[bisect_left(times, lo):bisect_left(times, hi)]
+
+
 def reviews(facts: Row, lo: float, hi: float, work: set[str], filters: dict[str, list[str]]) -> dict[str, Row]:
     requested = {}
     fixed: dict[str, float] = {}
@@ -17,10 +49,12 @@ def reviews(facts: Row, lo: float, hi: float, work: set[str], filters: dict[str,
     for run in facts["runList"]:
         if run.get("kind") == "review":
             starts.setdefault(run.get("thread"), []).append(run["at"])
-    for d in sorted(facts["decisions"], key=periods._at):
-        k, at, tid, rid = d.get("decision"), periods._at(d), d.get("thread"), d.get("from")
-        if at >= hi:
-            continue
+    times, lines = _memo(facts, ("reviewLines", _sig(facts, "decisions")), lambda: (
+        lambda pairs: ([a for a, _ in pairs], [d for _, d in pairs]))(
+        sorted(((periods._at(d), d) for d in _decisions_of(facts, "review-thread", "review-fixed", "review-findings")),
+               key=lambda x: x[0])))
+    for at, d in zip(times[:bisect_left(times, hi)], lines, strict=False):
+        k, tid, rid = d.get("decision"), d.get("thread"), d.get("from")
         if k == "review-thread":
             requested[d.get("child")] = at
         if k == "review-fixed" and rid:
@@ -28,7 +62,7 @@ def reviews(facts: Row, lo: float, hi: float, work: set[str], filters: dict[str,
         if k == "review-findings" and d.get("reopens") and lo <= at:
             rework.add(tid)
     reviewers = statsview.review_threads(facts, lo, hi, filters) if filters else None
-    results, conflicts = stats.review_results(facts["decisions"], lo, hi)
+    results, conflicts = stats.review_results(_decisions_of(facts, "review-result"), lo, hi)
     all_results = [d for d in results if not d.get("failed") and type(d.get("must_count")) is int]
     selected = [d for d in all_results if reviewers is None or d["from"] in reviewers]
     found = [d for d in selected if d["must_count"] > 0]
@@ -92,9 +126,9 @@ def _power_of_swarm(facts: Row, rows: list[Row], lo: float, hi: float, work: set
             tid = str(r.get("thread") or "")
             if is_work_tid(tid) and allowed_tid(tid):
                 completed.add(tid)
-    for d in facts.get("decisions") or []:
+    for d in _decisions_of(facts, "complete"):
         at = periods._at(d)
-        if d.get("decision") == "complete" and lo <= at < hi:
+        if lo <= at < hi:
             tid = str(d.get("thread") or "")
             if is_work_tid(tid) and allowed_tid(tid):
                 completed.add(tid)
@@ -106,9 +140,9 @@ def _power_of_swarm(facts: Row, rows: list[Row], lo: float, hi: float, work: set
             tid = str(r.get("thread") or "")
             if not filters or tid in work:
                 merged_prs[f"{str(r['repo']).lower()}#{r['pr']}"] = tid
-    for d in facts.get("decisions") or []:
+    for d in _decisions_of(facts, "cloud-merge", "trunk-pr-merged"):
         at = periods._at(d)
-        if d.get("decision") in ("cloud-merge", "trunk-pr-merged") and d.get("repo") and type(d.get("pr")) is int and lo <= at < hi:
+        if d.get("repo") and type(d.get("pr")) is int and lo <= at < hi:
             tid = str(d.get("thread") or "")
             if not filters or tid in work:
                 merged_prs.setdefault(f"{str(d['repo']).lower()}#{d['pr']}", tid)
@@ -196,16 +230,16 @@ def _deciders(facts: Row, lo: float, hi: float, owner: int, work: set[str], filt
         return not filters or str(tid or "") in work
 
     engine = supervisor = 0
-    for d in facts.get("splitLines") or []:
-        if not (lo <= periods._at(d) < hi) or not keep(d.get("thread")):
+    inside = _between(facts, "splitLines", lo, hi)
+    for d in inside:
+        if not keep(d.get("thread")):
             continue
         if d.get("source") == "engine":
             engine += 1
         elif str(d.get("source") or d.get("by") or "").startswith("supervisor:") and d.get("decision") != "relayed":
             supervisor += 1       # a relayed call is the same act as the message or hold it made
     supervisor += sum(1 for x in facts.get("stats", {}).get("supervisorMessages") or [] if lo <= x["at"] < hi and keep(x["thread"]))
-    orchestrator = sum(1 for d in facts.get("splitLines") or []
-                       if d.get("source") == "orchestrator" and lo <= periods._at(d) < hi and keep(d.get("thread")))
+    orchestrator = sum(1 for d in inside if d.get("source") == "orchestrator" and keep(d.get("thread")))
     counts = {"engine": engine, "orchestrator": orchestrator, "supervisor": supervisor, "owner": owner}
     total = sum(counts.values())
     shares = {k: (round(100 * v / total, 2) if total else None) for k, v in counts.items()}
@@ -221,8 +255,8 @@ def _refusals(facts: Row, lo: float, hi: float, work: set[str], filters: dict[st
         return not filters or str(tid or "") in work
 
     refused = sum(
-        1 for d in facts.get("splitLines") or []
-        if lo <= periods._at(d) < hi and keep(d.get("thread"))
+        1 for d in _between(facts, "splitLines", lo, hi)
+        if keep(d.get("thread"))
         and (str(d.get("decision") or "").endswith("-refused") or d.get("decision") == "queue-gave-up"
              or (d.get("decision") == "step" and d.get("verdict") == "deny"))
     )
@@ -261,7 +295,8 @@ def window(facts: Row, lo: float, hi: float, filters: dict[str, list[str]] | Non
     everything = _quality_index(facts)
     index = m.group_by_metric(rows) if filters else everything
     metrics = m.audit(rows, lo, hi, by_metric=index)
-    metrics.update(m.delivery(rows, lo, hi, facts["at"], by_metric=index))
+    cost_index = None if filters else _memo(facts, ("costIndex", _sig(facts, "quality")), lambda: m.build_cost_index(everything.get("allocation") or []))
+    metrics.update(m.delivery(rows, lo, hi, facts["at"], by_metric=index, cost_index=cost_index))
     metrics.update(reviews(facts, lo, hi, work, filters))
     all_events = [e for e in facts["stats"]["events"] if lo <= e["at"] < hi and (not filters or e["thread"] in work)]
     work_events = [e for e in all_events if e["thread"] in work]

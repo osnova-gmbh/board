@@ -1032,7 +1032,17 @@ def _cost_cohort(rows: list[Row], costs: list[Row], weights: Counter[str], merge
     }
 
 
-def delivery(rows: list[Row], lo: float, hi: float, now: float, by_metric: dict[str, list[Row]] | None = None) -> dict[str, Row]:
+def build_cost_index(costs: list[Row]) -> tuple[Counter[str], dict[Any, list[Row]]]:
+    """(the weight allocated to each call, the allocations by (repo, pr)): the same for every window of a snapshot."""
+    weights: Counter[str] = Counter()
+    for r in costs:
+        if r.get("callId") and number(r.get("weight")):
+            weights[r["callId"]] += r["weight"]
+    return weights, _costs_by_pr(costs)
+
+
+def delivery(rows: list[Row], lo: float, hi: float, now: float, by_metric: dict[str, list[Row]] | None = None,
+             cost_index: tuple[Counter[str], dict[Any, list[Row]]] | None = None) -> dict[str, Row]:
     """Impact is attributed to the original merge. A complete observation horizon is explicit.
     by_metric: the same rows grouped by metric (group_by_metric()), when the caller already has them."""
     result = {}
@@ -1057,11 +1067,7 @@ def delivery(rows: list[Row], lo: float, hi: float, now: float, by_metric: dict[
         )
     costs = _metric_rows(rows, by_metric, "allocation")
     hotfixes = _metric_rows(rows, by_metric, "hotfix")
-    weights: Counter[str] = Counter()
-    for r in costs:
-        if r.get("callId") and number(r.get("weight")):
-            weights[r["callId"]] += r["weight"]
-    by_pr = _costs_by_pr(costs)
+    weights, by_pr = cost_index if cost_index is not None else build_cost_index(costs)
     cohort = _cost_cohort(hotfixes, costs, weights, merges, now, by_pr)
     clean = cohort["clean"]
     known = cohort["known"]
