@@ -9,6 +9,8 @@ import unittest
 
 HERE = pathlib.Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(HERE))
+from agent_engines import quota as shared_quota
+
 from board.engines import quota as q
 from board.engines.limits import stamp
 
@@ -89,11 +91,16 @@ class Judging(unittest.TestCase):
         self.assertIsNone(q.spare({}, NOW, NOW + 60)["fullResetHours"])
 
     def test_imports_nothing_of_the_board(self):
-        tree = ast.parse((HERE / "board/engines/quota.py").read_text(encoding="utf-8"))
+        # board/engines/quota.py re-exports agent_engines.quota, where the implementation lives
+        board_tree = ast.parse((HERE / "board/engines/quota.py").read_text(encoding="utf-8"))
+        self.assertEqual([n.module for n in ast.walk(board_tree) if isinstance(n, (ast.Import, ast.ImportFrom))],
+                         ["agent_engines.quota"])
+        tree = ast.parse(pathlib.Path(shared_quota.__file__).read_text(encoding="utf-8"))
         rel = sorted(n.module or "" for n in ast.walk(tree) if isinstance(n, ast.ImportFrom) and n.level)
-        self.assertEqual(rel, ["caps", "limits"])                              # siblings in board/engines/ only
+        self.assertEqual(rel, ["caps", "limits"])                              # its siblings in agent_engines only
         self.assertFalse([n for n in ast.walk(tree) if isinstance(n, (ast.Import, ast.ImportFrom))
                           and any(a.name.startswith("board") for a in n.names)])
+        self.assertFalse([n for n in ast.walk(tree) if isinstance(n, ast.ImportFrom) and (n.module or "").startswith("board")])
 
 
 if __name__ == "__main__":
