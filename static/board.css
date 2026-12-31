@@ -566,8 +566,10 @@ body.in-dash .table-container,body.in-dash .table-footer,body.in-dash .tab-note{
 /* stats: the 7-day metrics above the runs chart */
 .dash-title{font-size:15px;font-weight:600;margin-right:6px}
 .st-label{font-size:12px;color:var(--muted)}
-.st-top{display:grid;grid-template-columns:repeat(auto-fit,minmax(280px,1fr));gap:10px;margin-bottom:10px}
-.st-row{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px;margin-bottom:12px}
+.st-top{display:grid;grid-template-columns:repeat(auto-fit,minmax(280px,1fr));grid-auto-rows:1fr;align-items:stretch;gap:10px;margin-bottom:10px}
+.st-row{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));grid-auto-rows:1fr;align-items:stretch;gap:10px;margin-bottom:12px}
+.st-top>.st-card,.st-row>.st-card{display:flex;flex-direction:column;min-width:0}
+.st-card>.st-sub{margin-top:auto;padding-top:4px}
 @media (max-width:720px){.st-row{grid-template-columns:repeat(auto-fit,minmax(170px,1fr))}}
 .st-card{position:relative;padding:10px 12px;border:1px solid var(--line);border-radius:6px;background:var(--paper)}
 .st-val{font-size:22px;font-weight:600;color:var(--ink);font-variant-numeric:tabular-nums;line-height:1.3}
@@ -742,8 +744,11 @@ tr.snoozed td:has(.snooze-menu){opacity:1;position:relative;z-index:30}
 .sc .dash-title{font:400 34px/1.1 Newsreader,Georgia,serif;margin-right:auto}
 .sc select,.cy-wrap select{max-width:220px;background:var(--table);color:inherit;border:1px solid var(--rule);padding:6px;border-radius:6px}
 .sc p{color:var(--muted);font-size:13px;margin:6px 0 14px}
-.sc-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px;margin:18px 0 22px;align-items:start}
-.sc-grid>details{background:#fbfaf5;color:#292d27;border:1px solid #dedcd2;border-radius:10px;padding:2px 18px}
+.sc-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));grid-auto-rows:1fr;gap:12px;margin:18px 0 22px;align-items:stretch}
+/* one open drawer grows its own card only: its closed siblings keep their size */
+.sc-grid:has(>details[open]){grid-auto-rows:auto;align-items:start}
+.sc-grid>details{background:#fbfaf5;color:#292d27;border:1px solid #dedcd2;border-top:3px solid var(--rule);border-radius:10px;padding:10px 20px 6px;min-height:215px;min-width:0;box-sizing:border-box;display:flex;flex-direction:column}
+.sc-grid>details>summary{display:flex;flex-direction:column;flex:1 1 auto;height:100%;padding:0}
 .sc-grid strong{display:block;color:#3b5948;font:400 38px/1.25 Newsreader,Georgia,serif;margin:6px 0}
 .sc-grid small{font-size:13px;color:#59665d}
 .sc summary,.sc-runs>summary{cursor:pointer;padding:13px 0;font-weight:500}
@@ -757,11 +762,26 @@ tr.snoozed td:has(.snooze-menu){opacity:1;position:relative;z-index:30}
 .sc :is(td,th):first-child,.cy-wrap :is(td,th):first-child{text-align:left;min-width:180px}
 .sc td summary{padding:0}
 .sc .dash-head{margin:0}
-.sc-grid>details.sc-star{border-top:3px solid var(--green);padding:8px 20px 4px}
+.sc-grid>details.sc-star{border-top:3px solid var(--green)}
 .sc-grid>details.sc-auto{border-top-color:var(--orange)}
 .sc-grid summary{list-style:none}.sc-grid summary::-webkit-details-marker{display:none}
 .sc-grid summary>span{display:block}
-.sc-grid .sc-more{font:400 12px "JetBrains Mono",ui-monospace,monospace;color:var(--muted);border-top:1px solid var(--line);margin-top:12px;padding:10px 0 4px}
+.sc-grid .sc-more{font:400 12px "JetBrains Mono",ui-monospace,monospace;color:var(--muted);border-top:1px solid var(--line);margin-top:auto;padding:10px 0 4px}
+.sc-grid summary>:nth-last-child(2){margin-bottom:12px}
+.sc-refreshing{color:var(--muted)}
+.sc-trend .sc-trend-sum.sc-down{color:var(--green);font-weight:600}
+.sc-trend .sc-trend-sum.sc-up{color:var(--orange);font-weight:600}
+.sc-trend-plot{width:100%;min-width:0;overflow:hidden}
+.sc-trend-svg{display:block;max-width:100%;height:auto;margin:4px 0 2px}
+.sc-trend-svg .sc-tg{stroke:var(--line);stroke-width:1}
+.sc-trend-svg .sc-ty{font:400 10.5px "JetBrains Mono",ui-monospace,monospace;fill:var(--muted);text-anchor:end}
+.sc-trend-svg .sc-tx{font:400 10.5px "JetBrains Mono",ui-monospace,monospace;fill:var(--muted);text-anchor:middle}
+.sc-trend-svg .sc-ta{fill:var(--green);fill-opacity:.12;stroke:none}
+.sc-trend-svg .sc-tl{fill:none;stroke:var(--green);stroke-width:2;stroke-linejoin:round;stroke-linecap:round}
+.sc-trend-svg .sc-td{fill:var(--paper);stroke:var(--green);stroke-width:2;cursor:help}
+.sc-trend-svg .sc-tp{stroke:var(--orange);stroke-width:1.2;stroke-dasharray:5 4}
+.sc-trend-svg .sc-tpl{font:400 10.5px "JetBrains Mono",ui-monospace,monospace;fill:var(--orange);text-anchor:end}
+.sc-trend-empty,.sc-trend-note{font-size:12px;color:var(--muted);margin:6px 0 8px}
 .sc-grid .sc-more::before{content:"▸ "}.sc-grid details[open]>summary .sc-more::before{content:"▾ "}
 .sc-grid .sc-kicker{font:500 10.5px/1.4 "JetBrains Mono",ui-monospace,monospace;letter-spacing:.08em;text-transform:uppercase;color:var(--muted)}
 .sc-grid .sc-kicker+span{font-weight:600;font-size:15px}
@@ -785,7 +805,7 @@ tr.snoozed td:has(.snooze-menu){opacity:1;position:relative;z-index:30}
 .sc-engines em[title]{cursor:help}
 .sc-engines>details{border-top:1px solid var(--line)}
 .sc-engines>details>summary{padding:9px 0;font-size:13px}
-@media(max-width:600px){.sc-grid{grid-template-columns:1fr;gap:8px}.sc-grid strong{font-size:30px;margin:2px 0}.sc-grid .sc-pair{gap:16px}.sc-grid .sc-pair strong+strong{padding-left:14px}.sc-engines{padding:12px 10px 4px}.sc-measures :is(td,th){min-width:0;padding:8px 4px}.sc-measures table{table-layout:fixed}.sc-measures th:first-child{width:34%}.sc-measures :is(td,th):first-child{min-width:0}.sc-measures :is(td,th){overflow-wrap:anywhere}.sc-engines :is(td,th):first-child{min-width:120px}.sc-engines :is(td,th){min-width:64px;padding:8px 5px}.sc-grid summary{padding:10px 0}.sc select{max-width:185px}}
+@media(max-width:600px){.sc-grid{grid-template-columns:1fr;grid-auto-rows:1fr;gap:8px}.sc-grid>details{min-height:175px;padding:8px 14px 4px}.sc-grid:has(>details[open]){grid-auto-rows:auto}.sc-grid strong{font-size:30px;margin:2px 0}.sc-grid .sc-pair{gap:16px}.sc-grid .sc-pair strong+strong{padding-left:14px}.sc-engines{padding:12px 10px 4px}.sc-measures :is(td,th){min-width:0;padding:8px 4px}.sc-measures table{table-layout:fixed}.sc-measures th:first-child{width:34%}.sc-measures :is(td,th):first-child{min-width:0}.sc-measures :is(td,th){overflow-wrap:anywhere}.sc-engines :is(td,th):first-child{min-width:120px}.sc-engines :is(td,th){min-width:64px;padding:8px 5px}.sc-grid summary{padding:10px 0}.sc select{max-width:185px}}
 /* Leave room for the full bulk count with wider fallback fonts in the narrow desktop toolbar. */
 @media (min-width:821px) and (max-width:1120px){
   .toolbar>.tabs{gap:2px}

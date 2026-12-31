@@ -606,7 +606,9 @@ def _cycle_key(folder: Path, query: dict[str, list[str]], database: Path | None)
     except OSError:
         pass
     params = tuple(sorted((str(k), tuple(str(x) for x in v)) for k, v in query.items()))
-    return (str(db), _file_sig(db), _file_sig(db.with_name(db.name + "-wal")), str(folder), _file_sig(folder / "usage.jsonl"),
+    wal = _file_sig(db.with_name(db.name + "-wal"))
+    wal = wal if wal[0] > 0 else (0, 0)       # an empty log (a reader opened it, a checkpoint emptied it) holds nothing
+    return (str(db), _file_sig(db), wal, str(folder), _file_sig(folder / "usage.jsonl"),
             tuple((str(p), *_file_sig(p)) for p in store.log_files(folder)), _file_sig(folder / "runs"), params)
 
 
