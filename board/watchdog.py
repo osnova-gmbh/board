@@ -978,6 +978,17 @@ def check_stalled_threads(now_s: float | None = None, *, limit: int = THREAD_BAT
                 })
             store.save_and_push()
 
+    # 2b. The decision engine's pass over finished-but-open threads, before any handoff is continued: merged, superseded
+    #     and verified complete ones are closed or surfaced, held or unexplained ones escalated to Super, and stale PR
+    #     states refreshed (ci_watch on), so a thread whose PR merged meanwhile is closed rather than sent another run.
+    finished: dict[str, Any] = {}
+    decisions.reconcile_complete_threads(now_s=now, limit=budget, probe_prs=ciwatch.on(), report=finished)
+    report["completeReconciled"] = int(finished.get("completeRepaired") or 0)
+    report["finishedClosed"] = int(finished.get("closed") or 0)
+    report["finishedSurfaced"] = int(finished.get("surfaced") or 0)
+    report["finishedEscalated"] = int(finished.get("escalated") or 0)
+    report["prsProbed"] = int(finished.get("prsProbed") or 0)
+
     # 3. Reconcile exhausted 3-round handoffs, stagnant parks/holds/brakes, 3-retry park/outages, and idle-working rows.
     dirty = False
     exhausted_tids: list[str] = []
@@ -1112,16 +1123,6 @@ def check_stalled_threads(now_s: float | None = None, *, limit: int = THREAD_BAT
     # 4. Recover rows stuck saying "the orchestrator is deciding this…" (reuses decisions.stale_deciding).
     stale_dec = decisions.stale_deciding()
     report["staleDecidingRecovered"] = len(stale_dec)
-
-    # 5. The decision engine's pass over finished-but-open threads: merged, superseded and verified complete ones are
-    #    closed or surfaced, held or unexplained ones escalated to Super, and stale PR states refreshed (ci_watch on).
-    finished: dict[str, Any] = {}
-    decisions.reconcile_complete_threads(now_s=now, limit=budget, probe_prs=ciwatch.on(), report=finished)
-    report["completeReconciled"] = int(finished.get("completeRepaired") or 0)
-    report["finishedClosed"] = int(finished.get("closed") or 0)
-    report["finishedSurfaced"] = int(finished.get("surfaced") or 0)
-    report["finishedEscalated"] = int(finished.get("escalated") or 0)
-    report["prsProbed"] = int(finished.get("prsProbed") or 0)
 
     return report
 

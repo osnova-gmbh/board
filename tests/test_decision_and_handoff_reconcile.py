@@ -416,6 +416,17 @@ class OrphanedHandoffs(Base):
             rounds.box()["on"] = False
         self.assertEqual([p["thread"] for p in self.handoffs()], ["T57"])   # rounds off: nobody else will
 
+    def test_a_continuation_the_user_only_backstop_keeps_leaves_its_question_with_the_user(self):
+        self.put(work("T58", handoff={"item": "merge the release PR into main"}))
+        self.handoffs()
+        t = self.thread("T58")
+        self.assertEqual(self.started, [])                          # nothing ran: only the user may merge
+        self.assertNotIn("handoff", t)
+        self.assertEqual(t["lastDecision"]["kind"], "ask-user")
+        self.assertIn("only you may approve", t["needs"])           # the backstop's question is not wiped
+        with store.lock:
+            self.assertTrue(rounds.status.asks_user("T58", store.state["threads"]["T58"]))
+
     def test_without_a_caller_to_continue_an_unblocked_orphan_waits(self):
         self.put(work("T56", handoff={"item": "go on"}))
         self.assertEqual(self.handoffs(take=False), [])
@@ -432,6 +443,20 @@ class WatchdogAndSurface(Base):
         self.assertEqual(self.thread("T90")["status"], "done")
         self.assertNotIn("handoff", self.thread("T91"))
         self.assertEqual(self.started[-1][0], "T91")
+
+    def test_a_merged_pr_is_found_and_closed_before_its_stale_handoff_is_continued(self):
+        def runner(args, cwd, timeout):
+            self.gh_calls.append(list(args))
+            return 0, json.dumps({"state": "MERGED", "mergedAt": "2026-12-30T10:00:00Z", "closedAt": "2026-12-30T10:00:00Z",
+                                  "headRefOid": "a" * 40, "url": "https://github.com/acme/tools/pull/92"}), ""
+        ghcalls.RUNNER = runner
+        self.put(work("T92", handoff={"item": "finish the release notes"},
+                      pr={"repo": "acme/tools", "number": 92, "ref": "acme/tools#92", "state": "OPEN"}))
+        res = watchdog.check_stalled_threads(NOW)
+        self.assertEqual((res["prsProbed"], res["finishedClosed"]), (1, 1))
+        self.assertEqual(res.get("handoffsContinued", 0), 0)
+        self.assertEqual(self.thread("T92")["status"], "done")
+        self.assertEqual(self.started, [])
 
     def test_watchdog_keeps_its_five_invariants(self):
         self.assertEqual([name for name, _ in watchdog.INVARIANTS],

@@ -503,7 +503,7 @@ def _orphan_handoffs(now_s: float, listed: set[str], continues: list[dict[str, A
         if not blocked and n < MAX_ORPHAN_HANDOFF_CONTINUES:
             if continues is None:
                 continue                             # the caller cannot start a continuation: a later pass does
-            before = {k: t[k] for k in ("handoff", "parked", "needs") if k in t}
+            before = {k: t[k] for k in ("handoff", "parked", "needs", "lastDecision") if k in t}
             t.pop("handoff", None)
             t.pop("parked", None)
             t[ORPHAN_CONTINUES] = n + 1

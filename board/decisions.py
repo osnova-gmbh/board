@@ -3580,8 +3580,9 @@ def handoff_continuation_text(item: str) -> str:
 
 def continue_handoffs(items: list[dict[str, Any]]) -> list[str]:
     """Start the continuations rounds.reconcile_handoffs planned for orphaned handoffs, as the decision engine's own
-    continue (outside the lock: it may start a run). A thread the message cannot go to gets its handoff back. Returns
-    the threads continued."""
+    continue (outside the lock: it may start a run). A thread the message did not go to gets its handoff back, unless
+    something answered for it meanwhile (the user-only backstop put the step to the user: that question stays).
+    Returns the threads continued."""
     from . import rounds
     done: list[str] = []
     for it in items:
@@ -3591,8 +3592,10 @@ def continue_handoffs(items: list[dict[str, Any]]) -> list[str]:
         if msg is None:
             with store.lock:
                 t = store.state["threads"].get(tid)
-                if isinstance(t, dict) and not t.get("handoff") and str(t.get("updated") or "") == it["updated"]:
-                    t.update(it["before"])
+                before = it["before"]
+                if (isinstance(t, dict) and not t.get("handoff") and str(t.get("updated") or "") == it["updated"]
+                        and textrules.is_none(t.get("needs")) and t.get("lastDecision") == before.get("lastDecision")):
+                    t.update(before)
                     t[rounds.ORPHAN_CONTINUES] = max(0, int(t.get(rounds.ORPHAN_CONTINUES) or 1) - 1)
             continue
         done.append(tid)
