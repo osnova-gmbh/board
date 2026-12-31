@@ -113,3 +113,31 @@ def test_init_rejects_unc_and_symlink_targets(tmp_path):
     (tmp_path / "sl").symlink_to(real, target_is_directory=True)
     with pytest.raises(ValueError):
         plugins.init_plugin_template("sl", target_dir=tmp_path, force=True)
+
+
+def test_init_substitutes_placeholders_in_one_pass_and_resolves_the_generated_class(tmp_path):
+    data = tmp_path / "data"
+    assert cli.main(["plugin", "init", "my-plugin", "--dir", str(tmp_path), "--name", "Custom",
+                     "--description", "Uses My Plugin and MyPlugin in text."]) == 0
+    dest = tmp_path / "my-plugin"
+    manifest = json.loads((dest / "plugin.json").read_text(encoding="utf-8"))
+    assert (manifest["id"], manifest["name"], manifest["description"]) == (
+        "my-plugin", "Custom", "Uses My Plugin and MyPlugin in text.")
+    source = (dest / "plugin.py").read_text(encoding="utf-8")
+    assert "class MyPluginPlugin(" in source and "def create_plugin() -> MyPluginPlugin:" in source
+    assert "return MyPluginPlugin()" in source
+    assert "MyPluginPluginPlugin" not in source
+    assert cli.main(["plugin", "install", str(dest), "--data", str(data)]) == 0
+    reg = _registry(data)
+    try:
+        assert reg.get("my-plugin") is not None
+    finally:
+        reg.stop_all()
+
+
+def test_init_does_not_rewrite_user_text_that_looks_like_a_placeholder(tmp_path):
+    assert cli.main(["plugin", "init", "demo", "--dir", str(tmp_path), "--name", "The my-plugin kit"]) == 0
+    source = (tmp_path / "demo" / "plugin.py").read_text(encoding="utf-8")
+    assert source.startswith('"""The my-plugin kit:'), source[:80]
+    assert "class DemoPlugin(" in source
+    assert "# The my-plugin kit" in (tmp_path / "demo" / "README.md").read_text(encoding="utf-8")
