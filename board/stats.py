@@ -195,8 +195,13 @@ def gather(state: dict[str, Any] | None = None, runs: dict[str, dict[str, Any]] 
     canonical_merges: dict[str, dict[str, Any]] = {}
     restated: list[float] = []      # the orchestrator's questions its row dropped as repeats (orch.drop_restated)
     told: dict[str, tuple[str, str]] = {}     # a thread's last decision for the user: its kind and the run it was on
-    for d in sorted(decisions, key=lambda x: store.ts(x.get("at")) or 0):
-        k, at, tid = d.get("decision"), store.ts(d.get("at")), str(d.get("thread") or "")
+    def when(d: dict[str, Any]) -> float:
+        """A decision line's time: the stats cache read it once already ("_at", the same store.ts of "at")."""
+        at = d.get("_at")
+        return at if isinstance(at, (int, float)) else store.ts(d.get("at"))
+
+    for d in sorted(decisions, key=lambda x: when(x) or 0):
+        k, at, tid = d.get("decision"), when(d), str(d.get("thread") or "")
         if not at or not tid:
             continue
         if k in ("cloud-merge", "trunk-pr-merged") and d.get("repo") and type(d.get("pr")) is int:
