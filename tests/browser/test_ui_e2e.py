@@ -3329,6 +3329,9 @@ def test_waiting_rows_and_cards_keep_questions_buttons_and_decide_again(tmp_path
     }
     for tid, thread in threads.items():
         thread.update(id=tid, driver="board", run="idle", updated="2026-12-27T10:00:00Z")
+        if thread.get("handoff"):
+            # a fresh hand-over: one nobody picked up for 15 minutes is continued by the board itself (rounds.py)
+            thread["updated"] = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
     # T5's last run handed it over: the board decides it again from that answer (a month back, so the board's own
     # sweep of undecided answers leaves it alone during the test)
     ran = "2026-11-30T09:00:00Z"
@@ -3417,6 +3420,9 @@ def test_open_chat_offers_nothing_on_waits_the_board_never_skips(tmp_path, width
     messages = []
     for tid, thread in threads.items():
         thread.update(id=tid, status="need", driver="board", run="idle", updated=at)
+        if thread.get("handoff"):
+            # a fresh hand-over: one nobody picked up for 15 minutes is continued by the board itself (rounds.py)
+            thread["updated"] = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
         if tid not in ("T8", "T9"):
             said = f"{thread['title']}: the work so far is done."
             messages.append({"id": f"m{tid}", "thread": tid, "state": "answered", "at": ran, "answeredAt": ran,
@@ -3499,6 +3505,9 @@ def test_decide_again_only_where_the_server_accepts_it(tmp_path, width):
     for tid, thread in threads.items():
         # cwd: anything run for it works in the test's own folder, never in the checkout
         thread.update(id=tid, status="need", driver="board", run="idle", updated=at, cwd=str(tmp_path))
+        if thread.get("handoff"):
+            # a fresh hand-over: one nobody picked up for 15 minutes is continued by the board itself (rounds.py)
+            thread["updated"] = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
         said = f"{thread['title']}: the work so far is done."
         messages.append({"id": f"m{tid}", "thread": tid, "state": "answered", "at": ran, "answeredAt": ran,
                          "text": "carry on", "answer": said, "summary": said})
