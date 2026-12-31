@@ -16,7 +16,6 @@ import queue
 import shutil
 import sys
 import tempfile
-import threading
 import time
 import unittest
 from typing import Any
@@ -33,7 +32,7 @@ sys.path.insert(0, str(HERE))
 for _name in [n for n in sys.modules if n == "board" or n.startswith("board.")]:
     del sys.modules[_name]
 
-from board import config, payload, store  # noqa: E402
+from board import config, payload, store
 
 assert config.DATA == TMP / "data", "tests must never touch the real data folder"
 
@@ -146,7 +145,7 @@ class _StoreCase(unittest.TestCase):
 
 
 class IncrementalPushTests(_StoreCase):
-    def _drain(self, q: "queue.Queue[str]", page: dict[str, Any] | None) -> tuple[dict[str, Any], list[dict[str, Any]]]:
+    def _drain(self, q: queue.Queue[str], page: dict[str, Any] | None) -> tuple[dict[str, Any], list[dict[str, Any]]]:
         got = []
         while True:
             try:
@@ -405,7 +404,7 @@ class WriterTests(_StoreCase):
         with store.lock:
             store.state["threads"]["T0026"]["title"] = "first"
         store.persist(("T0026",))
-        cut, hint = store._pending_hint()
+        _, hint = store._pending_hint()
         self.assertEqual(hint, frozenset({"T0026"}))
         with store.lock:
             store.state["threads"]["T0025"]["title"] = "second"
