@@ -25,6 +25,7 @@ import subprocess
 import sys
 import textwrap
 import time
+import tomllib
 import urllib.parse
 from collections import defaultdict, deque
 from concurrent.futures import ThreadPoolExecutor
@@ -2133,9 +2134,21 @@ def _python_has_modules(*modules: str) -> bool:
     return all(importlib.util.find_spec(m) is not None for m in modules)
 
 
+def _direct_requirements(root: Path = ROOT) -> list[str]:
+    """The project's dependencies installed from a URL (agent-engines from its tagged release), as pyproject.toml pins
+    them: an isolated `uv run --no-project` has no other way to get them."""
+    try:
+        deps = tomllib.loads((root / "pyproject.toml").read_text(encoding="utf-8")).get("project", {}).get("dependencies", [])
+    except (OSError, tomllib.TOMLDecodeError):
+        return []
+    return [d for d in deps if isinstance(d, str) and " @ " in d]
+
+
 def _pytest_command(include_playwright: bool = False, parallel: bool = False) -> tuple[list[str], bool]:
     """Return (pytest_argv_prefix, xdist_available)."""
-    needed = ("pytest", "pydantic", "cryptography", "playwright") if include_playwright else ("pytest", "pydantic", "cryptography")
+    needed: tuple[str, ...] = ("pytest", "pydantic", "cryptography", "playwright") if include_playwright else (
+        "pytest", "pydantic", "cryptography")
+    needed += tuple(req.split(" @ ", 1)[0].strip().replace("-", "_") for req in _direct_requirements())
     if _python_has_modules(*needed):
         has_xdist = parallel and _python_has_modules("xdist")
         if has_xdist or not parallel or not shutil.which("uv"):
@@ -2146,6 +2159,8 @@ def _pytest_command(include_playwright: bool = False, parallel: bool = False) ->
         # this Python has pytest but not xdist: a serial run takes ~50 min where a parallel one takes minutes
     if shutil.which("uv"):
         cmd = ["uv", "run", "--no-project", "--with", "pydantic", "--with", "cryptography", "--with", "tzdata", "--with", "pytest", "--with", "pyyaml"]
+        for req in _direct_requirements():
+            cmd.extend(["--with", req])
         if parallel:
             cmd.extend(["--with", "pytest-xdist"])
         if include_playwright:
@@ -2192,6 +2207,8 @@ def _mypy_commands(root: Path, version: str) -> list[tuple[str, list[str]]]:
     win32_cache = ".mypy_cache/win32"
     if shutil.which("uvx"):
         base = ["uvx", "--with", "pydantic", f"mypy=={version}"]
+        for req in _direct_requirements(root):  # agent-engines' types, not Any (ignore_missing_imports)
+            base[1:1] = ["--with", req]
         return [
             (f"mypy=={version}", [*base, "--cache-dir", native_cache, *extra]),
             (f"mypy=={version} --platform win32", [*base, "--platform", "win32", "--cache-dir", win32_cache, *extra]),

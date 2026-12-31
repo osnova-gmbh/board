@@ -82,9 +82,10 @@ jobs:
       - name: ruff
         run: uv run --locked --python 3.11 ruff check .
       - name: mypy
+        # .venv (synced by the ruff step from uv.lock) holds agent-engines: mypy reads its types there, not Any
         run: |
-          uvx --with pydantic mypy==2.5.0
-          uvx --with pydantic mypy==2.5.0 --platform win32
+          uvx --with pydantic mypy==2.5.0 --python-executable .venv/bin/python
+          uvx --with pydantic mypy==2.5.0 --platform win32 --python-executable .venv/bin/python
 
   ui-gate:
     needs: lint
@@ -143,7 +144,7 @@ jobs:
           for ver in 2.0 2.0.3 2.1.0; do
             echo "::group::pydantic==$ver"
             uv run --isolated --no-project --python 3.11 \
-              --with "pydantic==$ver" --with pytest --with tzdata \
+              --with "pydantic==$ver" --with pytest --with tzdata --with "agent-engines @ git+https://github.com/osnova-gmbh/agent-engines.git@v0.1.0" \
               python -c "import sys, pydantic, pytest; print('Pydantic:', pydantic.__version__); assert pydantic.__version__ == sys.argv[1]; sys.exit(pytest.main(['tests/test_start_when.py', 'tests/test_waits.py', '-q', '-p', 'no:cacheprovider']))" \
               "$ver"
             echo "::endgroup::"
