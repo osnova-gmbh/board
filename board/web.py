@@ -121,11 +121,9 @@ def _stats_payload(period: str, by: str, filters: dict[str, list[str]], facts=No
         else:
             data = facts["stats"]
             if facts["inSig"][0] != payload.feed.stats_version:
-                # A permission can change between background builds. Refresh from memory only.
-                snap = stats.snapshot()
-                seen = {msg.get("id") for msg in snap["messages"]}
-                snap["messages"].extend(msg for msg in facts["archive"] if msg.get("id") not in seen)
-                data = stats.gather(snap, facts["runs"], facts["decisions"])
+                # A permission changed since the build: the builder picks it up in the background (woken here), the
+                # request answers from the last build at once instead of gathering the metrics again on this thread.
+                statscache.viewed()
             out = usage.stats(period, by, filters, facts["runs"], facts["at"])
             out.update(metrics=stats.report(period, filters, data, facts["at"], facts["legacy"]),
                        usage=facts["usage"], cleanup=facts["cleanup"])
@@ -1046,7 +1044,11 @@ class H(BaseHTTPRequestHandler):
                 out = _stats_payload(period, by, filters, facts)
                 self._sample_stats = "warm" if warm else "building"
                 self._cache_age = time.time()-facts["at"]
-                out = dict(out, scorecard=card, progress=progress, stale=self._cache_age>65 or bool(progress.get("error")))
+                # a snapshot is stale only when what it is built from changed since (a rebuild is then under way and
+                # the page asks again), never for its age alone
+                changed = statscache.stale()
+                out = dict(out, scorecard=card, progress=progress, stale=changed or bool(progress.get("error")),
+                           refreshing=changed and not progress.get("error"))
             except Exception as e:
                 return self._json(500, {"error": f"couldn't count the runs: {type(e).__name__}"})
             self._json(200, out)
