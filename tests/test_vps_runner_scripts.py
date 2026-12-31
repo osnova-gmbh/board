@@ -18,7 +18,7 @@ import pytest
 import yaml
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
-RUNNER_DIR = REPO_ROOT / "docs" / "research" / "vps-runners"
+RUNNER_DIR = REPO_ROOT / "tests" / "fixtures" / "vps-runners"
 CLOUD_INIT_PATH = RUNNER_DIR / "cloud-init.yaml"
 PROVISION_SCRIPT = RUNNER_DIR / "provision-vps-runner.sh"
 INVENTORY_SCRIPT = RUNNER_DIR / "inventory-private-repos.sh"

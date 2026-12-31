@@ -47,7 +47,7 @@ class BenchmarkAndDocs(unittest.TestCase):
         self.assertGreater(report["variations"]["V5"]["avg_total"], report["variations"]["V4"]["avg_total"])
 
     def test_evaluation_doc_exists_and_records_all_five_variations(self):
-        doc = (ROOT / "docs" / "proposal-buttons-evaluation.md").read_text(encoding="utf-8")
+        doc = (ROOT / "docs" / "engines.md").read_text(encoding="utf-8")
         for token in ("V1", "V2", "V3", "V4", "V5", "goal_reached", "review_must_fix", "ambiguous_question",
                       "ci_merge_blocker", "restart_recovery", "Y/Z", "Winner"):
             self.assertIn(token, doc)

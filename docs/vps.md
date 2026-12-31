@@ -31,7 +31,7 @@ The board listens on 127.0.0.1 only. There are two ways in:
      tailnet name comes from the server's own address and is refused.
 
    Anything else through the proxy is refused, as it was before. An agent run can't open a socket as root, so it
-   can't pass for the proxy. The mobile credentials (`docs/mobile-auth-contract.md`) work through the same address.
+   can't pass for the proxy. The mobile credentials (`docs/relay.md#mobile-authentication-v1`) work through the same address.
 2. **SSH over the tailnet (the owner's relay, administration).** The VPS's firewall has no SSH rule at all: port 22 is
    closed to the internet, so the admin PC's changing public address does not matter. SSH is reachable only through
    Tailscale, with keys only. The firewall lets in Tailscale's direct-connection port (UDP 41641) and ping. The relay runs
