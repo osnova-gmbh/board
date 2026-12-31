@@ -359,7 +359,8 @@ class Claude:
 
     def compact_args(self, tid: str, t: dict[str, Any], prompt: str) -> list[str]:
         """Claude's own compaction of the thread's conversation, with the board's prompt as the slash command's argument."""
-        return [config.CLAUDE, "-p", "/compact " + prompt, "--resume", t["ccid"], "--output-format", "json",
+        return [config.CLAUDE, "-p", "/compact " + prompt, "--resume", t["ccid"],
+                "--output-format", "stream-json", "--verbose",   # json omits compact_boundary and the per-call usage
                 "--settings", self.settings(), "--model", agents.claude_model(tid, t),
                 "--effort", agents.thread_effort(tid, t)]     # the thread's own, as its runs get them
 
