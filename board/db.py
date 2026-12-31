@@ -432,6 +432,10 @@ class SqliteBoardStore:
         "CREATE INDEX IF NOT EXISTS run_leases_thread_id ON run_leases(thread_id, state)",
     )
 
+    _COMPONENT_EPOCH_HISTORY_DDL = (
+        "CREATE TABLE IF NOT EXISTS component_epoch_history (component_id TEXT PRIMARY KEY, epoch INTEGER NOT NULL)",
+    )
+
     _FLEET_DDL = (
         """CREATE TABLE IF NOT EXISTS fleet_machines (
             name TEXT PRIMARY KEY,
@@ -706,6 +710,7 @@ class SqliteBoardStore:
                                ("component_leases", self._COMPONENT_LEASES_DDL),
                                ("commands_outbox", self._COMMANDS_OUTBOX_DDL),
                                ("run_leases", self._RUN_LEASES_DDL),
+                               ("component_epoch_history", self._COMPONENT_EPOCH_HISTORY_DDL),
                                ("supervisor_handover", self._SUPERVISOR_HANDOVER_DDL)):
                 if con.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (table,)).fetchone() is None:
                     con.execute("BEGIN IMMEDIATE")
