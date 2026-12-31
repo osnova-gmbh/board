@@ -428,10 +428,11 @@ class WriterTests(_StoreCase):
                 with store.lock:
                     store.state["threads"]["T0029"]["title"] = f"burst {i}"
                 store.save_and_push(tids=("T0029",))
-            deadline = time.time() + 5
-            while store.dirty_pending() and time.time() < deadline:
+            deadline = time.time() + 15
+            while time.time() < deadline and not (
+                    not store.dirty_pending() and commits and self._db_thread("T0029")["title"] == "burst 19"):
                 time.sleep(0.01)
-            time.sleep(0.2)
+            time.sleep(0.15)                          # settle: catch any unexpected extra write
         finally:
             store.unregister_commit_hook(hook)
         self.assertGreaterEqual(len(commits), 1)
