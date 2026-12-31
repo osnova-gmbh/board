@@ -1,6 +1,6 @@
 """Short BEGIN IMMEDIATE transactions serialize ownership checks and writes."""
 from dataclasses import dataclass
-from enum import StrEnum
+from enum import StrEnum, auto
 import sqlite3
 import time
 from typing import Generic, TypeVar
@@ -48,10 +48,10 @@ class RunLease:
 
 
 class LeaseConflictKind(StrEnum):
-    LEASE_NOT_HELD = "lease_not_held"
-    STALE_LEASE_OWNER = "stale_lease_owner"
-    FENCING_TOKEN_MISMATCH = "fencing_token_mismatch"
-    LEASE_EXPIRED = "lease_expired"
+    LEASE_NOT_HELD = auto()
+    STALE_LEASE_OWNER = auto()
+    FENCING_TOKEN_MISMATCH = auto()
+    LEASE_EXPIRED = auto()
 
 
 T = TypeVar("T")
