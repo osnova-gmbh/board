@@ -1,0 +1,17 @@
+{
+  "id": "my-plugin",
+  "name": "My Plugin",
+  "version": "0.1.0",
+  "description": "A standard Board plugin template.",
+  "entry": "plugin.py:create_plugin",
+  "min_board_version": "0.1.0",
+  "tick_interval_s": 60,
+  "capabilities": ["cards", "events"],
+  "permissions": ["events", "data"],
+  "settings_schema": {
+    "type": "object",
+    "properties": {
+      "label": { "type": "string", "default": "ok" }
+    }
+  }
+}

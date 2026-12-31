@@ -28,6 +28,7 @@ exclude = [
 "authority.example.md" = "board/_assets/authority.example.md"
 "policy.example.json" = "board/_assets/policy.example.json"
 "deploy/vps" = "board/_assets/deploy/vps"
+"plugins/template" = "board/_assets/plugins/template"
 
 [dependency-groups]
 # Everything an agent needs to test and check the board locally: `uv sync` installs it into .venv with the above.

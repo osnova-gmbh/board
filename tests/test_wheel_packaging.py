@@ -42,6 +42,7 @@ def test_pyproject_declares_build_system_script_and_bundled_assets():
     assert force_include.get("authority.example.md") == "board/_assets/authority.example.md"
     assert force_include.get("policy.example.json") == "board/_assets/policy.example.json"
     assert force_include.get("deploy/vps") == "board/_assets/deploy/vps"
+    assert force_include.get("plugins/template") == "board/_assets/plugins/template"
 
 
 def test_cli_help_version_and_check_assets(capsys):
@@ -138,6 +139,10 @@ def test_build_wheel_inspect_contents_and_smoke_import(tmp_path):
         "board/_assets/board-settings.example.json",
         "board/_assets/authority.example.md",
         "board/_assets/policy.example.json",
+        "board/_assets/plugins/template/plugin.json",
+        "board/_assets/plugins/template/plugin.py",
+        "board/_assets/plugins/template/README.md",
+        "board/_assets/plugins/template/tests/test_plugin.py",
     )
     for member in expected_present:
         assert member in names, f"missing expected wheel member: {member}"
@@ -190,6 +195,18 @@ def test_build_wheel_inspect_contents_and_smoke_import(tmp_path):
     )
     assert assets_run.returncode == 0, assets_run.stderr
     assert "bundled assets verified" in assets_run.stdout
+
+    # `board plugin init` works from the wheel alone and its output installs.
+    init_run = subprocess.run(
+        [sys.executable, "-m", "board.cli", "plugin", "init", "wheel-demo", "--dir", str(tmp_path / "scaffold")],
+        cwd=str(tmp_path), env=env, capture_output=True, text=True, timeout=30, check=False,
+    )
+    assert init_run.returncode == 0, init_run.stderr
+    install_run = subprocess.run(
+        [sys.executable, "-m", "board.cli", "plugin", "install", str(tmp_path / "scaffold" / "wheel-demo")],
+        cwd=str(tmp_path), env=env, capture_output=True, text=True, timeout=60, check=False,
+    )
+    assert install_run.returncode == 0, install_run.stderr
 
     # Verify board imports from the unpacked wheel (not the repo), resolves pagefiles & prompts cleanly,
     # keeps POLICY_FILE aligned with _USER_CONFIG_BASE (resolved from explicit BOARD_DATA), copies examples

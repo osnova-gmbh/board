@@ -35,7 +35,7 @@ def package_version() -> str:
 def _add_plugin_subparser(subparsers: argparse._SubParsersAction[argparse.ArgumentParser]) -> None:
     plugin_parser = subparsers.add_parser(
         "plugin",
-        help="Manage Board plugins (list, install, remove, enable, disable).",
+        help="Manage Board plugins (list, install, init, remove, enable, disable).",
         description="Manage standard Board plugins (drop-in directories, .zip archives, and installed packages).",
     )
     plugin_sub = plugin_parser.add_subparsers(dest="plugin_command")
@@ -48,6 +48,13 @@ def _add_plugin_subparser(subparsers: argparse._SubParsersAction[argparse.Argume
     p_install.add_argument("source", type=str, help="Path to a plugin directory or .zip archive containing plugin.json.")
     p_install.add_argument("--force", action="store_true", help="Overwrite an already-installed drop-in plugin.")
     p_install.add_argument("--data", dest="plugin_data", type=str, default=None, help="Override Board data directory.")
+
+    p_init = plugin_sub.add_parser("init", help="Scaffold a new drop-in plugin from the standard template.")
+    p_init.add_argument("plugin_id", type=str, help="New plugin id (lowercase slug).")
+    p_init.add_argument("--dir", dest="init_dir", type=str, default=None, help="Parent directory to create <plugin-id>/ in (default: current directory).")
+    p_init.add_argument("--name", type=str, default=None, help="Display name.")
+    p_init.add_argument("--description", type=str, default=None, help="One-line description.")
+    p_init.add_argument("--force", action="store_true", help="Write into an existing non-empty directory.")
 
     p_remove = plugin_sub.add_parser("remove", help="Remove an installed drop-in plugin.")
     p_remove.add_argument("plugin_id", type=str, help="Plugin id to remove.")
@@ -94,7 +101,7 @@ def _run_plugin_command(args: argparse.Namespace) -> int:
     data_dir = pathlib.Path(data_str) if data_str is not None else None
     subcmd = getattr(args, "plugin_command", None)
     if not subcmd:
-        print("usage: board plugin {list,install,remove,enable,disable}", file=sys.stderr)
+        print("usage: board plugin {list,install,init,remove,enable,disable}", file=sys.stderr)
         return 2
 
     from . import plugins
@@ -124,6 +131,18 @@ def _run_plugin_command(args: argparse.Namespace) -> int:
             f"installed plugin {res['id']} ({res['manifest']['version']}) into {res['path']} "
             "[disabled by default]"
         )
+        return 0
+
+    if subcmd == "init":
+        try:
+            dest = plugins.init_plugin_template(
+                args.plugin_id, target_dir=args.init_dir, name=args.name,
+                description=args.description, force=bool(args.force),
+            )
+        except (FileExistsError, FileNotFoundError, ValueError, OSError) as exc:
+            print(f"board plugin init: {exc}", file=sys.stderr)
+            return 1
+        print(f"created plugin {args.plugin_id} in {dest}\nnext: board plugin install {dest}")
         return 0
 
     if subcmd == "remove":
