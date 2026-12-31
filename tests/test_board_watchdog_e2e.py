@@ -34,15 +34,16 @@ LINES = 20
 PAUSE_AFTER = 5
 T = TypeVar("T")
 
-AGENT = r'''
-import json, pathlib, sys, time
-resume = pathlib.Path(sys.argv[1])
-for seq in range(1, %d + 1):
-    print(json.dumps({"seq": seq, "type": "progress"}), flush=True)
-    if seq == %d:
-        while not resume.exists():
-            time.sleep(0.02)
-''' % (LINES, PAUSE_AFTER)
+AGENT = "\n".join([
+    "import json, pathlib, sys, time",
+    "resume = pathlib.Path(sys.argv[1])",
+    f"for seq in range(1, {LINES} + 1):",
+    "    print(json.dumps({'seq': seq, 'type': 'progress'}), flush=True)",
+    f"    if seq == {PAUSE_AFTER}:",
+    "        while not resume.exists():",
+    "            time.sleep(0.02)",
+    "",
+])
 
 
 def until(read: Callable[[], T], predicate: Callable[[T], bool] = bool, timeout: float = 30.0, what: str = "") -> T:
@@ -369,3 +370,44 @@ def test_single_process_default_mode_unchanged(tmp_path: Path, monkeypatch: pyte
     t1, m1 = state["threads"]["T1"], state["messages"][0]
     assert (t1["run"], t1["status"], t1["cutOff"]) == ("idle", "need", "M1")
     assert (m1["state"], m1["answer"]) == ("stopped", CUT_OFF_ANSWER)
+
+
+def test_board_watchdog_cancel_steer_and_failed_final_event(tmp_path: Path) -> None:
+    from board.daemons.outbox import get_command
+    from board.daemons.watchdog import BoardWatchdog
+    stand = Stand(tmp_path)
+    daemon = BoardWatchdog(stand.db, "7", lease_ttl_ms=5000, retry_delay_ms=60_000)
+    assert daemon.start()
+    try:
+        stand.dispatch("run-c", "TC")
+        lease = until(lambda: (daemon.step_once(), stand.lease("run-c"))[1],
+                      lambda got: bool(got and got.last_event_seq == PAUSE_AFTER), what="run-c paused")
+        steer = tmp_path / "steer"
+        steer.mkdir()
+        ok, _ = enqueue_command(stand.db, "steer_run", "watchdog",
+                                {"run_id": "run-c", "message": "look here", "message_id": "m-1", "steer_dir": str(steer)})
+        missing, _ = enqueue_command(stand.db, "steer_run", "watchdog", {"run_id": "run-c", "message": "nowhere"})
+        daemon.step_once()
+        assert json.loads((steer / "m-1.json").read_text(encoding="utf-8")) == {"id": "m-1", "text": "look here"}
+        assert held(get_command(stand.db, ok)).status == "done"
+        refused = held(get_command(stand.db, missing))
+        assert refused.status == "pending" and "no steer directory" in refused.last_error
+
+        cancel, _ = enqueue_command(stand.db, "cancel_run", "watchdog", {"run_id": "run-c", "grace_s": 1})
+        daemon.step_once()
+        assert held(get_command(stand.db, cancel)).status == "done"
+        assert held(stand.lease("run-c")).state == "cancelled" and alive(held(lease)) is False
+
+        failing = tmp_path / "fail.py"
+        failing.write_text('import sys\nprint(\'{"seq": 1}\')\nsys.stdout.write(\'{"type": "error"}\')\n',
+                           encoding="utf-8")
+        enqueue_command(stand.db, "dispatch_run", "watchdog",
+                        {"run_id": "run-f", "thread_id": "TF", "cwd": str(tmp_path), "prefer_systemd_scope": False,
+                         "args": [sys.executable, "-I", str(failing)], "log_path": str(tmp_path / "fail.jsonl")})
+        failed = held(until(lambda: (daemon.step_once(), stand.lease("run-f"))[1],
+                            lambda got: bool(got and got.state != "running"), what="run-f to end"))
+        assert (failed.state, failed.last_event_seq) == ("failed", 2)    # the unterminated last record counts
+        assert failed.log_offset == (tmp_path / "fail.jsonl").stat().st_size
+    finally:
+        daemon.drain()
+        stand.stop_all()
