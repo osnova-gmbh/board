@@ -1432,9 +1432,12 @@
   document.addEventListener("submit",e=>{ if(e.target.id==="fc-steer"){ e.preventDefault(); fcSteer(); } });
   document.addEventListener("keydown",e=>{ if(e.key==="Escape"&&fc.ins.open&&!document.querySelector("dialog[open]")){ fcClose(); }
     if(e.key==="Enter"&&!e.shiftKey&&e.target&&e.target.id==="fc-steer-msg"){ e.preventDefault(); fcSteer(); } });
+  // the stamps render() orders the list by, parsed once each: every live update redraws, and most stamps never change
+  const stampMs=new Map();
+  function parseStamp(s){ if(!s) return NaN; let v=stampMs.get(s); if(v===undefined){ v=Date.parse(s); if(stampMs.size>50000) stampMs.clear(); stampMs.set(s,v); } return v; }
   function render(){ const act={}, key={}, msgAt={};
-    for(const x of (S.messages||[])){ let mx=msgAt[x.thread]||0; for(const k of ["at","startedAt","answeredAt"]){ const v=Date.parse(x[k]); if(v>mx) mx=v; } if(mx) msgAt[x.thread]=mx; }
-    Object.values(S.threads).forEach(t=>{ const v=Math.max(Date.parse(t.updated)||0, Date.parse(t.lastOutputAt)||0, msgAt[t.id]||0); act[t.id]=v; key[t.id]=v; }); lastAct=act;
+    for(const x of (S.messages||[])){ let mx=msgAt[x.thread]||0; for(const k of ["at","startedAt","answeredAt"]){ const v=parseStamp(x[k]); if(v>mx) mx=v; } if(mx) msgAt[x.thread]=mx; }
+    Object.values(S.threads).forEach(t=>{ const v=Math.max(parseStamp(t.updated)||0, parseStamp(t.lastOutputAt)||0, msgAt[t.id]||0); act[t.id]=v; key[t.id]=v; }); lastAct=act;
     const fresh=Object.values(S.threads).sort((a,b)=>(isOrch(b)-isOrch(a)) || (key[b.id]-key[a.id]) || a.id.localeCompare(b.id));
     if(listHover&&listOrder.length){ const pos=new Map(listOrder.map((id,i)=>[id,i])), at=t=>pos.has(t.id)?pos.get(t.id):listOrder.length;
       threads=fresh.sort((a,b)=>at(a)-at(b)); }

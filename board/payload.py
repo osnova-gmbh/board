@@ -488,6 +488,7 @@ class Feed:
             return
         tid_list = list(dict.fromkeys(str(t) for t in tids if t in raw_threads))
         if not tid_list:
+            self._push_allowed(state)
             return
         if not self.ready:
             self._broadcast(self.update(state))
@@ -509,6 +510,7 @@ class Feed:
         if missing:
             tid_list = [tid for tid in tid_list if tid in self.threads]
             if not tid_list:
+                self._push_allowed(state)
                 return
         # The batches the page holds are those of the rows it shows: a batch thread's change can change them (its
         # progress, a batch shown or not), which only the full collection tells.
@@ -626,6 +628,14 @@ class Feed:
             parts.append(f'"tabCounts":{self.tab_counts}')
         self._broadcast("{" + ",".join(parts) + "}")
 
+
+    def _push_allowed(self, state: dict[str, Any]) -> None:
+        """A one-thread push that has no row to send still carries a change of the standing grants."""
+        al = _dumps(state.get("alwaysAllowed") or {})
+        if al != self.allowed:
+            self.allowed = al
+            self.seq += 1
+            self._broadcast("{" + f'"seq":{self.seq},"alwaysAllowed":{al}' + "}")
 
     def publish(self, state: dict[str, Any], *, live_only: bool = False) -> None:
         """After a change (store.save_and_push, under store.lock): what changed goes to every open page."""
