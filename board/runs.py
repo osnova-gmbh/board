@@ -2688,8 +2688,12 @@ def _compact_wait(tid, msg, p, log_path, before, orch_row):
         models = list(end.data["model_usage"] or {}) if end is not None else []
         if models:                                       # the model it really ran on, as Claude reports it
             usage.seen(rid, {"type": "board.engine", "model": models[0]})
-    tokens = usage.TokenCount(fresh=True)               # one compact call: its modelUsage is its own share
+    # A resumed session: its modelUsage / total_cost_usd are cumulative over the whole conversation, so only
+    # model_usage_since_last_result is this compaction's own share (never fresh=True here).
+    tokens = usage.TokenCount(fresh=False, session_id=str(t.get("ccid") or ""), engine=str(t_engine or ""),
+                              model=usage.model_of(t))
     cost_usd = None
+    compact_meta: dict = {}
     for line in raw.splitlines():
         try:
             ev = json.loads(line)
@@ -2697,14 +2701,24 @@ def _compact_wait(tid, msg, p, log_path, before, orch_row):
             continue
         if isinstance(ev, dict):
             tokens.see(ev)
-            if ev.get("type") == "result" and isinstance(ev.get("total_cost_usd"), (int, float)):
-                cost_usd = float(ev["total_cost_usd"])
-    overhead_tokens, overhead_usd = compaction.overhead_from_fields(tokens.fields())
+            if ev.get("type") == "system" and ev.get("subtype") == "compact_boundary" \
+                    and isinstance(ev.get("compact_metadata"), dict):
+                compact_meta = ev["compact_metadata"]
+            if ev.get("type") == "result" and isinstance(ev.get("total_cost_usd"), (int, float)) \
+                    and isinstance(ev.get("model_usage_since_last_result"), dict):
+                cost_usd = float(ev["total_cost_usd"])   # (only a result that also carries its own share)
+    fields = tokens.fields()
+    if t_engine in (engines.CODEX, engines.PI) or not fields.get("cum"):
+        overhead_tokens, overhead_usd = compaction.overhead_from_fields(fields)
+    else:        # Claude's legacy json reply: only cumulative totals of the whole session, no share of its own
+        overhead_tokens, overhead_usd = compaction.overhead_from_fields({})
     if overhead_usd is None and cost_usd is not None and cost_usd >= 0:
         overhead_usd = round(cost_usd, 6)
     # What the compaction run read is the context BEFORE it (not what is left): after a good one the thread's
     # context is unknown until its next turn measures it. The summary the agent wrote (its output) is the estimate.
-    post_ctx = int(overhead_tokens.get("out") or 0) or None
+    post_tok, pre_tok = compact_meta.get("post_tokens"), compact_meta.get("pre_tokens")
+    post_ctx = (post_tok if isinstance(post_tok, int) and not isinstance(post_tok, bool) and post_tok > 0
+                else int(overhead_tokens.get("out") or 0) or None)
     now_ts = time.time()
     with store.lock:
         store.procs.pop(tid, None)
@@ -2723,6 +2737,8 @@ def _compact_wait(tid, msg, p, log_path, before, orch_row):
         cfg_c = compaction.settings(t)
         trigger = str(msg.get("compactTrigger") or ("auto" if msg.get("autoCompact") else "manual"))
         pre_ctx = int(msg.get("preContextTokens") or t.get("lastContextTokens") or 0)
+        if pre_ctx == 0 and isinstance(pre_tok, int) and not isinstance(pre_tok, bool) and pre_tok > 0:
+            pre_ctx = pre_tok
         cstate = str(msg.get("cacheState") or compaction.cache_state(t.get("lastRunEndedAt"), now_ts, cfg_c))
         if ok and not stopped:
             t["lastCompactedAt"] = now_ts

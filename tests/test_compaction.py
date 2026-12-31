@@ -405,7 +405,7 @@ class RunsIntegrationTests(unittest.TestCase):
         # Re-running auto_compact_due immediately must NOT re-trigger (already compacted + cooldown)
         self.assertEqual(runs.auto_compact_due(now_s=now + 60.0), [])
 
-    def test_compact_reply_with_only_model_usage_and_cost_records_real_tokens(self):
+    def test_legacy_compact_reply_with_only_cumulative_model_usage_records_no_overhead(self):
         now = 5000.0
         store.state["threads"]["T1"] = {
             "id": "T1", "title": "idle thread", "cwd": str(TMP), "driver": "board",
@@ -422,12 +422,12 @@ class RunsIntegrationTests(unittest.TestCase):
         self.assertTrue(proc.waiting.wait(5))
         proc.worker.join(5)
         ev = usage.compaction_events(self.ledger)[0]
+        # modelUsage / total_cost_usd of a resumed session are cumulative: not this compaction's own share
         self.assertEqual((ev["overheadTokens"]["out"], ev["overheadTokens"]["cw"], ev["overheadTokens"]["cr"]),
-                         (4000, 30_000, 250_000))
-        self.assertGreater(ev["overheadTokens"]["total"], 0)
-        self.assertAlmostEqual(ev["overheadUsd"], 0.9, places=4)
+                         (0, 0, 0))
+        self.assertIsNone(ev["overheadUsd"])
 
-    def test_compact_reply_with_nested_usage_and_cost_only_keeps_the_cost(self):
+    def test_compact_reply_with_nested_usage_does_not_take_the_cumulative_cost(self):
         now = 5000.0
         store.state["threads"]["T1"] = {
             "id": "T1", "title": "idle thread", "cwd": str(TMP), "driver": "board",
@@ -444,7 +444,7 @@ class RunsIntegrationTests(unittest.TestCase):
         proc.worker.join(5)
         ev = usage.compaction_events(self.ledger)[0]
         self.assertEqual(ev["overheadTokens"]["out"], 500)
-        self.assertAlmostEqual(ev["overheadUsd"], 0.9, places=4)
+        self.assertNotAlmostEqual(ev["overheadUsd"], 0.9, places=4)     # total_cost_usd is session-wide
 
     def test_engine_auto_overhead_is_not_the_context_read_as_input(self):
         got = runs._engine_auto_overhead({"type": "system", "subtype": "compact_boundary",
