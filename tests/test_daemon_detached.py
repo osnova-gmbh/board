@@ -57,6 +57,7 @@ time.sleep(60)
     ) as parent:
         pid = None
         try:
+            assert parent.stdout is not None
             pid, start = map(int, parent.stdout.readline().split())
             first, saved = wait_for_lines(log, 0, 5)
             parent.kill()

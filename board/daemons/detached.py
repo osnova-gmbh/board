@@ -62,11 +62,26 @@ def _linux_stat(pid: int) -> tuple[int, int, bool]:
 def read_process_start_ns(pid: int) -> int | None:
     """OS identity in nanoseconds, comparable only on the same host and boot."""
     if sys.platform == "win32":
-        from board.peers import started
+        import ctypes
+        from ctypes import wintypes
 
-        stamp = started(pid)
-        # Convert 100 ns FILETIME since 1601 to Unix ns so it fits SQLite INTEGER.
-        return (stamp - 116_444_736_000_000_000) * 100 if stamp is not None else None
+        kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+        kernel.OpenProcess.restype = wintypes.HANDLE
+        handle = kernel.OpenProcess(0x1000, False, pid)  # PROCESS_QUERY_LIMITED_INFORMATION
+        if not handle:
+            return None
+        try:
+            times = [wintypes.FILETIME() for _ in range(4)]
+            if not kernel.GetProcessTimes(wintypes.HANDLE(handle), *(ctypes.byref(t) for t in times)):
+                return None
+            creation, exit_time = times[0], times[1]
+            if exit_time.dwLowDateTime or exit_time.dwHighDateTime:
+                return None
+            stamp = (creation.dwHighDateTime << 32) | creation.dwLowDateTime
+            # Convert 100 ns FILETIME since 1601 to Unix ns so it fits SQLite INTEGER.
+            return (stamp - 116_444_736_000_000_000) * 100
+        finally:
+            kernel.CloseHandle(wintypes.HANDLE(handle))
     if sys.platform.startswith("linux"):
         try:
             return _linux_stat(pid)[0]
