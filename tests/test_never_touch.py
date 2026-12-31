@@ -1,6 +1,6 @@
 """The user's never-touch paths (policy.json, never_touch): one list, compiled for Claude (deny rules), the Pi / Antigravity /
 Codex file check (pi_gate.py), a Codex thread's sandbox and the command check. Every rule ships with match / not_match
-example paths; the shipped example and the rules in docs/never-touch.md run here too. No model is called.
+example paths; the shipped example and the rules in docs/engines.md run here too. No model is called.
 Run:  python -I tests\\test_never_touch.py
 """
 import atexit
@@ -79,7 +79,7 @@ class TheRulesAndTheirExamples(unittest.TestCase):
         ex = json.loads((HERE / "policy.example.json").read_text(encoding="utf-8"))
         self.assertIn("never_touch", ex)
         self.assertEqual(policy.never_parse(ex["never_touch"])[1], [])
-        for text in ((HERE / "docs" / "never-touch.md").read_text(encoding="utf-8"), (HERE / "README.md").read_text(encoding="utf-8")):
+        for text in ((HERE / "docs" / "engines.md").read_text(encoding="utf-8"), (HERE / "README.md").read_text(encoding="utf-8")):
             for block in re.findall(r"```json\n(.*?)```", text, re.S):
                 try:
                     listed = json.loads("{" + block + "}").get("never_touch") if '"never_touch"' in block else None

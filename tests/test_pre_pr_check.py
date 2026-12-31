@@ -1314,7 +1314,7 @@ def test_pre_push_hook_and_workflow_publish_the_evidence_without_rerunning_jobs(
     assert "--from-hook" in hook and "pre-pr-evidence.json" in hook
 
 
-EXAMPLES = ROOT / "docs" / "evidence" / "pre-pr-focused-checks"
+EXAMPLES = ROOT / "tests" / "fixtures" / "pre-pr-focused-checks"
 
 
 def test_discovery_published_examples_follow_the_evidence_format_and_decide_as_stated() -> None:

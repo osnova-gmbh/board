@@ -54,7 +54,7 @@ class ExperimentEngineTests(unittest.TestCase):
 
     def test_shipped_specs_validate(self) -> None:
         for exp_id in ("AA-001", "E-001", "E-002", "E-004"):
-            spec = load_spec(ROOT / "docs" / "experiments" / exp_id / "spec.yaml")
+            spec = load_spec(ROOT / "tests" / "fixtures" / "experiments" / exp_id / "spec.yaml")
             errs = validate_spec(spec)
             self.assertEqual(errs, [], f"{exp_id} validation failed: {errs}")
 
@@ -155,7 +155,7 @@ class ExperimentEngineTests(unittest.TestCase):
         self.assertEqual(count_gh_calls([gh_log]), 2)
 
     def test_turn1_unknown_skill_aborts_before_any_task_starts(self) -> None:
-        spec = load_spec(ROOT / "docs" / "experiments" / "E-002" / "spec.yaml")
+        spec = load_spec(ROOT / "tests" / "fixtures" / "experiments" / "E-002" / "spec.yaml")
         started_tasks: list[str] = []
 
         def probe(arm: str, _cfg: dict, expect: Turn1Expectation) -> Turn1Receipt:
@@ -253,7 +253,7 @@ class ExperimentEngineTests(unittest.TestCase):
         self.assertTrue(good_comp_off.ok, good_comp_off.reason)
 
         # Boundary mode derived from E-004 arm checks BOARD_COMPACTION_MODE and CLAUDE_CODE_AUTO_COMPACT_WINDOW.
-        e004 = load_spec(ROOT / "docs" / "experiments" / "E-004" / "spec.yaml")
+        e004 = load_spec(ROOT / "tests" / "fixtures" / "experiments" / "E-004" / "spec.yaml")
         exp_boundary = expectation_for_arm(e004.arms["boundary"])
         self.assertEqual(exp_boundary.compaction_mode, "boundary")
         self.assertEqual(exp_boundary.compaction_window, "400000")
@@ -335,7 +335,7 @@ class ExperimentEngineTests(unittest.TestCase):
         self.assertEqual(verdict_rej, "refuted")
 
         # Verify $1 cap stops a run mid-schedule.
-        tight_spec = load_spec(ROOT / "docs" / "experiments" / "E-002" / "spec.yaml")
+        tight_spec = load_spec(ROOT / "tests" / "fixtures" / "experiments" / "E-002" / "spec.yaml")
         tight = type(tight_spec)(**{**tight_spec.__dict__, "budget": {**tight_spec.budget, "usd": 1.0}})
         calls = 0
 
@@ -363,7 +363,7 @@ class ExperimentEngineTests(unittest.TestCase):
         self.assertEqual(plan["env_flags"]["BOARD_NO_FAILOVER"], "1")
 
     def test_e004_compaction_settings_env_and_usage_summary_integration(self) -> None:
-        e004 = load_spec(ROOT / "docs" / "experiments" / "E-004" / "spec.yaml")
+        e004 = load_spec(ROOT / "tests" / "fixtures" / "experiments" / "E-004" / "spec.yaml")
         ctrl_settings = exp_fleet._arm_settings({}, e004.arms["control"], use_fixture=False, exp_id="E-004", arm_name="control")
         bnd_settings = exp_fleet._arm_settings({}, e004.arms["boundary"], use_fixture=False, exp_id="E-004", arm_name="boundary")
         ctrl_cfg = compaction.settings(raw_settings=ctrl_settings["compaction"])
@@ -472,7 +472,7 @@ class ExperimentEngineTests(unittest.TestCase):
         return path
 
     def test_spec_rejects_production_names_declared_in_policy(self) -> None:
-        spec = load_spec(ROOT / "docs" / "experiments" / "E-002" / "spec.yaml")
+        spec = load_spec(ROOT / "tests" / "fixtures" / "experiments" / "E-002" / "spec.yaml")
         guarded = dataclasses.replace(spec, workload={**spec.workload, "repo": "Acme-Billing-Core"})
         policy_path = self._write_policy(production_names=["acme-billing-core"])
         with mock.patch.dict(os.environ, {"BOARD_POLICY": str(policy_path)}):
@@ -500,7 +500,7 @@ class ExperimentEngineTests(unittest.TestCase):
         self.assertEqual(verdict, "confirmed")
 
     def _small_spec(self, tasks: int, **budget: float):
-        base = load_spec(ROOT / "docs" / "experiments" / "E-002" / "spec.yaml")
+        base = load_spec(ROOT / "tests" / "fixtures" / "experiments" / "E-002" / "spec.yaml")
         return dataclasses.replace(
             base,
             workload={**base.workload, "repeats": 1, "task_count": tasks},
@@ -598,7 +598,7 @@ class ExperimentEngineTests(unittest.TestCase):
         marker = self.tmp / "ran.txt"
         outside = self.tmp / "outside.py"
         outside.write_text(f"import pathlib; pathlib.Path({str(marker)!r}).write_text('x')\n", encoding="utf-8")
-        base = load_spec(ROOT / "docs" / "experiments" / "E-001" / "spec.yaml")
+        base = load_spec(ROOT / "tests" / "fixtures" / "experiments" / "E-001" / "spec.yaml")
         (repo / "link.py").symlink_to(outside) if os.name == "posix" else None
         attempts = ["../outside.py", str(outside)] + (["link.py"] if os.name == "posix" else [])
         for rel in attempts:
@@ -711,7 +711,7 @@ class ExperimentEngineTests(unittest.TestCase):
         default_data = exp_fleet.default_home("data")
         for d in (default_fleet, default_data):
             self.assertFalse(d.resolve().is_relative_to((ROOT / "data").resolve()))
-        spec_path = ROOT / "docs" / "experiments" / "E-002" / "spec.yaml"
+        spec_path = ROOT / "tests" / "fixtures" / "experiments" / "E-002" / "spec.yaml"
         fleet_cli = ROOT / "scripts" / "exp_fleet.py"
         proc = subprocess.run(
             [sys.executable, "-I", str(fleet_cli), "--fleet-home", str(ROOT / "data" / "exp-fleet"), "status"],
@@ -899,7 +899,7 @@ class ExperimentEngineTests(unittest.TestCase):
             "BOARD_AGENT_RUN": "T99",
             "KEEP_ME": "yes",
         }
-        e004 = load_spec(ROOT / "docs" / "experiments" / "E-004" / "spec.yaml")
+        e004 = load_spec(ROOT / "tests" / "fixtures" / "experiments" / "E-004" / "spec.yaml")
         env = exp_fleet._build_env(
             name="E-004-boundary-0",
             exp_id="E-004",
@@ -949,7 +949,7 @@ class ExperimentEngineTests(unittest.TestCase):
             exp_fleet.send_http(fixture_entry, "/api/threads/new", {"cloud": True, "first_message": "hi"})
 
         # Runner blocks non-fixture task briefs under $0 cap or BOARD_FIXTURE_AGENT=1 before any probe runs.
-        aa_spec = load_spec(ROOT / "docs" / "experiments" / "AA-001" / "spec.yaml")
+        aa_spec = load_spec(ROOT / "tests" / "fixtures" / "experiments" / "AA-001" / "spec.yaml")
         probes = 0
         execs = 0
 
@@ -994,7 +994,7 @@ class ExperimentEngineTests(unittest.TestCase):
 
         # CLI refuses --real-engine when spec has $0 USD cap.
         fleet_cli = ROOT / "scripts" / "exp_fleet.py"
-        aa_path = ROOT / "docs" / "experiments" / "AA-001" / "spec.yaml"
+        aa_path = ROOT / "tests" / "fixtures" / "experiments" / "AA-001" / "spec.yaml"
         proc = subprocess.run(
             [sys.executable, "-I", str(fleet_cli), "--fleet-home", str(self.tmp / "fx-home"), "up", str(aa_path), "--real-engine"],
             capture_output=True, text=True, timeout=60,
@@ -1529,7 +1529,7 @@ class ExperimentEngineTests(unittest.TestCase):
                     spec = dataclasses.replace(self._small_spec(12), budget={**self._small_spec(12).budget, key: bad})
                     self.assertTrue(any(f"budget cap {key!r} must be a finite number" in e for e in validate_spec(spec)))
         path = self.tmp / "nan.yaml"
-        src = (ROOT / "docs" / "experiments" / "E-002" / "spec.yaml").read_text(encoding="utf-8")
+        src = (ROOT / "tests" / "fixtures" / "experiments" / "E-002" / "spec.yaml").read_text(encoding="utf-8")
         path.write_text(re.sub(r"usd: [0-9.]+", "usd: .nan", src, count=1), encoding="utf-8")
         loaded = load_spec(path)
         self.assertTrue(any("must be a finite number" in e for e in validate_spec(loaded)))
@@ -1584,7 +1584,7 @@ class ExperimentEngineTests(unittest.TestCase):
         self.assertIn("copies must be >= 1", str(cm.exception))
 
         fleet_cli = ROOT / "scripts" / "exp_fleet.py"
-        spec_path = ROOT / "docs" / "experiments" / "E-002" / "spec.yaml"
+        spec_path = ROOT / "tests" / "fixtures" / "experiments" / "E-002" / "spec.yaml"
         for bad_copies in ("0", "-2"):
             proc = subprocess.run(
                 [sys.executable, "-I", str(fleet_cli), "--fleet-home", str(self.tmp / "c-cli"), "up", str(spec_path), "--copies", bad_copies],
