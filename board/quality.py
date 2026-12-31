@@ -41,6 +41,8 @@ def summary(days: float = 7, *, lo: float | None = None, hi: float | None = None
     try:
         with LEDGER.open(encoding="utf-8", errors="replace") as stream:
             for line in stream:
+                if '"schema": 2,' in line:       # a schema-2 measurement (measurements.py): never a legacy sample
+                    continue
                 try:
                     row = json.loads(line)
                 except ValueError:

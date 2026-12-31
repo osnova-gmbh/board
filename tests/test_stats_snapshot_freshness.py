@@ -425,3 +425,25 @@ def test_the_day_trend_has_twelve_two_hour_points_and_names_a_rise_or_no_change(
     scorecard.prepare(empty, {}, [], [])
     nothing = scorecard.report(empty, 7, {}, "")["decisionsTrend"]
     assert nothing["direction"] is None and nothing["current"] is None and len(nothing["points"]) == 14
+
+
+def test_windows_read_from_the_snapshot_memo_equal_a_fresh_reading():
+    now = 30 * m.DAY + 13 * 3600
+    facts = trend_facts(now)
+    rng = random.Random(5)  # noqa: S311 - a reproducible fixture, not a secret
+    kinds = ("complete", "review-thread", "review-fixed", "review-findings", "review-result", "cloud-merge", "step")
+    facts["decisions"] = [dict(decision=rng.choice(kinds), thread=f"D{rng.randrange(14)}-0", _at=now - rng.uniform(0, 14 * m.DAY),
+                               repo="o/r", pr=rng.randrange(20), must_count=rng.randrange(2), reopens=True, child="R1",
+                               source=rng.choice(["engine", "orchestrator", "supervisor:x"]), verdict="deny", **{"from": "R1"})
+                          for _ in range(400)]
+    facts["splitLines"] = [dict(d) for d in facts["decisions"]]
+    facts["quality"] = cost_rows()
+    scorecard.prepare(facts, {}, [], [])
+    plain = dict(facts)
+    plain.pop("_memo", None)
+    plain.pop("qualityByMetric", None)
+    for lo, hi in ((now - m.DAY, now), (now - 7 * m.DAY, now), (now - 14 * m.DAY, now - 7 * m.DAY)):
+        cached = scorecard.window(facts, lo, hi)
+        fresh = scorecard.window(dict(plain), lo, hi)
+        assert cached == fresh
+    assert facts["_memo"]                      # the windows did read from the memo
