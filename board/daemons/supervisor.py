@@ -10,7 +10,6 @@ import os
 from pathlib import Path
 import signal
 import socket
-import sqlite3
 import sys
 import threading
 from typing import Literal, get_args
@@ -24,7 +23,7 @@ from .outbox import enqueue_command
 Action = Literal["restart_component", "rollback_release", "quarantine_watchdog_shard",
                  "reopen_telemetry_reader", "nudge_thread", "escalate_to_owner"]
 SUPERVISOR_ACTIONS = frozenset(get_args(Action))
-DB_ERRORS = (sqlite3.Error, OSError)
+DB_ERRORS = SqliteBoardStore.telemetry_errors
 
 
 @dataclass(frozen=True)

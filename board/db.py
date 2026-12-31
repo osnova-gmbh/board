@@ -16,7 +16,7 @@ from pathlib import Path
 import re
 import sqlite3
 import tempfile
-from typing import Any, Protocol
+from typing import Any, Protocol, TypeAlias
 import uuid
 
 from . import thread_ids
@@ -370,6 +370,16 @@ class SqliteBoardStore:
     )
 
     # The fleet registry (board/fleet.py, docs/fleet.md): one row per server of the board's own fleet.
+    LeaseConnection: TypeAlias = sqlite3.Connection
+    telemetry_errors = (sqlite3.Error, OSError)
+
+    @contextmanager
+    def lease_connection(self, *, write: bool = False) -> Iterator[sqlite3.Connection]:
+        """Use named columns for lease snapshots, reserving the writer before CAS reads."""
+        with self._transaction() if write else self._connection() as con:
+            con.row_factory = sqlite3.Row
+            yield con
+
     _COMPONENT_LEASES_DDL = (
         """CREATE TABLE IF NOT EXISTS component_leases (
             component_id TEXT PRIMARY KEY,
