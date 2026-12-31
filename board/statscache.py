@@ -31,6 +31,9 @@ DECISION_MARKS = ('"ask-user"', '"pause"', '"park"', '"complete"', '"failover"',
                   '"cost_usd"', '"cloud-merge"', '"trunk-pr-merged"')
 # the lines the decider split and the refusal count read (scorecard.py): the engine's own entries, a supervisor's, a refusal
 SPLIT_KEYS = ("_at", "at", "thread", "decision", "source", "by", "verdict", "check")
+# the fields of an engine call line the token table and the scorecard read (tokenstats.window): the rest stays on disk
+CALL_KEYS = ("ev", "at", "callId", "kind", "engine", "model", "use", "cost", "serviceTier", "usageStatus", "spend",
+             "outcome", "thread", "gen", "exp", "arm", "where", "effort", "repo")
 WATCH_S = 4.0                # how often the background thread looks for a change
 VIEWED_S = 600.0             # it rebuilds only while the stats were looked at within this time
 PHASES = ("the run ledger", "the decision log", "threads and messages", "the metrics")
@@ -42,6 +45,8 @@ _facts: dict[str, Any] | None = None
 _progress: dict[str, Any] = {"phase": "", "step": 0, "steps": len(PHASES)}
 _viewed = 0.0
 _wake = threading.Event()
+_building = False             # a build is reading or deriving (not one that found nothing changed)
+FRESH_WAIT_S = 0.4            # how long a request whose inputs changed waits for the rebuild it woke
 
 
 class Tail:
@@ -87,7 +92,11 @@ class Inputs:
     appended."""
 
     def __init__(self) -> None:
-        self.extra: dict[Any, Any] = {}
+        self.extra: dict[Any, Any] = {}       # a raw ledger (generations) -> {its file: (tail, its rows)}
+        # a measurement ledger -> {its file: (tail, the latest observation of each (metric, eventId) in that file)}
+        self.unique_files: dict[Any, dict[Path, tuple[Tail, dict[tuple[str, str], dict[str, Any]]]]] = {}
+        self.unique_version = 0               # bumped whenever one of those files gave something new
+        self.quality_memo: tuple[Any, list[dict[str, Any]]] | None = None
         self.calls: list[dict] = []
         self.ledger = Tail(lambda: usage.LEDGER)
         self.files: dict[str, tuple[Tail, list[dict[str, Any]]]] = {}      # a decision log file -> its tail and its lines
@@ -123,6 +132,52 @@ class Inputs:
             current[path] = tail, rows
         return [r for _, rows in current.values() for r in rows]
 
+    def unique_observations(self, ledger: Path, paths: list[Path] | None = None) -> list[dict[tuple[str, str], dict[str, Any]]]:
+        """The ledger's files (by default the current one and the months it was rotated into), each reduced as it is
+        read to the latest observation of each (metric, eventId): the raw rows are never kept. A file no longer named
+        (a live day that expired) is let go. Returns the files' reductions, in file order."""
+        if paths is None:
+            paths = [*sorted(ledger.parent.glob(ledger.stem + "-????-??.jsonl")), ledger]
+        old = self.unique_files.get(ledger, {})
+        self.unique_files[ledger] = current = {}
+        if set(old) - set(paths):
+            self.unique_version += 1
+        for path in paths:
+            tail, latest = old.get(path, (Tail(lambda path=path: path), {}))
+            lines, reset = tail.read()
+            if reset and latest:
+                latest = {}
+                self.unique_version += 1
+            if lines:
+                self.unique_version += 1
+            for line in lines:
+                try:
+                    row = json.loads(line)
+                except ValueError:
+                    continue
+                if isinstance(row, dict):
+                    measurements.merge_unique(latest, row)
+            current[path] = tail, latest
+        return [latest for _, latest in current.values()]
+
+    def quality(self, ledger: Path, live: list[Path]) -> list[dict[str, Any]]:
+        """measurements.unique over the measurement ledger's files and the live days, in that order, from the files'
+        reductions: the same rows, kept once."""
+        parts = [*self.unique_observations(ledger), *self.unique_observations(live[0].parent, live)]
+        key = (self.unique_version, str(ledger), tuple(live))
+        if self.quality_memo is not None and self.quality_memo[0] == key:
+            return self.quality_memo[1]
+        combined: dict[tuple[str, str], dict[str, Any]] = {}
+        for latest in parts:
+            if not combined:
+                combined = dict(latest)
+                continue
+            for r in latest.values():
+                measurements.merge_unique(combined, r)
+        rows = sorted(combined.values(), key=lambda r: r["at"])
+        self.quality_memo = (key, rows)
+        return rows
+
     def update(self, progress: Any = None) -> bool:
         """Read what is new; True when something was."""
         if progress:
@@ -138,7 +193,7 @@ class Inputs:
             except ValueError:
                 continue
             if isinstance(r, dict) and r.get("ev") in ("call", "call-use", "call-end"):
-                self.calls.append(r)
+                self.calls.append({k: r[k] for k in CALL_KEYS if k in r})
             rid = usage.merge_row(self.runs, r)
             if rid and rid != "backfill":
                 touched.add(rid)
@@ -233,47 +288,57 @@ def _set_progress(phase: int, **extra: Any) -> None:
 
 def build(force: bool = False) -> dict[str, Any]:
     """Bring the facts up to date; returns them. One build at a time (the others wait and get its result)."""
-    global _facts
+    global _facts, _building
     with _build_lock:
         with _lock:
             cur = _facts
         sig, insig = _messages_sig(), _input_sig()
-        if cur is not None and not force and time.time()-cur["at"] < 60 and cur["msgSig"] == sig and cur["inSig"] == insig:
-            return cur
-        _inputs.update(lambda i: _set_progress(i))
-        t0 = time.time()
-        _set_progress(2)
-        runs = {rid: dict(r) for rid, r in _inputs.runs.items()}      # the facts never change after a build
-        lines = list(_inputs.lines)
-        split_lines = _inputs.split_lines
-        snap = stats.snapshot()
-        snap["messages"] = stats._messages(snap)         # the cleared messages too (data/archive): a cleared thread's
-        _set_progress(3)                                  # decisions and reviews still count
-        data = stats.gather(snap, runs, lines)
-        facts: dict[str, Any] = {
-            "at": time.time(), "tookMs": 0, "msgSig": sig, "inSig": insig, "baselines": periods.read_baselines(), "version": (cur["version"] + 1) if cur else 1,
-            "runs": runs, "stats": data, "decisions": lines, "splitLines": split_lines,
-            "runList": sorted((r for r in runs.values() if isinstance(r.get("at"), (int, float))), key=lambda r: r["at"]),
-            "idx": {},                   # what the views derive from these (statsview), cleared with them
-        }
-        from . import scorecard
-        live = measurements.live_files(quality.LEDGER, facts["at"])
-        samples = _inputs.observations(live[0].parent, live)
-        facts["quality"] = measurements.unique(_inputs.observations(quality.LEDGER) + samples)
-        facts["gens"] = {r["gen"]: {k: r.get(k) for k in ("commit","dirty","policy_sig","prompts_hash","skills_verified")}
-                         for r in _inputs.observations(generations.LEDGER) if isinstance(r.get("gen"), str)}
-        facts["legacy"] = quality.summary()
-        facts["usage"] = usage.summary()
-        facts["cleanup"] = cleanup.totals()
-        facts["archive"] = stats.archived_messages()
-        scorecard.prepare(facts, snap["threads"], [r for r in _inputs.calls if r["ev"] in ("call", "call-end")],
-                          [r for r in _inputs.calls if r["ev"] == "call-use"])
-        facts["tookMs"] = int((time.time() - t0) * 1000)
-        with _lock:
-            _progress.pop("error", None)
-            _facts = facts
-            _progress.update(phase="", step=len(PHASES))
-        return facts
+        if cur is not None and not force and cur["msgSig"] == sig and cur["inSig"] == insig:
+            return cur                    # nothing it is built from changed: the snapshot is current, however old
+        _building = True
+        try:
+            return _build(cur, sig, insig)
+        finally:
+            _building = False
+
+
+def _build(cur: dict[str, Any] | None, sig: Any, insig: Any) -> dict[str, Any]:
+    global _facts
+    _inputs.update(lambda i: _set_progress(i))
+    t0 = time.time()
+    _set_progress(2)
+    runs = {rid: dict(r) for rid, r in _inputs.runs.items()}      # the facts never change after a build
+    lines = list(_inputs.lines)
+    split_lines = _inputs.split_lines
+    snap = stats.snapshot()
+    snap["messages"] = stats._messages(snap)         # the cleared messages too (data/archive): a cleared thread's
+    _set_progress(3)                                  # decisions and reviews still count
+    timed = {rid: r for rid, r in runs.items() if isinstance(r.get("at"), (int, float))}
+    own = usage.resolve_own_runs(timed)              # each run's own share, once for the whole build
+    data = stats.gather(snap, runs, lines, resolved=own)
+    facts: dict[str, Any] = {
+        "at": time.time(), "tookMs": 0, "msgSig": sig, "inSig": insig, "baselines": periods.read_baselines(), "version": (cur["version"] + 1) if cur else 1,
+        "runs": runs, "stats": data, "decisions": lines, "splitLines": split_lines, "ownRuns": own,
+        "runList": sorted((r for r in runs.values() if isinstance(r.get("at"), (int, float))), key=lambda r: r["at"]),
+        "idx": {},                   # what the views derive from these (statsview), cleared with them
+    }
+    from . import scorecard
+    live = measurements.live_files(quality.LEDGER, facts["at"])
+    facts["quality"] = _inputs.quality(quality.LEDGER, live)
+    facts["qualityByMetric"] = measurements.group_by_metric(facts["quality"])
+    facts["gens"] = {r["gen"]: {k: r.get(k) for k in ("commit","dirty","policy_sig","prompts_hash","skills_verified")}
+                     for r in _inputs.observations(generations.LEDGER) if isinstance(r.get("gen"), str)}
+    facts["legacy"] = quality.summary()
+    facts["usage"] = usage.summary()
+    facts["cleanup"] = cleanup.totals()
+    scorecard.prepare(facts, snap["threads"], [r for r in _inputs.calls if r["ev"] in ("call", "call-end")],
+                      [r for r in _inputs.calls if r["ev"] == "call-use"])
+    facts["tookMs"] = int((time.time() - t0) * 1000)
+    with _lock:
+        _progress.pop("error", None)
+        _facts = facts
+        _progress.update(phase="", step=len(PHASES))
+    return facts
 
 
 def current() -> dict[str, Any] | None:
@@ -284,7 +349,12 @@ def current() -> dict[str, Any] | None:
 
 def progress() -> dict[str, Any]:
     with _lock:
-        return dict(_progress)
+        return dict(_progress, rebuilding=_building)
+
+
+def rebuilding() -> bool:
+    """Whether a build is reading or deriving right now (a refresh in progress)."""
+    return _building
 
 
 def reset() -> None:
@@ -337,6 +407,15 @@ def ensure(wait: float = 0.0) -> dict[str, Any] | None:
     viewed()
     cur = current()
     if cur is not None:
+        # inputs changed since: the builder was just woken; a quick rebuild is waited for, briefly, so the first look
+        # after a change already shows it. A longer one is not: the last build answers and the page asks again.
+        if wait > 0 and stale():
+            end = time.time() + min(wait, FRESH_WAIT_S)
+            while time.time() < end:
+                time.sleep(0.05)
+                newer = current()
+                if newer is not None and newer is not cur:
+                    return newer
         return cur
     end = time.time() + wait
     while time.time() < end:

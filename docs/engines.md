@@ -281,3 +281,23 @@ no behaviour; it removes what must not leave this repository. Do the list in ord
    dependency (the pure modules use the standard library), tag `v0.1.0`.
 8. **Run it there.** `python -I tests/test_engines_standalone_imports.py` and the pure modules' tests pass in the new
    repository before this one switches to importing it.
+
+### where Phase B stands: published, and the board imports it
+
+`osnova-gmbh/agent-engines` is published (MIT, standard library only) and tagged `v0.1.0`. The board depends on that
+tag (`pyproject.toml`, pinned in `uv.lock`), and `board/engines/` no longer carries copies of the pure modules:
+
+- `caps`, `cloudreceipts`, `codex_paths`, `events`, `gate`, `git`, `handover`, `host`, `limits`, `oneshot`, `pricing`,
+  `quota`, `text`, `usage` and `wording` re-export `agent_engines.<module>`. Every name a board module or test reads
+  keeps its old import path and is the very same object (`tests/test_agent_engines_shared.py`).
+- `base` re-exports the contract (`Engine`, `RunPlan`, `RunHost`, `json_line`, `kill_child_tree`, the `host` types) and
+  keeps what is the board's: `BoardHost` and `board_host()`, a `RunContext` that plans on the board's host when none is
+  given, and `plan_session` defaulting to it (the shared package defaults to `LocalHost`).
+- `usage.TokenCount` is a subclass that also keeps the latest call's context size (`context_tokens()`, read by
+  compaction): `v0.1.0` does not track it yet. It moves to the package in its next release.
+- The drivers (`claude.py`, `codex.py`, `pi.py`, `antigravity.py`, `fixture_agent.py`, the cloud adapters) stay here:
+  their `plan_run`, the ledger and `board.agents` are the board's. They read the shared types through the re-exports.
+- `python -I tests/test_engines_standalone_imports.py` still passes with the `.venv` interpreter: the pure modules and
+  the runners load no `board.config`, `board.store`, `board.db` or `board.threads` at import. A runner the board starts
+  with `sys.executable -I` finds `agent_engines` in the same `.venv`, so a checkout needs `uv sync` after this change.
+- A fix to a pure module now lands in `agent-engines` first, then here by moving the tag.

@@ -121,11 +121,9 @@ def _stats_payload(period: str, by: str, filters: dict[str, list[str]], facts=No
         else:
             data = facts["stats"]
             if facts["inSig"][0] != payload.feed.stats_version:
-                # A permission can change between background builds. Refresh from memory only.
-                snap = stats.snapshot()
-                seen = {msg.get("id") for msg in snap["messages"]}
-                snap["messages"].extend(msg for msg in facts["archive"] if msg.get("id") not in seen)
-                data = stats.gather(snap, facts["runs"], facts["decisions"])
+                # A permission changed since the build: the builder picks it up in the background (woken here), the
+                # request answers from the last build at once instead of gathering the metrics again on this thread.
+                statscache.viewed()
             out = usage.stats(period, by, filters, facts["runs"], facts["at"])
             out.update(metrics=stats.report(period, filters, data, facts["at"], facts["legacy"]),
                        usage=facts["usage"], cleanup=facts["cleanup"])
@@ -198,6 +196,7 @@ RELAY_ACTIONS = frozenset({
     "/api/orchestrators/spawn",                        # spawn a scoped batch orchestrator
     "/api/super/tick",                                 # run a Super supervisor cycle
     "/api/super/mode",                                 # switch Super supervisor mode (shadow/active)
+    "/api/reconciler/run",                             # inspect (dry run) or run a zombie reconciler sweep
     "/api/supervisor/handover/check",                  # evaluate supervisor handover readiness
     "/api/supervisor/handover/trigger",                # trigger supervisor handover and acquire lock
 })
@@ -1046,7 +1045,11 @@ class H(BaseHTTPRequestHandler):
                 out = _stats_payload(period, by, filters, facts)
                 self._sample_stats = "warm" if warm else "building"
                 self._cache_age = time.time()-facts["at"]
-                out = dict(out, scorecard=card, progress=progress, stale=self._cache_age>65 or bool(progress.get("error")))
+                # a snapshot is stale only when what it is built from changed since (a rebuild is then under way and
+                # the page asks again), never for its age alone
+                changed = statscache.stale()
+                out = dict(out, scorecard=card, progress=progress, stale=changed or bool(progress.get("error")),
+                           refreshing=changed and not progress.get("error"))
             except Exception as e:
                 return self._json(500, {"error": f"couldn't count the runs: {type(e).__name__}"})
             self._json(200, out)
@@ -3886,6 +3889,19 @@ class H(BaseHTTPRequestHandler):
                 return self._json(403, {"error": "only the board page or a signed supervisor triggers Super ticks"})
             force_digest = bool(body.get("force_digest", False))
             res = super_agent.tick(force_digest=force_digest)
+            return self._json(200, {"ok": True, **res})
+        if self.path == "/api/reconciler/run":
+            if not self._page_or_supervisor():
+                return self._json(403, {"error": "only the board page or a signed supervisor runs the zombie reconciler"})
+            from . import reconciler
+            dry_run, force = body.get("dry_run", True), body.get("force", True)
+            if not isinstance(dry_run, bool) or not isinstance(force, bool):
+                return self._json(400, {"error": "dry_run and force must be true or false"})
+            res = reconciler.run(dry_run=dry_run, force=force)
+            if not dry_run and res.get("ran"):
+                store.log_decision({"thread": "BOARD", "decision": "zombie-reconciler-run", "source": self._creator(),
+                                    "closed": res["closed"], "continued": res["continued"],
+                                    "escalated": res["escalated"]})
             return self._json(200, {"ok": True, **res})
         if self.path == "/api/super/mode":
             if not self._page_or_supervisor():

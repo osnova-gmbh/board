@@ -1112,6 +1112,7 @@ def test_watchdog_wiring_background_dispatch_fault_isolation_http_health_and_nam
             "delivery_receipts",
             "stalled_threads",
             "nightly_ci",
+            "zombie_reconciler",
         }, wd
         assert wd["invariants"]["stalled_threads"]["recoveries"] >= 1, wd["invariants"]["stalled_threads"]
 

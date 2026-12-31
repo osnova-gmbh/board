@@ -3388,6 +3388,42 @@ ${statCard(m,"failovers","moved to another engine",false,Object.entries(n.failov
 <div class="st-whys"><div class="st-label">why a decision reached you (last 7 days)</div>${why}</div>`; }
   function usageHtml(d){ const ft=n=>{ n=Number(n)||0; if(n>=1e9) return (n/1e9).toFixed(1)+"B"; if(n>=1e6) return Math.round(n/1e6)+"M"; if(n>=1e3) return Math.round(n/1e3)+"K"; return String(Math.round(n)); }, fu=v=>{ v=Number(v)||0; if(v>=1e6) return "$"+(v/1e6).toFixed(1)+"M"; if(v>=1e3) return "$"+(v/1e3).toFixed(1)+"K"; if(v>=10) return "$"+Math.round(v); return "$"+v.toFixed(2); }; const comp=d&&d.compaction&&typeof d.compaction==="object"?d.compaction:null; const compHtml=(()=>{ if(!comp) return `<div class="usage-compaction" data-compaction-telemetry><h4>Compaction telemetry</h4><p class="usage-compaction-muted">No compaction events reported yet.</p></div>`; const tot=comp.totals&&typeof comp.totals==="object"?comp.totals:comp; const n=Number(tot.compactions)||0, ok=Number(tot.ok)||0, fail=Number(tot.failed)||0, warm=Number(tot.warm)||0, cold=Number(tot.cold)||0; const ovTok=Number((tot.overhead_tokens&&typeof tot.overhead_tokens==="object"?tot.overhead_tokens.total:tot.overhead_tokens)||0); const ovUsd=Number(tot.overhead_usd)||0, share=Number(tot.compaction_token_share)||0, outShare=Number(tot.compaction_output_share)||0; const arms=Array.isArray(comp.by_arm)?comp.by_arm.filter(a=>a&&typeof a==="object"&&(Number(a.compactions)||0)>0):[]; const armHtml=arms.map(a=>{ const at=Number((a.overhead_tokens&&typeof a.overhead_tokens==="object"?a.overhead_tokens.total:a.overhead_tokens)||0); return `<div class="usage-compaction-muted">${esc(a.arm||"(default)")}: ${esc(a.compactions||0)} compaction${a.compactions===1?"":"s"} · ${esc((100*(Number(a.compaction_token_share)||0)).toFixed(1))}% token share · ${esc(ft(at))} overhead tokens</div>`; }).join(""); return `<div class="usage-compaction" data-compaction-telemetry><h4>Compaction telemetry</h4><div class="usage-compaction-row"><span>${esc(n)} compaction${n===1?"":"s"} (${esc(ok)} ok${fail?", "+esc(fail)+" failed":""})</span><span>warm ${esc(warm)} / cold ${esc(cold)}</span><span>overhead ${esc(ft(ovTok))} tokens (${esc(fu(ovUsd))})</span><span>token share ${esc((100*share).toFixed(1))}%${outShare?` · output ${esc((100*outShare).toFixed(1))}%`:""}</span></div>${armHtml}</div>`; })(); return `<article class="settings-card"><h3>Measured tokens, estimated spend & subscription engines</h3><p>${esc(d.note)}</p>${(d.engines||[]).map(r=>`<div class="usage-engine"><strong>${esc(r.engine)}</strong><span><span title="${r.measured_runs?Number(r.tokens).toLocaleString()+" tokens":""}">${r.measured_runs?ft(r.tokens)+" tokens":"Tokens unknown"}</span> · <span title="${(r.spend_runs||r.measured_calls)?"$"+Number(r.estimated_spend).toFixed(2):""}">${(r.spend_runs||r.measured_calls)?fu(r.estimated_spend)+" estimated":"Spend unknown"}</span></span><small>${esc(r.tracking)} · ${r.measured_runs}/${r.runs} runs measured${r.measured_calls?` · ${r.measured_calls} paid helper calls measured`:""}</small></div>`).join("")}${compHtml}</article>`; }
   const POINTS_HELP="Merged pull requests and finished work threads without a pull request, each weighted by its size (small 1, medium 2, large 3, hierarchical 4), divided by the days in the period. A thread with a merged pull request counts once.";
+  // ---- decisions per thread over time (scorecard.decisions_trend): one point per bucket, a dashed line at the previous
+  // period's value. Drawn at the box's own width, so text stays crisp and the date labels never overlap
+  let scTrend=null;
+  const scNum=x=>x==null?"—":Number(x).toLocaleString("en",{maximumFractionDigits:2});
+  function scTrendWidth(){ const plot=document.querySelector("#dash-body .sc-trend-plot"), box=$("dash-body");
+    return Math.max(260,Math.round(plot?.clientWidth||((box?.clientWidth||760)-42))); }
+  function scTrendSvg(t,W){
+    const pts=(t&&Array.isArray(t.points))?t.points:[], live=pts.filter(p=>p&&p.threads>0&&p.decisionsPerThread!=null);
+    if(live.length<2) return `<p class="sc-trend-empty">Not enough active work yet to draw a trend: fewer than two ${t&&t.periodDays===1?"two-hour spans":"days"} had active work threads.</p>`;
+    const narrow=W<520, H=narrow?170:210, L=narrow?34:42, R=12, T=12, B=26, pw=W-L-R, ph=H-T-B, n=pts.length;
+    const vals=live.map(p=>+p.decisionsPerThread); if(t.previous!=null) vals.push(+t.previous);
+    const raw=Math.max(...vals,0), mag=raw>0?Math.pow(10,Math.floor(Math.log10(raw))):1, top=raw>0?[1,1.5,2,2.5,3,4,5,6,8,10].map(x=>x*mag).find(x=>x>=raw*1.05)||10*mag:1;
+    const x=i=>L+(n<2?pw/2:i*pw/(n-1)), y=v=>T+ph-ph*Math.min(1,Math.max(0,v/top)), f1=v=>v.toFixed(1);
+    const ticks=[0,1,2,3,4].map(k=>top*k/4);
+    const grid=ticks.map(v=>`<line class="sc-tg" x1="${L}" x2="${W-R}" y1="${f1(y(v))}" y2="${f1(y(v))}"/><text class="sc-ty" x="${L-6}" y="${f1(y(v)+3.5)}">${scNum(Math.round(v*100)/100)}</text>`).join("");
+    const every=Math.max(1,Math.ceil(n/Math.max(2,Math.floor(pw/(narrow?52:64)))));
+    const xl=pts.map((p,i)=>(n-1-i)%every===0?`<text class="sc-tx" x="${f1(i===n-1?W-R:x(i))}" y="${H-8}"${i===n-1?' text-anchor="end"':i===0?' text-anchor="start"':""}>${esc(p.label)}</text>`:"").join("");
+    const runs=[]; let cur=[];
+    pts.forEach((p,i)=>{ if(p&&p.threads>0&&p.decisionsPerThread!=null) cur.push([x(i),y(+p.decisionsPerThread)]); else if(cur.length){ runs.push(cur); cur=[]; } });
+    if(cur.length) runs.push(cur);
+    const base=f1(T+ph), path=r=>r.map(([a,b],k)=>(k?"L":"M")+f1(a)+" "+f1(b)).join(" ");
+    const area=runs.filter(r=>r.length>1).map(r=>`<path class="sc-ta" d="${path(r)} L${f1(r[r.length-1][0])} ${base} L${f1(r[0][0])} ${base} Z"/>`).join("");
+    const line=runs.map(r=>`<path class="sc-tl" d="${path(r)}"/>`).join("");
+    const span=a=>new Date(a*1000).toISOString().slice(5,16).replace("T"," ");
+    const dots=pts.map((p,i)=>p&&p.threads>0&&p.decisionsPerThread!=null?`<circle class="sc-td" cx="${f1(x(i))}" cy="${f1(y(+p.decisionsPerThread))}" r="${narrow?3:3.5}"><title>${esc(p.label)} (${span(p.from)} – ${span(p.to)} UTC): ${scNum(p.decisionsPerThread)} decisions per thread · ${scNum(p.decisions)} work decisions · ${scNum(p.threads)} active work threads</title></circle>`:"").join("");
+    const prev=t.previous!=null?`<line class="sc-tp" x1="${L}" x2="${W-R}" y1="${f1(y(+t.previous))}" y2="${f1(y(+t.previous))}"><title>previous ${t.periodDays===1?"24 hours":t.periodDays+" days"}: ${scNum(t.previous)} per thread</title></line><text class="sc-tpl" x="${W-R-2}" y="${f1(y(+t.previous)-5)}">previous ${scNum(t.previous)}</text>`:"";
+    return `<svg class="sc-trend-svg" width="${W}" height="${H}" viewBox="0 0 ${W} ${H}" role="img" aria-label="Decisions per thread, ${n} buckets">${grid}${area}${prev}${line}${dots}${xl}</svg>`; }
+  function scTrendSection(t){ scTrend=t||null; if(!t) return "";
+    const days=t.periodDays===1?"24 hours":`${t.periodDays} days`;
+    const dir=t.direction, cls=dir==="down"?"sc-down":dir==="up"?"sc-up":"sc-flat";
+    const sum=dir==null?`${t.current==null?"—":scNum(t.current)} per thread · no comparable previous ${days}`
+      :`${dir==="down"?"▼":dir==="up"?"▲":"="} ${dir==="flat"?"flat":(t.delta>0?"+":"")+scNum(t.delta)+(t.deltaPct!=null?` (${t.deltaPct>0?"+":""}${scNum(t.deltaPct)}%)`:"")} · ${scNum(t.current)} vs ${scNum(t.previous)} per thread, previous ${days}`;
+    return `<section class="sc-engines sc-trend" data-evidence="decisionsTrend"><div class="sc-engines-h"><h3>Decisions per thread · trend</h3><span class="sc-trend-sum ${cls}">${sum}</span></div>`
+      +`<div class="sc-trend-plot">${scTrendSvg(t,scTrendWidth())}</div>`
+      +`<p class="sc-trend-note">${t.periodDays===1?"Two-hour":"Daily"} UTC spans ending now · owner-facing decisions on active work threads ÷ active work threads · fewer is better</p></section>`; }
+  if(typeof addEventListener==="function"){ let rt=0; addEventListener("resize",()=>{ clearTimeout(rt); rt=setTimeout(()=>{ const plot=document.querySelector("#dash-body .sc-trend-plot"); if(plot&&scTrend) plot.innerHTML=scTrendSvg(scTrend,scTrendWidth()); },120); }); }
   function quietScorecard(d,q,per,filt){
     const c=d.scorecard, now=c.current, metrics=now.metrics, ref=c.reference?.metrics||{};
     const date=t=>new Date(t*1000).toISOString().slice(0,16).replace("T"," ");
@@ -3436,7 +3472,12 @@ ${statCard(m,"failovers","moved to another engine",false,Object.entries(n.failov
       +`<small>${deltaOf("decisionsPerThread","/thread")} · ${deltaOf("decisionsPerDay","/day")}</small>${bar}`
       +`<span class="sc-line">${num(scope.work||0)} on work (${num(dpt.denominator||0)} threads) · ${num(scope.orch||0)} orchestrator · ${num(scope.stale||0)} other · ${num(stot)} total${dpd.decisionsPerWorkHour!=null?` · ${num(dpd.decisionsPerWorkHour)} per agent hour`:""}</span><span class="sc-more">scope & reason evidence</span>`,
       `<p>Per thread: user-facing decisions on active work threads divided by those threads. Per day: every decision that reached the user, the orchestrator's included, divided by the days in the window. Fewer is better.</p><p>${reasons?"Why · "+reasons:"No decisions in this window."}</p>${detail(dpt)}${detail(dpd)}`,"sc-star sc-auto");
-    const cards=powerCard+decisionsCard+keys.slice(0,2).map((k,i)=>section(k,`<span>${labels[k]}</span><strong>${fmt(metrics[k].value,metrics[k].unit)}</strong><small>${delta(k)}</small><span class="sc-more">${i?"check evidence":"cohort & coverage"}</span>`,`<p>${definitions[i]}</p>${detail(metrics[k])}${detail(ref[k])}`)).join("");
+    const cost=metrics.costPerCleanMergedPR||{}, fpg=metrics.firstPassGreenRate||{};
+    const kpiLines=[
+      `${num(cost.cleanMerges||0)} clean merge${cost.cleanMerges===1?"":"s"} of ${num(cost.matureMerges||0)} mature · ${fmt(cost.knownUSD||0,"USD")} known${cost.pending?` · ${num(cost.pending)} maturing`:""}${cost.totalMerges!=null?` · ${num(cost.totalMerges)} merged`:""}`,
+      fpg.denominator?`${num(fpg.numerator||0)} of ${num(fpg.denominator)} first attempts passed every required check${fpg.coverage?.missing?` · ${num(fpg.coverage.missing)} incomplete`:""}`:"No completed first attempt in this window"];
+    const kickers=["Efficiency · cost","Quality · CI"];
+    const cards=powerCard+decisionsCard+keys.slice(0,2).map((k,i)=>section(k,`<span class="sc-kicker">${kickers[i]}</span><span>${labels[k]}</span><strong>${fmt(metrics[k].value,metrics[k].unit)}</strong><small>${delta(k)}</small><span class="sc-line">${kpiLines[i]}</span><span class="sc-more">${i?"check evidence":"cohort & coverage"}</span>`,`<p>${definitions[i]}</p>${detail(metrics[k])}${detail(ref[k])}`,"sc-kpi")).join("");
     const tw=c.tokens.find(t=>t.key===(q.period==="day"?"1d":"7d"))||c.tokens[c.tokens.length-1];
     const usd=r=>r.spend!=null?fmt(r.spend,"USD"):r.knownUSD?fmt(r.knownUSD,"USD")+" known":"—";
     const big=n=>{n=Number(n)||0; return n>=1e9?(n/1e9).toFixed(2)+"B":n>=1e6?(n/1e6).toFixed(2)+"M":n>=1e3?Math.round(n/1e3)+"K":String(n);};
@@ -3497,8 +3538,9 @@ ${statCard(m,"failovers","moved to another engine",false,Object.entries(n.failov
       +section("quota","Subscription quota pacing",quota);
     return `<div class="sc"><div class="dash-head"><strong class="dash-title">stats</strong><div class="dash-per">${per}</div>
       <label>Compare with <select data-sc-baseline><option value="">Previous period</option>${c.baselines.map(b=>`<option value="${esc(b.id)}"${q.baseline===b.id?" selected":""}>${esc(b.name)}</option>` ).join("")}</select></label></div>
-      <p>${date(now.from)} – ${date(now.to)} UTC${d.stale?" · stale snapshot":""}${c.dropped?" · missing measurements "+num(c.dropped):""}${Object.values(q.f).some(Boolean)?" · filtered":""}</p>
+      <p>${date(now.from)} – ${date(now.to)} UTC${d.progress?.error?" · stale snapshot · the last refresh failed ("+esc(d.progress.error)+")":d.refreshing||d.stale?'<span class="sc-refreshing"> · refreshing…</span>':""}${c.dropped?" · missing measurements "+num(c.dropped):""}${Object.values(q.f).some(Boolean)?" · filtered":""}</p>
       <div class="sc-grid">${cards}</div>
+      ${scTrendSection(c.decisionsTrend)}
       ${measures}
       ${engines}
       ${section("leading","Leading quality · 9 measures",group([keys[1],...keys.slice(4,12)]))}
@@ -3676,7 +3718,10 @@ ${note}${d.scorecard?"</details>":""}
   const DASH_KEY="board-stats";
   function dashKeep(){ try{ sessionStorage.setItem(DASH_KEY,JSON.stringify({on:dashOn,q:dashQ})); }catch(_){} }
   function dashKept(){ try{ const k=JSON.parse(sessionStorage.getItem(DASH_KEY)||"null"); return k&&typeof k==="object"?k:null; }catch(_){ return null; } }
-  async function dashLoad(){ const box=$("dash-body"); if(!box) return; const seq=++dashSeq; dashKeep();
+  const DASH_REFRESH_MS=700, DASH_REFRESH_MAX=10;
+  let dashRefreshes=0;
+  async function dashLoad(refresh){ const box=$("dash-body"); if(!box) return; const seq=++dashSeq; dashKeep();
+    if(refresh!==true) dashRefreshes=0;
     if(!box.firstChild) box.innerHTML=`<div class="empty"><strong>counting the runs</strong><p>the first time, the board reads its older run logs once; that takes a few seconds.</p></div>`;
     box.setAttribute("aria-busy","true");
     try{ const r=await fetch(dashUrl(dashQ)+"&scorecard=1&baseline="+encodeURIComponent(dashQ.baseline),{cache:"no-store"}); const j=await r.json().catch(()=>({}));
@@ -3690,7 +3735,11 @@ ${note}${d.scorecard?"</details>":""}
       box.innerHTML=dashHtml(j,dashQ); cyRender();
       if(key) Array.from(box.querySelectorAll("["+key+"]")).find(x=>x.getAttribute(key)===focus.getAttribute(key))?.focus({preventScroll:true});
       if(dashQ.open.runs||!j.scorecard) cmpLoad();
-      cyLoad(); }
+      if(refresh!==true) cyLoad();
+      // a snapshot whose inputs changed is being rebuilt: ask again shortly, so the new numbers appear by themselves.
+      // a new question (period, filter, closing the stats) starts a new sequence and ends these
+      if((j.refreshing||(j.stale&&!j.progress?.error))&&dashRefreshes<DASH_REFRESH_MAX){ dashRefreshes++;
+        setTimeout(()=>{ if(seq===dashSeq&&dashOn) dashLoad(true); },DASH_REFRESH_MS); } }
     catch(e){ if(seq===dashSeq) box.innerHTML=`<div class="empty"><strong>couldn't load the numbers</strong><p>${esc(e.message||String(e))}</p></div>`; }
     finally{ if(seq===dashSeq) box.removeAttribute("aria-busy"); } }
   function dashShow(on){ dashOn=!!on; const s=$("dash"), b=$("dash-open"); if(!s) return;
