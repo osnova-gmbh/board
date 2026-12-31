@@ -117,7 +117,7 @@ def _stats_payload(period: str, by: str, filters: dict[str, list[str]], facts=No
             return hit[1]
         if facts is None:
             out = usage.stats(period, by, filters)
-            out.update(metrics=stats.report(period, filters), usage=usage.summary(), cleanup=cleanup.totals())
+            out.update(metrics=stats.report(period, filters), usage=usage.summary_with_compaction(), cleanup=cleanup.totals())
         else:
             data = facts["stats"]
             if facts["inSig"][0] != payload.feed.stats_version:
@@ -948,7 +948,7 @@ class H(BaseHTTPRequestHandler):
             from . import federation
             self._json(200, federation.fleet_view())
         elif self.path == "/api/usage":
-            self._json(200, {**usage.summary(), "compaction": usage.compaction_summary()})
+            self._json(200, usage.summary_with_compaction())
         elif url.path == "/api/file":
             # a file link in an answer, read in the board's own reader: only from the thread's folder or repositories,
             # never a secret (board/filelinks.py)

@@ -1,4 +1,4 @@
-"""Reach every Board filter by touch, including a partially visible edge tab."""
+"""Reach every Board filter by touch: the phone tabs wrap and stay fully visible."""
 import os
 import sys
 from pathlib import Path
@@ -19,22 +19,18 @@ def test_phone_filter_tabs(tmp_path):
         page.evaluate("document.fonts.ready")
         bar = page.locator(".toolbar .tabs")
         bar.evaluate("el => el.scrollIntoView({block:'center', behavior:'instant'})")
-        assert bar.evaluate("el => ['auto', 'scroll'].includes(getComputedStyle(el).overflowX) && el.scrollWidth > el.clientWidth")
+        # Phone tabs wrap onto rows instead of scrolling, so no label is cut mid-word.
+        assert bar.evaluate("el => getComputedStyle(el).flexWrap") == "wrap"
+        assert page.evaluate("document.documentElement.scrollWidth <= window.innerWidth")
         for key in ("working", "paused", "waiting", "done", "all", "need"):
             tab = bar.locator(f'[data-f="{key}"]')
-            # Expose at least a fingertip of the tab. Locator.tap() would
-            # auto-scroll the entire button into view and hide clipping.
-            x, y = tab.evaluate("""el => {
-                const bar = el.parentElement, box = bar.getBoundingClientRect();
-                let r = el.getBoundingClientRect();
-                if (r.left > box.right - 32) bar.scrollLeft += r.left - box.right + 32;
-                if (r.right < box.left + 32) bar.scrollLeft += r.right - box.left - 32;
-                r = el.getBoundingClientRect();
-                return [(Math.max(box.left,r.left)+Math.min(box.right,r.right))/2, r.top+r.height/2];
-            }""")
-            page.touchscreen.tap(x, y)
+            expect(tab).to_be_in_viewport(ratio=0.99)
+            box = tab.bounding_box()
+            assert box is not None
+            page.touchscreen.tap(box["x"] + box["width"] / 2, box["y"] + box["height"] / 2)
             expect(tab).to_have_attribute("aria-selected", "true")
             expect(tab).to_be_in_viewport(ratio=0.99)
+            assert page.evaluate("document.documentElement.scrollWidth <= window.innerWidth")
             if key == "waiting":
                 capture(page, [], "phone-tabs.png", "phone filters")
         browser.close()
