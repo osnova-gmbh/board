@@ -1,6 +1,6 @@
 """Locate complete Windows Codex installations without changing the user's PATH or settings.
 
-The implementation lives in agent_engines.codex_paths (osnova-gmbh/agent-engines, docs/engines.md section 9): this
+The implementation lives in agent_engines.codex_paths (the agent-engines package, docs/engines.md section 9): this
 module re-exports it, so board modules keep importing board.engines.codex_paths and get the very same objects."""
 from agent_engines.codex_paths import (
     WINDOWS_HELPERS as WINDOWS_HELPERS,

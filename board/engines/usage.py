@@ -1,6 +1,6 @@
 """Pure stream, log, session, and command-line usage parsing for agent engines.
 
-The implementation lives in agent_engines.usage (osnova-gmbh/agent-engines, docs/engines.md section 9): this
+The implementation lives in agent_engines.usage (the agent-engines package, docs/engines.md section 9): this
 module re-exports it, so board modules keep importing board.engines.usage and get the very same objects. TokenCount is
 the one board addition: a subclass that also keeps the latest single call's context size (context_tokens), which the
 board's compaction reads and agent-engines v0.1.0 does not track."""

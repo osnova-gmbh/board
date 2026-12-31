@@ -3,7 +3,7 @@ continuity and the drivers can both read it without a circular import. kind is o
 capacity (the account's cap on environments running at once); the
 order is the order they are tried in. A cloud session is Claude (continuity adds it).
 
-The implementation lives in agent_engines.wording (osnova-gmbh/agent-engines, docs/engines.md section 9): this
+The implementation lives in agent_engines.wording (the agent-engines package, docs/engines.md section 9): this
 module re-exports it, so board modules keep importing board.engines.wording and get the very same objects."""
 from agent_engines.wording import (
     AGY_VM_CONCURRENT as AGY_VM_CONCURRENT,

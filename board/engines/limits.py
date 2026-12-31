@@ -2,7 +2,7 @@
 account refuses, a lost session. Pure text work, no board imports. The board's own waiting and failover (what to do
 about a notice) stays in board/limits.py and board/continuity.py, which re-export these under their old names.
 
-The implementation lives in agent_engines.limits (osnova-gmbh/agent-engines, docs/engines.md section 9): this
+The implementation lives in agent_engines.limits (the agent-engines package, docs/engines.md section 9): this
 module re-exports it, so board modules keep importing board.engines.limits and get the very same objects."""
 from agent_engines.limits import (
     ACCOUNT as ACCOUNT,

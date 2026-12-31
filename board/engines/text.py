@@ -1,7 +1,7 @@
 """Pure text helpers the engine code shares: a short line, a tool call in plain words, Codex's "try again at" time.
 No board imports. board/textrules.py re-exports these under their old names.
 
-The implementation lives in agent_engines.text (osnova-gmbh/agent-engines, docs/engines.md section 9): this
+The implementation lives in agent_engines.text (the agent-engines package, docs/engines.md section 9): this
 module re-exports it, so board modules keep importing board.engines.text and get the very same objects."""
 from agent_engines.text import (
     describe_tool as describe_tool,

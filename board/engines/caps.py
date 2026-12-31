@@ -2,7 +2,7 @@
 this table (caps_of("pi").paid, not `engine in ("pi", "antigravity")`). Pure data: it imports nothing from the board, so
 every module may import it.
 
-The implementation lives in agent_engines.caps (osnova-gmbh/agent-engines, docs/engines.md section 9): this
+The implementation lives in agent_engines.caps (the agent-engines package, docs/engines.md section 9): this
 module re-exports it, so board modules keep importing board.engines.caps and get the very same objects."""
 from agent_engines.caps import (
     AGY as AGY,

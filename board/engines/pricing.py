@@ -1,6 +1,6 @@
 """API list-price estimates and provenance helpers for agent engines.
 
-The implementation lives in agent_engines.pricing (osnova-gmbh/agent-engines, docs/engines.md section 9): this
+The implementation lives in agent_engines.pricing (the agent-engines package, docs/engines.md section 9): this
 module re-exports it, so board modules keep importing board.engines.pricing and get the very same objects."""
 from agent_engines.pricing import (
     ANTIGRAVITY as ANTIGRAVITY,

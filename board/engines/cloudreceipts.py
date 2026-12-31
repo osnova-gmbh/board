@@ -3,7 +3,7 @@ reasons and the abandon flow). The wording a relay recognises or writes, the has
 receipt and an abandoned-run archive go by, and the link check every legacy receipt path passes. Standard library only,
 no board imports, so a runner started with `python -I` can use it without loading the board's settings or store.
 
-The implementation lives in agent_engines.cloudreceipts (osnova-gmbh/agent-engines, docs/engines.md section 9): this
+The implementation lives in agent_engines.cloudreceipts (the agent-engines package, docs/engines.md section 9): this
 module re-exports it, so board modules keep importing board.engines.cloudreceipts and get the very same objects."""
 from agent_engines.cloudreceipts import (
     CHECK as CHECK,

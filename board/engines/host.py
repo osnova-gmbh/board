@@ -2,7 +2,7 @@
 the one-shot ask() that drives a read-only call through it. Pure: it imports nothing from the board, so a driver written
 against Host and SessionSpec runs in any program, a test or another tool, without board.store or board.config.
 
-The implementation lives in agent_engines.host (osnova-gmbh/agent-engines, docs/engines.md section 9): this
+The implementation lives in agent_engines.host (the agent-engines package, docs/engines.md section 9): this
 module re-exports it, so board modules keep importing board.engines.host and get the very same objects."""
 from agent_engines.host import (
     AskResult as AskResult,

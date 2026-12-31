@@ -25,7 +25,6 @@ import subprocess
 import sys
 import textwrap
 import time
-import tomllib
 import urllib.parse
 from collections import defaultdict, deque
 from concurrent.futures import ThreadPoolExecutor
@@ -2137,6 +2136,8 @@ def _python_has_modules(*modules: str) -> bool:
 def _direct_requirements(root: Path = ROOT) -> list[str]:
     """The project's dependencies installed from a URL (agent-engines from its tagged release), as pyproject.toml pins
     them: an isolated `uv run --no-project` has no other way to get them."""
+    import tomllib  # here: a repository whose ruff targets an older Python sorts it as third-party at the top
+
     try:
         deps = tomllib.loads((root / "pyproject.toml").read_text(encoding="utf-8")).get("project", {}).get("dependencies", [])
     except (OSError, tomllib.TOMLDecodeError):

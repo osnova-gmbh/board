@@ -2,7 +2,7 @@
 board imports above the engines (board/quota.py keeps the readings in store.state["quota"], decides what to do about
 them and re-exports these under its old names).
 
-The implementation lives in agent_engines.quota (osnova-gmbh/agent-engines, docs/engines.md section 9): this
+The implementation lives in agent_engines.quota (the agent-engines package, docs/engines.md section 9): this
 module re-exports it, so board modules keep importing board.engines.quota and get the very same objects."""
 from agent_engines.quota import (
     CLAUDE as CLAUDE,

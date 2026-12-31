@@ -2,7 +2,7 @@
 copy of the check was changed after the run began. Pure data and string building, no board imports, so agents.py and
 every driver can use it.
 
-The implementation lives in agent_engines.gate (osnova-gmbh/agent-engines, docs/engines.md section 9): this
+The implementation lives in agent_engines.gate (the agent-engines package, docs/engines.md section 9): this
 module re-exports it, so board modules keep importing board.engines.gate and get the very same objects."""
 from agent_engines.gate import (
     AGY as AGY,

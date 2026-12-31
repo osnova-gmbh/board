@@ -2,7 +2,7 @@
 starts, reads and ends it. A driver never starts a process, never writes the thread's state beyond what plan_run
 says, and never decides whether a step is allowed: its gate asks the board's one command check.
 
-The contract itself lives in agent_engines.base and agent_engines.host (osnova-gmbh/agent-engines, docs/engines.md
+The contract itself lives in agent_engines.base and agent_engines.host (the agent-engines package, docs/engines.md
 section 9) and is re-exported here. What stays here is the board's own host: BoardHost (its refused programs, its clean
 environment, its run folders and runners, read from board/config.py when a call is made, so importing this module never
 loads the board's settings), and RunContext and plan_session, which default to that host when none is given."""

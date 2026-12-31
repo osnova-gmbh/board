@@ -3,7 +3,7 @@ Pure: no board state, no lock, no settings, no board imports above the engines. 
 order, the accounts, the cost caps and the thread, and hands what it read to these functions as lists, sets and small
 callables (and re-exports the old names).
 
-The implementation lives in agent_engines.handover (osnova-gmbh/agent-engines, docs/engines.md section 9): this
+The implementation lives in agent_engines.handover (the agent-engines package, docs/engines.md section 9): this
 module re-exports it, so board modules keep importing board.engines.handover and get the very same objects."""
 from agent_engines.handover import (
     CLAUDE as CLAUDE,
