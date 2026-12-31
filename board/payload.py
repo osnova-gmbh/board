@@ -357,6 +357,16 @@ def thread_view(state: dict[str, Any], tid: str) -> dict[str, Any]:
             "permissions": [p for p in state.get("permissions") or [] if isinstance(p, dict) and p.get("thread") == tid]}
 
 
+def _rows_of(rows: Any, tids: set[str]) -> list[dict[str, Any]]:
+    """The rows (messages or permissions) filed under one of the threads, in order: one pass, no per-row isinstance."""
+    if not isinstance(rows, list):
+        return []
+    try:
+        return [r for r in rows if r.get("thread") in tids]
+    except (AttributeError, TypeError):           # a row that is not a dict, or an unhashable thread: the careful way
+        return [r for r in rows if isinstance(r, dict) and isinstance(r.get("thread"), str) and r.get("thread") in tids]
+
+
 def _dumps(x: Any) -> str:
     return json.dumps(x, separators=(",", ":"))
 
@@ -371,6 +381,7 @@ class Feed:
         self.mthread: dict[str, str] = {}
         self.morder: list[str] = []
         self.perms: dict[str, str] = {}
+        self.pthread: dict[str, str] = {}
         self.porder: list[str] = []
         self.allowed = "{}"
         self.batches = "{}"
@@ -378,6 +389,9 @@ class Feed:
         # Lazy pages leave Done rows out: the ids counted under "done" that the pages don't hold. A change to one of
         # them that keeps it done shows nowhere, so it needs no rebuild of the whole page.
         self.done_ids: set[str] = set()
+        # each mirrored thread's tab, so a one-thread push adjusts tabCounts without parsing the row's JSON back
+        self.thread_tabs: dict[str, str] = {}
+        self.batch_tids: set[str] = set()
         self.stats_version = 0
         self.seq = 0
         self.ready = False
@@ -410,6 +424,8 @@ class Feed:
         if tset or tdel:
             out.append('"threads":{"set":{' + ",".join(f"{json.dumps(i)}:{th[i]}" for i in tset) + '},"del":' + _dumps(tdel) + "}")
         self.threads = th
+        self.thread_tabs = {tid: str(t.get("tab") or "") for tid, t in page["threads"].items()}
+        self.batch_tids = {tid for tid, t in page["threads"].items() if t.get("batch")}
         if self.lazy:
             raw = state.get("threads")
             self.done_ids = ({tid for tid, t in raw.items() if tid != "ORCH" and isinstance(t, dict) and tid not in th}
@@ -427,6 +443,7 @@ class Feed:
                 self.mthread = {i: x.get("thread", "") for i, x in zip(ids, items, strict=True)}
             else:
                 self.perms, self.porder = now, ids
+                self.pthread = {i: str(x.get("thread")) for i, x in zip(ids, items, strict=True)}
         al = _dumps(page["alwaysAllowed"])
         if al != self.allowed:
             out.append(f'"alwaysAllowed":{al}')
@@ -476,8 +493,8 @@ class Feed:
             self._broadcast(self.update(state))
             return
         tid_set = set(tid_list)
-        sub_msgs = [m for m in state.get("messages") or () if isinstance(m, dict) and m.get("thread") in tid_set]
-        sub_perms = [p for p in state.get("permissions") or () if isinstance(p, dict) and p.get("thread") in tid_set]
+        sub_msgs = _rows_of(state.get("messages"), tid_set)
+        sub_perms = _rows_of(state.get("permissions"), tid_set)
         # Keep parent threads in the thread map only if needed for parentTitle lookup; compute page_state per subset.
         sub_threads = {tid: raw_threads[tid] for tid in tid_list}
         sub_state = {**state, "threads": sub_threads, "messages": sub_msgs, "permissions": sub_perms}
@@ -493,6 +510,12 @@ class Feed:
             tid_list = [tid for tid in tid_list if tid in self.threads]
             if not tid_list:
                 return
+        # The batches the page holds are those of the rows it shows: a batch thread's change can change them (its
+        # progress, a batch shown or not), which only the full collection tells.
+        raw_batches = state.get("batches")
+        if raw_batches and any(raw_threads[tid].get("batch") or tid in self.batch_tids for tid in tid_list):
+            self._broadcast(self.update(state))
+            return
         t_set_out: dict[str, Any] = {}
         t_del_out: list[str] = []
         msg_set_out: list[str] = []
@@ -502,10 +525,13 @@ class Feed:
         msgs_by_tid: dict[str, list[dict[str, Any]]] = {}
         for m in page["messages"]:
             msgs_by_tid.setdefault(str(m.get("thread")), []).append(m)
+        perms_by_tid: dict[str, list[dict[str, Any]]] = {}
+        for pm in page["permissions"]:
+            perms_by_tid.setdefault(str(pm.get("thread")), []).append(pm)
+        perm_set_out: list[str] = []
+        perms_gone = False
         for tid in tid_list:
-            prev_tab = None
-            if self.lazy and tid != "ORCH":
-                prev_tab = json.loads(self.threads[tid]).get("tab")
+            prev_tab = self.thread_tabs.get(tid) if (self.lazy and tid != "ORCH") else None
             t_out = page["threads"].get(tid)
             now: dict[str, str]
             ids: list[str]
@@ -516,6 +542,7 @@ class Feed:
                 if tid in self.threads:
                     self.threads.pop(tid, None)
                     t_del_out.append(tid)
+                self.thread_tabs.pop(tid, None)
                 if self.lazy and tid != "ORCH":
                     self.done_ids.add(tid)
                 now, ids, changed = {}, [], []
@@ -524,6 +551,7 @@ class Feed:
                 if parent_tid and parent_tid in raw_threads and not t_out.get("parentTitle"):
                     t_out["parentTitle"] = str(raw_threads[parent_tid].get("title") or "")
                 new_tab = t_out["tab"]
+                self.thread_tabs[tid] = str(new_tab or "")
                 t_dump = _dumps(t_out)
                 if self.threads.get(tid) != t_dump:
                     self.threads[tid] = t_dump
@@ -544,6 +572,21 @@ class Feed:
             self.mthread.update(dict.fromkeys(ids, tid))
             for i in changed:
                 msg_set_out.append(now[i])
+            pnow, pids, pchanged = self._list(perms_by_tid.get(tid, []) if t_out is not None else [], self.perms)
+            pgone = [i for i in self.porder if self.pthread.get(i) == tid and i not in pnow]
+            if pgone:
+                perms_gone = True
+                pgone_set = set(pgone)
+                for i in pgone:
+                    self.perms.pop(i, None)
+                    self.pthread.pop(i, None)
+                self.porder = [i for i in self.porder if i not in pgone_set]
+            for i in pids:
+                if i not in self.perms:
+                    self.porder.append(i)
+            self.perms.update(pnow)
+            self.pthread.update(dict.fromkeys(pids, tid))
+            perm_set_out.extend(pnow[i] for i in pchanged)
             if self.lazy and prev_tab and prev_tab != new_tab:
                 if tc is None:
                     tc = json.loads(self.tab_counts)
@@ -551,7 +594,12 @@ class Feed:
                     tc[prev_tab] -= 1
                 tc[new_tab] = tc.get(new_tab, 0) + 1
                 tc_changed = True
-        if not t_set_out and not t_del_out and not msg_set_out and not any_gone and not tc_changed:
+        al = _dumps(state.get("alwaysAllowed") or {})
+        al_changed = al != self.allowed
+        if al_changed:
+            self.allowed = al
+        if (not t_set_out and not t_del_out and not msg_set_out and not any_gone and not tc_changed
+                and not perm_set_out and not perms_gone and not al_changed):
             return
         self.seq += 1
         parts: list[str] = [f'"seq":{self.seq}']
@@ -566,6 +614,13 @@ class Feed:
             if any_gone:
                 mp += ',"order":' + _dumps(self.morder)
             parts.append(mp + "}")
+        if perm_set_out or perms_gone:
+            pp = '"permissions":{"set":[' + ",".join(perm_set_out) + "]"
+            if perms_gone:
+                pp += ',"order":' + _dumps(self.porder)
+            parts.append(pp + "}")
+        if al_changed:
+            parts.append(f'"alwaysAllowed":{al}')
         if tc_changed and tc is not None:
             self.tab_counts = _dumps(tc)
             parts.append(f'"tabCounts":{self.tab_counts}')
@@ -601,8 +656,12 @@ class Feed:
                     self.unsubscribe(q)  # EventSource reconnects with a fresh snapshot
 
     def subscribe(self, state: dict[str, Any]) -> queue.Queue[str]:
-        """A page connects under store.lock. Bring existing subscribers up to date first."""
-        self._broadcast(self.update(state))
+        """A page connects under store.lock. A mirror that is ready is current: every save since it was built went
+        through publish()/publish_threads() while pages listened (with nobody listening they mark it not ready), so the
+        page gets it as it is, without rebuilding the whole page state (hundreds of ms under the lock on a big board,
+        on every page open and every reconnect). Otherwise it is built first, and existing subscribers get the change."""
+        if not self.ready:
+            self._broadcast(self.update(state))
         q: queue.Queue[str] = queue.Queue(maxsize=BACKLOG)
         q.put_nowait(self.full())
         with self._listeners_lock:
