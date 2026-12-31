@@ -55,6 +55,7 @@ ignore = ["E501", "E731", "S603", "S607", "RUF001", "RUF002", "RUF003"]
 [tool.ruff.lint.per-file-ignores]
 # Preserve compact legacy test setup; application code enforces E701/E702.
 "tests/*" = ["S101", "S108", "S105", "S106", "E402", "E702"]
+"plugins/template/tests/*" = ["S101", "E402"]
 
 [tool.mypy]
 python_version = "3.11"
