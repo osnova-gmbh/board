@@ -17,6 +17,7 @@ from typing import Literal, get_args
 from board import peers
 from board.db import SqliteBoardStore
 from . import leases
+from .detached import read_process_start_ns
 from .leases import ComponentLease, clock_ms
 from .outbox import enqueue_command
 
@@ -42,10 +43,12 @@ def probe_process(pid: int, proc_start_ns: int) -> ProcessProbe:
             start = int(fields[19])
             if not proc_start_ns:
                 return ProcessProbe(None, None, "missing start time")
-            return ProcessProbe(start == proc_start_ns, int(fields[11]) + int(fields[12]))
+            # clock ticks (peers.started) or nanoseconds (detached.read_process_start_ns, board-watchdog's leases)
+            same = proc_start_ns in (start, start * 1_000_000_000 // os.sysconf("SC_CLK_TCK"))
+            return ProcessProbe(same, int(fields[11]) + int(fields[12]))
         start = peers.started(pid)
         if start is not None and proc_start_ns:
-            return ProcessProbe(start == proc_start_ns, None)
+            return ProcessProbe(proc_start_ns in (start, read_process_start_ns(pid)), None)
         if sys.platform == "win32":
             from board.store import _alive
             return ProcessProbe(_alive(pid), None, "start time unavailable")
