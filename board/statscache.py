@@ -412,7 +412,7 @@ def _build(cur: dict[str, Any] | None, sig: Any, insig: Any) -> dict[str, Any]:
     facts["gens"] = {r["gen"]: {k: r.get(k) for k in ("commit","dirty","policy_sig","prompts_hash","skills_verified")}
                      for r in _inputs.observations(generations.LEDGER) if isinstance(r.get("gen"), str)}
     facts["legacy"] = quality.summary()
-    facts["usage"] = usage.summary()
+    facts["usage"] = usage.summary_with_compaction()
     facts["cleanup"] = cleanup.totals()
     scorecard.carry_memo(cur, facts)          # what the last build worked out from lists this one still holds
     scorecard.prepare(facts, snap["threads"], [r for r in _inputs.calls if r["ev"] in ("call", "call-end")],

@@ -1041,54 +1041,66 @@ def test_stop_projection_http_and_restart(tmp_path, viewport_width):
     path.write_text(json.dumps({"threads": threads, "messages": messages, "permissions": []}), encoding="utf-8")
     with sync_playwright() as pw:
         browser = pw.chromium.launch(executable_path=os.getenv("BOARD_CHROMIUM"))
-        for restart in range(2):
-            with server(tmp_path, reset=restart == 0) as (url, _):
-                OUT.mkdir(parents=True, exist_ok=True)
-                baseline = json.loads(path.read_text(encoding="utf-8"))
-                ctx = browser.new_context(base_url=url, viewport={"width": viewport_width, "height": 900},
-                                          record_video_dir=OUT / "projection-videos")
-                page = ctx.new_page()
-                page.goto("/", wait_until="domcontentloaded")
-                # Wait for the real event stream, not just parsed HTML, before the separate API client connects.
-                expect(page.locator("#live")).to_have_class(re.compile(r"\bon\b"))
-                response = page.request.get("/api/state")
-                assert response.status == 200
-                state = response.json()
-                def stable(value, key):
-                    # Background ticks render condition text in the server timezone.
-                    # Compare the actual persisted condition and clocks, not its derived label.
-                    return {k: v for k, v in value.items() if k != "text"} if key in ("waitFor", "startWhen") else value
+        try:
+            for restart in range(2):
+                with server(tmp_path, reset=restart == 0) as (url, _):
+                    OUT.mkdir(parents=True, exist_ok=True)
+                    baseline = json.loads(path.read_text(encoding="utf-8"))
+                    ctx = browser.new_context(base_url=url, viewport={"width": viewport_width, "height": 900},
+                                              record_video_dir=OUT / "projection-videos")
+                    try:
+                        page = ctx.new_page()
+                        page.goto("/", wait_until="domcontentloaded")
+                        # Wait for the real event stream, not just parsed HTML, before the separate API client connects.
+                        expect(page.locator("#live")).to_have_class(re.compile(r"\bon\b"))
+                        response = page.request.get("/api/state")
+                        assert response.status == 200
+                        state = response.json()
+                        def stable(value, key):
+                            # Background ticks render condition text in the server timezone.
+                            # Compare the actual persisted condition and clocks, not its derived label.
+                            return {k: v for k, v in value.items() if k != "text"} if key in ("waitFor", "startWhen") else value
 
-                paused_tabs = {"T1", "T2", "T7", "T9"}
-                surfaced_need = {"T8"}
-                for tid, (blocker, owner) in expected.items():
-                    effective = state["threads"][tid]["effective"]
-                    assert (effective["blocker"], effective["owner"]) == (blocker, owner)
-                    want_tab = "paused" if tid in paused_tabs else ("need" if tid in surfaced_need else "waiting")
-                    assert state["threads"][tid]["tab"] == want_tab
-                    for key in patches[tid]:
-                        assert stable(state["threads"][tid][key], key) == stable(baseline["threads"][tid][key], key)
-                for tid, kind, child in (("T10", "review", "T12"), ("T11", "probe", "T13")):
-                    assert state["threads"][tid]["effective"]["kind"] == kind
-                    assert child in state["threads"][tid]["effective"]["why"]
-                disk = json.loads(path.read_text(encoding="utf-8"))
-                assert all("effective" not in t for t in disk["threads"].values())
-                for tid, patch in patches.items():
-                    assert all(stable(disk["threads"][tid][key], key) == stable(baseline["threads"][tid][key], key) for key in patch)
-                # Holds live in Paused; outside outages surface in Needs You; waitFor and snooze remain in Waiting.
-                page.locator('[data-f="paused"]').click()
-                expect(page.locator('#rows [data-t="T2"]')).to_have_count(1)
-                expect(page.locator('#rows [data-t="T1"]')).to_have_count(1)
-                page.locator('[data-f="need"]').click()
-                expect(page.locator('#rows [data-t="T8"]')).to_have_count(1)
-                page.locator('[data-f="waiting"]').click()
-                expect(page.locator('#rows [data-t="T4"]')).to_have_count(1)
-                expect(page.locator('#rows [data-t="T6"]')).to_have_count(1)
-                capture(page, [], f"projection-{viewport_width}-restart-{restart}.png",
-                        "waiting" if viewport_width == 1440 else "waiting mobile")
-                assert page.request.get("/api/state").json()["threads"]["T9"]["hold"]["by"] == "user"
-                ctx.close()
-        browser.close()
+                        paused_tabs = {"T1", "T2", "T7", "T9"}
+                        surfaced_need = {"T8"}
+                        for tid, (blocker, owner) in expected.items():
+                            effective = state["threads"][tid]["effective"]
+                            assert (effective["blocker"], effective["owner"]) == (blocker, owner)
+                            want_tab = "paused" if tid in paused_tabs else ("need" if tid in surfaced_need else "waiting")
+                            assert state["threads"][tid]["tab"] == want_tab
+                            for key in patches[tid]:
+                                if key == "held":
+                                    continue  # a legacy flag: asserted below as the migrated hold
+                                assert stable(state["threads"][tid][key], key) == stable(baseline["threads"][tid][key], key)
+                        legacy = state["threads"]["T7"]
+                        assert (legacy.get("hold") or {}).get("by") == "user" and "held" not in legacy
+                        for tid, kind, child in (("T10", "review", "T12"), ("T11", "probe", "T13")):
+                            assert state["threads"][tid]["effective"]["kind"] == kind
+                            assert child in state["threads"][tid]["effective"]["why"]
+                        disk = json.loads(path.read_text(encoding="utf-8"))
+                        assert all("effective" not in t for t in disk["threads"].values())
+                        for tid, patch in patches.items():
+                            assert all(stable(disk["threads"][tid][key], key) == stable(baseline["threads"][tid][key], key)
+                                       for key in patch if key != "held")
+                        # The legacy flag is normalized on load: never both forms, and a restart keeps the stop.
+                        assert disk["threads"]["T7"].get("held") or (disk["threads"]["T7"].get("hold") or {}).get("by") == "user"
+                        assert not ("held" in disk["threads"]["T7"] and "hold" in disk["threads"]["T7"])
+                        # Holds live in Paused; outside outages surface in Needs You; waitFor and snooze remain in Waiting.
+                        page.locator('[data-f="paused"]').click()
+                        expect(page.locator('#rows [data-t="T2"]')).to_have_count(1)
+                        expect(page.locator('#rows [data-t="T1"]')).to_have_count(1)
+                        page.locator('[data-f="need"]').click()
+                        expect(page.locator('#rows [data-t="T8"]')).to_have_count(1)
+                        page.locator('[data-f="waiting"]').click()
+                        expect(page.locator('#rows [data-t="T4"]')).to_have_count(1)
+                        expect(page.locator('#rows [data-t="T6"]')).to_have_count(1)
+                        capture(page, [], f"projection-{viewport_width}-restart-{restart}.png",
+                                "waiting" if viewport_width == 1440 else "waiting mobile")
+                        assert page.request.get("/api/state").json()["threads"]["T9"]["hold"]["by"] == "user"
+                    finally:
+                        ctx.close()
+        finally:
+            browser.close()
 
 
 @pytest.mark.parametrize("cap_kind", ["per_thread", "per_day"])
@@ -3074,7 +3086,9 @@ def test_waiting_tab_release_hold_and_warned_run_all(tmp_path):
         expect(run_btn).to_be_enabled()
         expect(run_btn).to_have_text("Run All (2)")
         state_after_rel = page.request.get("/api/state").json()["threads"]
-        assert state_after_rel["T_HELD"].get("held") and state_after_rel["T_HELD"]["tab"] == "paused"
+        # The seeded legacy "held" flag is migrated on load into a user hold.
+        assert state_after_rel["T_HELD"].get("hold") and state_after_rel["T_HELD"]["tab"] == "paused"
+        assert "held" not in state_after_rel["T_HELD"]
         assert "startWhen" in state_after_rel["T_START_WHEN"]
         assert "waitFor" in state_after_rel["T_WAIT_FOR"]
         capture(page, screenshots, "waiting-controls-after-release-hold.png", "waiting")

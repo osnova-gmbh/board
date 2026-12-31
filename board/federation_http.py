@@ -702,7 +702,7 @@ class RemoteFederationHandler(BaseHTTPRequestHandler):
             out = dict(usage.stats(period, by, filters))
             out.update(
                 metrics=stats.report(period, filters),
-                usage=usage.summary(),
+                usage=usage.summary_with_compaction(),
                 cleanup=cleanup.totals(),
             )
         return 200, {"board_id": self.server.board_id, "period": period, "by": by, "stats": out}
