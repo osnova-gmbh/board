@@ -152,6 +152,17 @@ def _run(con: SqliteBoardStore.LeaseConnection, key: str) -> RunLease | None:
     return RunLease(**row) if row else None
 
 
+def get_run_lease(store: SqliteBoardStore, run_id: str) -> RunLease | None:
+    with store.lease_connection() as con:
+        return _run(con, run_id)
+
+
+def list_run_leases(store: SqliteBoardStore) -> list[RunLease]:
+    """Every run row, newest first: terminal rows let a restarted board-server learn how a run ended."""
+    with store.lease_connection() as con:
+        return [RunLease(**r) for r in con.execute("SELECT * FROM run_leases ORDER BY updated_at DESC, run_id")]
+
+
 def upsert_run_lease(store: SqliteBoardStore, run_id: str, thread_id: str, mode: str, log_path: str, *,
                      agent_pid: int | None = None, agent_start_ns: int | None = None, control_endpoint: str = "",
                      remote_session_id: str = "", state: str = "running", now_ms: int | None = None) -> RunLease:

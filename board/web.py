@@ -1155,6 +1155,10 @@ class H(BaseHTTPRequestHandler):
         elif url.path == "/api/state":
             # what the page shows (board/payload.py), not the whole state.json (?lazy=1 omits done and stubs waiting)
             lazy = (parse_qs(url.query).get("lazy") or [""])[0] == "1"
+            from .daemons.watchdog import split_daemons_enabled
+            if split_daemons_enabled():               # BOARD_SPLIT_DAEMONS=1: board-watchdog's run rows, fresh
+                from . import app
+                app.sync_watchdog_runs()
             with store.lock:
                 store.clear_expired_snoozes()
                 page = payload.page_state(store.state, lazy=lazy)
