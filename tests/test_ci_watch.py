@@ -592,6 +592,37 @@ class Watch(unittest.TestCase):
         runs[0].update(status="completed", conclusion="failure", head_sha=SHA)
         self.assertIn(f"{REPO} main is red", self.look(10), "a real failure after it still goes out")
 
+    def test_a_scheduled_nightly_timeout_cancellation_is_a_nightly_windows_failure(self):
+        """GitHub concludes a run that exceeds timeout-minutes as "cancelled": for a schedule event that is the
+        nightly failing, not a superseded push."""
+        old = ciwatch._rest, ciwatch.FAILURE, ciwatch.FAILED_TESTS, ciwatch.dispatch_nightly_signal
+        self.addCleanup(lambda: (setattr(ciwatch, "_rest", old[0]), setattr(ciwatch, "FAILURE", old[1]),
+                                 setattr(ciwatch, "FAILED_TESTS", old[2]), setattr(ciwatch, "dispatch_nightly_signal", old[3])))
+        nightly = {"id": 52891036105, "status": "completed", "conclusion": "cancelled", "name": "Nightly Windows",
+                   "event": "schedule", "path": ".github/workflows/nightly-windows.yml", "head_sha": SHA,
+                   "display_title": "Nightly Windows"}
+        push = {"id": 52891000000, "status": "completed", "conclusion": "cancelled", "name": "checks",
+                "event": "push", "path": ".github/workflows/checks.yml"}
+        ciwatch._rest = lambda path: {"workflow_runs": [dict(nightly), dict(push)]}
+        got = ciwatch.main_runs(REPO)
+        self.assertEqual([(r["workflow"], r["conclusion"]) for r in got], [("Nightly Windows", "CANCELLED")],
+                         "the scheduled cancellation is kept, the cancelled push run is still ignored")
+        run = got[0]
+        signals = ciwatch.classify_nightly_signals(REPO, run, ["tests-windows (shard 2)"], "The job exceeded the maximum execution time")
+        self.assertEqual([(s["category"], s["jobs"], s["runId"]) for s in signals],
+                         [("nightly-windows", ["tests-windows (shard 2)"], "52891036105")])
+        prompt = ciwatch._nightly_prompt(signals[0])
+        self.assertIn("python scripts/test_shard.py --shard 1 --total 3 --windows-full --run -- -n auto --dist loadfile "
+                      "--no-loadscope-reorder -v", prompt)
+        self.assertNotIn("pytest tests --ignore=tests/browser", prompt)
+        dispatched = []
+        ciwatch.FAILURE = lambda repo, run_id: (["tests-windows (shard 2)"], "timed out")
+        ciwatch.FAILED_TESTS = lambda repo, run_id: []
+        ciwatch.dispatch_nightly_signal = lambda sig, cwd: dispatched.append(sig) or {"action": "created", "thread": "T9"}
+        counts = ciwatch.reconcile_nightly_runs(REPO, str(BOARD), got, time.time())
+        self.assertEqual((counts["detected"], counts["created"]), (1, 1))
+        self.assertEqual([(s["category"], s["jobs"]) for s in dispatched], [("nightly-windows", ["tests-windows (shard 2)"])])
+
     def test_an_empty_failure_answer_is_asked_again(self):
         answers = [(None, ""), ([], ""), (["tests"], "boom error")]
         ciwatch.FAILURE = lambda repo, run_id: answers.pop(0)
