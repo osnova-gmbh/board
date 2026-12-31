@@ -468,7 +468,18 @@ def _orphan_untouchable(tid: str, t: Any, now_s: float, busy: set[str]) -> bool:
     if isinstance(tq, dict) and str(tq.get("state") or "").lower() in _MOVING_TRUNK:
         return True
     updated = store.ts(t.get("updated"))
-    return bool(updated) and now_s - updated < HANDOFF_STALE_S
+    return bool(updated) and now_s - updated < orphan_stale_s()
+
+
+def orphan_stale_s() -> float:
+    """How long a handoff no round listed waits before it counts as orphaned: HANDOFF_STALE_S, and one round interval
+    more while the review rounds run (on, with an orchestrator that is not held), so a round lists it first. Under
+    the lock."""
+    b = box()
+    o = store.state["threads"].get("ORCH")
+    if b["on"] and isinstance(o, dict) and not holds.hold_of(o):
+        return HANDOFF_STALE_S + 60.0 * b["every_min"]
+    return float(HANDOFF_STALE_S)
 
 
 def _orphan_handoffs(now_s: float, listed: set[str], continues: list[dict[str, Any]] | None) -> bool:
@@ -520,12 +531,13 @@ def _orphan_handoffs(now_s: float, listed: set[str], continues: list[dict[str, A
 
 
 def reconcile_handoffs(now_s: float, available_cloud: frozenset[str] | None = None,
-                       continues: list[dict[str, Any]] | None = None) -> bool:
+                       continues: list[dict[str, Any]] | None = None, *, orphans: bool = True) -> bool:
     """Retire completed round references. Three ignored rounds move the thread to the next engine of the user's order
     (continuity, within the thread's one pass along it), else return the handoff to the user. available_cloud: the
     subscription cloud providers, probed by the caller outside the lock (cloud threads are only moved when given).
-    Orphaned handoffs no round listed are continued or escalated too (_orphan_handoffs); continues, when given, gets
-    the continuations to start with decisions.continue_handoffs once the lock is released.
+    Orphaned handoffs no round listed are continued or escalated too (_orphan_handoffs; orphans=False: the round
+    itself, which lists them next); continues, when given, gets the continuations to start with
+    decisions.continue_handoffs once the lock is released.
 
     Queued/running rounds never count. Failed/timed-out rounds count once too, so
     repeated ORCH failures cannot hide an unresolved handoff forever. Return whether
@@ -590,8 +602,8 @@ def reconcile_handoffs(now_s: float, available_cloud: frozenset[str] | None = No
         else:
             # Keep the bounded count, but remove the old signature/message suppression.
             seen[tid] = {"misses": misses, "handoff": dict(t["handoff"])}
-    orphans = _orphan_handoffs(now_s, set(before) | set(seen), continues)
-    return retired or orphans or seen != before
+    orphaned = orphans and _orphan_handoffs(now_s, set(before) | set(seen), continues)
+    return retired or orphaned or seen != before
 
 
 def _fall_back(tid: str, t: dict[str, Any], messages: dict[Any, dict[str, Any]],
@@ -650,14 +662,11 @@ def run_round(now_s: float | None = None, force: bool = False) -> str | None:
         return None
     from . import cloud
     ready = cloud.available_providers()          # probed outside the lock (CLI checks)
-    continues: list[dict[str, Any]] = []
+    # Orphaned handoffs are not touched here: this round lists them itself; the watchdog's pass takes those it never does.
     with store.lock:
-        recovered = reconcile_handoffs(now_s, available_cloud=ready, continues=continues)
+        recovered = reconcile_handoffs(now_s, available_cloud=ready, orphans=False)
     if recovered:
         store.save_and_push()
-    if continues:
-        from . import decisions
-        decisions.continue_handoffs(continues)
     waits: list[str] = []
     items = attention(now_s, waits)
     with store.lock:

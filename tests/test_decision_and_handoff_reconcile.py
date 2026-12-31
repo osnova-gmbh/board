@@ -407,6 +407,15 @@ class OrphanedHandoffs(Base):
         self.assertEqual(self.handoffs(), [])
         self.assertIn("handoff", self.thread("T55"))
 
+    def test_a_running_review_round_gets_one_interval_to_list_a_handoff_first(self):
+        with store.lock:
+            rounds.box().update(on=True, every_min=30)
+        self.put(work("T57", age_s=1200, handoff={"item": "check the logs"}))
+        self.assertEqual(self.handoffs(), [])                       # stale, but the round may still list it
+        with store.lock:
+            rounds.box()["on"] = False
+        self.assertEqual([p["thread"] for p in self.handoffs()], ["T57"])   # rounds off: nobody else will
+
     def test_without_a_caller_to_continue_an_unblocked_orphan_waits(self):
         self.put(work("T56", handoff={"item": "go on"}))
         self.assertEqual(self.handoffs(take=False), [])
