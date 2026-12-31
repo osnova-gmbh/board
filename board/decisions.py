@@ -3184,15 +3184,341 @@ def mark_complete_if_ready(
     return {"changed": changed, "complete": not auto_accepted, "auto_accepted": auto_accepted}
 
 
-def reconcile_complete_threads(now_s: float | None = None, *, limit: int = 64) -> list[str]:
-    """Repair idle non-done threads that have complete=False despite merged PR or lastDecision.kind=='complete'."""
-    del now_s
+# ---- Finished-but-open threads: the decision engine's periodic pass ----------------------------------------------------
+# Threads whose work is done used to stay open for good: a merged pull request only marked the thread complete, a
+# hand-over left on a complete thread hid it in "waiting", and a pull request closed without merging was never noticed.
+# reconcile_complete_threads (run by the watchdog's stalled-thread check and at startup) settles them in bounded steps:
+#   1. refresh the GitHub state of a few idle threads' open/unknown pull requests (outside the lock; probe_prs);
+#   2. close idle threads whose pull request is verifiably merged (an owner/production hold goes to Super instead);
+#   3. close idle threads whose closed pull request was superseded (an unexplained close goes to Super);
+#   4. take the stale hand-over off verified complete threads without an open pull request or question, and close them
+#      when the owner's guarded auto-accept (auto_accept_complete / auto_accept_complete_after_minutes) is on and its
+#      guards pass;
+#   5. mark complete the threads whose merge or complete decision was never recorded (mark_complete_if_ready).
+# The lock is never held across gh calls. ORCH, review/probe threads and threads that run, start, have a message queued
+# or running, an open permission card, a decision being made or a review going are never touched, and every change is
+# re-validated under the lock against the snapshot it was planned from (the thread's `updated`).
+
+RECONCILE_ACTOR = "decision-engine"
+COMPLETE_GRACE_S = 600            # a finished thread must be idle this long before it is closed or surfaced
+CLOSED_PR_GRACE_S = 1800          # a closed (not merged) pull request is acted on after this long idle
+PR_IDLE_S = 900                   # only threads idle this long get their pull request probed
+PR_RECHECK_S = 900                # a thread's pull request is asked again at most this often
+PR_PROBE_BUDGET = 6               # gh lookups per pass
+PR_CHECKED = "prCheckedAt"
+_BUSY_MSG_STATES = frozenset({"queued", "running", "steering", "steered", "pending", "intake"})
+_MOVING_TRUNK = frozenset({"queued", "running", "testing", "merging"})
+
+
+def _bound_pr(t: Thread | dict[str, Any]) -> dict[str, Any]:
+    pr = t.get("pr")
+    return pr if isinstance(pr, dict) and (pr.get("ref") or pr.get("number")) else {}
+
+
+def _bound_ref(t: Thread | dict[str, Any]) -> str:
+    pr = _bound_pr(t)
+    return str(pr.get("ref") or (f"{pr.get('repo')}#{pr.get('number')}" if pr.get("repo") else "")).lower()
+
+
+def pr_merged_verified(t: Thread | dict[str, Any]) -> bool:
+    """The thread's pull request is verifiably merged (a verified MERGED binding, or the merge queue merged it)."""
+    pr = _bound_pr(t)
+    if pr and str(pr.get("state") or "").upper() == "MERGED" and pr.get("verified") is True:
+        return True
+    tq = t.get("trunkQueue")
+    return isinstance(tq, dict) and str(tq.get("state") or "").lower() == "merged"
+
+
+def pr_superseded_by(t: Thread | dict[str, Any]) -> str:
+    """What replaced the thread's closed pull request ('' when nothing recorded does)."""
+    for key in ("supersededBy", "replacedBy"):
+        if t.get(key):
+            return str(t[key])
+    own = _bound_ref(t)
+    lifecycle = t.get("lifecyclePrs")
+    for ref, rec in (lifecycle.items() if isinstance(lifecycle, dict) else ()):
+        if str(ref).lower() != own and isinstance(rec, dict) and str(rec.get("state") or "").upper() == "MERGED":
+            return str(ref)
+    return ""
+
+
+def _busy_for_reconcile() -> set[str]:
+    """Threads with a message queued/running or a permission card open. Under the lock."""
+    busy = {str(m.get("thread")) for m in store.state["messages"]
+            if isinstance(m, dict) and (m.get("state") in _BUSY_MSG_STATES or m.get("summarizing"))}
+    busy.update(str(p.get("thread")) for p in store.state.get("permissions") or []
+                if isinstance(p, dict) and p.get("state") in ("waiting", "deciding"))
+    return busy
+
+
+def reconcile_untouchable(tid: str, t: Any, busy: set[str]) -> str:
+    """Why the periodic pass leaves this thread alone ('' when it may look at it). Under the lock."""
+    from . import runs
+    if tid == "ORCH" or not isinstance(t, dict):
+        return "orchestrator"
+    if t.get("status") == "done":
+        return "done"
+    if t.get("kind") in ("review", "probe"):
+        return "review or probe"
+    if t.get("run") == "running" or tid in store.procs or tid in runs._starting:
+        return "running"
+    if tid in busy or tid in _engine_busy or tid in _again:
+        return "message queued/running, decision pending or permission card open"
+    if status.deciding(t):
+        return "deciding"
+    if t.get("waitingReview") and status.review_going(t):
+        return "review going"
+    return ""
+
+
+def _idle_for(t: Thread | dict[str, Any], now: float) -> float:
+    updated = store.ts(t.get("updated"))
+    return now - updated if updated else float("inf")
+
+
+def _left_open(tid: str, t: Thread, merged_ref: str = "") -> str:
+    """The thread's last report still names work left (beyond merging its own pull request). Under the lock."""
+    last = next((m for m in reversed(store.state["messages"])
+                 if isinstance(m, dict) and m.get("thread") == tid and m.get("state") != "deleted"
+                 and not m.get("review") and not m.get("reviewThread")), None)
+    answer = str((last or {}).get("answer") or "")
+    left = has_non_empty_left(t, answer, textrules.parse_summary(answer) if answer else None)
+    return "" if not left or (merged_ref and _left_only_pr_merge(left, merged_ref)) else left
+
+
+def _finished_act(tid: str, t: Thread, action: str, phase: str, reason: str, **extra: Any) -> dict[str, Any]:
+    return {"thread": tid, "action": action, "phase": phase, "reason": reason, "updated": str(t.get("updated") or ""),
+            "title": textrules.short(str(t.get("title") or tid), 100), **extra}
+
+
+def plan_finished(tid: str, t: Thread, now: float, busy: set[str], accept_delay: int | None) -> dict[str, Any] | None:
+    """The one step the periodic pass would take on a finished-but-open thread (None: nothing). Under the lock."""
+    if reconcile_untouchable(tid, t, busy):
+        return None
+    idle = _idle_for(t, now)
+    hard = holds.hard_reason(t)
+    pr = _bound_pr(t)
+    state = str(pr.get("state") or "").strip().upper()
+    ref = _bound_ref(t)
+
+    if pr_merged_verified(t):
+        if idle < COMPLETE_GRACE_S or _left_open(tid, t, ref):
+            return None
+        if hard:
+            return _finished_act(tid, t, "escalate", "merged-held",
+                                 f"PR {ref or '(merge queue)'} already merged while the thread is held ({hard})",
+                                 fingerprint=f"merged-held:{tid}:{ref}")
+        return _finished_act(tid, t, "close", "merged-pr", f"PR {ref or '(merge queue)'} verifiably merged")
+
+    if state == "CLOSED" and pr.get("verified") is True:
+        if idle < CLOSED_PR_GRACE_S:
+            return None
+        by = pr_superseded_by(t)
+        if by and not hard:
+            return _finished_act(tid, t, "close", "superseded-pr", f"closed PR {ref} superseded by {by}")
+        return _finished_act(tid, t, "escalate", "closed-pr",
+                             f"PR {ref} was closed without merging" + (f" while held ({hard})" if hard else "")
+                             + "; decide whether to reopen, replace or close the thread",
+                             fingerprint=f"closed-pr:{tid}:{ref}")
+
+    if pr and state != "MERGED":
+        return None                                  # an open (or unknown) pull request: never closed here
+    raw_ld = t.get("lastDecision")
+    ld: dict[str, Any] = raw_ld if isinstance(raw_ld, dict) else {}
+    if not (t.get("complete") is True or ld.get("kind") == "complete"):
+        return None
+    tq = t.get("trunkQueue")
+    if (idle < COMPLETE_GRACE_S or hard or status.asks_user(tid, t) or t.get("waitFor") or t.get("startWhen")
+            or (isinstance(tq, dict) and str(tq.get("state") or "").lower() in _MOVING_TRUNK)):
+        return None
+    stale = bool(t.get("handoff") or t.get("parked"))
+    if accept_delay is not None and t.get("complete") is True and idle >= max(COMPLETE_GRACE_S, accept_delay) \
+            and not _left_open(tid, t):
+        return _finished_act(tid, t, "accept", "complete", "verified complete, nothing open", stale=stale)
+    if stale:
+        return _finished_act(tid, t, "surface", "complete", "verified complete; stale hand-over cleared for acceptance")
+    return None
+
+
+def _probe_candidates(now: float, busy: set[str], budget: int) -> list[tuple[str, str, int, str]]:
+    """Idle threads whose open/unknown pull request is due for a state refresh. Under the lock."""
+    out: list[tuple[str, str, int, str]] = []
+    for tid, t in store.state["threads"].items():
+        if len(out) >= budget:
+            break
+        if reconcile_untouchable(tid, t, busy) or pr_merged_verified(t):
+            continue
+        pr = _bound_pr(t)
+        if not pr or str(pr.get("state") or "").upper() not in ("", "OPEN", "UNKNOWN"):
+            continue
+        repo, num = str(pr.get("repo") or ""), pr.get("number") or pr.get("pr")
+        if not repo and "#" in str(pr.get("ref") or ""):
+            repo, _, num = str(pr["ref"]).partition("#")
+        try:
+            number = int(num or 0)
+        except (TypeError, ValueError):
+            continue
+        if not repo or number <= 0 or _idle_for(t, now) < PR_IDLE_S:
+            continue
+        try:
+            checked = float(t.get(PR_CHECKED) or 0)
+        except (TypeError, ValueError):
+            checked = 0.0
+        if now - checked < PR_RECHECK_S:
+            continue
+        out.append((tid, repo, number, str(t.get("updated") or "")))
+    return out
+
+
+def _probe_prs(cands: list[tuple[str, str, int, str]], now: float) -> list[dict[str, Any]]:
+    """Ask GitHub for each pull request (outside the lock), then bind what came back (under it)."""
+    from . import ghcalls
+    answers = []
+    for tid, repo, number, updated in cands:
+        data = ghcalls.json_call(RECONCILE_ACTOR, ["pr", "view", str(number), "-R", repo, "--json",
+                                                   "state,mergedAt,closedAt,headRefOid,url"], timeout=20)
+        answers.append((tid, repo, number, updated, data if isinstance(data, dict) else {}))
+    out: list[dict[str, Any]] = []
+    with store.lock:
+        for tid, repo, number, updated, data in answers:
+            t = store.state["threads"].get(tid)
+            if not isinstance(t, dict) or str(t.get("updated") or "") != updated:
+                continue
+            t[PR_CHECKED] = now
+            state = str(data.get("state") or "").upper()
+            if state not in ("OPEN", "MERGED", "CLOSED"):
+                out.append({"thread": tid, "ref": f"{repo}#{number}", "state": "unknown"})
+                continue
+            status.bind_pr(t, repo, number, state=state, head=str(data.get("headRefOid") or ""),
+                           merged_at=str(data.get("mergedAt") or ""), url=str(data.get("url") or ""),
+                           verified=True, pr_times={"closedAt": data.get("closedAt"), "mergedAt": data.get("mergedAt")})
+            out.append({"thread": tid, "ref": f"{repo}#{number}", "state": state})
+    return out
+
+
+def _still_planned(act: dict[str, Any]) -> Thread | None:
+    """The thread, when it is still exactly as planned. Under the lock."""
+    t = store.state["threads"].get(act["thread"])
+    if not isinstance(t, dict) or str(t.get("updated") or "") != act["updated"]:
+        return None
+    if reconcile_untouchable(act["thread"], t, _busy_for_reconcile()):
+        return None
+    return t
+
+
+def settle_turn_cards(tid: str, note: str) -> int:
+    """Settle the thread's open turn-result cards after the board closed it. Outside the lock."""
+    from . import result_cards
+    settled = 0
+    try:
+        cards = result_cards.list_cards(thread_id=tid, status="open", limit=50)
+    except Exception:
+        return 0
+    for card in cards:
+        if card.get("kind") != "turn_result":
+            continue
+        try:
+            result_cards.settle_card(str(card["card_id"]), action_id="auto_close", actor=RECONCILE_ACTOR, note=note)
+            settled += 1
+        except (KeyError, ValueError, result_cards.CardAlreadySettledError):
+            continue
+    return settled
+
+
+def _close_finished(act: dict[str, Any]) -> bool:
+    from . import cycle, rounds
+    tid = act["thread"]
+    with store.lock:
+        t = _still_planned(act)
+        if t is None:
+            return False
+        cycle.close(tid, t, f"decision-engine-{act['phase']}", False, actor=RECONCILE_ACTOR)
+        store.invalidate_decision(t)
+        now = store.now()
+        for k in ("handoff", "parked", "hold", "waitFor", "startWhen", "snoozeUntil", "deciding", "cutOff", "completedAt"):
+            t.pop(k, None)
+        # complete=False: the board's startup pass puts done threads that are still marked complete back in "needs you"
+        t.update(status="done", complete=False, needs="", options=[], updated=now)
+        t["autoAccepted"] = {"at": now, "by": RECONCILE_ACTOR, "reason": act["reason"]}
+        grants.closed(t)
+        rounds.box()["seen"].pop(tid, None)
+    settle_turn_cards(tid, f"thread closed by the decision engine: {act['reason']}")
+    store.log_decision({"thread": tid, "decision": "decision-engine-closed", "source": "rule",
+                        "phase": act["phase"], "reason": act["reason"]})
+    return True
+
+
+def _accept_finished(act: dict[str, Any]) -> bool:
+    """Close a verified complete thread when the owner's guarded auto-accept is on and its guards pass (outside the
+    lock); a refused guard only takes the stale hand-over off, for the regular auto-accept watcher or the owner."""
+    with store.lock:
+        t = _still_planned(act)
+        if t is None:
+            return False
+        snap = cast(Thread, dict(t))
+        last = next((m for m in reversed(store.state["messages"])
+                     if isinstance(m, dict) and m.get("thread") == act["thread"] and m.get("state") == "answered"
+                     and m.get("answer") and not m.get("review")), None)
+    answer = str((last or {}).get("answer") or "")
+    note = textrules.note_of(last) if last else ""
+    code, why = auto_accept_guard_violation(act["thread"], snap, answer, note, textrules.parse_summary(answer))
+    if not code:
+        return _close_finished(act)
+    store.log_decision({"thread": act["thread"], "decision": "auto-accept-held", "source": "rule",
+                        "code": code, "reason": why})
+    return _surface_finished(dict(act, action="surface")) if act.get("stale") else False
+
+
+def _surface_finished(act: dict[str, Any]) -> bool:
+    from . import rounds
+    tid = act["thread"]
+    with store.lock:
+        t = _still_planned(act)
+        if t is None:
+            return False
+        t.pop("handoff", None)
+        t.pop("parked", None)
+        rounds.box()["seen"].pop(tid, None)
+        t["status"] = "need"
+        t["updated"] = store.now()
+    store.log_decision({"thread": tid, "decision": "complete-surfaced", "source": "rule", "reason": act["reason"]})
+    return True
+
+
+def _escalate_finished(act: dict[str, Any]) -> bool:
+    """Surface the blocker in Super's executive feed. Returns whether it was new (deduplicated by fingerprint)."""
+    from . import super_agent
+    return super_agent.record_escalation(act["thread"], act["title"], act["reason"], act["phase"], act["fingerprint"])
+
+
+_FINISHED_STEPS = {"close": (_close_finished, "closed"), "accept": (_accept_finished, "closed"),
+                   "surface": (_surface_finished, "surfaced"), "escalate": (_escalate_finished, "escalated")}
+
+
+def reconcile_complete_threads(now_s: float | None = None, *, limit: int = 64, probe_prs: bool = False,
+                               report: dict[str, Any] | None = None) -> list[str]:
+    """The periodic pass over finished-but-open threads (see above). probe_prs: refresh up to PR_PROBE_BUDGET idle
+    pull requests from GitHub first. report, when given, gets the counts. Returns the threads it changed."""
+    now = time.time() if now_s is None else float(now_s)
     budget = max(1, int(limit))
+    counts = {"completeRepaired": 0, "closed": 0, "surfaced": 0, "escalated": 0, "prsProbed": 0}
+    if probe_prs:
+        with store.lock:
+            cands = _probe_candidates(now, _busy_for_reconcile(), PR_PROBE_BUDGET)
+        if cands:
+            counts["prsProbed"] = len(_probe_prs(cands, now))
+    accept_delay = auto_accept_delay_seconds()
+    plans: list[dict[str, Any]] = []
     candidates: list[tuple[str, bool, str, bool]] = []
     with store.lock:
+        busy = _busy_for_reconcile()
         for tid, t in store.state["threads"].items():
-            if len(candidates) >= budget:
+            if len(plans) + len(candidates) >= budget:
                 break
+            act = plan_finished(tid, t, now, busy, accept_delay) if isinstance(t, dict) else None
+            if act:
+                plans.append(act)
+                continue
             if (tid == "ORCH" or not isinstance(t, dict) or t.get("status") == "done"
                     or t.get("kind") in ("review", "probe") or t.get("complete")):
                 continue
@@ -3206,7 +3532,23 @@ def reconcile_complete_threads(now_s: float | None = None, *, limit: int = 64) -
                 candidates.append((tid, True, str(tq.get("ref") or ""), True))
             elif ld.get("kind") == "complete":
                 candidates.append((tid, False, "", False))
-    repaired: list[str] = []
+    changed: list[str] = []
+    for act in plans:
+        step, key = _FINISHED_STEPS[act["action"]]
+        try:
+            done = step(act)
+        except Exception as exc:                     # one bad thread never stops the pass
+            store.log_decision({"thread": act["thread"], "decision": "decision-engine-reconcile-error", "source": "rule",
+                                "reason": f"{type(exc).__name__}: {exc}"[:300]})
+            done = False
+        if done:
+            if act["action"] == "accept":
+                key = "closed" if _closed(act["thread"]) else "surfaced"
+            counts[key] += 1
+            if act["action"] != "escalate":
+                changed.append(act["thread"])
+    if any(a["action"] != "escalate" for a in plans) or counts["prsProbed"]:
+        store.save_and_push()
     for tid, pr_merged, pr_ref, pr_verified in candidates:
         res = mark_complete_if_ready(
             tid,
@@ -3218,9 +3560,45 @@ def reconcile_complete_threads(now_s: float | None = None, *, limit: int = 64) -
             save=True,
         )
         if res.get("changed"):
-            repaired.append(tid)
-    return repaired
+            counts["completeRepaired"] += 1
+            changed.append(tid)
+    if report is not None:
+        report.update(counts)
+    return changed
 
+
+def _closed(tid: str) -> bool:
+    with store.lock:
+        return (store.state["threads"].get(tid) or {}).get("status") == "done"
+
+
+def handoff_continuation_text(item: str) -> str:
+    return (f"Board: this thread sat in a hand-over ({item or 'the hand-over'}) with nothing running. Continue where "
+            "you stopped: finish what is left, verify it, and report. If something blocks you, say exactly what it is "
+            "and which decision you need.")
+
+
+def continue_handoffs(items: list[dict[str, Any]]) -> list[str]:
+    """Start the continuations rounds.reconcile_handoffs planned for orphaned handoffs, as the decision engine's own
+    continue (outside the lock: it may start a run). A thread the message cannot go to gets its handoff back. Returns
+    the threads continued."""
+    from . import rounds
+    done: list[str] = []
+    for it in items:
+        tid = it["thread"]
+        msg = threads.enqueue(tid, handoff_continuation_text(it["item"]), by_orch=True, orch_kind="continue",
+                              decider=orders.ENGINE, orch_reason=f"orphaned handoff: {it['item']}")
+        if msg is None:
+            with store.lock:
+                t = store.state["threads"].get(tid)
+                if isinstance(t, dict) and not t.get("handoff") and str(t.get("updated") or "") == it["updated"]:
+                    t.update(it["before"])
+                    t[rounds.ORPHAN_CONTINUES] = max(0, int(t.get(rounds.ORPHAN_CONTINUES) or 1) - 1)
+            continue
+        done.append(tid)
+    if items:
+        store.save_and_push()
+    return done
 
 
 # ---- Recorded decisions carry over ---------------------------------------------------------------------------------

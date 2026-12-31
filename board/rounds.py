@@ -418,10 +418,114 @@ def relist(entry: Any, sig: str) -> bool:
     return not isinstance(entry, dict) or entry.get("sig") != sig
 
 
-def reconcile_handoffs(now_s: float, available_cloud: frozenset[str] | None = None) -> bool:
+HANDOFF_STALE_S = 900                # an orphaned handoff (no round ever listed it) idle this long is acted on
+MAX_ORPHAN_HANDOFF_CONTINUES = 2     # automatic continuations of a thread's orphaned handoffs, then it is escalated
+ORPHAN_CONTINUES = "orphanHandoffContinues"
+_BUSY_MSG_STATES = ("queued", "running", "steering", "steered", "pending", "intake")
+_MOVING_TRUNK = ("queued", "running", "testing", "merging")
+_PARKED_RETRY_LIMIT = 3
+
+
+def _handoff_blocked(tid: str, t: dict[str, Any]) -> str:
+    """Why a stale handoff cannot simply be continued ('' when it can). Under the lock."""
+    if (t.get("retry") or {}).get("exhausted"):
+        return "automatic retries exhausted"
+    if t.get("chainExhausted"):
+        return "every engine of the order failed"
+    raw_parked = t.get("parked")
+    parked: dict[str, Any] = raw_parked if isinstance(raw_parked, dict) else {}
+    try:
+        if int(parked.get("retries") or 0) >= _PARKED_RETRY_LIMIT:
+            return f"unrecoverable after {parked.get('retries')} retries"
+    except (TypeError, ValueError):
+        pass
+    if t.get("conflict") or t.get("mergeConflict"):
+        return "unresolved merge conflict"
+    review = failed_review(tid)
+    if review:
+        return review
+    if status.asks_user(tid, t):
+        return "waits for a user decision"
+    return ""
+
+
+def _orphan_untouchable(tid: str, t: Any, now_s: float, busy: set[str]) -> bool:
+    """The orphaned-handoff scan leaves this thread alone. Under the lock."""
+    from . import runs
+    if tid == "ORCH" or not isinstance(t, dict) or not t.get("handoff") or t.get("complete"):
+        return True
+    if t.get("status") == "done" or t.get("kind") in ("review", "probe"):
+        return True
+    if tid in busy or tid in runs._starting or _going(tid, t) or status.deciding(t):
+        return True
+    if t.get("waitingReview") and status.review_going(t):
+        return True
+    if holds.hold_of(t) or store.ts(t.get("snoozeUntil")) > now_s:
+        return True
+    if any(t.get(k) for k in ("waitFor", "startWhen", "waitingProbe", "waitingWinVerify")):
+        return True
+    tq = t.get("trunkQueue")
+    if isinstance(tq, dict) and str(tq.get("state") or "").lower() in _MOVING_TRUNK:
+        return True
+    updated = store.ts(t.get("updated"))
+    return bool(updated) and now_s - updated < HANDOFF_STALE_S
+
+
+def _orphan_handoffs(now_s: float, listed: set[str], continues: list[dict[str, Any]] | None) -> bool:
+    """Handoffs no review round ever listed (orchRounds off, the orchestrator busy or gone, or the handoff left after a
+    restart) used to rot in "waiting" for good. A stale one is continued by the decision engine (at most
+    MAX_ORPHAN_HANDOFF_CONTINUES times; only when the caller takes continuations, `continues`), and a blocked or
+    capped one is moved to "needs you" with recovery options and escalated to Super. Under the lock."""
+    from . import super_agent
+    busy = {str(m.get("thread")) for m in store.state["messages"]
+            if isinstance(m, dict) and m.get("state") in _BUSY_MSG_STATES}
+    busy.update(str(p.get("thread")) for p in store.state.get("permissions") or []
+                if isinstance(p, dict) and p.get("state") in ("waiting", "deciding"))
+    changed = False
+    for tid, t in list(store.state["threads"].items()):
+        if tid in listed or _orphan_untouchable(tid, t, now_s, busy):
+            continue
+        raw = t.get("handoff")
+        item = textrules.short(str((raw.get("item") if isinstance(raw, dict) else "") or "the hand-over"), 160)
+        n = int(t.get(ORPHAN_CONTINUES) or 0)
+        blocked = _handoff_blocked(tid, t)
+        if not blocked and n < MAX_ORPHAN_HANDOFF_CONTINUES:
+            if continues is None:
+                continue                             # the caller cannot start a continuation: a later pass does
+            before = {k: t[k] for k in ("handoff", "parked", "needs") if k in t}
+            t.pop("handoff", None)
+            t.pop("parked", None)
+            t[ORPHAN_CONTINUES] = n + 1
+            t["needs"] = ""
+            t["updated"] = store.now()
+            continues.append({"thread": tid, "item": item, "n": n + 1, "before": before, "updated": t["updated"]})
+            store.log_decision({"thread": tid, "decision": "orphan-handoff-continue", "source": "rule", "item": item,
+                                "continues": n + 1, "reason": "orphaned handoff idle with nothing running"})
+            changed = True
+            continue
+        why = blocked or f"still stuck after {n} automatic continuation(s)"
+        reason = f"stale handoff ({item}): {why}"
+        t.pop("handoff", None)
+        t.pop("parked", None)
+        t["status"], t["complete"] = "need", False
+        t["needs"] = f"This thread sat in a hand-over nobody picked up: {reason}. Please decide how to continue."
+        t["options"] = status.recovery_options(item, t.get("options"), rec=True)
+        t["lastDecision"] = {"kind": "ask-user", "source": "rule", "at": store.now(), "reason": t["needs"]}
+        t["updated"] = store.now()
+        store.log_decision({"thread": tid, "decision": "ask-user", "source": "rule", "reason": t["needs"]})
+        super_agent.record_escalation(tid, textrules.short(str(t.get("title") or tid), 100), reason, "handoff",
+                                      f"handoff:{tid}:{n}:{why}")
+        changed = True
+    return changed
+
+
+def reconcile_handoffs(now_s: float, available_cloud: frozenset[str] | None = None,
+                       continues: list[dict[str, Any]] | None = None) -> bool:
     """Retire completed round references. Three ignored rounds move the thread to the next engine of the user's order
     (continuity, within the thread's one pass along it), else return the handoff to the user. available_cloud: the
     subscription cloud providers, probed by the caller outside the lock (cloud threads are only moved when given).
+    Orphaned handoffs no round listed are continued or escalated too (_orphan_handoffs); continues, when given, gets
+    the continuations to start with decisions.continue_handoffs once the lock is released.
 
     Queued/running rounds never count. Failed/timed-out rounds count once too, so
     repeated ORCH failures cannot hide an unresolved handoff forever. Return whether
@@ -486,7 +590,8 @@ def reconcile_handoffs(now_s: float, available_cloud: frozenset[str] | None = No
         else:
             # Keep the bounded count, but remove the old signature/message suppression.
             seen[tid] = {"misses": misses, "handoff": dict(t["handoff"])}
-    return retired or seen != before
+    orphans = _orphan_handoffs(now_s, set(before) | set(seen), continues)
+    return retired or orphans or seen != before
 
 
 def _fall_back(tid: str, t: dict[str, Any], messages: dict[Any, dict[str, Any]],
@@ -545,10 +650,14 @@ def run_round(now_s: float | None = None, force: bool = False) -> str | None:
         return None
     from . import cloud
     ready = cloud.available_providers()          # probed outside the lock (CLI checks)
+    continues: list[dict[str, Any]] = []
     with store.lock:
-        recovered = reconcile_handoffs(now_s, available_cloud=ready)
+        recovered = reconcile_handoffs(now_s, available_cloud=ready, continues=continues)
     if recovered:
         store.save_and_push()
+    if continues:
+        from . import decisions
+        decisions.continue_handoffs(continues)
     waits: list[str] = []
     items = attention(now_s, waits)
     with store.lock:
