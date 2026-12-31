@@ -7,7 +7,7 @@ import re
 import threading
 import time
 import uuid
-from collections import Counter, defaultdict
+from collections import Counter, OrderedDict, defaultdict
 from collections.abc import Iterable
 from pathlib import Path
 from statistics import median
@@ -264,24 +264,46 @@ def emit_merge_and_allocations(repo: str, pr: int, *, thread: str = "", episode_
         lost += 1
 
 
+def merge_unique(latest: dict[tuple[str, str], Row], r: Row) -> None:
+    """One observation into the latest observation of each (metric, eventId). The rule is the same whether the rows
+    come one by one or already reduced per file (in file order): the most recent observation wins (a later one on a tie),
+    and a green keeps the earliest time any observation gave it."""
+    if (
+        r.get("schema") != 2
+        or not number(r.get("at"))
+        or not number(r.get("observedAt"))
+        or not all(isinstance(r.get(k), str) and r[k] for k in ("eventId", "metric", "source"))
+    ):
+        return
+    key = r["metric"], r["eventId"]
+    # Observations are appended in order, and two writes can share a clock tick.
+    if key not in latest or latest[key]["observedAt"] <= r["observedAt"]:
+        previous = latest.get(key)
+        latest[key] = {**r, "at": min(previous["at"], r["at"])} if previous and r["metric"] == "green" else r
+    elif r["metric"] == "green" and r["at"] < latest[key]["at"]:
+        latest[key] = {**latest[key], "at": r["at"]}
+
+
 def unique(rows: list[Row]) -> list[Row]:
     latest: dict[tuple[str, str], Row] = {}
     for r in rows:
-        if (
-            r.get("schema") != 2
-            or not number(r.get("at"))
-            or not number(r.get("observedAt"))
-            or not all(isinstance(r.get(k), str) and r[k] for k in ("eventId", "metric", "source"))
-        ):
-            continue
-        key = r["metric"], r["eventId"]
-        # Observations are appended in order, and two writes can share a clock tick.
-        if key not in latest or latest[key]["observedAt"] <= r["observedAt"]:
-            previous = latest.get(key)
-            latest[key] = {**r, "at": min(previous["at"], r["at"])} if previous and r["metric"] == "green" else r
-        elif r["metric"] == "green" and r["at"] < latest[key]["at"]:
-            latest[key] = {**latest[key], "at": r["at"]}
+        merge_unique(latest, r)
     return sorted(latest.values(), key=lambda r: r["at"])
+
+
+def group_by_metric(rows: Iterable[Row]) -> dict[str, list[Row]]:
+    """The rows grouped by their metric, each group in the rows' order: the readers below look at a few metrics of a
+    ledger that holds hundreds of thousands of rows, so they read one group instead of scanning every row."""
+    grouped: dict[str, list[Row]] = defaultdict(list)
+    for r in rows:
+        grouped[r["metric"]].append(r)
+    return grouped
+
+
+def _metric_rows(rows: list[Row], index: dict[str, list[Row]] | None, key: str) -> list[Row]:
+    if index is not None:
+        return index.get(key) or []
+    return [r for r in rows if r["metric"] == key]
 
 
 def percentile(values: list[float], p: float) -> float | None:
@@ -388,9 +410,10 @@ def _cycle_outcome(thread: Row) -> tuple[str, Any]:
     return outcome, thread.get(fields.get(outcome, "")) or (thread.get("closedAt") if outcome == "closed" else None)
 
 
-def _cycle_episodes(bodies: list[tuple[str, str]], events: list[Row], as_of: float | None) -> dict[tuple[str, str], Row]:
-    """Reduce only explicit, episode-linked times. Old rows remain valid without the event table."""
-    threads = {tid: json.loads(body) for tid, body in bodies}
+def _cycle_episodes(bodies: list[tuple[str, Any]], events: list[Row], as_of: float | None) -> dict[tuple[str, str], Row]:
+    """Reduce only explicit, episode-linked times. Old rows remain valid without the event table.
+    bodies: (thread id, its JSON text or the dict already parsed from it)."""
+    threads = {tid: json.loads(body) if isinstance(body, str) else body for tid, body in bodies}
     current = {tid: t.get("episodeId") or tid for tid, t in threads.items()}
     episodes: dict[tuple[str, str], Row] = {}
     for tid, t in threads.items():
@@ -473,6 +496,13 @@ def _cycle_episodes(bodies: list[tuple[str, str]], events: list[Row], as_of: flo
     return episodes
 
 
+def _same_path(a: Path, b: Path) -> bool:
+    try:
+        return a.resolve() == Path(b).resolve()
+    except OSError:
+        return False
+
+
 def _saved_requested_tier(folder: Path, run: Row, run_id: str) -> str:
     """Only a launch's own saved configuration can fill a historical tier gap."""
     tid = run.get("thread")
@@ -552,7 +582,62 @@ def _burn_strata(runs: list[Row], own: dict[str, tuple[float | None, Any]]) -> l
             for key, rows in sorted(groups.items())]
 
 
+_CYCLE_CACHE_MAX = 8
+_cycle_cache: "OrderedDict[Any, Row]" = OrderedDict()
+_cycle_cache_lock = threading.Lock()
+
+
+def _file_sig(path: Path) -> tuple[int, int]:
+    try:
+        st = path.stat()
+        return st.st_size, st.st_mtime_ns
+    except OSError:
+        return -1, -1
+
+
+def _cycle_key(folder: Path, query: dict[str, list[str]], database: Path | None) -> Any:
+    """Everything a report reads, by size and time: the database (and its write-ahead log), the run ledger, every
+    decision log file and the saved launch configurations' folder; and the question, normalized."""
+    from . import store
+
+    db = Path(database or folder / "board.db")
+    try:
+        db = db.resolve()
+    except OSError:
+        pass
+    params = tuple(sorted((str(k), tuple(str(x) for x in v)) for k, v in query.items()))
+    return (str(db), _file_sig(db), _file_sig(db.with_name(db.name + "-wal")), str(folder), _file_sig(folder / "usage.jsonl"),
+            tuple((str(p), *_file_sig(p)) for p in store.log_files(folder)), _file_sig(folder / "runs"), params)
+
+
 def cycle_times(folder: Path, query: dict[str, list[str]] | None = None, database: Path | None = None) -> Row:
+    """The cycle-time report (_cycle_times), kept for as long as none of the files it reads changed: a repeated
+    request answers from memory instead of reading the database and both ledgers again. A reconciling request,
+    which compares against the database's own projection, is always computed afresh."""
+    query = query or {}
+    if query.get("reconcile") == ["true"]:
+        return _cycle_times(folder, query, database)
+    key = _cycle_key(folder, query, database)
+    with _cycle_cache_lock:
+        hit = _cycle_cache.get(key)
+        if hit is not None:
+            _cycle_cache.move_to_end(key)
+            return hit
+    report = _cycle_times(folder, query, database)
+    if key == _cycle_key(folder, query, database):      # nothing changed while it was read
+        with _cycle_cache_lock:
+            _cycle_cache[key] = report
+            while len(_cycle_cache) > _CYCLE_CACHE_MAX:
+                _cycle_cache.popitem(last=False)
+    return report
+
+
+def clear_cycle_cache() -> None:
+    with _cycle_cache_lock:
+        _cycle_cache.clear()
+
+
+def _cycle_times(folder: Path, query: dict[str, list[str]] | None = None, database: Path | None = None) -> Row:
     """Reduce a read-only SQLite snapshot and the two ledgers. Durations use minutes.
 
     ``database`` overrides ``folder / "board.db"``, for example with a private copy.
@@ -594,7 +679,8 @@ def cycle_times(folder: Path, query: dict[str, list[str]] | None = None, databas
     snapshot = SqliteBoardStore.lifecycle_snapshot(database or folder / "board.db", reconcile=reconcile)
     if snapshot is None:
         raise OSError("board.db unavailable")
-    bodies, lifecycle_events, reconciliation = snapshot
+    raw_bodies, lifecycle_events, reconciliation = snapshot
+    bodies = [(tid, json.loads(body)) for tid, body in raw_bodies]       # parsed once, read twice
     work: dict[tuple[str, str], Row] = {}
     all_episodes = _cycle_episodes(bodies, lifecycle_events, as_of)
     # Episode boundaries attribute legacy ledger decisions that carry no episode link.
@@ -631,8 +717,13 @@ def cycle_times(folder: Path, query: dict[str, list[str]] | None = None, databas
     decision_paths = store.log_files(folder)
     coverage = {"usageLedger": ledger_path.is_file(), "decisionLedger": bool(decision_paths), "invalidLines": 0}
     ledger: dict[str, Row] = {}
-    started = set()
-    if coverage["usageLedger"]:
+    started: set[str] = set()
+    live_ledger = as_of is None and not reconcile and _same_path(ledger_path, usage.LEDGER)
+    if coverage["usageLedger"] and live_ledger:
+        # the board's own ledger: its runs are already merged in memory and read on from where they stopped
+        ledger, started, invalid = usage.started_runs()
+        coverage["invalidLines"] += invalid
+    elif coverage["usageLedger"]:
         for row in _cycle_rows([ledger_path], coverage):
             when = lifecycle_timestamp(row.get("end") or row.get("at"))
             if as_of is not None and when is not None and when > as_of:
@@ -709,7 +800,7 @@ def cycle_times(folder: Path, query: dict[str, list[str]] | None = None, databas
     # A decision linked to one episode never counts toward another episode of the same thread.
     claimed: dict[str, dict[str, str]] = defaultdict(dict)
     for tid, body in bodies:
-        for key, point in (json.loads(body).get("decisionPoints") or {}).items():
+        for key, point in (body.get("decisionPoints") or {}).items():
             if isinstance(point, dict):
                 claimed[tid][key] = str(point.get("episodeId") or tid)
     for e in lifecycle_events:
@@ -783,10 +874,12 @@ def rate(lo: float, hi: float, source: str, num: float, den: float, missing: flo
     return metric(lo, hi, unit, source, den, num / den if den else None, num, den, missing, **extra)
 
 
-def audit(rows: list[Row], lo: float, hi: float) -> dict[str, Row]:
+def audit(rows: list[Row], lo: float, hi: float, by_metric: dict[str, list[Row]] | None = None) -> dict[str, Row]:
+    """by_metric: the same rows grouped by metric (group_by_metric()), when the caller already has them."""
+    index = by_metric if by_metric is not None else group_by_metric(rows)
     result = {}
     for key in (*RATES, *SAMPLES):
-        batch = [r for r in rows if r["metric"] == key and lo <= r["at"] < hi]
+        batch = [r for r in index.get(key) or () if lo <= r["at"] < hi]
         ok = [r for r in batch if r.get("eligible") and r.get("status", "complete") == "complete"]
         if key in RATES:
             counts = [(r.get("numerator"), r.get("denominator")) for r in ok]
@@ -820,9 +913,7 @@ def audit(rows: list[Row], lo: float, hi: float) -> dict[str, Row]:
         result[key] = m
     spans = []
     gaps = 0
-    for r in rows:
-        if r["metric"] != "ciRedMinutes":
-            continue
+    for r in index.get("ciRedMinutes") or ():
         end = r.get("end")
         if end is None:
             end = r.get("lastObserved", r["observedAt"])
@@ -844,8 +935,21 @@ def audit(rows: list[Row], lo: float, hi: float) -> dict[str, Row]:
     return result
 
 
+def _costs_by_pr(costs: list[Row]) -> dict[Any, list[Row]]:
+    """The allocation rows by (repo, pr), each list in the rows' order."""
+    grouped: dict[Any, list[Row]] = defaultdict(list)
+    for r in costs:
+        try:
+            grouped[r.get("repo"), r.get("pr")].append(r)
+        except TypeError:            # an unhashable repo or pr can't equal a merge's key
+            continue
+    return grouped
+
+
 def _cost_cohort(rows: list[Row], costs: list[Row], weights: Counter[str], merges: dict[tuple[str, int], Row],
-                 now: float) -> dict[str, Any]:
+                 now: float, by_pr: dict[Any, list[Row]] | None = None) -> dict[str, Any]:
+    """rows: the measurements (only the hotfix rows are read); by_pr: costs grouped by _costs_by_pr, when at hand."""
+    by_pr = _costs_by_pr(costs) if by_pr is None else by_pr
     mature = {k: r for k, r in merges.items() if r["at"] + DAY <= now}
     covered = {k: r for k, r in mature.items()
                if number(r.get("hotfixThrough")) and r["hotfixThrough"] >= r["at"] + DAY}
@@ -874,7 +978,7 @@ def _cost_cohort(rows: list[Row], costs: list[Row], weights: Counter[str], merge
                 and "fallback" not in r["priceSource"] and pricing.FALLBACK_SOURCE not in r["priceSource"]
                 and (r.get("engine") != engines.CODEX or r["priceSource"] != "usage-ledger"))
     for k, m in mature.items():
-        lines = [r for r in costs if (r.get("repo"), r.get("pr")) == k and r["at"] <= m["at"]]
+        lines = [r for r in by_pr.get(k, ()) if r["at"] <= m["at"]]
         if not lines or not m.get("allocationComplete"):
             missing += 1
         seen = set()
@@ -903,8 +1007,8 @@ def _cost_cohort(rows: list[Row], costs: list[Row], weights: Counter[str], merge
     known_all = 0.0
     for k, m in merges.items():
         seen_all = set()
-        for r in costs:
-            if (r.get("repo"), r.get("pr")) != k or r["at"] > m["at"]:
+        for r in by_pr.get(k, ()):
+            if r["at"] > m["at"]:
                 continue
             call = r.get("callId")
             if call not in seen_all and valid(r):
@@ -926,34 +1030,37 @@ def _cost_cohort(rows: list[Row], costs: list[Row], weights: Counter[str], merge
     }
 
 
-def delivery(rows: list[Row], lo: float, hi: float, now: float) -> dict[str, Row]:
-    """Impact is attributed to the original merge. A complete observation horizon is explicit."""
+def delivery(rows: list[Row], lo: float, hi: float, now: float, by_metric: dict[str, list[Row]] | None = None) -> dict[str, Row]:
+    """Impact is attributed to the original merge. A complete observation horizon is explicit.
+    by_metric: the same rows grouped by metric (group_by_metric()), when the caller already has them."""
     result = {}
+    merge_rows = _metric_rows(rows, by_metric, "merge")
     merges = {
         (r["repo"], r["pr"]): r
-        for r in rows
-        if r["metric"] == "merge" and r.get("repo") and type(r.get("pr")) is int and lo <= r["at"] < hi
+        for r in merge_rows
+        if r.get("repo") and type(r.get("pr")) is int and lo <= r["at"] < hi
     }
     for key, days, impact in (("escapedDefectRate", 7, "defect"), ("revertOrHotfix24hRate", 1, "hotfix")):
         mature = {k: r for k, r in merges.items() if r["at"] + days * DAY <= now}
         covered = {k: r for k, r in mature.items() if number(r.get(impact + "Through")) and r[impact + "Through"] >= r["at"] + days * DAY}
         hit = {
             (r.get("repo"), r.get("pr"))
-            for r in rows
-            if r["metric"] == impact
-            and r.get("confirmed") is True
+            for r in _metric_rows(rows, by_metric, impact)
+            if r.get("confirmed") is True
             and (m := covered.get((r.get("repo"), r.get("pr"))))
             and m["at"] <= r["at"] < m["at"] + days * DAY
         }
         result[key] = rate(
             lo, hi, "linked PRs", len(hit), len(covered), len(merges) - len(covered), pending=len(merges) - len(mature), horizonDays=days
         )
-    costs = [r for r in rows if r["metric"] == "allocation"]
+    costs = _metric_rows(rows, by_metric, "allocation")
+    hotfixes = _metric_rows(rows, by_metric, "hotfix")
     weights: Counter[str] = Counter()
     for r in costs:
         if r.get("callId") and number(r.get("weight")):
             weights[r["callId"]] += r["weight"]
-    cohort = _cost_cohort(rows, costs, weights, merges, now)
+    by_pr = _costs_by_pr(costs)
+    cohort = _cost_cohort(hotfixes, costs, weights, merges, now, by_pr)
     clean = cohort["clean"]
     known = cohort["known"]
     missing = cohort["missing"]
@@ -981,11 +1088,11 @@ def delivery(rows: list[Row], lo: float, hi: float, now: float) -> dict[str, Row
         shift_lo, shift_hi = lo - DAY, hi - DAY
         shifted_merges = {
             (r["repo"], r["pr"]): r
-            for r in rows
-            if r["metric"] == "merge" and r.get("repo") and type(r.get("pr")) is int and shift_lo <= r["at"] < shift_hi
+            for r in merge_rows
+            if r.get("repo") and type(r.get("pr")) is int and shift_lo <= r["at"] < shift_hi
         }
         if shifted_merges:
-            sc = _cost_cohort(rows, costs, weights, shifted_merges, now)
+            sc = _cost_cohort(hotfixes, costs, weights, shifted_merges, now, by_pr)
             extra.update(
                 matureCohortFrom=shift_lo,
                 matureCohortTo=shift_hi,

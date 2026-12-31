@@ -153,8 +153,10 @@ def _memoized(what: str, m: dict[str, Any], ans: str, repo: str, compute: Any) -
 
 
 def gather(state: dict[str, Any] | None = None, runs: dict[str, dict[str, Any]] | None = None,
-           decisions: list[dict[str, Any]] | None = None) -> dict[str, Any]:
-    """Everything the metrics need, as plain lists with epoch times."""
+           decisions: list[dict[str, Any]] | None = None,
+           resolved: dict[str, tuple[float | None, Any]] | None = None) -> dict[str, Any]:
+    """Everything the metrics need, as plain lists with epoch times. resolved: usage.resolve_own_runs of the timed runs,
+    when the caller already worked it out."""
     if state is None:
         state = snapshot()
         msgs = _messages(state)
@@ -168,7 +170,8 @@ def gather(state: dict[str, Any] | None = None, runs: dict[str, dict[str, Any]] 
 
     # run tokens: cumulative sessions (legacy Claude or resumed codex exec/cloud) are differenced by (engine, session or thread)
     timed_runs = {rid: r for rid, r in runs.items() if isinstance(r.get("at"), (int, float))}
-    resolved = usage.resolve_own_runs(timed_runs)
+    if resolved is None:
+        resolved = usage.resolve_own_runs(timed_runs)
     run_list = []
     for rid, r in sorted(timed_runs.items(), key=lambda pair: float(pair[1]["at"])):
         own, _ = resolved.get(rid, (None, None))

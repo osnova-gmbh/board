@@ -1,9 +1,11 @@
 """Build the two rolling scorecards once for each immutable snapshot."""
 
+import time
+from bisect import bisect_left
 from collections import Counter
 from typing import Any
 
-from . import cycle, measurements as m, periods, stats, statsview, tokenstats
+from . import cycle, measurements as m, periods, stats, statsview, tokenstats, usage
 from .measurements import Row
 
 
@@ -60,8 +62,11 @@ def reviews(facts: Row, lo: float, hi: float, work: set[str], filters: dict[str,
     return out
 
 
-def _power_of_swarm(facts: Row, rows: list[Row], lo: float, hi: float, work: set[str], filters: dict[str, list[str]]) -> Row:
-    """Power of the Swarm: complexity-weighted merged PRs + non-PR completed work threads per day (no double-count)."""
+def _power_of_swarm(facts: Row, rows: list[Row], lo: float, hi: float, work: set[str], filters: dict[str, list[str]],
+                    by_metric: dict[str, list[Row]] | None = None) -> Row:
+    """Power of the Swarm: complexity-weighted merged PRs + non-PR completed work threads per day (no double-count).
+    by_metric: the rows grouped by metric (measurements.group_by_metric), when the caller has them."""
+    index = by_metric if by_metric is not None else m.group_by_metric(rows)
     days = max((hi - lo) / m.DAY, 1e-9)
     sizes = facts.get("stats", {}).get("sizes") or {}
     thread_kind = {str(r.get("thread")): str(r.get("kind") or "work") for r in facts.get("runList") or [] if r.get("thread")}
@@ -82,8 +87,8 @@ def _power_of_swarm(facts: Row, rows: list[Row], lo: float, hi: float, work: set
 
     # 1. Completed work threads in [lo, hi): thread-accepted-done (quality.jsonl) U decision=="complete" (decisions.jsonl)
     completed: set[str] = set()
-    for r in rows:
-        if r.get("metric") == "thread-accepted-done" and lo <= r["at"] < hi:
+    for r in index.get("thread-accepted-done") or ():
+        if lo <= r["at"] < hi:
             tid = str(r.get("thread") or "")
             if is_work_tid(tid) and allowed_tid(tid):
                 completed.add(tid)
@@ -96,8 +101,8 @@ def _power_of_swarm(facts: Row, rows: list[Row], lo: float, hi: float, work: set
 
     # 2. Canonical merged PRs in [lo, hi): quality merge U cloud-merge U trunk-pr-merged; heuristic fallback if zero canonical
     merged_prs: dict[str, str] = {}
-    for r in rows:
-        if r.get("metric") == "merge" and r.get("repo") and type(r.get("pr")) is int and lo <= r["at"] < hi:
+    for r in index.get("merge") or ():
+        if r.get("repo") and type(r.get("pr")) is int and lo <= r["at"] < hi:
             tid = str(r.get("thread") or "")
             if not filters or tid in work:
                 merged_prs[f"{str(r['repo']).lower()}#{r['pr']}"] = tid
@@ -253,8 +258,10 @@ def window(facts: Row, lo: float, hi: float, filters: dict[str, list[str]] | Non
         rows = [r for r in rows if included(r)]
         history = [e for e in history if e["thread"] in work]
         runs = statsview.matching(runs, filters)
-    metrics = m.audit(rows, lo, hi)
-    metrics.update(m.delivery(rows, lo, hi, facts["at"]))
+    everything = _quality_index(facts)
+    index = m.group_by_metric(rows) if filters else everything
+    metrics = m.audit(rows, lo, hi, by_metric=index)
+    metrics.update(m.delivery(rows, lo, hi, facts["at"], by_metric=index))
     metrics.update(reviews(facts, lo, hi, work, filters))
     all_events = [e for e in facts["stats"]["events"] if lo <= e["at"] < hi and (not filters or e["thread"] in work)]
     work_events = [e for e in all_events if e["thread"] in work]
@@ -279,7 +286,7 @@ def window(facts: Row, lo: float, hi: float, filters: dict[str, list[str]] | Non
         decisionsPerWorkHour=round(len(all_events) / agent_hours, 2) if agent_hours > 0.01 else None,
         agentHours=round(agent_hours, 1),
     )
-    metrics["powerOfSwarm"] = _power_of_swarm(facts, rows, lo, hi, work, filters)
+    metrics["powerOfSwarm"] = _power_of_swarm(facts, rows, lo, hi, work, filters, by_metric=index)
     metrics["threadsPerDay"] = m.rate(lo, hi, "active work", len(work), round(days, 2), unit="/day")
     owner = sum(1 for a in facts["stats"].get("ownerActions", []) if lo <= a["at"] < hi and (not filters or a["thread"] in work))
     metrics["deciderSplit"] = _deciders(facts, lo, hi, owner, work, filters)
@@ -288,11 +295,11 @@ def window(facts: Row, lo: float, hi: float, filters: dict[str, list[str]] | Non
     via = Counter(e["via"] for e in facts["stats"]["answers"] if lo <= e["at"] < hi and (not filters or e["thread"] in work))
     generations = Counter(r.get("gen") or "unknown" for r in runs if lo <= r["at"] < hi)
     scope = sorted(generations)
-    clocks = cycle.clocks([e for e in history if not e["reopened"]], rows, lo, hi)
+    clocks = cycle.clocks([e for e in history if not e["reopened"]], rows, lo, hi, by_metric=index)
     reopened = cycle.clocks([e for e in history if e["reopened"]], [], lo, hi)
     metrics.update(clocks["metrics"])
     for key in ("githubReviewMs", "githubReviewExecutionMs"):
-        values = [r["value"] for r in rows if r["metric"] == key and lo <= r["at"] < hi and m.number(r.get("value"))]
+        values = [r["value"] for r in index.get(key) or () if lo <= r["at"] < hi and m.number(r.get("value"))]
         metrics[key] = m.metric(lo, hi, "ms", "GitHub reviews", len(values), m.percentile(values, 0.5), p90=m.percentile(values, 0.9))
     for value in [*metrics.values(), *reopened["metrics"].values()]:
         value.update(generationScope=scope)
@@ -302,11 +309,72 @@ def window(facts: Row, lo: float, hi: float, filters: dict[str, list[str]] | Non
         "to": hi,
         "metrics": metrics,
         "via": dict(via),
-        "quota": cycle.quota(facts["quality"], lo, hi),
+        "quota": cycle.quota(facts["quality"], lo, hi, by_metric=everything),
         "seconds": clocks["seconds"],
         "reopened": reopened,
         "generations": [{"gen": k, "runs": n, "details": facts["gens"].get(k)} for k, n in generations.items()],
         "signature": [2, round(hi - lo), filters, scope, "initial"],
+    }
+
+
+def _quality_index(facts: Row) -> dict[str, list[Row]]:
+    """The snapshot's measurements by metric: built with the snapshot (statscache), else once here."""
+    index = facts.get("qualityByMetric")
+    if index is None:
+        index = facts["qualityByMetric"] = m.group_by_metric(facts["quality"])
+    return index
+
+
+# The decisions-per-thread trend: (bucket seconds, how many buckets) for each view. The week view shows the week before
+# too, so a fall (or a rise) across days is in sight; the day view the last 24 hours in two-hour steps.
+TREND_BUCKETS = {7: (m.DAY, 14), 1: (2 * 3600, 12)}
+
+
+def _trend_label(at: float, step: float) -> str:
+    when = time.gmtime(at)
+    return time.strftime("%b %d", when).replace(" 0", " ") if step >= m.DAY else time.strftime("%H:%M", when)
+
+
+def decisions_trend(facts: Row, days: int, filters: dict[str, list[str]] | None = None) -> Row:
+    """Decisions per thread over time, by the KPI's own definition: the owner-facing decisions on active work threads
+    of a span over the distinct active work threads of that span (statsview.work_threads), with the same filters.
+    current/previous are the KPI's own two windows; each point is one bucket of the period (UTC), ending now."""
+    filters = {k: v for k, v in (filters or {}).items() if v}
+    hi = facts["at"]
+    step, count = TREND_BUCKETS.get(days, TREND_BUCKETS[7])
+    events = facts.get("stats", {}).get("events") or []
+    order = facts.get("_trendEvents")
+    if order is None or order[0] is not events:
+        stamps = sorted((e["at"], e["thread"]) for e in events if isinstance(e.get("at"), (int, float)))
+        order = facts["_trendEvents"] = (events, [a for a, _ in stamps], [t for _, t in stamps])
+    _, times, owners = order
+
+    def span(lo: float, hi: float) -> tuple[int, int, int, float | None]:
+        work = statsview.work_threads(facts, lo, hi, filters)
+        inside = owners[bisect_left(times, lo):bisect_left(times, hi)]
+        decided = sum(1 for t in inside if t in work)
+        total = decided if filters else len(inside)      # every decision of the span, as the KPI's decisionsPerDay
+        return decided, len(work), total, (decided / len(work) if work else None)
+
+    points = []
+    first = hi - step * count
+    for i in range(count):
+        lo, top = first + i * step, first + (i + 1) * step
+        decided, threads, total, value = span(lo, top)
+        points.append({"label": _trend_label(top - 1 if step >= m.DAY else lo, step), "from": lo, "to": top,
+                       "decisions": decided, "threads": threads, "totalDecisions": total,
+                       "decisionsPerThread": round(value, 4) if value is not None else None})
+    period = days * m.DAY
+    current = span(hi - period, hi)[3]
+    previous = span(hi - 2 * period, hi - period)[3]
+    delta = round(current - previous, 4) if current is not None and previous is not None else None
+    direction = None if delta is None else "flat" if abs(delta) < 0.005 else "down" if delta < 0 else "up"
+    return {
+        "unit": "/thread", "periodDays": days, "bucketSeconds": step, "bucketCount": count, "from": first, "to": hi,
+        "current": round(current, 4) if current is not None else None,
+        "previous": round(previous, 4) if previous is not None else None,
+        "delta": delta, "deltaPct": round(100 * delta / previous, 1) if delta is not None and previous else None,
+        "direction": direction, "filters": filters, "points": points,
     }
 
 
@@ -318,21 +386,32 @@ def pair(facts: Row, days: int, filters: dict[str, list[str]] | None = None) -> 
 
 def prepare(facts: Row, threads: dict[str, Row], calls: list[Row], uses: list[Row]) -> None:
     facts["runTimes"] = [r["at"] for r in facts["runList"]]
+    _quality_index(facts)
     facts["history"] = cycle.episodes(facts["quality"], facts["runList"], threads)
     now = facts["at"]
     facts["wip"] = cycle.snapshot(facts["history"], now)
     facts["calibration"] = cycle.backtest(facts["history"], now)
     facts["calls"], facts["uses"] = calls, uses
+    # each run's own share, worked out once for the snapshot: statscache resolves the timed runs; when every run is
+    # timed (as every run the board records is) that is the same answer for all of them
+    runs = facts["runs"]
+    own = facts.get("ownRuns")
+    if own is None or len(own) != len(runs) or any(rid not in own for rid in runs):
+        own = usage.resolve_own_runs(runs)
+    prepared = tokenstats.prepare_calls(calls, uses)
     facts["tokens"] = [
-        dict(key=k, label=label, since=now - span, **tokenstats.window(facts["runs"], calls, uses, now - span, now))
+        dict(key=k, label=label, since=now - span,
+             **tokenstats.window(runs, calls, uses, now - span, now, resolved=own, prepared=prepared))
         for k, label, span in tokenstats.WINDOWS
     ]
     facts["cards"] = {d: pair(facts, d) for d in (1, 7)}
+    facts["trend"] = {d: decisions_trend(facts, d) for d in (1, 7)}
 
 
 def report(facts: Row, days: int, filters: dict[str, list[str]], baseline: str) -> Row:
     selected = {k: v for k, v in filters.items() if v}
     data = pair(facts, days, selected) if selected else facts["cards"][days]
+    trend = decisions_trend(facts, days, selected) if selected or days not in facts.get("trend", {}) else facts["trend"][days]
     ref = facts["baselines"].get(baseline, {}).get("scorecard") if baseline else data["previous"]
     # Paired windows share schema and selection by construction. Only saved
     # baselines require identical observed generations.
@@ -347,6 +426,7 @@ def report(facts: Row, days: int, filters: dict[str, list[str]], baseline: str) 
         wip=facts["wip"],
         quota=data["current"]["quota"],
         calibration=facts["calibration"],
+        decisionsTrend=trend,
         dropped=m.lost,
         baselines=[dict(id=k, name=str(v.get("name") or k)) for k, v in facts["baselines"].items()],
     )

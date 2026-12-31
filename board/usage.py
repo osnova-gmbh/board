@@ -12,6 +12,7 @@ filtered by the others. It never returns prompts, answers or anything else a run
 """
 from __future__ import annotations
 
+import copy
 import json
 import os
 import pathlib
@@ -63,7 +64,8 @@ _active: dict[str, dict[str, Any]] = {}
 
 
 class _LedgerCacheEntry:
-    __slots__ = ("filled", "identity", "line_count", "measured_calls", "offset", "paid_calls", "runs", "sig", "summary", "tail_row")
+    __slots__ = ("compaction", "compaction_summary", "filled", "identity", "invalid", "line_count", "measured_calls", "offset",
+                 "paid_calls", "runs", "sig", "started", "summary", "tail_row")
 
     def __init__(self) -> None:
         self.identity: tuple[int, int] | None = None
@@ -76,6 +78,10 @@ class _LedgerCacheEntry:
         self.line_count = 0
         self.tail_row: tuple[int, dict[str, Any]] | None = None
         self.summary: dict[str, Any] | None = None
+        self.compaction: list[dict[str, Any]] = []          # the compaction telemetry lines, in order
+        self.compaction_summary: dict[str, Any] | None = None
+        self.started: set[str] = set()                      # runs with a line of their start
+        self.invalid = 0                                    # complete lines that are no JSON object
 
     def reset(self) -> None:
         self.offset = 0
@@ -87,6 +93,10 @@ class _LedgerCacheEntry:
         self.line_count = 0
         self.tail_row = None
         self.summary = None
+        self.compaction = []
+        self.compaction_summary = None
+        self.started = set()
+        self.invalid = 0
 
 
 _ledger_cache: dict[str, _LedgerCacheEntry] = {}
@@ -441,27 +451,62 @@ def record_compaction(
     return row
 
 
+_COMPACTION_MARK = '"ev": "compaction"'
+
+
+def _tail_compaction(entry: _LedgerCacheEntry) -> dict[str, Any] | None:
+    """The ledger's last line, still without its newline, when it is a compaction line."""
+    if entry.tail_row is not None and entry.tail_row[1].get("ev") == "compaction":
+        return entry.tail_row[1]
+    return None
+
+
 def compaction_events(path: pathlib.Path | None = None) -> list[dict[str, Any]]:
-    """Every compaction telemetry event logged in the usage ledger."""
-    p = path or LEDGER
-    out: list[dict[str, Any]] = []
-    if p.exists():
-        with open(p, encoding="utf-8", errors="replace") as f:
-            for line in f:
-                if '"ev": "compaction"' in line:
-                    try:
-                        ev = json.loads(line)
-                    except ValueError:
-                        continue
-                    if isinstance(ev, dict) and ev.get("ev") == "compaction":
-                        out.append(ev)
+    """Every compaction telemetry event logged in the usage ledger: kept with the ledger's other incremental reads, so a
+    request reads only what was appended since the last one."""
+    _sync_ledger(path, want_runs=False, want_calls=False)
+    with _cache_lock:
+        entry = _ledger_cache.get(str(path or LEDGER))
+        if entry is None:
+            return []
+        out = [dict(ev) for ev in entry.compaction]
+        if (tail := _tail_compaction(entry)) is not None:
+            out.append(dict(tail))
     return out
 
 
 def compaction_summary(path: pathlib.Path | None = None) -> dict[str, Any]:
-    """Aggregate compaction overhead vs non-compaction run tokens per experiment arm (E-004)."""
-    runs, _ = load(path)
+    """Aggregate compaction overhead vs non-compaction run tokens per experiment arm (E-004). Computed once for each
+    state of the ledger: kept until the file changes."""
+    _sync_ledger(path, want_runs=False, want_calls=False)
+    with _cache_lock:
+        entry = _ledger_cache.get(str(path or LEDGER))
+        if entry is None:
+            return compaction.summarize_events([], [])
+        if entry.compaction_summary is not None:
+            return copy.deepcopy(entry.compaction_summary)
+        if entry.tail_row is None:
+            entry.compaction_summary = compaction.summarize_events(entry.compaction, entry.runs.values())
+            return copy.deepcopy(entry.compaction_summary)
+    runs, _ = load(path)               # a line still being written: merged into a copy, never cached
     return compaction.summarize_events(compaction_events(path), runs.values())
+
+
+def started_runs(path: pathlib.Path | None = None) -> tuple[dict[str, dict[str, Any]], set[str], int]:
+    """(every run merged from the ledger, the runs that logged their start, the complete lines that are no JSON object),
+    from the incremental cache, for the cycle-time report."""
+    runs, _ = load(path)
+    with _cache_lock:
+        entry = _ledger_cache.get(str(path or LEDGER))
+        if entry is None:
+            return runs, set(), 0
+        started = set(entry.started)
+        invalid = entry.invalid
+        if entry.tail_row is not None:
+            tr = entry.tail_row[1]
+            if tr.get("ev") == "start" and isinstance(tr.get("run"), str) and tr["run"]:
+                started.add(tr["run"])
+    return runs, started, invalid
 
 
 def _sync_ledger(path: pathlib.Path | None = None, *, want_runs: bool = True, want_calls: bool = True,
@@ -505,9 +550,15 @@ def _sync_ledger(path: pathlib.Path | None = None, *, want_runs: bool = True, wa
                         try:
                             r = json.loads(line)
                         except ValueError:
+                            entry.invalid += 1
                             continue
                         if not isinstance(r, dict):
+                            entry.invalid += 1
                             continue
+                        if _COMPACTION_MARK in line and r.get("ev") == "compaction":
+                            entry.compaction.append(r)
+                        if r.get("ev") == "start" and isinstance(r.get("run"), str) and r["run"]:
+                            entry.started.add(r["run"])
                         if r.get("ev") in {"call", "call-cost"} and isinstance(r.get("cost"), (int, float)):
                             entry.paid_calls[str(r.get("callId") or f"legacy:{idx}")] = r
                         if r.get("ev") == "call-use" and r.get("use"):
@@ -530,6 +581,7 @@ def _sync_ledger(path: pathlib.Path | None = None, *, want_runs: bool = True, wa
                     if isinstance(tr, dict):
                         entry.tail_row = (entry.line_count, tr)
                 entry.summary = None
+                entry.compaction_summary = None
             entry.sig = sig
         if want_summary and entry.summary is not None:
             return {}, entry.filled, [], {"engines": [dict(r) for r in entry.summary["engines"]], "note": entry.summary["note"]}
