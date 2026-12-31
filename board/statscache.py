@@ -25,7 +25,7 @@ import time
 from pathlib import Path
 from typing import Any
 
-from . import cleanup, config, periods, stats, store, usage, measurements, generations, quality
+from . import cleanup, config, engines, periods, stats, store, usage, measurements, generations, quality
 
 # the lines of the decision log the stats read: the metrics' (stats.py) and the period numbers' (periods.py)
 DECISION_MARKS = ('"ask-user"', '"pause"', '"park"', '"complete"', '"failover"', '"not-repeated"', '"review-',
@@ -202,7 +202,7 @@ class Inputs:
         """The stream resolve_own_runs differences a run within; a run it never differences is a stream of its own."""
         if r.get("suspect") or usage.codex_unreported(r):
             return "", rid
-        return str(r.get("engine") or "claude"), str(r.get("session") or r.get("thread") or rid)
+        return str(r.get("engine") or engines.CLAUDE), str(r.get("session") or r.get("thread") or rid)
 
     def own_runs(self) -> dict[str, Any]:
         """usage.resolve_own_runs over the timed runs, working again only the streams of runs changed since the last call."""
