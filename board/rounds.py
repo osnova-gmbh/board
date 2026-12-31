@@ -514,7 +514,7 @@ def _orphan_handoffs(now_s: float, listed: set[str], continues: list[dict[str, A
         t["updated"] = store.now()
         store.log_decision({"thread": tid, "decision": "ask-user", "source": "rule", "reason": t["needs"]})
         super_agent.record_escalation(tid, textrules.short(str(t.get("title") or tid), 100), reason, "handoff",
-                                      f"handoff:{tid}:{n}:{why}")
+                                      f"handoff:{tid}:{n}:{item}")
         changed = True
     return changed
 
