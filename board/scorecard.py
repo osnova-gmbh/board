@@ -1,6 +1,6 @@
 """Build the two rolling scorecards once for each immutable snapshot."""
 
-import time
+import datetime
 from bisect import bisect_left
 from itertools import accumulate, pairwise
 from collections import Counter
@@ -417,9 +417,14 @@ def _quality_index(facts: Row) -> dict[str, list[Row]]:
 TREND_BUCKETS = {7: (m.DAY, 14), 1: (2 * 3600, 12)}
 
 
+_EPOCH_UTC = datetime.datetime(1970, 1, 1, tzinfo=datetime.UTC)
+
+
 def _trend_label(at: float, step: float) -> str:
-    when = time.gmtime(at)
-    return time.strftime("%b %d", when).replace(" 0", " ") if step >= m.DAY else time.strftime("%H:%M", when)
+    when = _EPOCH_UTC + datetime.timedelta(seconds=at)
+    if step >= m.DAY:
+        return f"{when.strftime('%b')} {when.day}"
+    return when.strftime("%H:%M")
 
 
 def decisions_trend(facts: Row, days: int, filters: dict[str, list[str]] | None = None) -> Row:

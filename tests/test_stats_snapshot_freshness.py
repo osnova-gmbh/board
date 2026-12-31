@@ -383,6 +383,15 @@ def trend_facts(now, before=3, after=1):
                 stats=dict(events=events, answers=[]))
 
 
+def test_trend_labels_before_epoch():
+    assert scorecard._trend_label(-86400.0, 86400) == "Dec 31"
+    assert scorecard._trend_label(-60, 7200) == "23:59"
+    facts = trend_facts(5 * 86400)
+    scorecard.prepare(facts, {}, [], [])
+    trend = scorecard.decisions_trend(facts, 7)
+    assert trend["points"][0]["label"] == "Dec 23"
+
+
 def test_the_week_trend_has_fourteen_daily_points_and_shows_the_fall():
     now = 30 * m.DAY + 13 * 3600
     facts = trend_facts(now)
