@@ -1,6 +1,6 @@
 """Structural reliability watchdog for Board.
 
-Runs five bounded, single-purpose invariant checkers so threads, PRs, cloud guards,
+Runs six bounded, single-purpose invariant checkers so threads, PRs, cloud guards,
 delivery receipts, and scheduled/nightly CI signals recover automatically instead of staying silently stranded:
 
   1. check_pr_recovery       - active-repo open/conflicted/ejected PR recovery
@@ -8,6 +8,7 @@ delivery receipts, and scheduled/nightly CI signals recover automatically instea
   3. check_delivery_receipts - undelivered messages, pending inbox receipts, stale remoteWait
   4. check_stalled_threads   - orphaned working/running threads and 3-retry park/outage resurfacing
   5. check_nightly_ci        - scheduled/nightly fuzz, mutation, and video UAT failure auto-dispatch
+  6. check_zombie_reconciler - merged/complete/superseded zombies closed, orphaned handoffs continued or escalated
 
 Concurrency and isolation invariants:
   - store.lock is ALWAYS released before subprocess, git, network, or SQLite I/O.
@@ -46,6 +47,7 @@ from . import (
     pr_recovery,
     pr_sweep,
     production,
+    reconciler,
     rounds,
     runs,
     senders,
@@ -1135,6 +1137,21 @@ def check_nightly_ci(
     return ciwatch.check_nightly_signals(now, limit=budget, force=force)
 
 
+# ---- 6. Zombie & handoff reconciler ------------------------------------------------------------------------------------
+
+
+def check_zombie_reconciler(now_s: float | None = None, *, force: bool = False) -> dict[str, Any]:
+    """Bounded sweep of finished-but-open, superseded and orphaned-handoff threads (board/reconciler.py); throttled by
+    its own interval_s unless force. Counts only: the planned list stays out of the health snapshot."""
+    res = reconciler.run(CLOCK() if now_s is None else now_s, force=force)
+    out: dict[str, Any] = {k: res[k] for k in ("closed", "continued", "escalated") if k in res}
+    out["probed"] = len(res.get("probed") or [])
+    out["ran"] = bool(res.get("ran"))
+    if res.get("reason"):
+        out["skippedReason"] = str(res["reason"])
+    return out
+
+
 # ---- Watchdog orchestration, cadence, and health telemetry -----------------------------------------------------------
 
 
@@ -1144,13 +1161,14 @@ INVARIANTS: tuple[tuple[str, Callable[..., dict[str, Any]]], ...] = (
     ("delivery_receipts", check_delivery_receipts),
     ("stalled_threads", check_stalled_threads),
     ("nightly_ci", check_nightly_ci),
+    ("zombie_reconciler", check_zombie_reconciler),
 )
 
 
 def _action_count(result: dict[str, Any]) -> int:
     total = 0
     for key, val in result.items():
-        if key in ("checked", "skipped", "detected", "duplicatesSkipped"):
+        if key in ("checked", "skipped", "detected", "duplicatesSkipped", "probed"):
             continue
         if isinstance(val, int) and not isinstance(val, bool):
             total += val

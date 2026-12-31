@@ -609,6 +609,44 @@ def _tick(*, now: str | None = None, force_digest: bool = False) -> dict[str, An
     }
 
 
+MAX_ESCALATION_FINGERPRINTS = 1000
+
+
+def record_escalation(thread_id: str, title: str, summary: str, reason: str, fingerprint: str) -> bool:
+    """Surface one genuine blocker found outside the tick (the zombie reconciler) as a Tier 2 escalation in Super's
+    executive feed. Deduplicated by fingerprint for good (not only within the recent feed), so a blocker that stays is
+    reported once. Works the same in shadow and active mode and changes nothing but the feed. Returns whether it was
+    new."""
+    fp = hashlib.sha256(f"ext:{fingerprint}".encode()).hexdigest()[:16]
+    with store.lock:
+        box = _box_locked()
+        known = [str(x) for x in box.get("escalationFingerprints") or []]
+        if fp in known or any(str(item.get("fingerprint") or "") == fp for item in box["feed"]):
+            return False
+        box["feed"].append({
+            "id": f"sf_{uuid.uuid4().hex[:10]}",
+            "at": store.now(),
+            "kind": "escalation",
+            "tier": 2,
+            "mode": str(box["mode"]),
+            "title": textrules.short(str(title or thread_id), 80),
+            "message": textrules.short(str(summary or ""), 240),
+            "refs": {"thread_id": str(thread_id), "reason": str(reason or "")},
+            "fingerprint": fp,
+        })
+        if len(box["feed"]) > MAX_FEED_ITEMS:
+            del box["feed"][:-MAX_FEED_ITEMS]
+        box["escalationFingerprints"] = (known + [fp])[-MAX_ESCALATION_FINGERPRINTS:]
+    store.log_decision({
+        "thread": str(thread_id),
+        "decision": "super-escalation",
+        "source": "super",
+        "reason": textrules.short(str(summary or ""), 240),
+        "kind": str(reason or ""),
+    })
+    return True
+
+
 def retire_watch() -> list[str]:
     """The board's own auto-retire of finished scoped orchestrators, which Super's shadow mode must not bypass:
     in shadow the retire is only a counterfactual, in active mode it is done."""
