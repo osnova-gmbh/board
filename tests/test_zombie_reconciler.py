@@ -181,7 +181,17 @@ class NeverClosed(ReconcilerBase):
 
 
 class CompleteThreads(ReconcilerBase):
-    def test_complete_read_only_thread_is_closed_after_grace(self):
+    def auto_accept(self, on: bool) -> None:
+        example = json.loads((HERE / "board-settings.example.json").read_text(encoding="utf-8"))
+        example["auto_accept_complete"] = on
+        path = TMP / f"settings-{on}.json"
+        path.write_text(json.dumps(example), encoding="utf-8")
+        old = config.SETTINGS_FILE
+        config.SETTINGS_FILE = path
+        self.addCleanup(setattr, config, "SETTINGS_FILE", old)
+
+    def test_complete_read_only_thread_is_closed_after_grace_when_auto_accept_is_on(self):
+        self.auto_accept(True)
         self.put(work("T30", complete=True, handoff={"item": "report"}, parked={"on": "orchestrator"}))
         self.put(work("T31", age_s=60, complete=True))
         self.sweep()
@@ -191,9 +201,25 @@ class CompleteThreads(ReconcilerBase):
         self.assertEqual(self.thread("T31")["status"], "need")
 
     def test_last_decision_complete_counts_as_complete(self):
+        self.auto_accept(True)
         self.put(work("T32", lastDecision={"kind": "complete", "at": stamp(9000)}))
         self.sweep()
         self.assertEqual(self.thread("T32")["status"], "done")
+
+    def test_without_auto_accept_a_complete_zombie_only_leaves_waiting_for_the_accept_row(self):
+        self.auto_accept(False)
+        self.put(work("T33", complete=True, handoff={"item": "report"}, parked={"on": "orchestrator"}))
+        self.put(work("T34", complete=True))
+        rep = self.sweep()
+        t = self.thread("T33")
+        self.assertEqual(t["status"], "need")
+        self.assertTrue(t["complete"])
+        self.assertNotIn("handoff", t)
+        self.assertNotIn("parked", t)
+        self.assertEqual(rep["surfaced"], 1)
+        self.assertIn("zombie-complete-surfaced", decisions_of("T33"))
+        self.assertEqual(self.thread("T34")["status"], "need")      # already in the accept row: nothing to do
+        self.assertEqual(rep["closed"], 0)
 
 
 class OrphanedHandoffs(ReconcilerBase):
@@ -312,6 +338,11 @@ class DryRunAndCadence(ReconcilerBase):
         self.assertEqual(self.gh_calls, [])
         self.assertEqual(self.started, [])
         self.assertEqual((rep["closed"], rep["continued"], rep["escalated"]), (0, 0, 0))
+
+    def test_first_unforced_sweep_waits_one_interval_after_start(self):
+        reconciler._last_sweep = NOW
+        self.assertEqual(reconciler.run(NOW + 5, cfg=dict(CFG))["reason"], "throttled")
+        self.assertTrue(reconciler.run(NOW + 5, cfg=dict(CFG), force=True)["ran"])
 
     def test_interval_throttles_unforced_sweeps_and_disabled_skips(self):
         cfg = dict(CFG, interval_s=300)

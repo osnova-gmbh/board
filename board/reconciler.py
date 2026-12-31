@@ -7,7 +7,9 @@ module sweeps them from time to time (watchdog.check_zombie_reconciler), in five
 
   1. refresh the GitHub state of idle threads' open/unknown pull requests (a few per sweep, outside the lock);
   2. close idle threads whose pull request is verifiably merged (an owner/production hold is escalated instead);
-  3. close idle threads that are verifiably complete with no open pull request and no open question;
+  3. close idle threads that are verifiably complete with no open pull request and no open question, when the owner's
+     guarded auto-accept (auto_accept_complete) is on; otherwise only clear their stale hand-over so they show in the
+     owner's accept row;
   4. continue orphaned stale handoffs (at most max_auto_continues times), then escalate them as blockers;
   5. close paused threads whose closed pull request was superseded; escalate the other closed ones.
 
@@ -49,7 +51,7 @@ RETRY_LIMIT = 3
 
 CLOCK: Callable[[], float] = time.time
 _sweep_lock = threading.Lock()
-_last_sweep = 0.0
+_last_sweep = time.time()     # the first unforced sweep waits one interval after start: restart recovery goes first
 
 
 def settings(raw: dict[str, Any] | None = None) -> dict[str, Any]:
@@ -171,6 +173,12 @@ def _blocked_reason(tid: str, t: dict[str, Any]) -> str:
 # ---- planning ---------------------------------------------------------------------------------------------------------
 
 
+def accept_delay_s() -> int | None:
+    """The owner's guarded auto-accept delay for complete threads (None: the owner accepts them by hand)."""
+    from . import decisions
+    return decisions.auto_accept_delay_seconds()
+
+
 def _act(tid: str, t: dict[str, Any], action: str, phase: str, reason: str, **extra: Any) -> dict[str, Any]:
     return {"thread": tid, "action": action, "phase": phase, "reason": reason,
             "updated": str(t.get("updated") or ""), "title": textrules.short(str(t.get("title") or tid), 100), **extra}
@@ -217,7 +225,14 @@ def plan_thread(tid: str, t: dict[str, Any], now: float, cfg: dict[str, Any], bu
         if (idle < cfg["complete_grace_s"] or hard or _open_question(t) or t.get("waitFor") or t.get("startWhen")
                 or (isinstance(t.get("trunkQueue"), dict) and t["trunkQueue"].get("state") in MOVED_TRUNK)):
             return None
-        return _act(tid, t, "close", "complete", "verified complete, nothing open")
+        delay = accept_delay_s()
+        if delay is not None and idle >= delay:
+            return _act(tid, t, "close", "complete", "verified complete, nothing open")
+        # The owner accepts complete threads themselves (auto_accept_complete off): only take it out of the waiting
+        # limbo, so it shows in the owner's accept row instead of rotting in "waiting".
+        if t.get("handoff") or t.get("parked"):
+            return _act(tid, t, "surface", "complete", "verified complete; stale hand-over cleared for acceptance")
+        return None
 
     # Phase 4: orphaned/stale handoff.
     if t.get("handoff") and not t.get("complete"):
@@ -355,6 +370,23 @@ def _settle_cards(tid: str) -> int:
     return settled
 
 
+def _surface(act: dict[str, Any]) -> bool:
+    from . import rounds
+    tid = act["thread"]
+    with store.lock:
+        t = _still(act)
+        if t is None:
+            return False
+        t.pop("handoff", None)
+        t.pop("parked", None)
+        rounds.box()["seen"].pop(tid, None)
+        t["status"] = "need"
+        t["updated"] = store.now()
+    store.log_decision({"thread": tid, "decision": "zombie-complete-surfaced", "source": ACTOR,
+                        "reason": act["reason"]})
+    return True
+
+
 def _escalate(act: dict[str, Any]) -> bool:
     """Surface the blocker to Super's feed. Returns whether it was new (deduplicated by fingerprint)."""
     from . import super_agent
@@ -421,6 +453,7 @@ def _continue(act: dict[str, Any]) -> bool:
 
 APPLY: dict[str, Callable[[dict[str, Any]], bool]] = {
     "close": _close,
+    "surface": _surface,
     "escalate": _escalate,
     "escalate-handoff": _escalate_handoff,
     "continue": _continue,
@@ -434,7 +467,7 @@ def run(now_s: float | None = None, *, dry_run: bool = False, force: bool = Fals
     now = CLOCK() if now_s is None else float(now_s)
     cfg = cfg or settings()
     report: dict[str, Any] = {"ran": False, "dryRun": bool(dry_run), "planned": [], "probed": [],
-                              "closed": 0, "continued": 0, "escalated": 0, "skippedStale": 0}
+                              "closed": 0, "surfaced": 0, "continued": 0, "escalated": 0, "skippedStale": 0}
     if not cfg["enabled"] and not force:
         report["reason"] = "disabled"
         return report
@@ -468,7 +501,7 @@ def run(now_s: float | None = None, *, dry_run: bool = False, force: bool = Fals
         report["planned"].extend(plans)
         if dry_run:
             return report
-        counts = {"close": "closed", "continue": "continued", "escalate": "escalated", "escalate-handoff": "escalated"}
+        counts = {"close": "closed", "surface": "surfaced", "continue": "continued", "escalate": "escalated", "escalate-handoff": "escalated"}
         for act in plans:
             try:
                 done = APPLY[act["action"]](act)

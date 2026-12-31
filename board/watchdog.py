@@ -1144,7 +1144,7 @@ def check_zombie_reconciler(now_s: float | None = None, *, force: bool = False) 
     """Bounded sweep of finished-but-open, superseded and orphaned-handoff threads (board/reconciler.py); throttled by
     its own interval_s unless force. Counts only: the planned list stays out of the health snapshot."""
     res = reconciler.run(CLOCK() if now_s is None else now_s, force=force)
-    out: dict[str, Any] = {k: res[k] for k in ("closed", "continued", "escalated") if k in res}
+    out: dict[str, Any] = {k: res[k] for k in ("closed", "surfaced", "continued", "escalated") if k in res}
     out["probed"] = len(res.get("probed") or [])
     out["ran"] = bool(res.get("ran"))
     if res.get("reason"):

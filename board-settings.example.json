@@ -189,5 +189,5 @@
   "max_auto_continues": 2,
   "batch_limit": 32
  },
- "_zombie_reconciler": "Periodic sweep (board/reconciler.py, run by the watchdog) that closes idle threads whose PR is verifiably merged, verified-complete threads with nothing open, and paused threads whose closed PR was superseded; continues orphaned stale handoffs up to max_auto_continues times, then escalates them to Super. Seconds for every *_s value; pr_probe_budget GitHub PR lookups and batch_limit actions per sweep."
+ "_zombie_reconciler": "Periodic sweep (board/reconciler.py, run by the watchdog) that closes idle threads whose PR is verifiably merged, verified-complete threads with nothing open (only when auto_accept_complete is on; otherwise their stale hand-over is cleared so they show in the accept row), and paused threads whose closed PR was superseded; continues orphaned stale handoffs up to max_auto_continues times, then escalates them to Super. Seconds for every *_s value; the first sweep runs one interval after start; pr_probe_budget GitHub PR lookups and batch_limit actions per sweep."
 }
