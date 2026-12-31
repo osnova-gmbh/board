@@ -76,7 +76,7 @@ class ThreeToSixOptionPipeline(unittest.TestCase):
         self._state = store.state
         self._save = store.save_and_push
         self._log = store.log_decision
-        store.save_and_push = lambda: None
+        store.save_and_push = lambda *a, **k: None
         store.log_decision = lambda e: None
         store.state = {"threads": {}, "messages": [], "permissions": [], "batches": {}}
 

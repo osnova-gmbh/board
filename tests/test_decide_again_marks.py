@@ -110,7 +110,7 @@ def until(cond, timeout=10.0):
 class PageMarksWhatTheServerDecidesAgain(unittest.TestCase):
     def setUp(self):
         self._save, self._decide = store.save_and_push, decisions.decide_next
-        store.save_and_push = lambda: None
+        store.save_and_push = lambda *a, **k: None
         store.procs.clear()
         decisions._again.clear()
         store.state["permissions"] = []

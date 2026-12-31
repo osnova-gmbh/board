@@ -146,7 +146,7 @@ def test_paid_caps_block_real_dispatch_and_driver_before_launch(tmp_path, monkey
     msg = {"id": "m1", "thread": "T1", "text": "work", "state": "queued"}
     monkeypatch.setattr(store, "state", {"threads": {"T1": t}, "messages": [msg]})
     # Isolate only UI broadcasting; admission, disk ledger and driver execute real code.
-    monkeypatch.setattr(store, "save_and_push", lambda: None)
+    monkeypatch.setattr(store, "save_and_push", lambda *a, **k: None)
     usage.LEDGER.write_text(json.dumps({"ev": "start", "run": "r1", "thread": "T1", "engine": "pi", "cost": 5, "at": time.time()}) + "\n")
     runs.start_run("T1", msg)
     assert msg["state"] == "failed" and "per thread" in msg["answer"]

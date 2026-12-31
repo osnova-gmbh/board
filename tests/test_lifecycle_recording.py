@@ -111,7 +111,7 @@ class RequestOrigin(unittest.TestCase):
         self.addCleanup(setattr, runs, "start_run", runs.start_run)
         self.addCleanup(setattr, store, "save_and_push", store.save_and_push)
         runs.start_run = lambda tid, msg: None
-        store.save_and_push = lambda: None
+        store.save_and_push = lambda *a, **k: None
 
     def test_typed_text_and_button_clicks_have_separate_channels(self):
         for via, channel in (("typed", "page-typed"), ("button", "page-button")):
