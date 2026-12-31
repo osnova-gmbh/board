@@ -65,7 +65,8 @@ def read_process_start_ns(pid: int) -> int | None:
         from board.peers import started
 
         stamp = started(pid)
-        return stamp * 100 if stamp is not None else None
+        # Convert 100 ns FILETIME since 1601 to Unix ns so it fits SQLite INTEGER.
+        return (stamp - 116_444_736_000_000_000) * 100 if stamp is not None else None
     if sys.platform.startswith("linux"):
         try:
             return _linux_stat(pid)[0]
