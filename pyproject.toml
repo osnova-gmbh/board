@@ -28,6 +28,7 @@ exclude = [
 "authority.example.md" = "board/_assets/authority.example.md"
 "policy.example.json" = "board/_assets/policy.example.json"
 "deploy/vps" = "board/_assets/deploy/vps"
+"plugins/template" = "board/_assets/plugins/template"
 
 [dependency-groups]
 # Everything an agent needs to test and check the board locally: `uv sync` installs it into .venv with the above.
@@ -54,6 +55,7 @@ ignore = ["E501", "E731", "S603", "S607", "RUF001", "RUF002", "RUF003"]
 [tool.ruff.lint.per-file-ignores]
 # Preserve compact legacy test setup; application code enforces E701/E702.
 "tests/*" = ["S101", "S108", "S105", "S106", "E402", "E702"]
+"plugins/template/tests/*" = ["S101", "E402"]
 
 [tool.mypy]
 python_version = "3.11"

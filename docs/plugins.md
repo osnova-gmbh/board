@@ -78,6 +78,21 @@ Optional bundled `plugin.json`:
 
 ---
 
+## Quickstart from Template
+
+`plugins/template/` is a ready-to-install standard plugin (`plugin.json`, `plugin.py`, `README.md`, `tests/test_plugin.py`) with a `ping`/`status` action, persisted state and a scoped event. Scaffold your own copy:
+
+```bash
+board plugin init my-plugin [--dir <parent-dir>] [--name "My Plugin"] [--description "What it does."] [--force]
+board plugin install ./my-plugin
+board plugin enable my-plugin
+python -m pytest my-plugin/tests
+```
+
+`init` creates `<parent-dir>/<plugin-id>/` (default: the current directory) with the id, class name, display name and description filled in; it works from a checkout and from an installed wheel (the template ships as package data). It rejects invalid, reserved and built-in ids (such as `storage-manager`), UNC and symlinked paths, and an existing non-empty target unless `--force` is given. The result installs with zero edits.
+
+---
+
 ## Minimal Working Example
 
 Create a directory `my-heartbeat/` with two files:
@@ -241,6 +256,7 @@ Every plugin implements the `BoardPlugin` protocol (or subclasses `board.plugins
 ```bash
 board plugin list [--json] [--data <DIR>]
 board plugin install <PATH_TO_DIR_OR_ZIP> [--force] [--data <DIR>]
+board plugin init <PLUGIN_ID> [--dir <DIR>] [--name <NAME>] [--description <TEXT>] [--force]
 board plugin remove <PLUGIN_ID> [--data <DIR>]
 board plugin enable <PLUGIN_ID> [--data <DIR>]
 board plugin disable <PLUGIN_ID> [--data <DIR>]

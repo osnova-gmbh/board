@@ -1427,6 +1427,89 @@ def install_plugin(
     }
 
 
+TEMPLATE_ASSET_DIR = "plugins/template"
+TEMPLATE_FILES = ("plugin.json", "plugin.py", "README.md", "tests/test_plugin.py")
+_TEMPLATE_ID, _TEMPLATE_CLASS, _TEMPLATE_NAME = "my-plugin", "MyPlugin", "My Plugin"
+_TEMPLATE_DESCRIPTION = "A standard Board plugin template."
+
+
+def _plugin_class_name(plugin_id: str) -> str:
+    words = [w for w in re.split(r"[-_]+", plugin_id) if w]
+    name = "".join(w[:1].upper() + w[1:] for w in words) + "Plugin"
+    return name if name[0].isalpha() else "Plugin" + name
+
+
+def _clean_text(value: str, field: str, limit: int) -> str:
+    text = str(value).strip()
+    if not text or len(text) > limit:
+        raise ValueError(f"{field} must be a non-empty string (<= {limit} chars)")
+    if any(ch in text for ch in '"\\') or any(ord(ch) < 32 for ch in text):
+        raise ValueError(f"{field} must be single-line text without quotes or backslashes")
+    return text
+
+
+def init_plugin_template(
+    plugin_id: str,
+    *,
+    target_dir: str | os.PathLike[str] | None = None,
+    name: str | None = None,
+    description: str | None = None,
+    force: bool = False,
+) -> pathlib.Path:
+    """Scaffold a ready-to-install drop-in plugin from the bundled ``plugins/template`` assets.
+
+    ``target_dir`` is the parent directory (default: the current directory); the plugin is created in
+    ``<target_dir>/<plugin_id>``. Refuses reserved/built-in ids, UNC paths and symlinks, and refuses a non-empty
+    existing directory unless ``force``. Returns the created directory.
+    """
+    if not valid_plugin_id(plugin_id) or plugin_id in BUILTIN_PLUGIN_IDS:
+        raise ValueError(f"invalid or reserved plugin id: {plugin_id!r} (use a lowercase slug: a-z, 0-9, -, _)")
+    display = _clean_text(name if name is not None else " ".join(w.capitalize() for w in re.split(r"[-_]+", plugin_id) if w), "name", 120)
+    desc = _clean_text(description if description is not None else f"Board plugin {plugin_id}.", "description", 500)
+    parent_str = os.fspath(target_dir) if target_dir is not None else "."
+    if not parent_str.strip() or "\0" in parent_str or config.is_unc(parent_str):
+        raise ValueError("target directory must be a local path (UNC network paths are not permitted)")
+    parent = pathlib.Path(parent_str)
+    if _is_link(parent):
+        raise ValueError("target directory must not be a symbolic link")
+    dest = parent / plugin_id
+    if _is_link(dest):
+        raise ValueError("plugin directory must not be a symbolic link")
+    if dest.exists():
+        if not dest.is_dir():
+            raise ValueError(f"target exists and is not a directory: {dest}")
+        if any(dest.iterdir()) and not force:
+            raise FileExistsError(f"target directory is not empty: {dest} (pass --force to overwrite)")
+
+    class_name = _plugin_class_name(plugin_id)
+    rendered: dict[str, str] = {}
+    for rel in TEMPLATE_FILES:
+        text = config.read_asset_text(f"{TEMPLATE_ASSET_DIR}/{rel}")
+        if rel == "plugin.json":
+            manifest = json.loads(text)
+            manifest.update({"id": plugin_id, "name": display, "description": desc})
+            text = json.dumps(manifest, indent=2, ensure_ascii=False) + "\n"
+        else:
+            text = (text.replace(_TEMPLATE_DESCRIPTION, desc).replace(_TEMPLATE_CLASS, class_name)
+                    .replace(_TEMPLATE_NAME, display).replace(_TEMPLATE_ID, plugin_id))
+        rendered[rel] = text
+    validate_manifest(json.loads(rendered["plugin.json"]))
+
+    for rel in rendered:
+        sub = dest
+        for seg in rel.split("/")[:-1]:
+            sub = sub / seg
+            if _is_link(sub):
+                raise ValueError(f"symbolic links are not allowed in the target: {sub}")
+        if _is_link(dest / rel):
+            raise ValueError(f"symbolic links are not allowed in the target: {dest / rel}")
+    for rel, text in rendered.items():
+        out = dest / rel
+        out.parent.mkdir(parents=True, exist_ok=True)
+        out.write_text(text, encoding="utf-8", newline="\n")
+    return dest
+
+
 def remove_plugin(
     plugin_id: str,
     *,
