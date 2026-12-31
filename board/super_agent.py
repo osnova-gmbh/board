@@ -636,7 +636,7 @@ def record_escalation(thread_id: str, title: str, summary: str, reason: str, fin
         })
         if len(box["feed"]) > MAX_FEED_ITEMS:
             del box["feed"][:-MAX_FEED_ITEMS]
-        box["escalationFingerprints"] = (known + [fp])[-MAX_ESCALATION_FINGERPRINTS:]
+        box["escalationFingerprints"] = [*known, fp][-MAX_ESCALATION_FINGERPRINTS:]
     store.log_decision({
         "thread": str(thread_id),
         "decision": "super-escalation",

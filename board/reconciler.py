@@ -154,7 +154,8 @@ def _blocked_reason(tid: str, t: dict[str, Any]) -> str:
         return "automatic retries exhausted"
     if t.get("chainExhausted"):
         return "every engine of the order failed"
-    parked = t.get("parked") if isinstance(t.get("parked"), dict) else {}
+    raw_parked = t.get("parked")
+    parked: dict[str, Any] = raw_parked if isinstance(raw_parked, dict) else {}
     try:
         if int(parked.get("retries") or 0) >= RETRY_LIMIT:
             return f"unrecoverable after {parked.get('retries')} retries"
@@ -226,7 +227,8 @@ def plan_thread(tid: str, t: dict[str, Any], now: float, cfg: dict[str, Any], bu
             return None
         if isinstance(t.get("trunkQueue"), dict) and t["trunkQueue"].get("state") in MOVED_TRUNK:
             return None
-        lim = t.get("limit") if isinstance(t.get("limit"), dict) else {}
+        raw_lim = t.get("limit")
+        lim: dict[str, Any] = raw_lim if isinstance(raw_lim, dict) else {}
         if store.ts(lim.get("until")) > now:
             return None
         item = textrules.short(str((t.get("handoff") or {}).get("item") or "the hand-over"), 160) \
@@ -397,7 +399,7 @@ def _continue(act: dict[str, Any]) -> bool:
         t = _still(act)
         if t is None:
             return False
-        before = {k: t[k] for k in ("handoff", "parked", "status") if k in t}
+        before: dict[str, Any] = {k: t[k] for k in ("handoff", "parked", "status") if k in t}
         t.pop("handoff", None)
         t.pop("parked", None)
         rounds.box()["seen"].pop(tid, None)
