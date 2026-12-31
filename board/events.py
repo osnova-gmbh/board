@@ -1,5 +1,6 @@
 """Events for ORCH: how important each engine decision is (board-settings.json), and the pending events in the state."""
 import json
+import re
 import time
 from typing import Any
 from . import config, store, textrules
@@ -15,6 +16,18 @@ EVENT_WORDS = {"ask-user": "asks you", "pause": "paused", "complete": "complete"
                "pr-recovery": "PR repair needs judgement or exhausted its retries",
                "trunk-ejection": "PR ejected from Trunk Merge Queue (needs rebase/fix or a fresh thread)",
                "disk-pressure": "low disk space on board storage"}
+
+
+PLUGIN_KIND_RE = re.compile(r"^plugin:[A-Za-z0-9][A-Za-z0-9_.-]{0,63}:[A-Za-z0-9][A-Za-z0-9_.:-]{0,63}$")
+PLUGIN_EVENT_RE = PLUGIN_KIND_RE
+
+
+def known_kind(kind: str) -> bool:
+    """A built-in event word, or a plugin's own plugin:<id>:<kind> (safe characters, bounded length)."""
+    return kind in EVENT_WORDS or bool(PLUGIN_KIND_RE.fullmatch(kind))
+
+
+is_valid_kind = known_kind
 
 
 def event_settings() -> dict[str, Any]:
@@ -65,21 +78,35 @@ def events_box() -> dict[str, Any]:
     return store.state.setdefault("orchEvents", {"pending": [], "sent": []})
 
 
-def record_event(tid: str, kind: str, line: str, level: str | None = None, now_s: float | None = None,
-                 detail: str = "", batch: str = "") -> bool:
-    """An engine decision the orchestrator should hear about. Never about ORCH; a probe counts under its parent.
-    detail: lines the board gathered for it (a finished batch's report), sent below the event lines."""
-    if kind not in EVENT_WORDS or tid == "ORCH":
-        return False
-    now_s = now_s or time.time()
-    level = level or event_level(kind, "")
+def resolve_target(tid: str, line: str) -> tuple[str, str]:
+    """A probe's event counts under its parent thread (idempotent: a parent is never a probe)."""
     with store.lock:
         t = store.state["threads"].get(tid) or {}
         if t.get("kind") == "probe" and t.get("spawned_by"):
-            line, tid = f"probe {tid}: {line}", t["spawned_by"]
-            t = store.state["threads"].get(tid) or {}
-        if tid == "ORCH":
-            return False
+            return t["spawned_by"], f"probe {tid}: {line}"
+    return tid, line
+
+
+def record_event(tid: str, kind: str, line: str, level: str | None = None, now_s: float | None = None,
+                 detail: str = "", batch: str = "", *, respect_scope: bool = True) -> bool:
+    """An engine decision the orchestrator should hear about. Never about ORCH; a probe counts under its parent.
+    detail: lines the board gathered for it (a finished batch's report), sent below the event lines.
+    When respect_scope is True, threads owned by an active scoped batch orchestrator route to that orchestrator's
+    inbox instead of Base ORCH."""
+    if not known_kind(kind) or tid == "ORCH":
+        return False
+    now_s = now_s or time.time()
+    level = level or event_level(kind, "")
+    tid, line = resolve_target(tid, line)
+    if tid == "ORCH":
+        return False
+    if respect_scope:
+        from . import multi_orch
+        # a scoped inbox keeps its own copy and mirrors the event into this box, so Base ORCH still hears it
+        if multi_orch.route_event_if_scoped(tid, kind, line, level, now_s=now_s, detail=detail, batch=batch) is not None:
+            return True
+    with store.lock:
+        t = store.state["threads"].get(tid) or {}
         box = events_box()
         ev = {"thread": tid, "title": t.get("title", ""), "decision": kind, "line": textrules.short(line, 160), "at": now_s, "level": level}
         if detail:

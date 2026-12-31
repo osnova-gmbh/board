@@ -26,11 +26,19 @@ CARD_LIMIT_MS = 7 * 24 * 3600 * 1000       # Claude Code's own limits for one qu
 # by the same relative paths in both.
 HOOK, BRIDGE, GATE, GATE_TS = "board/gates/policy_hook.py", "board/gates/perm_mcp.py", "board/gates/pi_gate.py", "board/gates/pi_gate.ts"
 # The adapter file in deploy/vps is there because policy.py reads the provider CLI's name from it (the only place that names it).
-ADAPTER_FILES = tuple(sorted(f"deploy/vps/{p.name}" for p in (config.HERE / "deploy" / "vps").glob("*.py")
-                             if re.search(r'^CLI = "', p.read_text(encoding="utf-8"), re.M)))
+_ADAPTER_DIR = config.asset_dir("deploy/vps", base=config.HERE)
+ADAPTER_FILES = tuple(sorted(f"deploy/vps/{p.name}" for p in _ADAPTER_DIR.glob("*.py")
+                             if re.search(r'^CLI = "', p.read_text(encoding="utf-8"), re.M))) if _ADAPTER_DIR.is_dir() else ()
 RUNTIME_FILES = (HOOK, BRIDGE, "board/policy.py", "board/ghcalls.py", GATE, GATE_TS, *ADAPTER_FILES)
 _runtime: dict[str, Any] = {}
 _runtime_lock = threading.Lock()
+
+
+def _read_runtime_file(name: str) -> bytes:
+    direct = config.HERE / name
+    if direct.is_file():
+        return direct.read_bytes()
+    return config.read_asset_bytes(name, base=config.HERE)
 
 
 def runtime() -> tuple[pathlib.Path, str]:
@@ -38,7 +46,7 @@ def runtime() -> tuple[pathlib.Path, str]:
     run's start) checks the copy against it and writes back any file that was changed since."""
     with _runtime_lock:
         if not _runtime:
-            raw = {name: (config.HERE / name).read_bytes() for name in RUNTIME_FILES}
+            raw = {name: _read_runtime_file(name) for name in RUNTIME_FILES}
             tag = hashlib.sha256(b"".join(raw[n] for n in RUNTIME_FILES)).hexdigest()[:16]
             base = config.DATA / "runtime"
             for old in base.iterdir() if base.is_dir() else []:      # copies nobody has used for a month
@@ -94,10 +102,24 @@ def edit_rules(never: bool = True) -> dict[str, list[str]]:
         if re.match(r"^[A-Za-z]:/", s):
             s = "/" + s[0].lower() + s[2:]
         return f"Edit(/{s}{tail})"
-    rights = [config.HERE / "policy.json", config.HERE / "authority.md", config.HERE / "board-settings.json"]
+    raw_rights = [
+        policy.POLICY_FILE,
+        config.AUTHORITY_FILE,
+        config.SETTINGS_FILE,
+        config.HERE / "policy.json",
+        config.HERE / "authority.md",
+        config.HERE / "board-settings.json",
+    ]
     pfile = os.environ.get("BOARD_POLICY") or ""
     if pfile and pfile not in policy.PRESETS:
-        rights.append(pathlib.Path(pfile))
+        raw_rights.append(pathlib.Path(pfile))
+    rights: list[pathlib.Path] = []
+    seen_rights: set[str] = set()
+    for rp in raw_rights:
+        key = rule(rp)
+        if key not in seen_rights:
+            seen_rights.add(key)
+            rights.append(rp)
     live = [(config.DATA / name, "") for name in ("board.db", "board.db-wal", "board.db-shm", "state.pre-sqlite.json")]
     live += [(config.STATE_FILE, ""), (config.DATA / "runtime", "/**"), (config.PENDING, "/**"), (config.DECISIONS, "/**"),
             (config.DATA, "/mcp-*.json"), (config.DATA / "runs", "/**")]

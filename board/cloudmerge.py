@@ -31,7 +31,7 @@ from . import events, mergequeue, ownbranches, policy, retries, status, store
 from .engines.caps import ANTIGRAVITY, CODEX
 
 REQUEST = re.compile(
-    r"(?i)MERGE REQUEST[*_`]*[ \t]*:[ \t*_`]*\[?([\w.-]+/[\w.-]+)[ \t]*#[ \t]*(\d{1,7})(?:\]\([^)\s]+\))?[*_`]*[ \t]+[*_`]*([0-9a-f]{40})\b"
+    r"(?i)MERGE REQUEST[*_`]*[ \t]*:[ \t*_`]*\[?([\w.-]+/[\w.-]+)[ \t]*#[ \t]*(\d{1,7})(?:\]\([^)\s]+\))?[*_`]*[ \t]+[*_`]*([0-9a-f]{40,64})\b"
 )
 # What may stand before a request on its line. Its own line, as asked: only markup. The condensed session log that
 # cloud_runner.py reads gives each message on one line, its line breaks turned into spaces (19 Dec: every cloud

@@ -848,7 +848,7 @@ def model_before(tid: str, t: Thread, msg: Message, sig: dict[str, Any]) -> bool
     asked = _asked_model(t) or str(sig.get("model") or "")
     refuse_claude(str(sig.get("model") or asked), tid)
     use = config.claude_in(asked)
-    if use == asked or t.get("hold") or t.get("held"):
+    if use == asked or t.get("hold"):
         return False
     if t.get("cloud"):
         cloud.off_refused(t)
@@ -868,11 +868,51 @@ def vm_parked(sig: dict[str, Any]) -> bool:
     return agy_vm_limit.operator_settings()["overflow_policy"] == "park"
 
 
+DAILY_WHY = "daily cloud VM limit"
+
+
+def why_of(sig: dict[str, Any], default: str = "native history unavailable") -> str:
+    """The ground of a signal in plain words: the daily cloud VM limit and the running-environment cap share a kind."""
+    if sig.get("vmLimit") == "daily_compute":
+        return DAILY_WHY
+    return WHY.get(str(sig.get("kind")), default)
+
+
+def vm_hold(tid: str, t: Thread, msg: Message, sig: dict[str, Any], answer: str = "") -> None:
+    """A VM limit the thread waits out on its own engine: held until the signal's exact reset (daily_compute) or
+    cooldown end (concurrent_env), never retried every few minutes, never marking the antigravity account out.
+    Under the lock."""
+    from . import limits
+    msg["state"] = "failed"
+    if answer:
+        msg["answer"] = answer
+    msg.pop("account", None)
+    limits.hold(tid, t, msg, "run", when=str(sig.get("until") or ""))
+
+
+def vm_refused(tid: str, t: Thread, msg: Message, err: Any, *,
+               available_cloud: frozenset[str] | set[str] | None = None) -> bool:
+    """plan_run refused a new cloud VM (agy_vm_limit.AgyVmLimitError). cloud_fallback and local_agy decisions move the
+    thread on by its order (a thread in the cloud never goes to the local PC); otherwise, or when nothing takes it,
+    it is held until the reset or cooldown with the whole refusal text. True when it moved. Under the lock."""
+    d = err.decision
+    kind = recognise.VM_DAILY if d.get("limitKind") == recognise.VM_DAILY else recognise.VM_CONCURRENT
+    sig = {"engine": engines.ANTIGRAVITY, "kind": "capacity", "when": "", "scope": THREAD_SCOPE, "vmLimit": kind,
+           "until": recognise.stamp(float(d.get("resetEpoch") or 0))}
+    msg["state"], msg["answer"] = "failed", err.message
+    if d.get("target") in ("cloud_fallback", "local_agy") and failover(tid, t, msg, sig, available_cloud=available_cloud):
+        return True
+    vm_hold(tid, t, msg, sig)
+    return False
+
+
 def failover(tid: str, t: Thread, msg: Message, sig: dict[str, Any], *,
              available_cloud: frozenset[str] | set[str] | None = None) -> bool:
     """msg's run ended at sig: when the user turned continuity on and an engine is next in line for the thread's kind,
     the thread moves there and the same message starts again (True). False leaves it to the wait for the reset.
     Under the lock. Callers holding store.lock pass pre-probed `available_cloud`."""
+    if os.environ.get("BOARD_NO_FAILOVER", "").strip().lower() in ("1", "true", "yes", "on") or t.get("no_failover") is True or config.setting("failover_disabled") is True:
+        return False
     if sig and model_before(tid, t, msg, sig):
         return True
     if t.get("adoptedPr") and not t.get("cloud"):
@@ -880,7 +920,7 @@ def failover(tid: str, t: Thread, msg: Message, sig: dict[str, Any], *,
     from . import comeback, retries
     from_cloud = bool(t.get("cloud"))
     if sig and sig.get("kind") == "model" and sig.get("engine") == CODEX_NAME and not from_cloud \
-            and not t.get("hold") and not t.get("held") and t.get("engine") == CODEX_NAME \
+            and not t.get("hold") and t.get("engine") == CODEX_NAME \
             and not config.own_model(t, CODEX_NAME):
         picked = config.codex_model(t)
         if picked != config.codex_model_last():
@@ -889,7 +929,7 @@ def failover(tid: str, t: Thread, msg: Message, sig: dict[str, Any], *,
             _checked.clear()
             _start_again(t, msg)
             return True
-    if not enabled() or not sig or (sig.get("kind") not in (*KINDS, *THREAD_KINDS) and not (from_cloud and sig.get("kind") == "observation")) or t.get("hold") or t.get("held"):
+    if not enabled() or not sig or (sig.get("kind") not in (*KINDS, *THREAD_KINDS) and not (from_cloud and sig.get("kind") == "observation")) or t.get("hold"):
         return False
     if sig["kind"] in KINDS and msg.get("state") not in ("failed", "answered", "stopped") and comeback.awaited(engine_of(t)):
         return False                       # before a start, on an old mark: the probe answers first whether it still holds
@@ -902,7 +942,7 @@ def failover(tid: str, t: Thread, msg: Message, sig: dict[str, Any], *,
     kind = kind_of(tid, t)
     if chain_spent(t, kind):
         exhaust(tid, t, msg, f"every engine in your {kind} order failed within {CHAIN_HOURS} h, the last with "
-                             f"{WHY.get(str(sig['kind']), 'native history unavailable')} on {src_cloud or t.get('engine') or engines.CLAUDE}",
+                             f"{why_of(sig)} on {src_cloud or t.get('engine') or engines.CLAUDE}",
                 str(sig["kind"]))
         return False
     old = str(t.get("engine") or engines.CLAUDE)
@@ -918,7 +958,7 @@ def failover(tid: str, t: Thread, msg: Message, sig: dict[str, Any], *,
     # paid/metered pi or local PC.
     if cloud_only and (new not in cloud.PROVIDERS or new == src_cloud):
         return False
-    why = "native history unavailable" if sig["kind"] == "observation" else WHY[str(sig["kind"])]
+    why = "native history unavailable" if sig["kind"] == "observation" else why_of(sig)
     t.pop("chainExhausted", None)
     wip = "" if from_cloud else wip_commit(tid, t, why)
     keep_named(t)
@@ -1096,7 +1136,7 @@ def rehome_one(tid: str, t: Thread, *, available_cloud: frozenset[str] | set[str
     if t.get("adoptedPr") and not t.get("cloud"):
         return {}                                    # local repair threads keep their existing engine
     if t.get("status") == "done" or tid in store.procs or t.get("run") == "running" or t.get("deciding") \
-            or t.get("held") or t.get("hold"):
+            or t.get("hold"):
         return {}
     old = engine_of(t)
     if not is_out(old, now):

@@ -579,6 +579,8 @@ class DiskPressureAndLiveHttp(unittest.TestCase):
 
     def test_live_http_storage_inventory_cleanup_health_and_run_settings(self) -> None:
         _, repo = _make_git_repo_with_origin(self.work)
+        agy_history = self.work / "cli-history"
+        agy_history.mkdir()
         uat_old = repo / "uat-artifacts" / "old-browser-run"
         uat_old.mkdir(parents=True)
         (uat_old / "shot.png").write_bytes(b"k" * 2048)
@@ -590,6 +592,7 @@ class DiskPressureAndLiveHttp(unittest.TestCase):
                 "repo_roots": [str(repo)],
                 "scratch_dirs": [str(repo / "uat-artifacts")],
                 "artifacts_min_age_hours": 72,
+                "agy_cli_dir": str(agy_history),
             }
         }), encoding="utf-8")
 
@@ -1019,7 +1022,7 @@ class AgyCliHistoryCleanup(unittest.TestCase):
             pressure_override="critical", policy_override=pol,
         )
         for item in inv["categories"]["agy_cli_history"]["items"]:
-            if pathlib.Path(item["path"]) in tops:
+            if pathlib.Path(item["path"]).resolve() in {t.resolve() for t in tops}:
                 self.assertFalse(item["eligible"], item)
                 self.assertEqual(item["reason"], "credential or auth file")
         res = storage.prune(
@@ -1063,7 +1066,7 @@ class AgyCliHistoryCleanup(unittest.TestCase):
         )
         seen = 0
         for item in inv["categories"]["agy_cli_history"]["items"]:
-            if pathlib.Path(item["path"]) in tops:
+            if pathlib.Path(item["path"]).resolve() in {t.resolve() for t in tops}:   # the board names the long form of a short Windows path
                 seen += 1
                 self.assertFalse(item["eligible"], item)
                 self.assertEqual(item["reason"], "credential or auth file")

@@ -1,5 +1,6 @@
 """Episode clocks, competing outcomes and experimental conditional survival. All internal times are UTC seconds."""
 
+from bisect import bisect_left
 from collections import Counter, defaultdict
 from itertools import groupby, pairwise
 from typing import Any
@@ -44,7 +45,7 @@ def transition(state: Row) -> None:
             _previous.pop(tid, None)
             continue
         flags = set()
-        if t.get("hold") or t.get("snoozeUntil") or t.get("held"):
+        if t.get("hold") or t.get("snoozeUntil"):
             flags.add("paused")
         if t.get("complete") or tid in waiting or status.asks_user(tid, t, last_msg=last_by_tid.get(tid)):
             flags.add("human")
@@ -142,7 +143,39 @@ def phase(e: Row, at: float) -> str:
     return next((r for t, r in reversed(e["states"]) if t <= at), "unknown")
 
 
-def estimate(target: Row, histories: list[Row], end: str, now: float) -> Row:
+def cohorts(histories: list[Row]) -> dict[tuple[Any, Any, Any], list[Row]]:
+    """The histories estimate() can compare with, grouped by what every comparison tier shares (reopened, size, where),
+    each group by creation time: an estimate then reads one group's 60 days instead of every history."""
+    groups: dict[tuple[Any, Any, Any], list[Row]] = defaultdict(list)
+    for e in histories:
+        dims = e.get("dimensions")
+        if e.get("mixed") or not dims:
+            continue
+        try:
+            groups[e["reopened"], dims[0], dims[2]].append(e)
+        except TypeError:
+            continue
+    for group in groups.values():
+        group.sort(key=lambda e: e["created"])
+    return groups
+
+
+def _candidates(target: Row, histories: list[Row], index: dict[tuple[Any, Any, Any], list[Row]] | None,
+                now: float) -> list[Row]:
+    if index is None:
+        return histories
+    dims = target["dimensions"]
+    try:
+        group = index.get((target["reopened"], dims[0], dims[2])) or []
+    except TypeError:
+        return histories
+    starts = [e["created"] for e in group]
+    return group[bisect_left(starts, now - 60 * DAY):bisect_left(starts, now)]
+
+
+def estimate(target: Row, histories: list[Row], end: str, now: float,
+             index: dict[tuple[Any, Any, Any], list[Row]] | None = None) -> Row:
+    """index: cohorts(histories), when the caller makes many estimates over the same histories."""
     age = now - target["created"]
     current = phase(target, now)
     dims = target.get("dimensions", [])
@@ -153,10 +186,16 @@ def estimate(target: Row, histories: list[Row], end: str, now: float) -> Row:
         return dict(info, status="awaiting prerequisite")
     if not dims or not all(dims) or current == "unknown" or target.get("mixed"):
         return info
+    pool = _candidates(target, histories, index, now)
     for tier, indices in (("exact", (0, 1, 2, 3)), ("pooled repositories", (0, 1, 2)), ("pooled repositories and engines", (0, 2))):
         samples = []
         cohort = events = competing = 0
-        for e in histories:
+        tier_pool = pool
+        if index is not None:
+            # the pool already shares (reopened, size, where); the tier adds the engine, then the repository
+            extra = [i for i in indices if i not in (0, 2)]
+            tier_pool = [e for e in pool if all(e["dimensions"][i] == dims[i] for i in extra)] if extra else pool
+        for e in tier_pool:
             start = e["created"]
             if (
                 e is target
@@ -166,7 +205,7 @@ def estimate(target: Row, histories: list[Row], end: str, now: float) -> Row:
                 or e["reopened"] != target["reopened"]
             ):
                 continue
-            if any(dims[i] != e["dimensions"][i] for i in indices) or e.get("launch", now + 1) > min(now, start + age):
+            if (index is None and any(dims[i] != e["dimensions"][i] for i in indices)) or e.get("launch", now + 1) > min(now, start + age):
                 continue
             # Cohort support is measured before conditioning on survival to
             # this age. Only matching survivors enter the residual curve.
@@ -203,6 +242,7 @@ def estimate(target: Row, histories: list[Row], end: str, now: float) -> Row:
 
 def snapshot(history: list[Row], now: float) -> list[Row]:
     wip = []
+    index = cohorts(history)
     for e in history:
         if e.get("inactive") or e.get("closed") or e.get("done") or e["created"] > now:
             continue
@@ -216,13 +256,14 @@ def snapshot(history: list[Row], now: float) -> list[Row]:
                 stalledAge=now - progress if progress else None,
                 phase=phase(e, now),
                 mixed=e.get("mixed", False),
-                eta={k: estimate(e, history, k, now) for k in ("pr", "done")},
+                eta={k: estimate(e, history, k, now, index) for k in ("pr", "done")},
             )
         )
     return wip
 
 
-def clocks(history: list[Row], rows: list[Row], lo: float, hi: float) -> Row:
+def clocks(history: list[Row], rows: list[Row], lo: float, hi: float, by_metric: dict[str, list[Row]] | None = None) -> Row:
+    """by_metric: rows grouped by metric (measurements.group_by_metric); else the rows are scanned."""
     metrics = {}
     for key, start, end in (
         ("dispatchWaitMs", "created", "launch"),
@@ -269,7 +310,8 @@ def clocks(history: list[Row], rows: list[Row], lo: float, hi: float) -> Row:
     unknown = times.get("unknown", 0.0)
     metrics["activeShare"] = rate(lo, hi, "state seconds", running, sum(times.values()) - unknown, unknown)
     metrics["reworkTimeShare"] = rate(lo, hi, "active seconds", rework, tagged, max(0.0, running - tagged))
-    merges = sorted({(r.get("repo"), r.get("pr")): r["at"] for r in rows if r["metric"] == "merge" and r["at"] < hi}.values())
+    merge_rows = by_metric.get("merge") or [] if by_metric is not None else [r for r in rows if r["metric"] == "merge"]
+    merges = sorted({(r.get("repo"), r.get("pr")): r["at"] for r in merge_rows if r["at"] < hi}.values())
     gaps = [(b - a) / 60 for a, b in pairwise(merges) if b >= lo]
     metrics["mergeGap"] = metric(lo, hi, "min", "GitHub", len(gaps), percentile(gaps, 0.5), p90=percentile(gaps, 0.9))
     for name, stamps in (("mergedPerDay", merges), ("acceptedPerDay", [e["done"] for e in history if e.get("done")])):
@@ -287,10 +329,10 @@ def clocks(history: list[Row], rows: list[Row], lo: float, hi: float) -> Row:
     return dict(metrics=metrics, seconds=dict(times))
 
 
-def quota(rows: list[Row], lo: float, hi: float) -> dict[str, list[Row]]:
-    """Compare only readings in [lo, hi) within one entitlement and model family."""
+def quota(rows: list[Row], lo: float, hi: float, by_metric: dict[str, list[Row]] | None = None) -> dict[str, list[Row]]:
+    """Compare only readings in [lo, hi) within one entitlement and model family. by_metric: rows grouped by metric."""
     pools = defaultdict(list)
-    for r in rows:
+    for r in (by_metric.get("quota") or [] if by_metric is not None else rows):
         if (
             r["metric"] == "quota"
             and number(r.get("used"))
@@ -330,6 +372,7 @@ def backtest(history: list[Row], now: float) -> list[Row]:
     """Rolling origins at five minutes. Score held-out, observed outcomes only, grouped by launch tuple."""
     scores = defaultdict(list)
     candidates = sorted((e for e in history if e.get("dimensions") and e["created"] < now - 300), key=lambda e: e["created"])
+    index = cohorts(history)
     for target in candidates[-50:]:
         origin = target["created"] + 300
         if target.get("launch", now) > origin:
@@ -337,7 +380,7 @@ def backtest(history: list[Row], now: float) -> list[Row]:
         for end in ("pr", "done"):
             if not origin < target.get(end, origin) <= now:
                 continue
-            prediction = estimate(target, history, end, origin)
+            prediction = estimate(target, history, end, origin, index)
             for q in ("p50", "p90"):
                 if prediction[q] is not None:
                     error = prediction[q] - (target[end] - origin)

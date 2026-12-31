@@ -249,7 +249,10 @@ def load_config(
 
         peer_pub = str(item.get("peer_public_key_b64") or pcreds.get("peer_public_key_b64") or "").strip()
         # Fail closed: receipts must be Ed25519-verified unless the operator explicitly opts out.
-        carrier = str(item.get("carrier") or "direct").strip().lower()
+        # Promote cogit_gateway automatically when gateway_url is configured without an explicit carrier.
+        raw_carrier = str(item.get("carrier") or "").strip().lower()
+        gateway_url = str(item.get("gateway_url") or "").strip()
+        carrier = raw_carrier or ("cogit_gateway" if gateway_url else "direct")
         require_signed = item.get("require_signed_receipts", True) is not False
         # The gateway carrier cannot deliver without the peer key, so no opt-out applies to it.
         if (require_signed or carrier == "cogit_gateway") and not peer_pub:
@@ -268,7 +271,7 @@ def load_config(
             peer_public_key_b64=peer_pub,
             require_signed_receipts=require_signed,
             allow_insecure_http=bool(item.get("allow_insecure_http", False)),
-            gateway_url=str(item.get("gateway_url") or "").strip(),
+            gateway_url=gateway_url,
             gateway_token=gw_tok,
             tenant_id=str(item.get("tenant_id") or "default").strip(),
             caller_id=str(item.get("caller_id") or board_id).strip(),
@@ -1067,7 +1070,10 @@ def reconcile_live_mutation(mutation: dict[str, Any]) -> None:
                 fresh = None
     if fresh is not None:
         # a message from another board only queues here: it starts no local run without the owner's click
-        federation_guard.hold(tid, fresh)
+        if fresh.get("federationHeld"):
+            federation_guard.log_held(tid, fresh)
+        else:
+            federation_guard.hold(tid, fresh)
     store.save_and_push()
 
 

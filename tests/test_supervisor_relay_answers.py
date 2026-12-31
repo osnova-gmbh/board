@@ -53,7 +53,7 @@ class SupervisorRelayAnswers(RelayBoard):
         seed['threads']['ORCH'].pop('hold', None)
         t = seed['threads']['T5']
         name = self._testMethodName
-        for k in ('askedClasses', 'askedStep', 'heldAsk'):
+        for k in ('askedClasses', 'askedStep', 'heldAsk', 'pendingAsk'):
             t.pop(k, None)
         kind = next((v for k, v in KINDS.items() if f'_{k}_' in name + '_'), None)
         if kind:
@@ -116,7 +116,7 @@ class SupervisorRelayAnswers(RelayBoard):
         [msg] = self.thread_messages()
         self.assertEqual((msg['text'], msg['state'], msg['principal']), (NEW_INSTRUCTION, 'queued', SUPERVISOR))
         self.assertEqual((t['status'], t['needs'], t['options']), ('working', '', []))
-        for gone in ('askedStep', 'askedClasses', 'heldAsk'):
+        for gone in ('askedStep', 'askedClasses', 'heldAsk', 'pendingAsk'):
             self.assertNotIn(gone, t, 'the stale card is not raised again at the next decision')
         self.assertNotIn('approved', t.get('goAheads', {}), 'an instruction is no yes to the old step')
         [entry] = [e for e in self.decisions() if e['decision'] == 'held-superseded']
@@ -128,6 +128,7 @@ class SupervisorRelayAnswers(RelayBoard):
         t = self.snapshot()['threads']['T5']
         self.assertEqual(t['status'], 'working')
         self.assertNotIn('askedStep', t)
+        self.assertNotIn('pendingAsk', t)
         self.assertNotIn('heldAsk', t)
         [entry] = [e for e in self.decisions() if e['decision'] == 'held-superseded']
         self.assertEqual(entry['source'], 'ORCH')
@@ -137,6 +138,7 @@ class SupervisorRelayAnswers(RelayBoard):
         for n in range(3):                              # 19:02, 19:14 and 19:41 on 22 Dec
             self.relayed('/api/send', {'thread': 'T5', 'text': f'{NEW_INSTRUCTION} ({n})'})
             t = self.snapshot()['threads']['T5']
+            self.assertNotIn('pendingAsk', t)
             self.assertNotIn('heldAsk', t)
             self.assertNotEqual(t['needs'], RAISED['ask_user'])
         self.assertEqual(len(self.thread_messages()), 3, 'every instruction reaches the thread')
@@ -145,7 +147,7 @@ class SupervisorRelayAnswers(RelayBoard):
         self.caller('T5')
         self.relayed('/api/send', {'thread': 'T5', 'text': NEW_INSTRUCTION})
         t = self.snapshot()['threads']['T5']
-        self.assertEqual([c['command'] for c in t['heldAsk']['cards']], ['gh pr merge 12 --merge'])
+        self.assertEqual([c['command'] for c in t['pendingAsk']['cards']], ['gh pr merge 12 --merge'])
         [entry] = [e for e in self.decisions() if e['decision'] == 'held-superseded']
         self.assertEqual(entry['commands'], [COMMAND])
 

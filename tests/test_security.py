@@ -283,8 +283,10 @@ class HeldThreads(Server):
         tid = out["thread"]
         self.started.clear()
         m = next(m for m in store.state["messages"] if m["thread"] == tid)
+        from board import stops
         m["state"] = "held"
         store.state["threads"][tid].update(held=True, status="need", options=[dict(o) for o in threads.HELD_OPTIONS])
+        stops.normalize_state(store.state)
         return tid, m
 
     def test_agent_thread_runs_at_once(self):
@@ -371,7 +373,7 @@ class PromptsOnStdin(unittest.TestCase):
         msg = {"id": "m1", "thread": "T1", "text": "hi", "state": "queued"}
         store.state["messages"].append(msg)
         config.CLAUDE = r"C:\npm\claude.cmd"
-        store.save_and_push = lambda: None
+        store.save_and_push = lambda *a, **k: None
         try:
             runs.start_run("T1", msg)
         finally:

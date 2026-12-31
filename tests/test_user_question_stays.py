@@ -50,7 +50,7 @@ class UserQuestionStays(unittest.TestCase):
         self._ask, self._enq, self._save = decider.ask_engine, runs.start_run, store.save_and_push
         decider.ask_engine = lambda *a, **k: self.engine_calls.append(a) or ({}, {}, "engine out", 1)
         runs.start_run = lambda tid, m: self.sent.append((tid, m["text"]))
-        store.save_and_push = lambda: None
+        store.save_and_push = lambda *a, **k: None
 
     def tearDown(self):
         decider.ask_engine, runs.start_run, store.save_and_push = self._ask, self._enq, self._save

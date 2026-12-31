@@ -30,7 +30,7 @@ FLAGS = {
     "waitFor": {"text": "T1 closes", "at": PAST},
     "startWhen": {"text": "bootstrap passes", "at": PAST},
     "snoozeUntil": FUTURE,
-    "held": True,
+    "pendingAsk": {"q": "Deploy to production?", "at": PAST},
 }
 
 
@@ -41,8 +41,8 @@ def test_all_legacy_flag_combinations_are_read_only():
         # Independent precedence matrix, including the historic four-stop chain.
         for now in (NOW, NOW + 86400, NOW + 3 * 86400):
             expected = next((block for key, block in (("handoff", "needs"), ("hold", "hold"),
-                             ("startWhen", "wait"), ("waitFor", "wait"), ("held", "needs"),
-                             ("snoozeUntil", "hold"), ("parked", "wait"))
+                             ("startWhen", "wait"), ("waitFor", "wait"),
+                             ("snoozeUntil", "hold"), ("parked", "wait"), ("pendingAsk", "needs"))
                              if t.get(key) and (key != "snoozeUntil" or now < NOW + 86400)), "needs")
             value = stops.effective_state(t, now)
             assert value.blocker == expected
@@ -110,6 +110,12 @@ def test_replay_preserves_consumers_and_disk(monkeypatch):
         NOW + 86400 if seconds is None else seconds))
     for case in fixtures:
         t = copy.deepcopy(case["thread"])
+        if t.get("held"):
+            # Legacy dead `held` flag is normalized on read to a standard user stop-hold; skip raw un-normalized replay.
+            stops.normalize_thread(t, now_iso=PAST)
+            assert "held" not in t and t["hold"]["legacyProposal"] is True
+            assert stops.effective_state(t, case["now"]).blocker == "hold"
+            continue
         store.state = {"threads": {"T2": t}, "messages": [], "permissions": []}
         store.procs.clear()
         monkeypatch.setattr(orch.time, "time", lambda at=case["now"]: at)
@@ -136,7 +142,9 @@ def test_replay_preserves_consumers_and_disk(monkeypatch):
     ({"needAfterSummary": "m1"}, [], [], "activity", "need"),
     ({}, [{"id": "m1", "thread": "T2", "state": "queued"}], [], "activity", "working"),
     ({}, [{"id": "m1", "thread": "T2", "state": "running"}], [], "activity", "working"),
-    ({"held": True}, [{"id": "m1", "thread": "T2", "state": "held"}], [], "start", "paused"),
+    ({"hold": {"by": "orchestrator", "why": "paused"}},
+     [{"id": "m1", "thread": "T2", "state": "queued"}], [], "hold", "paused"),
+    ({"pendingAsk": {"q": "Deploy to production?", "at": PAST}}, [], [], "pending-ask", "need"),
     ({"run": "running"}, [], [{"id": "p1", "thread": "T2", "state": "waiting"}], "permission", "need"),
     ({}, [], [{"id": "p1", "thread": "OTHER", "state": "waiting"}], "idle", "need"),
     ({}, [], [{"id": "p1", "thread": "T2", "state": "allowed"}], "idle", "need"),
@@ -178,14 +186,12 @@ def test_projection_of_real_setter_records(setter):
         assert t == original
 
 
-@pytest.mark.parametrize("stop", ["startWhen", "held", "hold", "none"])
+@pytest.mark.parametrize("stop", ["startWhen", "hold", "none"])
 @pytest.mark.parametrize("message_state", ["pending", "queued", "running", "steering", "intake"])
 def test_real_messages_respect_dispatch_barriers(stop, message_state):
     t = {"id": "T2", "status": "need"}
     if stop == "startWhen":
         startwhen.put(t, [{"at": "2099-01-01T00:00:00Z"}], "user")
-    elif stop == "held":
-        t["held"] = True
     elif stop == "hold":
         t["hold"] = {"by": "user", "at": PAST}
     message = startwhen.pending_message("T2", "real waiting turn")
@@ -194,7 +200,7 @@ def test_real_messages_respect_dispatch_barriers(stop, message_state):
     before = copy.deepcopy(state)
     observed = payload.page_state(state)["threads"]["T2"]["effective"]
     active = message_state in ("running", "steering", "intake") or (message_state == "queued" and stop == "none")
-    expected = "activity" if active else {"startWhen": "start", "held": "start", "hold": "hold", "none": "idle"}[stop]
+    expected = "activity" if active else {"startWhen": "start", "hold": "hold", "none": "idle"}[stop]
     assert observed["kind"] == expected
     assert state == before
 

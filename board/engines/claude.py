@@ -9,7 +9,7 @@ import shutil
 import sys
 from typing import Any
 
-from .. import agents, config, grants, permissions, policy, store
+from .. import agents, compaction, config, grants, permissions, policy, store
 from .base import RunContext, RunPlan
 from .caps import CAPS
 from .host import AskResult, Completed, Host, Invocation, SessionSpec
@@ -79,8 +79,9 @@ class Claude:
             # a Codex, Pi or Antigravity thread moved to Claude: the first Claude run gets where it stands and the earlier history
             text = self.handover(t, tid) + MESSAGE_MARK + text
         argv = agents.claude_args(tid, t, text, run_id)
+        compact_env = compaction.claude_env(t)
         if t.get("kind") == "probe":
-            return RunPlan(argv, prompt=text)
+            return RunPlan(argv, prompt=text, env=compact_env)
         # steerable: steer_runner.py keeps Claude's stdin open (stream-json input), so a message sent while it
         # works goes into the same conversation instead of stopping the run (board/steer.py)
         rdir = ctx.run_dir()
@@ -94,7 +95,7 @@ class Claude:
                                    "writes_raw": agents.SHELL_WRITES_RAW}
         (rdir / "run.json").write_text(json.dumps(cfg), encoding="utf-8")
         return RunPlan(ctx.runner_args(self.caps.runner, rdir / "run.json"),
-                       runner_engine="claude", steer_dir=cfg["steer_dir"], stop_file=cfg["stop_file"], planned=bool(switch))
+                       env=compact_env, runner_engine="claude", steer_dir=cfg["steer_dir"], stop_file=cfg["stop_file"], planned=bool(switch))
 
     def ask(self, prompt: str, cwd: str, *, effort: str = "low", model: str = "",
             summary_thread: str | None = None, step: bool = False) -> tuple[str, dict[str, Any]]:
@@ -102,7 +103,7 @@ class Claude:
         text, info): info has secs, cost_usd, and usage_limit and error when it failed. A model the account refuses is
         asked for once: the same call goes to the one before it (config.claude_in).
         step: a step check (one command or tool call to allow or refuse): no tools at all, one turn, no prompt cache."""
-        from .. import continuity, limits, usage      # (here: these import the board's runs, which import the drivers)
+        from .. import compaction, continuity, limits, usage      # (here: these import the board's runs, which import the drivers)
         # low effort, like the decider on Codex and Pi: given, so the call's record says it (Claude never reports it)
         if summary_thread is not None:
             model = agents.claude_spelled(config.per_kind("models", "summary", "")) or "claude-haiku-5-5"
@@ -115,6 +116,8 @@ class Claude:
         facts = usage.facts_of(args)
         call_id = usage.record_call(kind, facts, cwd, summary_thread or "")
         env = config.clean_env(strip_session=True)
+        if not compaction.settings().enabled:
+            env.pop("CLAUDE_CODE_AUTO_COMPACT_WINDOW", None)      # mode off means unset, as in runs.agent_env
         if summary_thread is None:
             env.update(decider_env(step))
         final, info, t0 = "", {}, time.time()
@@ -302,6 +305,7 @@ class Claude:
         with store.lock:                             # what the thread's row shows: what its latest run asks for
             t["runModel"], t["runEffort"], t["runNotes"] = model, effort, notes
         args += ["--model", model, "--effort", effort]
+        args += compaction.claude_cli_args(t)
         args += ["--output-format", "stream-json", "--verbose",
                  "--permission-mode", agents.thread_mode(t), "--permission-prompts", "host",
                  "--permission-prompt-tool", "mcp__board__approve", "--mcp-config", agents.mcp_config(tid, run_id),
@@ -355,7 +359,8 @@ class Claude:
 
     def compact_args(self, tid: str, t: dict[str, Any], prompt: str) -> list[str]:
         """Claude's own compaction of the thread's conversation, with the board's prompt as the slash command's argument."""
-        return [config.CLAUDE, "-p", "/compact " + prompt, "--resume", t["ccid"], "--output-format", "json",
+        return [config.CLAUDE, "-p", "/compact " + prompt, "--resume", t["ccid"],
+                "--output-format", "stream-json", "--verbose",   # json omits compact_boundary and the per-call usage
                 "--settings", self.settings(), "--model", agents.claude_model(tid, t),
                 "--effort", agents.thread_effort(tid, t)]     # the thread's own, as its runs get them
 

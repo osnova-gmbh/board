@@ -7,6 +7,8 @@ import collections
 from contextvars import ContextVar
 import datetime
 import json
+import logging
+import operator
 import os
 import pathlib
 import queue
@@ -15,9 +17,10 @@ import sys
 import threading
 import time
 import uuid
+from itertools import compress, islice
 from typing import Any
 from . import config, orders, payload as page_payload, peers, quiet, senders
-from .engines.caps import ANTIGRAVITY, CLAUDE, CODEX, PI
+from .engines.caps import ANTIGRAVITY, CLAUDE, CODEX, FIXTURE, PI
 from .db import (BoardStore, FinishedMessageConflict, MESSAGE_VIEW_FIELDS, SnapshotRows, SqliteBoardStore,
                  canonical, message_content, message_finished, verify_parity)
 
@@ -78,6 +81,8 @@ def _recover(got):
     for message in got["messages"]:
         if not message.get("principal"):
             message["principal"] = senders.legacy(message)
+    from . import stops
+    stops.normalize_state(got, now_iso=now())
     return got
 
 
@@ -334,7 +339,7 @@ for _t in state["threads"].values():      # "paused" no longer exists: idle and 
         _t["status"] = "need"
     # steering left from a run of another engine (a Codex thread that moved to Claude, 4 Dec): off. A runner of the
     # thread's own engine stays: it may still be running, and messages sent to it steer it (board/steer.py)
-    _eng = _t.get("engine") if _t.get("engine") in (CODEX, PI, ANTIGRAVITY) else CLAUDE
+    _eng = _t.get("engine") if _t.get("engine") in (CODEX, PI, ANTIGRAVITY, FIXTURE) else CLAUDE
     if _t.get("runnerEngine", CODEX) != _eng:
         _t["runner"] = False
         _t.pop("steerDir", None)
@@ -545,18 +550,20 @@ for _tid in list(state["threads"]):
     drop_probe_prefix(_tid)
 
 
-def keep_orch_buttons():
+def keep_orch_buttons() -> bool:
     """The orchestrator relays questions from many threads, one answer each; the thread's buttons belong to its latest
     answer. Save them on that answer, so an earlier question keeps its own buttons after a newer answer came (4 Dec).
     Only while the orchestrator rests: during a run or a decision the buttons may still be the previous answer's."""
     t = state["threads"].get("ORCH")
     if not t or not t.get("options") or t.get("run") == "running" or t.get("deciding"):
-        return
+        return False
     for m in reversed(state["messages"]):
         if m.get("thread") == "ORCH" and m.get("answer") and m.get("state") != "deleted":
             if m.get("summary") and m.get("options") != t["options"]:
                 m["options"] = [dict(o) for o in t["options"]]
-            return
+                return True
+            return False
+    return False
 
 
 LIVE_KEEP_S = 300      # a finished run's live text is shown only while its summary is written (the page: 4 min)
@@ -582,31 +589,93 @@ _live_only = ContextVar("live_only", default=False)
 _live_tids: ContextVar[frozenset[str] | None] = ContextVar("live_tids", default=None)
 
 
+def _tid_set(tids: Any) -> frozenset[str] | None:
+    """The thread ids a caller names (one id, or any iterable of them); None for none named."""
+    if tids is None:
+        return None
+    if isinstance(tids, str):
+        return frozenset((tids,))
+    return frozenset(str(t) for t in tids if t is not None)
+
+
 @quiet.doing("save", "board.db")
-def save_and_push():
+def save_and_push(tids: Any = None):
+    """Save the state and push what changed to the open pages. tids (one thread id or several): the change touched
+    only those threads, so the pages get just their rows (payload.Feed.publish_threads, a few ms) instead of a rebuild
+    of the whole page state (hundreds of ms under the lock on a board of thousands of threads); the background writer
+    compares only their rows too. Anything else that changed reaches the pages and board.db with the next full save
+    (every save without tids) and at the latest within RECONCILE_S / FULL_SNAPSHOT_S. Omitted: as before, all of it."""
     if CANARY:
         return
+    named = _tid_set(tids)
     with lock:
         expired = clear_expired_snoozes()
         live_only = _live_only.get() and not expired
         live_tids = _live_tids.get() if live_only else None
+        if named is not None and not live_only:
+            live_tids = named
         if not live_only:
             from . import cycle
             cycle.transition(state)
+        orch_changed = False
         if not live_only or live_tids is None or "ORCH" in live_tids:
-            keep_orch_buttons()
-        drop_old_live(min_interval_s=30.0 if live_only else 0.0)
+            orch_changed = keep_orch_buttons()
+        # Pruning finished runs' live text walks every message: at most every 30 s (it only trims what pages hide).
+        drop_old_live(min_interval_s=30.0)
         # Retire unsafe global grants inherited from an older board on the next save.
         allowed = state.get("alwaysAllowed")
         if isinstance(allowed, dict) and isinstance(allowed.get("classes"), dict):
             from . import grants
             for name in grants.NO_ALWAYS:
                 allowed["classes"].pop(name, None)
-        if live_only and live_tids is not None and page_payload.feed.ready:
-            page_payload.feed.publish_threads(state, live_tids, live_only=True)
+        feed = page_payload.feed
+        hint: frozenset[str] | None = None
+        if live_tids is not None and not expired:
+            if orch_changed:
+                live_tids = live_tids | {"ORCH"}       # keep_orch_buttons changed ORCH's message: its row goes along
+            hint = live_tids
+        if hint is not None and feed.ready:
+            feed.publish_threads(state, hint, live_only=live_only)
+            if not live_only:
+                _reconcile_soon()
         else:
-            page_payload.feed.publish(state, live_only=live_only)
-    persist()
+            feed.publish(state, live_only=live_only)
+            _reconcile_cancel()
+    persist(hint, _hinted=True)
+
+
+# A save that pushed only the threads it named leaves a change elsewhere (a parent's title, a time-driven tab) for the
+# next full push: when no save without tids comes within RECONCILE_S, one full push (no write) brings the pages level.
+RECONCILE_S = 3.0
+_reconcile_lock = threading.Lock()
+_reconcile: list[threading.Timer | None] = [None]
+
+
+def _reconcile_now() -> None:
+    with _reconcile_lock:
+        _reconcile[0] = None
+    if CANARY:
+        return
+    with lock:
+        page_payload.feed.publish(state, live_only=True)
+
+
+def _reconcile_soon() -> None:
+    with _reconcile_lock:
+        if _reconcile[0] is None:
+            timer = threading.Timer(RECONCILE_S, _reconcile_now)
+            timer.daemon = True
+            _reconcile[0] = timer
+            timer.start()
+
+
+def _reconcile_cancel() -> None:
+    """A full push just went out: a pending reconcile has nothing left to do."""
+    with _reconcile_lock:
+        timer = _reconcile[0]
+        _reconcile[0] = None
+    if timer is not None:
+        timer.cancel()
 
 
 # The server coalesces saves. Startup, offline tools and final shutdown save synchronously.
@@ -615,8 +684,50 @@ _dirty = threading.Event()
 _disk = threading.Lock()
 
 
-def persist():
+# Which threads changed since board.db last committed, so the writer can compare only their rows (_snapshot's hint).
+# Every mark gets a number; a snapshot taken under the lock covers every mark up to the number current then. A mark
+# without threads (any save that names none, persist() from elsewhere) asks for the full comparison.
+_hint_lock = threading.Lock()
+_mark = [0]
+_hint_marks: dict[str, int] = {}
+_full_mark = [0]
+_committed_cut = [0]
+
+
+def _note_dirty(tids: frozenset[str] | None) -> None:
+    with _hint_lock:
+        _mark[0] += 1
+        if tids is None or not tids:
+            _full_mark[0] = _mark[0]
+        else:
+            for tid in tids:
+                _hint_marks[tid] = _mark[0]
+
+
+def _pending_hint() -> tuple[int, frozenset[str] | None]:
+    """(the current mark, the threads changed since the committed snapshot; None: compare everything)."""
+    with _hint_lock:
+        cut = _mark[0]
+        done = _committed_cut[0]
+        if _full_mark[0] > done:
+            return cut, None
+        hint = frozenset(tid for tid, n in _hint_marks.items() if n > done)
+        return cut, (hint or None)
+
+
+def _committed_through(cut: int) -> None:
+    with _hint_lock:
+        if cut > _committed_cut[0]:
+            _committed_cut[0] = cut
+            if len(_hint_marks) > 256:
+                for tid in [t for t, n in _hint_marks.items() if n <= cut]:
+                    del _hint_marks[tid]
+
+
+def persist(tids: Any = None, *, _hinted: bool = False):
+    """Have the state written to board.db (the writer, or now without one). tids: only those threads changed."""
     if background:
+        _note_dirty(tids if _hinted else _tid_set(tids))
         _dirty.set()
     else:
         flush(cache=False)
@@ -710,15 +821,28 @@ def _num_paths(obj: Any, prefix: tuple[Any, ...] = ()) -> list[tuple[tuple[Any, 
     return None
 
 
+_spec_intern: dict[Any, Any] = {}
+SPEC_INTERN_MAX = 20000
+
+
 def _compile_spec(obj: Any) -> Any:
     """Precompute numeric/bool leaf type assertions for an immutable snapshot dict.
-    Returns None (no numeric/bool leaves), tuple of (path, type), or False (fallback to _same)."""
+    Returns None (no numeric/bool leaves), tuple of (path, type), or False (fallback to _same).
+    Rows of one shape share one spec object (interned): 40k rows of a few shapes keep a few specs, not 40k."""
     if type(obj) is not dict:
         return False
     paths = _num_paths(obj)
     if paths is None:
         return False
-    return tuple(paths) if paths else None
+    if not paths:
+        return None
+    spec = tuple(paths)
+    got = _spec_intern.get(spec)
+    if got is None:
+        if len(_spec_intern) >= SPEC_INTERN_MAX:
+            _spec_intern.clear()
+        _spec_intern[spec] = got = spec
+    return got
 
 
 def _same_with_spec(value: Any, old: Any, spec: Any) -> bool:
@@ -731,6 +855,10 @@ def _same_with_spec(value: Any, old: Any, spec: Any) -> bool:
     if spec is None:
         return True
     for path, kt in spec:
+        if len(path) == 1:
+            if type(value[path[0]]) is not kt:
+                return False
+            continue
         cur = value
         for step in path:
             cur = cur[step]
@@ -739,25 +867,61 @@ def _same_with_spec(value: Any, old: Any, spec: Any) -> bool:
     return True
 
 
-def _snapshot(current, previous):
+_by_thread = operator.methodcaller("get", "thread")
+
+
+def _row_suspects(value: list[Any], live: list[Any], row_tids: list[Any] | None, nrows: int,
+                  hint: frozenset[str]) -> tuple[list[int], list[Any]] | None:
+    """Positions below nrows that a hinted snapshot must compare: where the list no longer holds the same row object
+    it held at the last snapshot, or the row belongs to a hinted thread; and each position's thread for the next one.
+    row_tids: the threads of the rows at the last snapshot (built here once when missing). C-level passes; None when
+    the rows aren't all dicts with hashable threads."""
+    try:
+        if row_tids is None or len(row_tids) != nrows:
+            row_tids = list(map(_by_thread, live))
+        moved = list(compress(range(nrows), map(operator.is_not, value, live)))
+        hinted = compress(range(nrows), map(hint.__contains__, row_tids))
+        suspects = sorted(set(hinted).union(moved))
+        tids_now = row_tids if not moved else list(row_tids)
+        for i in moved:
+            tids_now[i] = value[i].get("thread")
+        tids_now.extend(map(_by_thread, islice(value, nrows, None)))
+        return suspects, tids_now
+    except (AttributeError, TypeError):
+        return None
+
+
+def _snapshot(current, previous, hint: frozenset[str] | None = None):
     """Callers mutate plain nested dicts through retained aliases. Compare in
-    memory under lock, copying only dirty rows. Published snapshots are immutable."""
+    memory under lock, copying only dirty rows. Published snapshots are immutable.
+
+    hint (the background writer only): the threads whose rows changed since `previous` was taken. Rows of other
+    threads are reused without comparing them when the state still holds the very same row object at the same place
+    as at that snapshot (a C-level identity pass). A row changed in place without its thread being named is caught by
+    the next full comparison (any save without tids, at the latest FULL_SNAPSHOT_S later)."""
     def freeze(row, old):
         return old if _same(row, old) else copy.deepcopy(row)
 
     prev_meta = _snapshot_specs.get(id(previous)) if previous else None
+    prev_live = prev_meta.get("live") if (prev_meta and hint is not None) else None
     new_meta: dict[str, Any] = {}
+    new_live: dict[str, Any] = {}
     snap: dict[str, Any] = {}
     for key, value in current.items():
         if key == "threads":
             prior = previous.get(key, {})
             prev_t_specs = prev_meta.get("threads") if prev_meta else None
+            live_t = prev_live.get("threads") if prev_live is not None else None
             new_t_specs: dict[str, Any] = {}
             out_threads: dict[str, Any] = {}
             for tid, t in value.items():
                 old_t = prior.get(tid)
                 if old_t is not None and prev_t_specs is not None and tid in prev_t_specs:
                     spec = prev_t_specs[tid]
+                    if live_t is not None and tid not in hint and live_t.get(tid) is t:   # type: ignore[operator]
+                        out_threads[tid] = old_t
+                        new_t_specs[tid] = spec
+                        continue
                     if _same_with_spec(t, old_t, spec):
                         out_threads[tid] = old_t
                         new_t_specs[tid] = spec
@@ -771,30 +935,38 @@ def _snapshot(current, previous):
                 new_t_specs[tid] = _compile_spec(cloned)
             snap[key] = out_threads
             new_meta["threads"] = new_t_specs
+            new_live["threads"] = dict(value) if isinstance(value, dict) else None
         elif key in ("messages", "permissions"):
             rows = previous.get(key, [])
             prev_r_specs = prev_meta.get(key) if prev_meta else None
             nrows = len(rows)
-            if prev_r_specs is not None and len(prev_r_specs) == nrows:
+            specs_ok = prev_r_specs is not None and len(prev_r_specs) == nrows
+            live_r = prev_live.get(key) if prev_live is not None else None
+            found = (_row_suspects(value, live_r, prev_live.get(key + ":tids"), nrows, hint)  # type: ignore[arg-type,union-attr]
+                     if specs_ok and live_r is not None and len(live_r) == nrows and len(value) >= nrows
+                     else None)
+            if found is not None:
+                suspects, new_live[key + ":tids"] = found
+                dirty = [i for i in suspects if not _same_with_spec(value[i], rows[i], prev_r_specs[i])]  # type: ignore[index]
+                dirty.extend(range(nrows, len(value)))
+            elif specs_ok:
                 dirty = [
                     i for i, m in enumerate(value)
-                    if i >= nrows or not _same_with_spec(m, rows[i], prev_r_specs[i])
+                    if i >= nrows or not _same_with_spec(m, rows[i], prev_r_specs[i])  # type: ignore[index]
                 ]
             else:
                 dirty = [i for i, m in enumerate(value) if i >= nrows or not _same(m, rows[i])]
             if not dirty and nrows == len(value) and isinstance(rows, SnapshotRows):
                 snap[key] = rows
-                new_meta[key] = prev_r_specs if (prev_r_specs is not None and len(prev_r_specs) == nrows) else [_compile_spec(r) for r in rows]
+                new_meta[key] = prev_r_specs if specs_ok else [_compile_spec(r) for r in rows]
             else:
                 updated = SnapshotRows(rows[:len(value)], rows, dirty)
-                if prev_r_specs is not None and len(prev_r_specs) == nrows:
-                    new_r_specs = list(prev_r_specs[:len(value)])
-                    if len(new_r_specs) < len(value):
-                        new_r_specs.extend([False] * (len(value) - len(new_r_specs)))
+                if specs_ok:
+                    new_r_specs = list(prev_r_specs[:len(value)])  # type: ignore[index]
                 else:
                     new_r_specs = [_compile_spec(r) for r in updated]
-                    if len(new_r_specs) < len(value):
-                        new_r_specs.extend([False] * (len(value) - len(new_r_specs)))
+                if len(new_r_specs) < len(value):
+                    new_r_specs.extend([False] * (len(value) - len(new_r_specs)))
                 for i in dirty:
                     # Only startup migration may infer authorship from historical text.
                     if key == "messages" and not value[i].get("principal"):
@@ -804,8 +976,10 @@ def _snapshot(current, previous):
                     new_r_specs[i] = _compile_spec(cloned)
                 snap[key] = updated
                 new_meta[key] = new_r_specs
+            new_live[key] = list(value) if isinstance(value, list) else None
         else:
             snap[key] = freeze(value, previous.get(key))
+    new_meta["live"] = new_live
     if len(_snapshot_specs) > 2:
         keep = _snapshot_specs.get(id(_committed))
         _snapshot_specs.clear()
@@ -1006,11 +1180,24 @@ def save_fault_view() -> dict[str, Any]:
 _flush_repository: ContextVar[BoardStore | None] = ContextVar("flush_repository", default=None)
 
 
-def flush(*, cache=True, isolate_conflicts=False):
+# The writer's hinted snapshots (only the named threads' rows compared) are checked by a full comparison at least this
+# often, so a change made without naming its thread reaches board.db within this many seconds even on a quiet board.
+FULL_SNAPSHOT_S = 10.0
+_last_full_snapshot = [0.0]
+
+
+def flush(*, cache=True, isolate_conflicts=False, hinted=False):
+    """Write the state to board.db. hinted (the background writer): compare only the rows of the threads saves named
+    since the last commit, unless a save named none or the last full comparison is FULL_SNAPSHOT_S old."""
     global _save_generation, _checkpoint_threads
     with lock:
         _dirty.clear()
-        snap = _snapshot(state, _committed)
+        cut, hint = _pending_hint()
+        mono = time.monotonic()
+        if not hinted or hint is None or mono - _last_full_snapshot[0] >= FULL_SNAPSHOT_S:
+            hint = None
+            _last_full_snapshot[0] = mono
+        snap = _snapshot(state, _committed, hint)
         jdir = _journal()
         entries = [p for p in jdir.iterdir() if p.suffix == ".json"] if jdir.is_dir() else []
         _save_generation += 1
@@ -1048,6 +1235,7 @@ def flush(*, cache=True, isolate_conflicts=False):
                 sync_fault = True
                 isolated_snap = _isolated_snapshot()
             if placed:
+                _committed_through(cut)
                 _checkpoint_threads = set(snap["threads"])
                 for entry_path in entries:
                     entry_path.unlink(missing_ok=True)
@@ -1111,13 +1299,19 @@ def unregister_commit_hook(hook: Any) -> None:
         pass
 
 
+# A burst of saves (a bulk action, several runs at once) shares one write: the writer waits this long after the first
+# save marked the state dirty, instead of taking store.lock for a snapshot after every single save. stop_writer() and
+# flush() write at once.
+WRITER_COALESCE_S = 0.05
+
+
 def _writer():
     backoff = 0.0
     while not _writer_stop.is_set() and _dirty.wait():
-        if _writer_stop.is_set():
+        if _writer_stop.is_set() or _writer_stop.wait(WRITER_COALESCE_S):
             break
         try:
-            flush(cache=False, isolate_conflicts=True)
+            flush(cache=False, isolate_conflicts=True, hinted=True)
             backoff = 0.0
         except Exception as exc:
             backoff = WRITER_BACKOFF_BASE if backoff <= 0 else min(WRITER_BACKOFF_MAX, backoff * 2)
@@ -1341,6 +1535,11 @@ def save_soon(tid: str | None = None) -> None:
 DECISIONS_LOG = config.DATA / "decisions.jsonl"
 DECISION_POINTS_KEEP = 200  # decisionPoints kept per thread in state, the db and the API (older ones live on in lifecycle_events)
 INDEX_KEEP = 400            # entries kept per thread in memory (the most any caller asks for)
+# A done (or gone) thread keeps only its last DONE_INDEX_KEEP entries in memory: a big board's log holds hundreds of
+# thousands of entries of finished threads (tens of MB of parsed dicts). Asked for more (it was reopened, a dedup looks
+# further back), its entries are read again from the log, once.
+DONE_INDEX_KEEP = 20
+_trimmed: set[str] = set()
 _dec_lock = threading.Lock()
 _index: dict[str, collections.deque[dict[str, Any]]] = {}
 _index_for: list[pathlib.Path | None] = [None]   # the file the index was built from: a test pointing elsewhere rebuilds it
@@ -1440,6 +1639,48 @@ def _load_index() -> None:
             tid = d.get("thread") if isinstance(d, dict) else None
             if isinstance(tid, str):
                 _index.setdefault(tid, collections.deque(maxlen=INDEX_KEEP)).append(d)
+    _trim_inactive()
+
+
+def _trim_inactive() -> None:
+    """Keep only the last DONE_INDEX_KEEP entries of threads that are done or no longer on the board. Under _dec_lock."""
+    _trimmed.clear()
+    raw = state.get("threads") if isinstance(state, dict) else None
+    try:
+        statuses = {tid: (t.get("status") if isinstance(t, dict) else None)
+                    for tid, t in list(raw.items())} if isinstance(raw, dict) else {}
+    except RuntimeError:          # the state changed size while read without the lock: keep everything this time
+        return
+    for tid, dq in _index.items():
+        if tid == "ORCH" or (tid in statuses and statuses[tid] != "done"):
+            continue
+        if len(dq) > DONE_INDEX_KEEP:
+            _index[tid] = collections.deque(list(dq)[-DONE_INDEX_KEEP:], maxlen=INDEX_KEEP)
+            _trimmed.add(tid)
+
+
+def _reload_thread(tid: str) -> None:
+    """A trimmed thread's last INDEX_KEEP entries, read again from the log files the index is built from. Under
+    _dec_lock."""
+    _trimmed.discard(tid)
+    needle = json.dumps(tid)
+    dq: collections.deque[dict[str, Any]] = collections.deque(maxlen=INDEX_KEEP)
+    for path in log_files()[-2:]:
+        try:
+            with open(path, encoding="utf-8", errors="replace") as f:
+                for line in f:
+                    if needle not in line:
+                        continue
+                    try:
+                        d = json.loads(line)
+                    except ValueError:
+                        continue
+                    if isinstance(d, dict) and d.get("thread") == tid:
+                        dq.append(d)
+        except OSError:
+            continue
+    if dq:
+        _index[tid] = dq
 
 
 def _file_size() -> int:
@@ -1470,6 +1711,18 @@ def last_user_message(tid: str | None, msgs: list[dict[str, Any]]) -> dict[str, 
 
 def log_decision(entry: dict[str, Any]) -> None:
     entry["at"] = now()
+    if "gen" not in entry:
+        try:
+            from . import generations
+            gen = generations.current()
+            if gen:
+                entry["gen"] = gen
+        except Exception as exc:
+            logging.getLogger(__name__).debug("generation stamp skipped: %s", type(exc).__name__)
+    if exp := os.environ.get("BOARD_EXP_ID"):
+        entry.setdefault("exp", exp)
+    if arm := os.environ.get("BOARD_EXP_ARM"):
+        entry.setdefault("arm", arm)
     thread = entry.get("thread")
     from .status import lifecycle_decision_source
     point_source = lifecycle_decision_source(entry)
@@ -1509,6 +1762,7 @@ def log_decision(entry: dict[str, Any]) -> None:
                 while len(points) > DECISION_POINTS_KEEP:
                     del points[next(iter(points))]
                 if background:
+                    _note_dirty(frozenset((str(thread),)))
                     _dirty.set()
 
 
@@ -1525,8 +1779,13 @@ def log_decision_once(entry: dict[str, Any], key: str, *, quiet_s: float | None 
     with _once_lock:
         with _dec_lock:
             _ready()
-            kept = _index.get(str(entry.get("thread"))) or ()
+            tid = str(entry.get("thread"))
+            kept = _index.get(tid) or ()
             last = next((d for d in reversed(kept) if d.get("decision") == entry.get("decision")), None)
+            if last is None and tid in _trimmed:
+                _reload_thread(tid)
+                kept = _index.get(tid) or ()
+                last = next((d for d in reversed(kept) if d.get("decision") == entry.get("decision")), None)
         if last and last.get("key") == key and (quiet_s is None or time.time() - ts(last.get("at")) < quiet_s):
             return False
         log_decision(entry)
@@ -1538,6 +1797,8 @@ def recent_decisions(tid: str, n: int = 5, since_s: float | None = None) -> list
     From memory: the file is read once, at the first call."""
     with _dec_lock:
         _ready()
+        if tid in _trimmed and n > len(_index.get(tid) or ()):
+            _reload_thread(tid)
         out = list(_index.get(tid) or ())
     if since_s is not None:
         cut = time.time() - since_s

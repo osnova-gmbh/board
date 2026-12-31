@@ -95,3 +95,54 @@ def test_a_test_file_imported_by_another_keeps_its_environment_in_both_orders():
                        cwd=suite, env=env, capture_output=True, text=True, timeout=180)
     assert r.returncode == 0, r.stdout + r.stderr
     assert "5 passed" in r.stdout, r.stdout
+
+
+def test_a_test_file_imported_by_another_keeps_its_board_modules_in_both_orders():
+    """When test A imports test B first and an unrelated test C reloads board.* before B is collected,
+    B must still run with its own board.* modules in sys.modules (and vice versa in the reverse order)."""
+    suite = pathlib.Path(tempfile.mkdtemp(prefix="board-file-boards-"))
+    conftest = pathlib.Path(__file__).with_name("conftest.py")
+    (suite / "conftest.py").write_text(conftest.read_text(encoding="utf-8"), encoding="utf-8")
+    pkg = suite / "board"
+    pkg.mkdir()
+    (pkg / "__init__.py").write_text("", encoding="utf-8")
+    (pkg / "state.py").write_text("ITEMS = []\n", encoding="utf-8")
+    (pkg / "lazy.py").write_text("def push(val):\n    from . import state\n    state.ITEMS.append(val)\n", encoding="utf-8")
+
+    files = {
+        "test_01_imports_base_first.py": (
+            "import test_03_base as base\n"
+            "import sys\n"
+            "from board import state\n"
+            "def test_importer_matches_base_board():\n"
+            "    assert state is base.state is sys.modules['board.state']\n"
+        ),
+        "test_02_reloads_board.py": (
+            "import sys\n"
+            "for k in [n for n in sys.modules if n == 'board' or n.startswith('board.')]:\n"
+            "    del sys.modules[k]\n"
+            "from board import state\n"
+            "def test_reloader_has_own_board():\n"
+            "    assert state is sys.modules['board.state']\n"
+        ),
+        "test_03_base.py": (
+            "import sys\n"
+            "for k in [n for n in sys.modules if n == 'board' or n.startswith('board.')]:\n"
+            "    del sys.modules[k]\n"
+            "from board import lazy, state\n"
+            "def test_base_lazy_import_uses_own_board():\n"
+            "    state.ITEMS.clear()\n"
+            "    lazy.push('handoff')\n"
+            "    assert state.ITEMS == ['handoff']\n"
+        ),
+    }
+    for name, text in files.items():
+        (suite / name).write_text(text, encoding="utf-8")
+    env = {k: v for k, v in os.environ.items() if k not in ("BOARD_ONLY_IN_A", "PYTEST_CURRENT_TEST")}
+    env["PYTHONPATH"] = str(suite)
+    for order in (sorted(files), list(reversed(sorted(files)))):
+        r = subprocess.run([sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider", "-p", "no:randomly",
+                            *(str(suite / name) for name in order)],
+                           cwd=suite, env=env, capture_output=True, text=True, timeout=180)
+        assert r.returncode == 0, f"order={order}\n{r.stdout}{r.stderr}"
+        assert "3 passed" in r.stdout, f"order={order}\n{r.stdout}"

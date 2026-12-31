@@ -117,7 +117,7 @@ def bulk_acceptable(tid: str, t: Thread | None, msgs: list[Any], open_cards: set
     from . import delivery, startwhen       # late: both import modules that import this one
     if (not t or tid == "ORCH" or t.get("kind") in ("review", "probe") or t.get("status") != "need"
             or not t.get("complete") or tab != "need" or tid in open_cards or tid in store.procs
-            or t.get("run") == "running" or deciding(t) or t.get("held") or t.get("hold") or t.get("waitFor")):
+            or t.get("run") == "running" or deciding(t) or t.get("hold") or t.get("waitFor")):
         return False
     own = [m for m in msgs if isinstance(m, dict) and m.get("thread") == tid]
     if any(m.get("state") in BUSY_STATES or m.get("summarizing") for m in own):
@@ -267,7 +267,7 @@ def strip_stale_complete_options(opts: list[dict[str, Any]] | None) -> list[dict
 
 
 _PR_REPO_RE = re.compile(r"^[\w.-]+/[\w.-]+$")
-_PR_SHA_RE = re.compile(r"^[0-9a-f]{40}$", re.I)
+_PR_SHA_RE = re.compile(r"^[0-9a-f]{40,64}$", re.I)
 
 
 def bind_pr(
@@ -517,7 +517,7 @@ def surface_stagnant_at_start() -> list[str]:
             if not t.get("options"):
                 t["options"] = [{"label": holds.RELEASE_LABEL, "text": holds.RELEASE_TEXT, "rec": False}]
                 changed = True
-        elif not any(t.get(k) for k in ("held", "startWhen", "waitFor", "handoff", "waitingReview", "waitingProbe", "waitingWinVerify")) and not (
+        elif not any(t.get(k) for k in ("startWhen", "waitFor", "handoff", "waitingReview", "waitingProbe", "waitingWinVerify")) and not (
                 isinstance(t.get("trunkQueue"), dict) and t["trunkQueue"].get("state") == "queued"):
             lim = t.get("limit") if isinstance(t.get("limit"), dict) else None
             parked = t.get("parked") if isinstance(t.get("parked"), dict) else None
@@ -596,7 +596,7 @@ def cloud_blocked(t: dict[str, Any]) -> bool:
 def runnable_states(t: dict[str, Any]) -> tuple[str, ...]:
     """Only count queued messages when the thread can actually start one."""
     if (t.get("status") == "done" or cloud_blocked(t)
-            or any(t.get(k) for k in ("startWhen", "waitFor", "hold", "held", "slotWait", "limit", "localWorktreePending",
+            or any(t.get(k) for k in ("startWhen", "waitFor", "hold", "slotWait", "limit", "localWorktreePending",
                                       "cloudPaused"))):
         return ("running", "steering", "intake")
     return ("running", "steering", "intake", "queued")
@@ -642,7 +642,7 @@ def board_tab(t: dict[str, Any], messages: list[dict[str, Any]], permissions: li
         return "done"
     if snoozed:
         return "waiting"
-    if hold or t.get("held"):
+    if hold:
         return "paused"
     if (t.get("startWhen") or {}).get("blocked"):
         return "need"
@@ -687,7 +687,7 @@ def waiting_held(t: dict[str, Any], messages: list[dict[str, Any]], permissions:
         return False
     if isinstance(t.get("startWhen"), dict) or isinstance(t.get("waitFor"), dict):
         return False
-    return bool(t.get("held") or isinstance(t.get("hold"), dict))
+    return isinstance(t.get("hold"), dict)
 
 
 def waiting_runnable(t: dict[str, Any], messages: list[dict[str, Any]], permissions: list[dict[str, Any]],
@@ -695,7 +695,7 @@ def waiting_runnable(t: dict[str, Any], messages: list[dict[str, Any]], permissi
     """Thread on the Waiting tab that Run All can start (held, startWhen, waitFor, limit, handoff, or snoozed)."""
     if not _waiting_eligible(t, messages, permissions, now_s):
         return False
-    if (t.get("held") or isinstance(t.get("hold"), dict)
+    if (isinstance(t.get("hold"), dict)
             or isinstance(t.get("startWhen"), dict) or isinstance(t.get("waitFor"), dict)):
         return True
     if (t.get("waitingReview") or t.get("waitingProbe") or t.get("waitingWinVerify")

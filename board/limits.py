@@ -203,7 +203,7 @@ def retry_run(tid: str, t: Thread, msg: Message, why_text: str) -> bool:
     it by itself after a short wait, at most len(RETRY_SECS_RUN) times in a row; after that the run goes to the
     orchestrator as a board event (broke_off_again), never to "needs you". True when the board took it (a retry or the
     hand-over); False for the threads it leaves alone (ORCH, probes, reviews, a thread on hold). Under the lock."""
-    if tid == "ORCH" or t.get("kind") in ("probe", "review") or t.get("hold") or t.get("held"):
+    if tid == "ORCH" or t.get("kind") in ("probe", "review") or t.get("hold"):
         return False
     from . import cloudturns
     blocked = cloudturns.reason(tid, t, str(msg.get("id") or ""))
@@ -258,7 +258,7 @@ def due(now: str | None = None) -> list[tuple[str, dict[str, Any]]]:
         # message queued; one set when the run ended keeps it failed
         expect = ("answered",) if lim.get("what") == "decision" else ("failed", "queued") if lim.get("prestart") else ("failed",)
         moved_on = (at < 0 or any(m.get("state") != "queued" for m in mine[at + 1:]) or t.get("status") == "done"
-                    or t.get("held") or mine[at].get("state") not in expect)
+                    or mine[at].get("state") not in expect)
         if lim.get("what") == "decision" and lim.get("decisionRevision", 0) != t.get("decisionRevision", 0):
             moved_on = True
         if at >= 0 and mine[at].get("review") and mine[at].get("reviewRevision", 0) != t.get("decisionRevision", 0):
@@ -333,7 +333,7 @@ def resume_due(now: str | None = None) -> list[str]:
                 # A concurrent action supersedes this retry. Never overwrite its new timer or question.
                 latest = next((m for m in reversed(store.state["messages"])
                                if m["thread"] == tid and m.get("state") != "deleted"), None)
-                if (store.state["threads"].get(tid) is not t or t.get("limit") or t.get("hold") or t.get("held")
+                if (store.state["threads"].get(tid) is not t or t.get("limit") or t.get("hold")
                         or t.get("status") == "done" or t.get("waitFor") or status.asks_user(tid, t)
                         or t.get("decisionRevision", 0) != revision or (review_id and latest is not msg)):
                     continue

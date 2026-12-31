@@ -194,7 +194,6 @@ def check_pr_recovery(now_s: float | None = None, *, limit: int = PR_BATCH) -> d
                 or t.get("status") == "done"
                 or t.get("kind") in ("review", "probe")
                 or t.get("hold")
-                or t.get("held")
                 or t.get("adoptedPr")
             ):
                 continue
@@ -543,7 +542,7 @@ def check_cloud_observe(
             in_procs = tid in store.procs
         if in_procs or (t_snap is not None and t_snap.get("run") == "running"):
             continue
-        if t_snap and (t_snap.get("held") or (t_snap.get("hold") and t_snap.get("status") == "done")):
+        if t_snap and t_snap.get("hold") and t_snap.get("status") == "done":
             continue
         if t_snap is None or t_snap.get("status") == "done":
             pid, started = cloudturns._watcher_identity(record, t_snap or {}, run_id)
@@ -582,7 +581,6 @@ def check_cloud_observe(
                 or t.get("run") == "running"
                 or tid in store.procs
                 or t.get("status") == "done"
-                or t.get("held")
             ):
                 continue
             needs = str(t.get("needs") or "")
@@ -879,10 +877,12 @@ def check_stalled_threads(now_s: float | None = None, *, limit: int = THREAD_BAT
 
     - Recovers orphaned run='running' threads whose recorded PID+start timestamp is verifiably gone
       (read-only liveness check via store.gone outside store.lock; never signals sibling processes).
-    - Reconciles exhausted 3-round handoffs via rounds.reconcile_handoffs().
+    - Reconciles exhausted 3-round handoffs via rounds.reconcile_handoffs(), and continues (then escalates to Super)
+      orphaned handoffs no round listed.
     - Resurfaces expired snoozes, stagnant holds/brakes/parks, and unrecoverable 3-retry park/outage states
       to Needs You with recovery options.
     - Clears dangling waitingReview / waitingProbe links and resurfaces long-idle phantom 'working' threads.
+    - Runs the decision engine's pass over finished-but-open threads (decisions.reconcile_complete_threads).
     """
     now = CLOCK() if now_s is None else now_s
     budget = max(1, int(limit))
@@ -963,7 +963,6 @@ def check_stalled_threads(now_s: float | None = None, *, limit: int = THREAD_BAT
                                     t.get("status") != "done"
                                     and t.get("kind") != "probe"
                                     and t.get("driver") in ("board", None)
-                                    and not t.get("held")
                                     and not holds.hold_of(t)
                                 ):
                                     t["cutOff"] = m["id"]
@@ -979,16 +978,28 @@ def check_stalled_threads(now_s: float | None = None, *, limit: int = THREAD_BAT
                 })
             store.save_and_push()
 
+    # 2b. The decision engine's pass over finished-but-open threads, before any handoff is continued: merged, superseded
+    #     and verified complete ones are closed or surfaced, held or unexplained ones escalated to Super, and stale PR
+    #     states refreshed (ci_watch on), so a thread whose PR merged meanwhile is closed rather than sent another run.
+    finished: dict[str, Any] = {}
+    decisions.reconcile_complete_threads(now_s=now, limit=budget, probe_prs=ciwatch.on(), report=finished)
+    report["completeReconciled"] = int(finished.get("completeRepaired") or 0)
+    report["finishedClosed"] = int(finished.get("closed") or 0)
+    report["finishedSurfaced"] = int(finished.get("surfaced") or 0)
+    report["finishedEscalated"] = int(finished.get("escalated") or 0)
+    report["prsProbed"] = int(finished.get("prsProbed") or 0)
+
     # 3. Reconcile exhausted 3-round handoffs, stagnant parks/holds/brakes, 3-retry park/outages, and idle-working rows.
     dirty = False
     exhausted_tids: list[str] = []
     idle_working_tids: list[str] = []
     ready = cloud.available_providers()          # probed outside the lock (CLI checks)
+    continues: list[dict[str, Any]] = []
     with store.lock:
         handoffs_before = {tid for tid, t in store.state["threads"].items() if isinstance(t, dict) and t.get("handoff")}
-        if rounds.reconcile_handoffs(now, available_cloud=ready):
+        if rounds.reconcile_handoffs(now, available_cloud=ready, continues=continues):
             handoffs_after = {tid for tid, t in store.state["threads"].items() if isinstance(t, dict) and t.get("handoff")}
-            report["handoffsEscalated"] = len(handoffs_before - handoffs_after)
+            report["handoffsEscalated"] = len(handoffs_before - handoffs_after) - len(continues)
             dirty = True
 
         stagnant = status.surface_stagnant_at_start()
@@ -1034,7 +1045,7 @@ def check_stalled_threads(now_s: float | None = None, *, limit: int = THREAD_BAT
             # Skip threads actively snoozed, explicitly held, or holding a legitimate active wait condition.
             if store.ts(t.get("snoozeUntil")) > now or holds.hold_of(t):
                 continue
-            if any(t.get(k) for k in ("held", "startWhen", "waitFor", "handoff", "waitingReview", "waitingProbe", "waitingWinVerify")):
+            if any(t.get(k) for k in ("startWhen", "waitFor", "handoff", "waitingReview", "waitingProbe", "waitingWinVerify")):
                 continue
             if isinstance(t.get("trunkQueue"), dict) and t["trunkQueue"].get("state") == "queued":
                 continue
@@ -1106,14 +1117,12 @@ def check_stalled_threads(now_s: float | None = None, *, limit: int = THREAD_BAT
             })
     if dirty:
         store.save_and_push()
+    if continues:                                # orphaned handoffs go on through the decision engine (outside the lock)
+        report["handoffsContinued"] = len(decisions.continue_handoffs(continues))
 
     # 4. Recover rows stuck saying "the orchestrator is deciding this…" (reuses decisions.stale_deciding).
     stale_dec = decisions.stale_deciding()
     report["staleDecidingRecovered"] = len(stale_dec)
-
-    # 5. Reconcile idle threads with complete=False despite merged PR or lastDecision.kind=='complete'.
-    reconciled_complete = decisions.reconcile_complete_threads(now_s=now, limit=budget)
-    report["completeReconciled"] = len(reconciled_complete)
 
     return report
 
@@ -1153,7 +1162,7 @@ INVARIANTS: tuple[tuple[str, Callable[..., dict[str, Any]]], ...] = (
 def _action_count(result: dict[str, Any]) -> int:
     total = 0
     for key, val in result.items():
-        if key in ("checked", "skipped", "detected", "duplicatesSkipped"):
+        if key in ("checked", "skipped", "detected", "duplicatesSkipped", "prsProbed"):
             continue
         if isinstance(val, int) and not isinstance(val, bool):
             total += val

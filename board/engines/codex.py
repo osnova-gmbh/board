@@ -11,7 +11,7 @@ import shutil
 import sys
 from typing import Any
 
-from .. import agents, config
+from .. import agents, compaction, config
 from .base import RunContext, RunPlan, kill_child_tree
 from .caps import CAPS, CODEX
 from .host import AskResult, Completed, Host, Invocation, SessionSpec
@@ -128,9 +128,15 @@ class Codex:
     @staticmethod
     def _config(t: dict[str, Any], text: str, rdir: pathlib.Path, **more: Any) -> dict[str, Any]:
         """The runner's run.json: codex_runner.py reads it."""
-        return {"codex": agents.find_codex(), "cwd": t["cwd"], "sid": t.get("codex_sid"), "model": config.codex_model(t),
+        cfg_extra = list(more.pop("config", None) or [])
+        if not more.get("compact"):
+            cfg_extra.extend(compaction.codex_config_kv(t))
+        out: dict[str, Any] = {"codex": agents.find_codex(), "cwd": t["cwd"], "sid": t.get("codex_sid"), "model": config.codex_model(t),
                 "effort": agents.codex_effort(agents.thread_codex_effort(t, config.codex_model(t))), "tier": agents.tier_of(t), "dirs": config.codex_dirs(t), "text": text,
                 "steer_dir": str(rdir / "steer"), "stop_file": str(rdir / "stop"), **more}
+        if cfg_extra:
+            out["config"] = cfg_extra
+        return out
 
     def ask(self, prompt: str, cwd: str, *, effort: str = "low", model: str = "",
             summary_thread: str | None = None) -> tuple[str, dict[str, Any]]:
@@ -262,6 +268,7 @@ class Codex:
             args += ["-s", "read-only" if ro else "workspace-write", "-C", t["cwd"]]
             for d in ([] if ro else config.codex_dirs(t)):
                 args += ["--add-dir", d]
+        args += compaction.codex_cli_args(t)
         return [*args, text]
 
 

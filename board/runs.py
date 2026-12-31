@@ -16,8 +16,8 @@ import uuid
 from functools import wraps
 from typing import Any
 from . import retries
-from . import (agents, batches, brakes, buttons, cloud, cloudmerge, config, continuity, decisions, engines, grants, holds, intake, limits, orch, orders, ownbranches, peers, permissions, probes, prompts, reviewgate, reviews,
-               status, steer, store, summaries, textrules, usage)
+from . import (agents, agy_vm_limit, batches, brakes, buttons, cloud, cloudmerge, compaction, config, continuity, decisions, engines, grants, holds, intake, limits, orch, orders, ownbranches, peers, permissions, probes, prompts, reviewgate, reviews,
+               status, steer, store, summaries, taint, textrules, usage)
 from . import cloudend, cloudoverflow, local_worktree, quiet, quota, senders, skills_check, winverify
 from . import federation_guard
 from . import hostmem
@@ -99,7 +99,8 @@ def spawn(args, cwd, log_path, env, prompt=None, *, codex_config=None):
 
 def agent_env(**extra):
     env = config.agent_defaults(config.clean_env(strip_session=True, **extra))
-    env.pop("NOTIFY_SOCKET", None)          # systemd's line to the service manager is the board's, not its agents'
+    env.pop("NOTIFY_SOCKET", None)
+    env.pop("CLAUDE_CODE_AUTO_COMPACT_WINDOW", None)    # only the board's own compaction setting (plan env) sets it: mode off means unset          # systemd's line to the service manager is the board's, not its agents'
     return env
 
 
@@ -125,6 +126,21 @@ def fail_start(tid, msg, why):
                 not any(m["thread"] == tid and m["state"] == "queued" for m in store.state["messages"]) and \
                 limits.retry_run(tid, t, msg, f"the run couldn't start: {textrules.short(why, 140)}"):
             t["needs"] = ""                  # the board tries again by itself: not a question for the user
+    store.save_and_push()
+    limits.flush_rest_events()
+    if moved:
+        start_run(tid, msg)
+
+
+def fail_start_vm_limit(tid, msg, err):
+    """A new Antigravity cloud VM must not launch (agy_vm_limit): the thread moves on by its order when the decision says
+    so, else it waits for the reset or cooldown with the whole refusal. Never the blind retry of fail_start."""
+    ready = cloud.available_providers() if continuity.enabled() else None
+    with store.lock:
+        t = store.state["threads"][tid]
+        if _closed_to(t, msg) or store.message_finished(msg) or retry_exhausted(msg):
+            return
+        moved = continuity.vm_refused(tid, t, msg, err, available_cloud=ready)
     store.save_and_push()
     limits.flush_rest_events()
     if moved:
@@ -608,6 +624,10 @@ def start_run(tid, msg):
                             "reason": "its Codex Cloud turn waits for the user's answer: the message waits for it"})
         return
     with store.lock:
+        # A sweep or completion may have finished the message since the first check.
+        if (msg.get("state") == "stopped" or store.message_finished(msg) or retry_exhausted(msg)
+                or _closed_to(store.state["threads"].get(tid) or {}, msg)):
+            return
         owner = _starting.get(tid)
         mine = busy = False
         if owner == me or (side and owner is not None):
@@ -626,7 +646,8 @@ def start_run(tid, msg):
         if not busy and not side:
             # the user's own message starts (their answer after a Codex Cloud pause): the queue is free again, and
             # that answer goes first in the turn it starts (delivery.next_message)
-            asked = (store.state["threads"].get(tid) or {}).pop("cloudPaused", None)
+            _t_ans = store.state["threads"].get(tid) or {}
+            asked = _t_ans.pop("cloudPaused", None) if delivery.answers_question(_t_ans, msg) else None
             if asked:
                 msg["cloudAnswer"] = asked
     if busy:
@@ -721,6 +742,28 @@ def _start_run(tid, msg):
         return
     if msg.get("compact"):                         # a "/compact" item: the engine's compaction, not a message
         return start_compact(tid, msg)
+    with store.lock:
+        _t_pend = store.state["threads"].get(tid) or {}
+        _pend = _t_pend.pop("pendingBoundaryCompact", None) if not msg.get("review") else None
+        _boundary_msg = None
+        if isinstance(_pend, dict):
+            _should, _why = compaction.should_compact_boundary(
+                tid, _t_pend,
+                context_tokens=int(_pend.get("ctx") or _t_pend.get("lastContextTokens") or 0),
+                now_s=time.time(),
+                has_queued=False,
+                compactable=not compact_blocked(_t_pend),
+            )
+            if _should:
+                _boundary_msg = compact_message(
+                    tid, principal="board", now=True, autoCompact=True,
+                    compactTrigger="boundary", compactReason=_why,
+                    preContextTokens=int(_pend.get("ctx") or _t_pend.get("lastContextTokens") or 0),
+                    cacheState=compaction.cache_state(_t_pend.get("lastRunEndedAt"), time.time(), compaction.settings(_t_pend)),
+                )
+                store.state["messages"].append(_boundary_msg)
+    if _boundary_msg is not None:
+        return start_compact(tid, _boundary_msg)
     reviewer = store.state["threads"][tid].get("kind") == "review"
     if reviewer and msg.get("review"):
         reviews.place_review(tid)
@@ -806,6 +849,8 @@ def _start_run(tid, msg):
                 if not preflight["ok"]:
                     raise RuntimeError(preflight["reason"])
             plan = engines.get(engines.CLOUD).plan_run(RunContext(tid, cloud_thread, msg, run_id, text, host=host))      # board/engines/cloud.py
+        except agy_vm_limit.AgyVmLimitError as e:
+            return fail_start_vm_limit(tid, msg, e)
         except RuntimeError as e:
             return fail_start(tid, msg, str(e)[:300])
         args, agent_exe = plan.args, plan.exe
@@ -850,6 +895,7 @@ def _start_run(tid, msg):
         text += skills_check.link_text(engines.CLAUDE, msg["text"], agents.skill_refs(t, msg["text"]))
         plan = engines.get(engines.CLAUDE).plan_run(RunContext(tid, t, msg, run_id, text, host=host))      # board/engines/claude.py
         args, prompt, agent_exe, opus_plans = plan.args, plan.prompt, plan.exe, plan.planned
+        env.update(plan.env)
     with store.lock:
         if _closed_to(t, msg) or store.message_finished(msg) or retry_exhausted(msg):
             return
@@ -1585,6 +1631,8 @@ def _read_run(
         run_account_gen = _run_account_gen.pop(run_id, None)
         if run_account_gen is None and not resume:
             run_account_gen = continuity.account_generation(_start_eng)
+        _t_cwd = str(_t_start.get("cwd") or "")
+        _taint_seed = taint.prepare_run_taint(_t_start, resume=resume, review=bool(msg.get("review")))
         run_started_at = str(msg.get("startedAt") or ("" if resume else store.now()))
     token_where, token_at = "cloud" if cloud_run else "local", store.ts(run_started_at)
     tokens = usage.TokenCount(fresh=is_fresh, resumed_codex=resumed_codex, session_id=init_session,
@@ -1596,6 +1644,7 @@ def _read_run(
     expected = skills_check.claude_plugins(str(msg.get("text") or "")) if engines.engine_of(store.state["threads"][tid]) == engines.CLAUDE else []
     turn = skills_check.TurnOne()
     push_tracker = ownbranches.PushTracker(tid)
+    taint_tracker = taint.Tracker(cwd=_t_cwd, seed=_taint_seed)
     start, carry = resume_point(tid, run_id, log_path) if resume else (0, None)
     if carry is not None:
         try:
@@ -1612,6 +1661,8 @@ def _read_run(
             call_kind = str(carry.get("helperCallKind") or "")
             if isinstance(carry.get("helperCalls"), dict):
                 helper_calls = {str(k): dict(v) for k, v in carry["helperCalls"].items() if isinstance(v, dict)}
+            if isinstance(carry.get("taint"), dict):
+                taint_tracker.ingest_record(carry["taint"])
         except (KeyError, TypeError, ValueError, AttributeError):
             start, carry, tokens, act.tools, watch.pending, watch.in_report = (
                 0, None, usage.TokenCount(fresh=is_fresh, resumed_codex=resumed_codex, session_id=init_session,
@@ -1634,6 +1685,8 @@ def _read_run(
             if expected:
                 snapshot["skills"] = {"called": sorted(turn.called), "ids": sorted(turn.ids),
                                       "failed": turn.failed, "ended": turn.ended}
+            if taint_tracker.tainted:
+                snapshot["taint"] = taint_tracker.record()
             _keep_place(tid, run_id, snapshot)
 
     def caught_up():
@@ -1672,9 +1725,23 @@ def _read_run(
         except ValueError:
             continue
         if isinstance(ev, dict):
-            if tid == "ORCH" and ((ev.get("type") == "system" and ev.get("subtype") == "compact_boundary")
-                                  or ev.get("type") in COMPACTED_EVENTS):
-                orch.reset_view()
+            if (ev.get("type") == "system" and ev.get("subtype") == "compact_boundary") or ev.get("type") in COMPACTED_EVENTS:
+                if tid == "ORCH":
+                    orch.reset_view()
+                if not quiet:
+                    _pre_ac = max(int(((ev.get("compact_metadata") or {}).get("pre_tokens")) or 0), tokens.context_tokens())
+                    with store.lock:
+                        _t_ac = store.state["threads"].get(tid) or {}
+                        _t_ac["lastCompactedAt"] = time.time()
+                        _cfg_ac = compaction.settings(_t_ac)
+                    usage.record_compaction(
+                        tid, run_id, engine=_start_eng, model=tokens.model_hint,
+                        trigger="engine_auto", mode=_cfg_ac.mode, ok=True, cache_state="warm",
+                        pre_context_tokens=_pre_ac,
+                        overhead_tokens=_engine_auto_overhead(ev),
+                        reason=str(ev.get("subtype") or ev.get("type") or "engine_auto"),
+                        experiment_arm=_cfg_ac.experiment_arm,
+                    )
             if local_codex and sandbox_failure(ev):
                 sandbox_down = True
             if expected:
@@ -1691,6 +1758,12 @@ def _read_run(
         for command in (() if quiet else ownbranches.commands_in_event(ev)):
             ownbranches.record(tid, command)             # the branches this thread makes are its own to clean up
         push_tracker.see(ev, record=not quiet)           # record confirmed successful pushes separately from branch creation
+        if taint_tracker.see(ev):
+            with store.lock:
+                _t_live = store.state["threads"].get(tid)
+                if _t_live is not None:
+                    _live_sess = "" if msg.get("review") else taint.session_key(_t_live)
+                    _t_live["runTaint"] = taint_tracker.record(session=_live_sess)
         if cloud_run and not quiet:
             # a cloud session has no command check in front of it: each shell command it starts is read by the board's
             # check as the relay brings it, and what the policy keeps back is recorded (board/engines/cloud.py)
@@ -2008,9 +2081,28 @@ def _read_run(
         # A stopped/failed snapshot may already be saving before its committed-ID
         # index is published. Preserve its identity before changing completion fields.
         store.preserve_finished(msg)
+        if taint_tracker.tainted:
+            sess_key = "" if msg.get("review") else taint.session_key(t)
+            taint_rec = taint_tracker.record(session=sess_key)
+            msg["taint"] = taint_rec
+            t["lastRunTaint"] = {
+                "run": msg.get("id"),
+                "sources": list(taint_tracker.sources),
+                **({"session": sess_key} if sess_key else {}),
+            }
+            if current and sess_key:
+                t["sessionTaint"] = taint_rec
+        else:
+            msg["taintChecked"] = True
+            if current and not msg.get("review"):
+                cur_sess = taint.session_key(t)
+                prev_sess = t.get("sessionTaint")
+                if isinstance(prev_sess, dict) and (not cur_sess or prev_sess.get("session") != cur_sess):
+                    t.pop("sessionTaint", None)
         if expected:
             msg["skillReceipts"] = {name: turn.verified(name) for name in expected}
         if current:
+            t.pop("runTaint", None)
             store.procs.pop(tid, None)
             refresh_local_running()
         for o in (store.state["messages"] if current else ()):   # handed to the runner but never confirmed: it runs next
@@ -2121,7 +2213,7 @@ def _read_run(
             continuity.record_turn(tid, msg, eng, run_id)
         except Exception:
             logging.exception("Could not record turn for %s (%s)", tid, run_id)
-        if to_cloud and not paused and t.get("cloud"):
+        if to_cloud and not paused and t.get("cloud") and msg.get("state") != "stopped":
             # the agent moved its thread to the cloud while this run went (the user asked it to): the message goes
             # again, first in line, to the thread's cloud session
             store.state["messages"].append({"id": uuid.uuid4().hex[:10], "thread": tid, "text": msg["text"],
@@ -2286,6 +2378,9 @@ def _read_run(
             pass                             # every engine failed on an outage: it waits for one to be back (continuity.wait_out)
         elif msg.get("limit") and tid != "ORCH" and not msg.get("review") and t.get("kind") not in ("probe", "review"):
             limits.hold(tid, t, msg, "run")  # it waits for the reset: the board starts this message again then
+        elif account.get("vmLimit") and tid != "ORCH" and not msg.get("review") and t.get("kind") not in ("probe", "review") \
+                and msg.get("state") == "failed":
+            continuity.vm_hold(tid, t, msg, account)    # a VM limit no failover took: held to its reset or cooldown, no retry_run
         elif (current and not sandbox_down and msg.get("state") == "failed" and not msg.get("review") and not msg.get("brokeOff") and not msg.get("ungated")
               and not msg.get("skillReceipts") and not any(m["thread"] == tid and m["state"] == "queued" for m in store.state["messages"])):
             # a run that went silent or failed otherwise is nobody's question: the board continues it by itself after
@@ -2305,6 +2400,11 @@ def _read_run(
             t["run"], t["updated"] = "idle", store.now()
             t.pop("stopping", None)
             drop_place(tid)
+            if msg.get("state") == "answered" and not msg.get("review"):
+                _ctx_tok = tokens.context_tokens()
+                if _ctx_tok > 0:
+                    t["lastContextTokens"] = _ctx_tok
+                t["lastRunEndedAt"] = time.time()
         if (current and not closed and not unresolved and msg.get("answer")
                 and msg.get("state") == "answered" and not msg.get("review")):
             from . import rounds as _rounds
@@ -2354,12 +2454,30 @@ def _read_run(
             nxt = None                       # held with stop: the user's queued messages wait for the hold to end
         if paused:
             nxt = None                       # the remote thread waits for its question: a queued turn would be refused
+        if (current and not closed and not unresolved and not paused and not moved and not hands_back
+                and not t.get("limit") and not stop_held(t) and msg.get("state") == "answered"
+                and not msg.get("review") and not nxt):
+            _now_b = time.time()
+            _ctx_b = int(t.get("lastContextTokens") or 0)
+            _should_b, _why_b = compaction.should_compact_boundary(
+                tid, t, context_tokens=_ctx_b, now_s=_now_b, has_queued=False, compactable=not compact_blocked(t),
+            )
+            if _should_b:
+                if route:
+                    t["pendingBoundaryCompact"] = {"ctx": _ctx_b, "at": _now_b, "reason": _why_b}
+                else:
+                    _cmsg = compact_message(
+                        tid, principal="board", autoCompact=True, compactTrigger="boundary",
+                        compactReason=_why_b, preContextTokens=_ctx_b, cacheState="warm",
+                    )
+                    store.state["messages"].append(_cmsg)
+                    nxt = _cmsg
         # a run that broke off by itself (not the user's stop, no limit) is continued by the board, a few times with a
         # pause, before it is the user's (11 Dec: the user had to press "continue" on every one)
         retry = None
         if (current and msg.get("brokeOff") and not t.get("handoff") and not msg.get("limit") and not t.get("limit") and not nxt and not hands_back
                 and (tid != "ORCH" or resume) and not stop_held(t) and not isinstance(t.get("hold"), dict)
-                and not t.get("held") and t.get("status") != "done"):
+                and t.get("status") != "done"):
             n, due = retries.schedule_run(t, msg, "crash", AUTO_BACKOFF)
             if due:
                 retry = (AUTO_BACKOFF[n - 1], n)
@@ -2370,7 +2488,11 @@ def _read_run(
             else:
                 # its retries are used up: the orchestrator gets it as a board event, never "needs you"
                 limits.broke_off_again(tid, t, msg, n, textrules.short(msg.get("answer") or "the run ended without an answer", 140))
+        t_card_snap = dict(t)
+        msg_card_snap = dict(msg)
     store.save_and_push()
+    from . import result_cards
+    result_cards.record_turn_card(tid, t_card_snap, msg_card_snap, summ)
     limits.flush_rest_events()
     if handback and handback[0]:
         probes.deliver_probe_result(handback[0], tid, handback[1])
@@ -2483,8 +2605,17 @@ def start_compact(tid, msg):
             msg.update(state="failed", answer=f"compacting couldn't start: {str(e)[:300]}", answeredAt=store.now(), live="",
                        title="compact didn't run")
             t["needs"] = before["needs"] or ""
+            t["lastCompactionAttemptAt"] = time.time()          # back-off: the periodic watch never retries this at once
+            _cfg_f = compaction.settings(t)
             _reserved.discard(tid)
             refresh_local_running()
+        usage.record_compaction(
+            tid, run_id, engine=str(t.get("engine") or engines.CLAUDE), model=usage.model_of(t),
+            trigger=str(msg.get("compactTrigger") or ("auto" if msg.get("autoCompact") else "manual")), mode=_cfg_f.mode,
+            ok=False, cache_state=str(msg.get("cacheState") or "unknown"),
+            pre_context_tokens=int(msg.get("preContextTokens") or 0),
+            reason="spawn_failed", experiment_arm=_cfg_f.experiment_arm,
+        )
         store.save_and_push()
         free_slots()
         return
@@ -2506,15 +2637,36 @@ def start_compact(tid, msg):
     threading.Thread(target=_compact_wait, args=(tid, msg, p, log_path, before, orch_row), daemon=True).start()
 
 
+def _engine_auto_overhead(ev: dict[str, Any]) -> dict[str, int]:
+    """Tokens the engine's own compaction used, when its boundary event reports them; zeros otherwise (the summary
+    ran inside the turn, whose usage the run's own ledger holds). The context it read is pre_context_tokens, never
+    counted here as uncached input."""
+    meta: dict[str, Any] = ev["compact_metadata"] if isinstance(ev.get("compact_metadata"), dict) else {}
+    u: dict[str, Any] = meta["usage"] if isinstance(meta.get("usage"), dict) else {}
+    def n(*keys: str) -> int:
+        for k in keys:
+            v = u.get(k)
+            if isinstance(v, (int, float)) and not isinstance(v, bool) and v > 0:
+                return int(v)
+        return 0
+    parts = {"in": n("input_tokens", "inputTokens"), "cw": n("cache_creation_input_tokens", "cacheCreationInputTokens"),
+             "out": n("output_tokens", "outputTokens"), "cr": n("cache_read_input_tokens", "cacheReadInputTokens")}
+    parts["total"] = parts["in"] + parts["cw"] + parts["out"]
+    parts["total_with_cr"] = parts["total"] + parts["cr"]
+    return parts
+
+
 def _compact_wait(tid, msg, p, log_path, before, orch_row):
     try:
         p.wait(1800)
     except Exception:
         kill_tree(p)
     raw = log_path.read_text(encoding="utf-8", errors="replace") if log_path.exists() else ""
-    t = store.state["threads"][tid]
+    with store.lock:
+        t = store.state["threads"][tid]
+        t_engine = t.get("engine")
     rid = usage.run_id_of(log_path)
-    if t.get("engine") in (engines.CODEX, engines.PI):
+    if t_engine in (engines.CODEX, engines.PI):
         ok = '"type": "board.compacted", "ok": true' in raw
         for line in raw.splitlines():
             if '"board.engine"' in line:                 # Pi's own state: the model and effort it ran with
@@ -2536,7 +2688,12 @@ def _compact_wait(tid, msg, p, log_path, before, orch_row):
         models = list(end.data["model_usage"] or {}) if end is not None else []
         if models:                                       # the model it really ran on, as Claude reports it
             usage.seen(rid, {"type": "board.engine", "model": models[0]})
-    tokens = usage.TokenCount()
+    # A resumed session: its modelUsage / total_cost_usd are cumulative over the whole conversation, so only
+    # model_usage_since_last_result is this compaction's own share (never fresh=True here).
+    tokens = usage.TokenCount(fresh=False, session_id=str(t.get("ccid") or ""), engine=str(t_engine or ""),
+                              model=usage.model_of(t))
+    cost_usd = None
+    compact_meta: dict = {}
     for line in raw.splitlines():
         try:
             ev = json.loads(line)
@@ -2544,6 +2701,25 @@ def _compact_wait(tid, msg, p, log_path, before, orch_row):
             continue
         if isinstance(ev, dict):
             tokens.see(ev)
+            if ev.get("type") == "system" and ev.get("subtype") == "compact_boundary" \
+                    and isinstance(ev.get("compact_metadata"), dict):
+                compact_meta = ev["compact_metadata"]
+            if ev.get("type") == "result" and isinstance(ev.get("total_cost_usd"), (int, float)) \
+                    and isinstance(ev.get("model_usage_since_last_result"), dict):
+                cost_usd = float(ev["total_cost_usd"])   # (only a result that also carries its own share)
+    fields = tokens.fields()
+    if t_engine in (engines.CODEX, engines.PI) or not fields.get("cum"):
+        overhead_tokens, overhead_usd = compaction.overhead_from_fields(fields)
+    else:        # Claude's legacy json reply: only cumulative totals of the whole session, no share of its own
+        overhead_tokens, overhead_usd = compaction.overhead_from_fields({})
+    if overhead_usd is None and cost_usd is not None and cost_usd >= 0:
+        overhead_usd = round(cost_usd, 6)
+    # What the compaction run read is the context BEFORE it (not what is left): after a good one the thread's
+    # context is unknown until its next turn measures it. The summary the agent wrote (its output) is the estimate.
+    post_tok, pre_tok = compact_meta.get("post_tokens"), compact_meta.get("pre_tokens")
+    post_ctx = (post_tok if isinstance(post_tok, int) and not isinstance(post_tok, bool) and post_tok > 0
+                else int(overhead_tokens.get("out") or 0) or None)
+    now_ts = time.time()
     with store.lock:
         store.procs.pop(tid, None)
         refresh_local_running()
@@ -2558,13 +2734,90 @@ def _compact_wait(tid, msg, p, log_path, before, orch_row):
         t["status"], t["needs"] = before["status"] or "need", before["needs"] or ""
         if orch_row and ok:
             orch.reset_view()
-        t.setdefault("compactions", []).append({"at": store.now(), "ok": ok, "hard": orch_row})
-        nxt = _next_queued(tid)
+        cfg_c = compaction.settings(t)
+        trigger = str(msg.get("compactTrigger") or ("auto" if msg.get("autoCompact") else "manual"))
+        pre_ctx = int(msg.get("preContextTokens") or t.get("lastContextTokens") or 0)
+        if pre_ctx == 0 and isinstance(pre_tok, int) and not isinstance(pre_tok, bool) and pre_tok > 0:
+            pre_ctx = pre_tok
+        cstate = str(msg.get("cacheState") or compaction.cache_state(t.get("lastRunEndedAt"), now_ts, cfg_c))
+        if ok and not stopped:
+            t["lastCompactedAt"] = now_ts
+            t["lastContextTokens"] = 0               # cleared: the next turn measures the real post-compaction context
+            t.pop("pendingBoundaryCompact", None)
+        else:
+            t["lastCompactionAttemptAt"] = now_ts    # failed or stopped: back-off against a retry storm
+        t.setdefault("compactions", []).append({
+            "at": store.now(), "ok": ok, "hard": orch_row, "trigger": trigger, "mode": cfg_c.mode,
+        })
+        c_engine = str(t.get("engine") or engines.CLAUDE)
+        c_model = tokens.model_hint or usage.model_of(t)
+        nxt = None if (tid in _starting or live_run(tid)) else _next_queued(tid)
     usage.record_end(rid, msg, tokens)
+    usage.record_compaction(
+        tid, rid, engine=c_engine, model=c_model, trigger=trigger, mode=cfg_c.mode,
+        ok=bool(ok and not stopped), cache_state=cstate, pre_context_tokens=pre_ctx,
+        post_context_tokens=post_ctx if (ok and not stopped) else None,
+        overhead_tokens=overhead_tokens, overhead_usd=overhead_usd,
+        reason=str(msg.get("compactReason") or ("" if ok and not stopped else "stopped" if stopped else "failed")),
+        experiment_arm=cfg_c.experiment_arm,
+    )
     store.save_and_push()
     if nxt:
         start_run(tid, nxt)
     free_slots()
+
+
+def auto_compact_due(now_s: float | None = None) -> list[str]:
+    """Periodic watch: queue pre-idle compactions (and settled pending boundary compactions) for eligible idle threads."""
+    now = time.time() if now_s is None else float(now_s)
+    to_start: list[tuple[str, dict[str, Any]]] = []
+    with store.lock:
+        queued_threads = {
+            m["thread"] for m in store.state["messages"]
+            if m.get("state") in ("queued", "running", "steering", "pending", "intake")
+        }
+        for tid, t in store.state["threads"].items():
+            if tid in store.procs or t.get("run") == "running" or tid in _starting or tid in _reserved:
+                continue
+            has_q = tid in queued_threads
+            pend = t.get("pendingBoundaryCompact")
+            if isinstance(pend, dict) and not t.get("deciding"):
+                should_b, why_b = compaction.should_compact_boundary(
+                    tid, t,
+                    context_tokens=int(pend.get("ctx") or t.get("lastContextTokens") or 0),
+                    now_s=now, has_queued=has_q, compactable=not compact_blocked(t),
+                )
+                if why_b != "followup_queued":       # a deferred decision stays pending: it is taken when the queue is empty
+                    t.pop("pendingBoundaryCompact", None)
+                if should_b:
+                    cfg = compaction.settings(t)
+                    cmsg = compact_message(
+                        tid, principal="board", autoCompact=True, compactTrigger="boundary",
+                        compactReason=why_b,
+                        preContextTokens=int(pend.get("ctx") or t.get("lastContextTokens") or 0),
+                        cacheState=compaction.cache_state(t.get("lastRunEndedAt"), now, cfg),
+                    )
+                    store.state["messages"].append(cmsg)
+                    to_start.append((tid, cmsg))
+                    continue
+            should_i, why_i = compaction.should_compact_pre_idle(
+                tid, t, now_s=now, has_queued=has_q, busy=False, compactable=not compact_blocked(t),
+            )
+            if should_i:
+                cfg = compaction.settings(t)
+                cmsg = compact_message(
+                    tid, principal="board", autoCompact=True, compactTrigger="pre_idle",
+                    compactReason=why_i,
+                    preContextTokens=int(t.get("lastContextTokens") or 0),
+                    cacheState=compaction.cache_state(t.get("lastRunEndedAt"), now, cfg),
+                )
+                store.state["messages"].append(cmsg)
+                to_start.append((tid, cmsg))
+    if to_start:
+        store.save_and_push()
+        for tid, cmsg in to_start:
+            start_run(tid, cmsg)
+    return [tid for tid, _ in to_start]
 
 
 def compact_thread(tid):
@@ -2583,11 +2836,37 @@ def can_steer(tid, t, m=None):
     return steer.can_steer(tid, t, m)
 
 
-def stop_run(tid, by="user"):
-    """Stop one thread's run: the runner interrupts its turn softly, a plain run is killed with its process tree. A
-    Claude cloud thread's turn runs on in its claude.ai session after the watcher here ends, so the stop goes into the
-    session at once as well (cloud.stop_session), never queued behind the turn it stops; so does a session that went
-    on after the thread's last run ended without its result (board/cloudend.py)."""
+def _clear_stop_loops(t: dict[str, Any]) -> None:
+    """Drop all automatic retry, recovery, rest and observation loops when a thread is explicitly stopped.
+    Under store.lock."""
+    for key in ("autoContinue", "cutOff", "limit", "retry", "redecideAtStart", "deciding",
+                "observingCloud", "cloudObservedPending", "slotWait"):
+        t.pop(key, None)
+
+
+def _finish_stopped_state(tid: str, expected_proc: Any = None) -> None:
+    """Immediately transition a stopped thread out of running state once its process is gone or killed."""
+    with store.lock:
+        if expected_proc is not None and store.procs.get(tid) is expected_proc:
+            store.procs.pop(tid, None)
+            refresh_local_running()
+        t = store.state["threads"].get(tid)
+        if t is not None and tid not in store.procs:
+            if t.get("run") == "running":
+                t["run"] = "idle"
+            if t.get("status") == "working":
+                t["status"] = "need"
+            t.pop("stopping", None)
+            t["updated"] = store.now()
+
+
+def stop_run(tid, by="user", *, force: bool = False):
+    """Stop one thread's run: with `force=True` or on a plain run, kill the full process tree immediately and
+    transition state to idle; a steerable runner without `force` gets its stop file plus a hard-kill fallback.
+    Clears all retry/recovery/auto-resume loops (`autoContinue`, `cutOff`, `limit`, `retry`, `redecideAtStart`,
+    `deciding`, `observingCloud`, `cloudObservedPending`, `slotWait`) so a user-stopped thread never silently
+    restarts. Cloud threads also signal/mark remote cancellation (Claude session stop order; Codex cloud guard
+    cancellation mark; Antigravity cancel mark)."""
     if tid == "ORCH":
         intake.stop()                # the orchestrator's intake run stops with it
     with store.lock:
@@ -2595,7 +2874,13 @@ def stop_run(tid, by="user"):
         m = next((m for m in store.state["messages"] if m["thread"] == tid and m["state"] == "running"), None)
         if m:
             m["state"], m["stoppedBy"] = "stopped", by    # (stopped on purpose, unlike a turn a restart cut off)
+            if force or p is None:
+                m["answeredAt"] = m.get("answeredAt") or store.now()
         t = store.state["threads"].get(tid) or {}
+        if t:
+            _clear_stop_loops(t)
+            t["stoppedBy"] = by
+            t["stoppedAt"] = store.now()
         rhand = None
         if not p and not m and t.get("kind") == "review" and not t.get("reviewDone"):
             # a review whose run just ended without a verdict and was queued again on another engine: the restart is
@@ -2603,16 +2888,24 @@ def stop_run(tid, by="user"):
             # message is stopped and the review hands back, so no restart follows and the parent no longer waits
             q = next((x for x in store.state["messages"] if x["thread"] == tid and x["state"] == "queued" and x.get("review")), None)
             if q:
-                q.update(state="stopped", answeredAt=store.now())
+                q.update(state="stopped", stoppedBy=by, answeredAt=store.now())
                 t["run"] = "idle"
                 parent, s = reviews.review_handback(tid, t, q)
                 rhand = (parent, s, t.get("reviewKind") or q.get("review") or "review", q.get("answer") or "")
-        if p or m or t.get("run") == "running":
+        was_live = bool(p or m or t.get("run") == "running")
+        if was_live:
             t["stopping"] = True
-        cloud_sid = (str(t.get("cloudSid") or "") if t.get("cloud") and (p or m or t.get("run") == "running")
-                     and cloud.provider(t) == engines.CLAUDE else "")
+        is_cloud = bool(t.get("cloud"))
+        prov = cloud.provider(t) if is_cloud else ""
+        run_id = str(t.get("runId") or "")
+        if is_cloud and (was_live or t.get("cloudSid") or run_id):
+            if m is not None:
+                m["remoteCancelRequested"] = True
+            t["cloudCancel"] = {"by": by, "at": store.now(), "run": run_id, "provider": prov}
+        cloud_sid = (str(t.get("cloudSid") or "") if is_cloud and was_live and prov == engines.CLAUDE else "")
         if not cloud_sid and not p and not m and tid != "ORCH":
             cloud_sid = cloudend.loose(tid, t)      # no run going, but its session went on after the last one ended
+        codex_cancel = bool(is_cloud and prov == engines.CODEX and tid != "ORCH")
         store.invalidate_decision(t)
         stop_file = str(t.get("cloudStopFile") or (t.get("stopFile") if t.get("runner") else "") or "")
         pid_started = t.get("pidStarted")
@@ -2622,15 +2915,22 @@ def stop_run(tid, by="user"):
             reviews.deliver_review(rhand[0], tid, rhand[2], rhand[1], rhand[3], True)
     if cloud_sid:
         cloudend.start_send(tid, cloud_sid, by)
-    if stop_file and p:
+    if codex_cancel:
+        from . import cloudturns
+        try:
+            cloudturns.mark_cancelled(tid, by=by, run_id=run_id)
+        except Exception:
+            logging.warning("cloudturns.mark_cancelled failed for %s", tid)
+    if stop_file and p and not force:
         pid = p.pid
 
         def force_stop():
             with store.lock:
                 if store.procs.get(tid) is not p:
                     return
-            if pid_started is not None and peers.started(pid) == pid_started:
+            if pid_started is None or peers.started(pid) == pid_started:
                 kill_tree(p)
+                _finish_stopped_state(tid, expected_proc=p)
 
         try:
             pathlib.Path(stop_file).write_text("stop", encoding="utf-8")
@@ -2639,7 +2939,17 @@ def stop_run(tid, by="user"):
             return
         threading.Timer(20, force_stop).start()
     elif p:
-        kill_tree(p)
+        if stop_file:
+            try:
+                pathlib.Path(stop_file).write_text("stop", encoding="utf-8")
+            except OSError:
+                pass
+        if pid_started is None or peers.started(p.pid) in (None, pid_started):
+            kill_tree(p)
+        if force:
+            _finish_stopped_state(tid, expected_proc=p)
+    else:
+        _finish_stopped_state(tid)
 
 
 def restart_blockers() -> list[str]:
@@ -2731,6 +3041,102 @@ def _restart_board():
     os._exit(0)
 
 
+def _child_pids(pid: int) -> list[int]:
+    """Direct children of pid: /proc on Linux, `ps` on macOS/BSD."""
+    kids: set[int] = set()
+    task_dir = pathlib.Path(f"/proc/{pid}/task")
+    if task_dir.is_dir():
+        try:
+            for task in task_dir.iterdir():
+                try:
+                    kids.update(int(x) for x in (task / "children").read_text().split())
+                except (OSError, ValueError):
+                    continue
+        except OSError:
+            pass
+        return sorted(kids)
+    try:
+        out = subprocess.run(["ps", "-eo", "pid=,ppid="], capture_output=True, text=True, timeout=10).stdout
+    except (OSError, subprocess.TimeoutExpired):
+        return []
+    for line in out.splitlines():
+        parts = line.split()
+        if len(parts) == 2 and parts[1] == str(pid) and parts[0].isdigit():
+            kids.add(int(parts[0]))
+    return sorted(kids)
+
+
+def _descendant_pids(root: int) -> list[int]:
+    """Every live descendant of root (breadth first), whatever session or group it moved to."""
+    seen: set[int] = {root}
+    order: list[int] = []
+    queue = [root]
+    while queue:
+        for kid in _child_pids(queue.pop(0)):
+            if kid not in seen:
+                seen.add(kid)
+                order.append(kid)
+                queue.append(kid)
+    return order
+
+
+def _kill_posix_tree(root: int) -> bool:
+    """SIGKILL a runner and everything under it. A runner's child CLI owns its own session (steer_runner
+    start_new_session), so killing the runner's group alone would orphan it: kill each descendant's group and pid
+    first, then the runner, then sweep once more for anything that raced the first pass. Never our own group."""
+    if sys.platform == "win32":
+        return False
+    mine, my_pid = os.getpgrp(), os.getpid()
+    try:
+        root_group = os.getpgid(root)
+    except OSError:
+        root_group = None
+    groups: set[int] = set()
+    pids: set[int] = set()
+
+    def sweep() -> None:
+        for pid in _descendant_pids(root):
+            if pid == my_pid:
+                continue
+            pids.add(pid)
+            try:
+                group = os.getpgid(pid)
+            except OSError:
+                continue
+            if group > 1 and group != mine:
+                groups.add(group)
+
+    struck_groups: set[int] = set()
+    struck_pids: set[int] = set()
+
+    def strike() -> None:
+        for group in list(groups - struck_groups):
+            struck_groups.add(group)
+            try:
+                os.killpg(group, signal.SIGKILL)
+            except OSError:
+                pass
+        for pid in list(pids - struck_pids):
+            struck_pids.add(pid)
+            try:
+                os.kill(pid, signal.SIGKILL)
+            except OSError:
+                pass
+
+    sweep()
+    if root_group == root and root_group != mine:
+        groups.add(root_group)
+    strike()
+    pids.add(root)
+    try:
+        os.kill(root, signal.SIGKILL)
+    except OSError:
+        pass
+    sweep()                                    # a child forked while the first pass ran
+    strike()
+    return root_group is not None and (root_group == root and root_group != mine)
+
+
 def kill_tree(p):
     """Explicit stop/cancellation: kill the full tree, including jobs detached for restart."""
     if sys.platform == "win32":
@@ -2743,13 +3149,8 @@ def kill_tree(p):
         if contained:
             return
     else:
-        try:
-            group = os.getpgid(p.pid)
-            if group == p.pid and group != os.getpgrp():
-                os.killpg(group, signal.SIGKILL)
-                return
-        except OSError:
-            pass
+        if _kill_posix_tree(p.pid):
+            return
     try:
         p.kill()
     except AttributeError:                     # a run re-attached after a restart: only its process id is known
@@ -2813,7 +3214,7 @@ def auto_continue(tid, mid, n):
             if t.get("status") != "done" and not stop_held(t):
                 t["needs"] = blocked
             return
-        if stop_held(t) or isinstance(t.get("hold"), dict) or t.get("held") or t.get("limit") or t.get("status") == "done":
+        if stop_held(t) or isinstance(t.get("hold"), dict) or t.get("limit") or t.get("status") == "done":
             t["status"], t["needs"] = "need", "the run broke off: continue it, or ask where it stood"
             should_save = True
     if should_save:
@@ -2838,7 +3239,7 @@ def stop_held(t) -> bool:
 
 def _cloud_observation_wait(t) -> bool:
     return bool(t.get("cloud") and cloud.provider(t) == engines.CODEX
-                and (t.get("cloudObservedPending") or t.get("hold") or t.get("held")))
+                and (t.get("cloudObservedPending") or t.get("hold")))
 
 
 def stranded(now_s=None) -> list[tuple[str, dict]]:

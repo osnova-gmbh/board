@@ -29,6 +29,26 @@ WEIGHTS: dict[str, int] = {
     "tests/test_review_conversation.py": 5,
 }
 
+# Seconds per slow file on a hosted Windows runner (full-suite run 52593059847), so the nightly
+# splits the files that dominate its run across shards instead of leaving that to chance.
+WINDOWS_FULL_WEIGHTS: dict[str, int] = {
+    "tests/test_decision_failure_http.py": 262,
+    "tests/test_cloud_launch_queue.py": 207,
+    "tests/test_board_update_script.py": 180,
+    "tests/test_cloud_full_answers.py": 172,
+    "tests/test_thread_control.py": 128,
+    "tests/test_continuity.py": 120,
+    "tests/test_cloud_merge_repeated_refusals.py": 116,
+    "tests/test_cloud_merge_repeated_requests.py": 112,
+    "tests/test_send_capacity_http.py": 106,
+    "tests/test_cloud_launch_wait.py": 88,
+    "tests/test_decision_retry_http.py": 82,
+    "tests/test_subscription_cycling_247.py": 80,
+    "tests/test_live_request_path_at_scale.py": 74,
+    "tests/test_cloud_archived_session.py": 72,
+    "tests/test_orch_holds_and_steering.py": 65,
+}
+
 # Windows-critical smoke suite for the blocking `tests (windows-latest)` check on Trunk/main.
 # Ordered heaviest-first so xdist workers start process-heavy files at t=0 (~1m on windows-latest).
 # Full 3,300+ test Windows coverage runs in `.github/workflows/nightly-windows.yml`.
@@ -91,14 +111,15 @@ def discover_test_files(root: Path = ROOT) -> list[str]:
     return sorted(found)
 
 
-def select_shard(files: list[str], shard: int, total: int) -> list[str]:
+def select_shard(files: list[str], shard: int, total: int, weights: dict[str, int] | None = None) -> list[str]:
+    weights = WEIGHTS if weights is None else weights
     if total < 1 or not (1 <= shard <= total):
         raise ValueError(f"invalid shard {shard}/{total}")
-    ordered = sorted(files, key=lambda p: (-WEIGHTS.get(p, 1), p))
+    ordered = sorted(files, key=lambda p: (-weights.get(p, 1), p))
     loads = [0] * total
     buckets: list[list[str]] = [[] for _ in range(total)]
     for path in ordered:
-        weight = WEIGHTS.get(path, 1)
+        weight = weights.get(path, 1)
         idx = min(range(total), key=lambda i: (loads[i], len(buckets[i]), i))
         buckets[idx].append(path)
         loads[idx] += weight
@@ -118,6 +139,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--shard", type=int)
     parser.add_argument("--total", type=int)
     parser.add_argument("--windows-smoke", action="store_true", help="Select the Windows-critical smoke suite.")
+    parser.add_argument("--windows-full", action="store_true", help="Balance shards by measured Windows file times.")
     parser.add_argument("--run", action="store_true", help="Invoke pytest on the selected files.")
     args, extra = parser.parse_known_args(argv)
     if args.windows_smoke:
@@ -127,7 +149,9 @@ def main(argv: list[str] | None = None) -> int:
     else:
         if args.shard is None or args.total is None:
             parser.error("--shard and --total are required unless --windows-smoke is set")
-        files = select_shard(discover_test_files(), args.shard, args.total)
+        files = select_shard(
+            discover_test_files(), args.shard, args.total, WINDOWS_FULL_WEIGHTS if args.windows_full else None
+        )
     if args.run:
         if extra and extra[0] == "--":
             extra = extra[1:]

@@ -1,4 +1,5 @@
 """Paths, the port and the tunable limits. Other modules read them as config.NAME, so a test patches one place."""
+import importlib.resources as _ilr
 import importlib.util as _ilu
 import json
 import os
@@ -57,7 +58,84 @@ PROBE_ENGINE: dict[str, Any] = {"engine": _CLAUDE, "steering": False}
 # The levels and the rules (derived from authority.md) live in board-settings.json, read fresh each time;
 # these defaults only apply when that file is missing or broken.
 # env BOARD_SETTINGS / BOARD_AUTHORITY name other files (the tests: a path that doesn't exist, so the examples apply).
-_FOLDER = pathlib.Path(__file__).resolve().parent.parent
+_PKG_DIR = pathlib.Path(__file__).resolve().parent
+_FOLDER = _PKG_DIR.parent
+_PACKAGED_ASSETS = _PKG_DIR / "_assets"
+IS_PACKAGED_INSTALL = not (_FOLDER / "server.py").is_file() and not (_FOLDER / ".git").exists() and _PACKAGED_ASSETS.is_dir()
+
+
+def _default_data_dir() -> pathlib.Path:
+    """Default data folder: repo/data in a checkout, or a user-writable app dir when installed from a wheel."""
+    if not IS_PACKAGED_INSTALL:
+        return _FOLDER / "data"
+    if sys.platform == "win32":
+        base = pathlib.Path(os.environ.get("LOCALAPPDATA") or pathlib.Path.home() / "AppData" / "Local")
+        return base / "board"
+    base = pathlib.Path(os.environ.get("XDG_DATA_HOME") or pathlib.Path.home() / ".local" / "share")
+    return base / "board"
+
+
+def _normalize_asset_rel(rel: str) -> tuple[str, ...]:
+    parts = [p for p in str(rel).replace("\\", "/").split("/") if p and p != "."]
+    if not parts or any(p == ".." for p in parts):
+        raise ValueError(f"invalid asset path: {rel!r}")
+    return tuple(parts)
+
+
+def asset_path(rel: str, *, base: pathlib.Path | None = None) -> pathlib.Path:
+    """Resolve a bundled runtime asset (static/, prompts/, *.example.*, deploy/vps/).
+
+    Checks the repo/checkout folder first (preserving editable installs and test patches to config.HERE),
+    then falls back to the packaged wheel assets under ``board/_assets`` via ``importlib.resources``.
+    """
+    parts = _normalize_asset_rel(rel)
+    root = _FOLDER if base is None else base
+    direct = root.joinpath(*parts)
+    if direct.exists():
+        return direct
+    if base is None or base == _FOLDER:
+        try:
+            traversable = _ilr.files("board").joinpath("_assets", *parts)
+            if traversable.is_file() or traversable.is_dir():
+                return pathlib.Path(str(traversable))
+        except (ModuleNotFoundError, TypeError, ValueError, OSError):
+            pass
+        packaged = _PACKAGED_ASSETS.joinpath(*parts)
+        if packaged.exists():
+            return packaged
+    return direct
+
+
+def asset_dir(rel: str, *, base: pathlib.Path | None = None) -> pathlib.Path:
+    """Resolve a bundled directory (such as ``static``, ``prompts``, or ``deploy/vps``)."""
+    return asset_path(rel, base=base)
+
+
+def read_asset_bytes(rel: str, *, base: pathlib.Path | None = None) -> bytes:
+    """Read a bundled asset as bytes, supporting both editable checkouts and installed wheels."""
+    parts = _normalize_asset_rel(rel)
+    root = _FOLDER if base is None else base
+    direct = root.joinpath(*parts)
+    if direct.is_file():
+        return direct.read_bytes()
+    if base is None or base == _FOLDER:
+        try:
+            traversable = _ilr.files("board").joinpath("_assets", *parts)
+            if traversable.is_file():
+                return traversable.read_bytes()
+        except (ModuleNotFoundError, TypeError, ValueError, OSError):
+            pass
+        packaged = _PACKAGED_ASSETS.joinpath(*parts)
+        if packaged.is_file():
+            return packaged.read_bytes()
+    return direct.read_bytes()
+
+
+def read_asset_text(rel: str, *, encoding: str = "utf-8", base: pathlib.Path | None = None) -> str:
+    """Read a bundled UTF-8 text asset."""
+    return read_asset_bytes(rel, base=base).decode(encoding)
+
+
 DOTENV_FILE = _FOLDER / ".env"
 _ENV_KEY = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 _ESCAPES = {"n": "\n", "r": "\r", "t": "\t", '"': '"', "\\": "\\"}
@@ -137,11 +215,14 @@ def load_dotenv(path: pathlib.Path | None = None, environ: Any = None) -> dict[s
 if os.environ.get("BOARD_DOTENV") != "0":
     load_dotenv()
 
-SETTINGS_FILE = pathlib.Path(os.environ.get("BOARD_SETTINGS") or _FOLDER / "board-settings.json")
+_EXPLICIT_DATA = (os.environ.get("BOARD_DATA") or "").strip()
+DATA = pathlib.Path(_EXPLICIT_DATA) if _EXPLICIT_DATA else _default_data_dir()   # tests point this at a throwaway folder
+_USER_CONFIG_BASE = DATA if IS_PACKAGED_INSTALL else _FOLDER
+SETTINGS_FILE = pathlib.Path(os.environ.get("BOARD_SETTINGS") or _USER_CONFIG_BASE / "board-settings.json")
 # The user's own files stay out of the repository: the repository ships *.example versions, copied on first start.
-AUTHORITY_FILE = pathlib.Path(os.environ.get("BOARD_AUTHORITY") or _FOLDER / "authority.md")
-LOCAL_FILES = ((SETTINGS_FILE, _FOLDER / "board-settings.example.json"),
-               (AUTHORITY_FILE, _FOLDER / "authority.example.md"))
+AUTHORITY_FILE = pathlib.Path(os.environ.get("BOARD_AUTHORITY") or _USER_CONFIG_BASE / "authority.md")
+LOCAL_FILES = ((SETTINGS_FILE, asset_path("board-settings.example.json")),
+               (AUTHORITY_FILE, asset_path("authority.example.md")))
 
 
 def copy_examples() -> list[str]:
@@ -149,6 +230,7 @@ def copy_examples() -> list[str]:
     made = []
     for real, example in LOCAL_FILES:
         if not real.exists() and example.exists():
+            real.parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(example, real)
             made.append(real.name)
     return made
@@ -405,17 +487,31 @@ DEFAULT_EVENTS = {
 }
 
 HERE = pathlib.Path(__file__).resolve().parent.parent   # the board's own folder , above this package
-RUNNERS = HERE / "board" / "runners"   # the scripts a run starts by path (python -I board/runners/<name>.py)
+RUNNERS = _PKG_DIR / "runners"   # the scripts a run starts by path (python -I board/runners/<name>.py)
 # skills.py by path, as before it moved into board/ (standard library only, no board imports)
-_spec = _ilu.spec_from_file_location("board_skills", HERE / "board" / "skills.py")
+_spec = _ilu.spec_from_file_location("board_skills", _PKG_DIR / "skills.py")
 if _spec is None or _spec.loader is None:
-    raise ImportError(f"can't load {HERE / 'board' / 'skills.py'}")
+    raise ImportError(f"can't load {_PKG_DIR / 'skills.py'}")
 skills = _ilu.module_from_spec(_spec)
 _spec.loader.exec_module(skills)
-DATA = pathlib.Path(os.environ.get("BOARD_DATA") or HERE / "data")   # tests point this at a throwaway folder
 PENDING, DECISIONS, LOGS = DATA / "pending", DATA / "decisions", DATA / "logs"
-for d in (DATA, PENDING, DECISIONS, LOGS):
-    d.mkdir(parents=True, exist_ok=True)
+
+
+def _is_readonly_cli() -> bool:
+    """True when invoked as a read-only CLI command (dry-run, list, --check-assets) that must not mutate DATA."""
+    if os.environ.get("BOARD_READONLY") == "1":
+        return True
+    argv = sys.argv or []
+    if len(argv) >= 2 and argv[1] in ("dry-run", "list", "--check-assets", "--help", "-h", "--version"):
+        prog = pathlib.Path(argv[0]).name.lower() if argv[0] else ""
+        if prog in ("housekeeping.py", "cli.py", "board", "board.exe", "-m"):
+            return True
+    return False
+
+
+if not _is_readonly_cli():
+    for d in (DATA, PENDING, DECISIONS, LOGS):
+        d.mkdir(parents=True, exist_ok=True)
 STATE_FILE = DATA / "state.json"
 PORT = int(os.environ.get("BOARD_PORT", "7820"))
 

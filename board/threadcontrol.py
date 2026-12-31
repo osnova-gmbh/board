@@ -135,35 +135,52 @@ def _log(tid: str, op: str, by: str, outcome: str, **extra: Any) -> None:
     store.log_decision({"thread": tid, "decision": f"control-{op}", "source": by, "outcome": outcome, **extra})
 
 
-def stop_one(tid: str, why: str, by: str) -> dict[str, Any]:
+def stop_one(tid: str, why: str, by: str, *, force: bool = False) -> dict[str, Any]:
     """The one way a stop ends a thread's run: hold it with stop (what waits in its queue that is not the user's goes),
-    end its run the way the stop button does (a Claude cloud thread's session too), and set an idle thread's row right.
+    clear all automatic retry/recovery loops, end its run the way the stop button does (and signal/mark remote cloud
+    cancellation), and set an idle thread's row right.
     A thread that is done is not held, but a cloud session of it that went on gets the stop; ORCH is never held, only
     its runs end. A hold the user set stays theirs.
     Returns {"stopped": a run was ended, "dropped": queued messages dropped, "hold": the hold or None}. Sends no turn."""
     if tid == "ORCH":                    # never held: only its main and intake runs end
-        runs.stop_run(tid, by=by) if by != "user" else runs.stop_run(tid)
+        if force:
+            runs.stop_run(tid, by=by, force=True)
+        else:
+            runs.stop_run(tid, by=by) if by != "user" else runs.stop_run(tid)
         return {"stopped": True, "dropped": 0, "hold": None}
-    running, dropped, loose = False, 0, ""
+    running, dropped, loose, codex_cancel, run_id = False, 0, "", False, ""
     with store.lock:
         t = store.state["threads"].get(tid)
         done = t is not None and t.get("status") == "done"
         loose = cloudend.loose(tid, t) if t is not None else ""     # read before the hold replaces its row
         if t is not None and not done:
             running = _live(tid, t)
+            runs._clear_stop_loops(t)
             old = holds.hold_of(t)
             if not old or not old.get("stop"):
                 dropped = holds.put(tid, t, why, old["by"] if old and old.get("by") == "user" else by, stop=True)
                 holds.log(tid, "hold", holds.hold_of(t), by, stopped=running, dropped=dropped)
             (t.get("control") or {}).pop("pending", None)      # a stop also ends a re-dispatch that waited
+            if t.get("cloud"):
+                prov = cloud.provider(t)
+                run_id = str(t.get("runId") or "")
+                t["cloudCancel"] = {"by": by, "at": store.now(), "run": run_id, "provider": prov}
+                codex_cancel = prov == engines.CODEX
     if t is None or done:                # a done thread is not held; a cloud session that went on still gets the stop
         if loose:
             cloudend.start_send(tid, loose, by)
         return {"stopped": False, "dropped": 0, "hold": None}
     if running:
-        runs.stop_run(tid, by=by) if by != "user" else runs.stop_run(tid)
-    elif loose:                          # no run going: a cloud session that outlived the last one gets the stop
-        cloudend.start_send(tid, loose, by)
+        if force:
+            runs.stop_run(tid, by=by, force=True)
+        else:
+            runs.stop_run(tid, by=by) if by != "user" else runs.stop_run(tid)
+    else:
+        if loose:                        # no run going: a cloud session that outlived the last one gets the stop
+            cloudend.start_send(tid, loose, by)
+        if codex_cancel:
+            from . import cloudturns
+            cloudturns.mark_cancelled(tid, by=by, run_id=run_id)
     with store.lock:
         t = store.state["threads"].get(tid)
         if t is not None and tid not in store.procs and t.get("run") == "running":
@@ -177,7 +194,7 @@ def _may_lift(h: dict[str, Any] | None, by: str) -> bool:
     return not (h and h.get("by") == "user" and by != "user")
 
 
-def stop(ids: list[str], why: str, by: str) -> dict[str, str]:
+def stop(ids: list[str], why: str, by: str, *, force: bool = False) -> dict[str, str]:
     out = {}
     for tid in ids:
         with store.lock:
@@ -185,7 +202,7 @@ def stop(ids: list[str], why: str, by: str) -> dict[str, str]:
         if done:
             out[tid] = "done"
             continue
-        got = stop_one(tid, why, by)
+        got = stop_one(tid, why, by, force=True) if force else stop_one(tid, why, by)
         out[tid] = "stopped" if got["stopped"] else "held"
         _log(tid, "stop", by, out[tid], dropped=got["dropped"])
     return out

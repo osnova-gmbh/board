@@ -5,7 +5,7 @@ Connections live for one operation so Windows never needs to replace an open dat
 """
 from __future__ import annotations
 
-from collections.abc import Callable, Iterable, Iterator
+from collections.abc import Callable, Iterable, Iterator, Mapping
 from contextlib import closing, contextmanager
 from datetime import UTC, datetime, timedelta
 import hashlib
@@ -27,6 +27,7 @@ REMOTE_THREAD_CREATE_FIELDS = frozenset({"title", "needs", "status", "engine", "
 REMOTE_THREAD_UPDATE_FIELDS = frozenset({"title", "needs", "status", "tags", "note", "labels"})
 REMOTE_SEND_FIELDS = frozenset({"text", "message_id", "status", "spend_usd"})
 REMOTE_ALLOWED_STATUSES = frozenset({"open", "working", "need"})
+FEDERATION_HELD_NEEDS = "a message from another board waits: click to run it on this machine"
 
 
 def canonical(value: Any) -> str:
@@ -408,6 +409,100 @@ class SqliteBoardStore:
             taken_at TEXT NOT NULL)""",
         "CREATE INDEX IF NOT EXISTS fleet_snapshots_name ON fleet_snapshots(name, id)",
     )
+    # Inventory of typed resources, DB-backed policy rules, and scoped Keyhole leases
+    # (board/resources.py, board/keyhole.py). Plaintext secrets are never stored here.
+    _RESOURCES_DDL = (
+        """CREATE TABLE IF NOT EXISTS resources (
+            resource_id TEXT PRIMARY KEY,
+            kind TEXT NOT NULL,
+            name TEXT NOT NULL,
+            uri TEXT NOT NULL DEFAULT '',
+            owner_scope TEXT NOT NULL DEFAULT 'internal',
+            environment_class TEXT NOT NULL DEFAULT 'dev',
+            policy_profile_id TEXT NOT NULL DEFAULT '',
+            secret_ref TEXT NOT NULL DEFAULT '',
+            monthly_budget_eur REAL,
+            current_spend_eur REAL NOT NULL DEFAULT 0.0,
+            allowed_hosts_json TEXT NOT NULL DEFAULT '[]',
+            meta_json TEXT NOT NULL DEFAULT '{}',
+            status TEXT NOT NULL DEFAULT 'active',
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL)""",
+        "CREATE INDEX IF NOT EXISTS resources_kind ON resources(kind, status)",
+        "CREATE INDEX IF NOT EXISTS resources_env ON resources(environment_class, owner_scope)",
+    )
+    _POLICY_RULES_DDL = (
+        """CREATE TABLE IF NOT EXISTS policy_rules (
+            rule_id TEXT PRIMARY KEY,
+            name TEXT NOT NULL,
+            scope_type TEXT NOT NULL DEFAULT 'global',
+            scope_value TEXT NOT NULL DEFAULT '*',
+            resource_id TEXT NOT NULL DEFAULT '',
+            action TEXT NOT NULL,
+            effect TEXT NOT NULL,
+            priority INTEGER NOT NULL DEFAULT 100,
+            conditions_json TEXT NOT NULL DEFAULT '{}',
+            enabled INTEGER NOT NULL DEFAULT 1,
+            created_by TEXT NOT NULL DEFAULT 'user',
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL)""",
+        "CREATE INDEX IF NOT EXISTS policy_rules_scope ON policy_rules(scope_type, scope_value, enabled)",
+        "CREATE INDEX IF NOT EXISTS policy_rules_resource ON policy_rules(resource_id, action, enabled)",
+    )
+    _RESOURCE_GRANTS_DDL = (
+        """CREATE TABLE IF NOT EXISTS resource_grants (
+            grant_id TEXT PRIMARY KEY,
+            principal_id TEXT NOT NULL,
+            resource_id TEXT NOT NULL REFERENCES resources(resource_id) ON DELETE CASCADE,
+            capability TEXT NOT NULL,
+            lease_token_hash TEXT UNIQUE,
+            allowed_hosts_json TEXT NOT NULL DEFAULT '[]',
+            allowed_methods_json TEXT NOT NULL DEFAULT '[]',
+            allowed_paths_json TEXT NOT NULL DEFAULT '[]',
+            budget_cap_eur REAL,
+            spent_eur REAL NOT NULL DEFAULT 0.0,
+            status TEXT NOT NULL DEFAULT 'active',
+            expires_at TEXT,
+            revoked_at TEXT,
+            meta_json TEXT NOT NULL DEFAULT '{}',
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL)""",
+        "CREATE INDEX IF NOT EXISTS resource_grants_principal ON resource_grants(principal_id, status)",
+        "CREATE INDEX IF NOT EXISTS resource_grants_resource ON resource_grants(resource_id, status)",
+    )
+    # Persisted per-turn Result Cards (board/result_cards.py): additive table, zero schema version bump.
+    _RESULT_CARDS_DDL = (
+        """CREATE TABLE IF NOT EXISTS result_cards (
+            card_id TEXT PRIMARY KEY,
+            thread_id TEXT NOT NULL,
+            turn_id TEXT NOT NULL,
+            kind TEXT NOT NULL,
+            title TEXT NOT NULL,
+            summary TEXT NOT NULL DEFAULT '',
+            status TEXT NOT NULL DEFAULT 'open',
+            artifacts_json TEXT NOT NULL DEFAULT '[]',
+            actions_json TEXT NOT NULL DEFAULT '[]',
+            created_at TEXT NOT NULL,
+            settled_at TEXT,
+            settlement_json TEXT)""",
+        "CREATE UNIQUE INDEX IF NOT EXISTS result_cards_thread_turn ON result_cards(thread_id, turn_id)",
+        "CREATE INDEX IF NOT EXISTS result_cards_thread_created ON result_cards(thread_id, created_at DESC)",
+        "CREATE INDEX IF NOT EXISTS result_cards_status_created ON result_cards(status, created_at DESC)",
+    )
+    # Persisted supervisor handover lock state (board/supervisor_handover.py): additive table, zero schema version bump.
+    _SUPERVISOR_HANDOVER_DDL = (
+        """CREATE TABLE IF NOT EXISTS supervisor_handover (
+            id TEXT PRIMARY KEY,
+            last_triggered_at TEXT NOT NULL DEFAULT '',
+            next_allowed_at TEXT NOT NULL DEFAULT '',
+            from_engine TEXT NOT NULL DEFAULT '',
+            to_engine TEXT NOT NULL DEFAULT '',
+            remaining_pct REAL,
+            reason TEXT NOT NULL DEFAULT '',
+            brief TEXT NOT NULL DEFAULT '',
+            payload_json TEXT NOT NULL DEFAULT '{}',
+            updated_at TEXT NOT NULL DEFAULT '')""",
+    )
     _FLEET_COLUMNS = ("state", "address", "tailnet_host", "labels_json", "pinned_commit", "health_json", "checked_at")
     _LIFECYCLE_DDL = (
         """CREATE TABLE IF NOT EXISTS lifecycle_events (
@@ -543,7 +638,10 @@ class SqliteBoardStore:
 
             # Like the runs table: added when missing, no schema version to bump.
             for table, ddl in (("fleet_machines", self._FLEET_DDL), ("fleet_decisions", self._FLEET_AUTOSCALE_DDL),
-                               ("fleet_snapshots", self._FLEET_LIFECYCLE_DDL)):
+                               ("fleet_snapshots", self._FLEET_LIFECYCLE_DDL), ("resources", self._RESOURCES_DDL),
+                               ("policy_rules", self._POLICY_RULES_DDL), ("resource_grants", self._RESOURCE_GRANTS_DDL),
+                               ("result_cards", self._RESULT_CARDS_DDL),
+                               ("supervisor_handover", self._SUPERVISOR_HANDOVER_DDL)):
                 if con.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (table,)).fetchone() is None:
                     con.execute("BEGIN IMMEDIATE")
                     try:
@@ -870,15 +968,52 @@ class SqliteBoardStore:
                 )
             con.executemany("DELETE FROM kv WHERE key=?", ((k,) for k in obsolete))
 
+    @staticmethod
+    def _is_startup_backfill_only(existing_body_json: str, new_body_json: str, code: str, uid: str) -> bool:
+        """True when new_body_json differs from existing_body_json solely by adding missing startup defaults."""
+        if existing_body_json == new_body_json:
+            return True
+        try:
+            prior = json.loads(existing_body_json)
+            current = json.loads(new_body_json)
+        except ValueError:
+            return False
+        if not isinstance(prior, dict) or not isinstance(current, dict):
+            return False
+        defaults: dict[str, Any] = {
+            "displayId": code,
+            "uuid": uid,
+            "mode": "default",
+            "allowed": [],
+            "runner": False,
+        }
+        backfilled = dict(prior)
+        for key, val in defaults.items():
+            if key not in backfilled and key in current and current[key] == val:
+                backfilled[key] = val
+        return canonical(backfilled) == new_body_json
+
     def _put_thread(self, con, code, item, ids, *, force=False):
         uid = ids[code]
         if item.get("uuid", uid) != uid or item.get("displayId", code) != code:
             raise ValueError("Thread identity mismatch")
         body = canonical(thread_ids.links(item, ids))
+        stamp = utc_stamp(item.get("updatedAt") or item.get("updated"))
+        if not force:
+            existing = con.execute("SELECT body_json FROM threads WHERE display_id=?", (code,)).fetchone()
+            if existing is not None:
+                if existing[0] == body:
+                    return
+                if self._is_startup_backfill_only(str(existing[0]), body, code, uid):
+                    con.execute(
+                        "UPDATE threads SET status=?, updated_at=?, body_json=? WHERE display_id=?",
+                        (item.get("status"), stamp, body, code),
+                    )
+                    return
         con.execute("INSERT INTO threads (id, display_id, rev, status, updated_at, body_json) VALUES (?, ?, 1, ?, ?, ?) "
                     "ON CONFLICT(display_id) DO UPDATE SET rev=threads.rev+1, status=excluded.status, "
                     "updated_at=excluded.updated_at, body_json=excluded.body_json WHERE ? OR threads.body_json<>excluded.body_json",
-                    (uid, code, item.get("status"), utc_stamp(item.get("updatedAt") or item.get("updated")), body, force))
+                    (uid, code, item.get("status"), stamp, body, force))
 
     @staticmethod
     def _insert_lifecycle(con, source, uid, code, episode, kind, at, *, observed=None, message=None, run=None,
@@ -1076,6 +1211,376 @@ class SqliteBoardStore:
             assignments = "".join(f"{c}=?, " for c in cols)
             con.execute(f"UPDATE fleet_machines SET {assignments}updated_at=? WHERE name=?",  # noqa: S608
                         (*(fields[c] for c in cols), now, name))
+
+    # ------------------------------------------------- resources, policy_rules & resource_grants
+
+    @staticmethod
+    def _decode_resource(row: sqlite3.Row) -> dict[str, Any]:
+        return {
+            "resource_id": str(row["resource_id"]),
+            "kind": str(row["kind"]),
+            "name": str(row["name"]),
+            "uri": str(row["uri"] or ""),
+            "owner_scope": str(row["owner_scope"] or "internal"),
+            "environment_class": str(row["environment_class"] or "dev"),
+            "policy_profile_id": str(row["policy_profile_id"] or ""),
+            "secret_ref": str(row["secret_ref"] or ""),
+            "monthly_budget_eur": None if row["monthly_budget_eur"] is None else float(row["monthly_budget_eur"]),
+            "current_spend_eur": float(row["current_spend_eur"] or 0.0),
+            "allowed_hosts": json.loads(row["allowed_hosts_json"] or "[]"),
+            "meta": json.loads(row["meta_json"] or "{}"),
+            "status": str(row["status"] or "active"),
+            "created_at": str(row["created_at"]),
+            "updated_at": str(row["updated_at"]),
+        }
+
+    def upsert_resource(self, record: dict[str, Any]) -> dict[str, Any]:
+        stamp = utc_stamp()
+        rid = str(record["resource_id"])
+        with self._transaction() as con:
+            existing = con.execute("SELECT created_at FROM resources WHERE resource_id=?", (rid,)).fetchone()
+            created_at = str(existing[0]) if existing else str(record.get("created_at") or stamp)
+            con.execute(
+                """INSERT INTO resources (
+                    resource_id, kind, name, uri, owner_scope, environment_class, policy_profile_id,
+                    secret_ref, monthly_budget_eur, current_spend_eur, allowed_hosts_json, meta_json,
+                    status, created_at, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(resource_id) DO UPDATE SET
+                    kind=excluded.kind,
+                    name=excluded.name,
+                    uri=excluded.uri,
+                    owner_scope=excluded.owner_scope,
+                    environment_class=excluded.environment_class,
+                    policy_profile_id=excluded.policy_profile_id,
+                    secret_ref=excluded.secret_ref,
+                    monthly_budget_eur=excluded.monthly_budget_eur,
+                    current_spend_eur=excluded.current_spend_eur,
+                    allowed_hosts_json=excluded.allowed_hosts_json,
+                    meta_json=excluded.meta_json,
+                    status=excluded.status,
+                    updated_at=excluded.updated_at""",
+                (
+                    rid,
+                    str(record["kind"]),
+                    str(record["name"]),
+                    str(record.get("uri") or ""),
+                    str(record.get("owner_scope") or "internal"),
+                    str(record.get("environment_class") or "dev"),
+                    str(record.get("policy_profile_id") or ""),
+                    str(record.get("secret_ref") or ""),
+                    record.get("monthly_budget_eur"),
+                    float(record.get("current_spend_eur") or 0.0),
+                    canonical(list(record.get("allowed_hosts") or [])),
+                    canonical(dict(record.get("meta") or {})),
+                    str(record.get("status") or "active"),
+                    created_at,
+                    stamp,
+                ),
+            )
+            con.row_factory = sqlite3.Row
+            row = con.execute("SELECT * FROM resources WHERE resource_id=?", (rid,)).fetchone()
+            if row is None:
+                raise RuntimeError(f"resource {rid!r} disappeared after upsert")
+            return self._decode_resource(row)
+
+    def get_resource(self, resource_id: str) -> dict[str, Any] | None:
+        with self._connection() as con:
+            con.row_factory = sqlite3.Row
+            row = con.execute("SELECT * FROM resources WHERE resource_id=?", (resource_id,)).fetchone()
+            return self._decode_resource(row) if row is not None else None
+
+    def list_resources(
+        self,
+        *,
+        kind: str = "",
+        environment_class: str = "",
+        owner_scope: str = "",
+        status: str = "",
+    ) -> list[dict[str, Any]]:
+        clauses: list[str] = []
+        params: list[Any] = []
+        if kind:
+            clauses.append("kind=?")
+            params.append(kind)
+        if environment_class:
+            clauses.append("environment_class=?")
+            params.append(environment_class)
+        if owner_scope:
+            clauses.append("owner_scope=?")
+            params.append(owner_scope)
+        if status:
+            clauses.append("status=?")
+            params.append(status)
+        where = (" WHERE " + " AND ".join(clauses)) if clauses else ""
+        with self._connection() as con:
+            con.row_factory = sqlite3.Row
+            rows = con.execute(f"SELECT * FROM resources{where} ORDER BY resource_id ASC", params).fetchall()  # noqa: S608
+            return [self._decode_resource(r) for r in rows]
+
+    def delete_resource(self, resource_id: str) -> bool:
+        with self._transaction() as con:
+            cur = con.execute("DELETE FROM resources WHERE resource_id=?", (resource_id,))
+            return cur.rowcount > 0
+
+    @staticmethod
+    def _decode_policy_rule(row: sqlite3.Row) -> dict[str, Any]:
+        return {
+            "rule_id": str(row["rule_id"]),
+            "name": str(row["name"]),
+            "scope_type": str(row["scope_type"]),
+            "scope_value": str(row["scope_value"]),
+            "resource_id": str(row["resource_id"] or ""),
+            "action": str(row["action"]),
+            "effect": str(row["effect"]),
+            "priority": int(row["priority"]),
+            "conditions": json.loads(row["conditions_json"] or "{}"),
+            "enabled": bool(row["enabled"]),
+            "created_by": str(row["created_by"] or "user"),
+            "created_at": str(row["created_at"]),
+            "updated_at": str(row["updated_at"]),
+        }
+
+    def upsert_policy_rule(self, rule: dict[str, Any]) -> dict[str, Any]:
+        stamp = utc_stamp()
+        rid = str(rule["rule_id"])
+        with self._transaction() as con:
+            existing = con.execute("SELECT created_at FROM policy_rules WHERE rule_id=?", (rid,)).fetchone()
+            created_at = str(existing[0]) if existing else str(rule.get("created_at") or stamp)
+            con.execute(
+                """INSERT INTO policy_rules (
+                    rule_id, name, scope_type, scope_value, resource_id, action, effect,
+                    priority, conditions_json, enabled, created_by, created_at, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(rule_id) DO UPDATE SET
+                    name=excluded.name,
+                    scope_type=excluded.scope_type,
+                    scope_value=excluded.scope_value,
+                    resource_id=excluded.resource_id,
+                    action=excluded.action,
+                    effect=excluded.effect,
+                    priority=excluded.priority,
+                    conditions_json=excluded.conditions_json,
+                    enabled=excluded.enabled,
+                    created_by=excluded.created_by,
+                    updated_at=excluded.updated_at""",
+                (
+                    rid,
+                    str(rule["name"]),
+                    str(rule.get("scope_type") or "global"),
+                    str(rule.get("scope_value") or "*"),
+                    str(rule.get("resource_id") or ""),
+                    str(rule["action"]),
+                    str(rule["effect"]),
+                    int(rule.get("priority", 100)),
+                    canonical(dict(rule.get("conditions") or {})),
+                    1 if rule.get("enabled", True) else 0,
+                    str(rule.get("created_by") or "user"),
+                    created_at,
+                    stamp,
+                ),
+            )
+            con.row_factory = sqlite3.Row
+            row = con.execute("SELECT * FROM policy_rules WHERE rule_id=?", (rid,)).fetchone()
+            if row is None:
+                raise RuntimeError(f"policy rule {rid!r} disappeared after upsert")
+            return self._decode_policy_rule(row)
+
+    def get_policy_rule(self, rule_id: str) -> dict[str, Any] | None:
+        with self._connection() as con:
+            con.row_factory = sqlite3.Row
+            row = con.execute("SELECT * FROM policy_rules WHERE rule_id=?", (rule_id,)).fetchone()
+            return self._decode_policy_rule(row) if row is not None else None
+
+    def list_policy_rules(
+        self,
+        *,
+        scope_type: str = "",
+        resource_id: str = "",
+        action: str = "",
+        enabled_only: bool = False,
+    ) -> list[dict[str, Any]]:
+        clauses: list[str] = []
+        params: list[Any] = []
+        if scope_type:
+            clauses.append("scope_type=?")
+            params.append(scope_type)
+        if resource_id:
+            clauses.append("resource_id=?")
+            params.append(resource_id)
+        if action:
+            clauses.append("action=?")
+            params.append(action)
+        if enabled_only:
+            clauses.append("enabled=1")
+        where = (" WHERE " + " AND ".join(clauses)) if clauses else ""
+        with self._connection() as con:
+            con.row_factory = sqlite3.Row
+            rows = con.execute(
+                f"SELECT * FROM policy_rules{where} ORDER BY priority ASC, rule_id ASC",  # noqa: S608
+                params,
+            ).fetchall()
+            return [self._decode_policy_rule(r) for r in rows]
+
+    def delete_policy_rule(self, rule_id: str) -> bool:
+        with self._transaction() as con:
+            cur = con.execute("DELETE FROM policy_rules WHERE rule_id=?", (rule_id,))
+            return cur.rowcount > 0
+
+    @staticmethod
+    def _decode_resource_grant(row: sqlite3.Row) -> dict[str, Any]:
+        return {
+            "grant_id": str(row["grant_id"]),
+            "principal_id": str(row["principal_id"]),
+            "resource_id": str(row["resource_id"]),
+            "capability": str(row["capability"]),
+            "lease_token_hash": str(row["lease_token_hash"]) if row["lease_token_hash"] is not None else None,
+            "allowed_hosts": json.loads(row["allowed_hosts_json"] or "[]"),
+            "allowed_methods": json.loads(row["allowed_methods_json"] or "[]"),
+            "allowed_paths": json.loads(row["allowed_paths_json"] or "[]"),
+            "budget_cap_eur": None if row["budget_cap_eur"] is None else float(row["budget_cap_eur"]),
+            "spent_eur": float(row["spent_eur"] or 0.0),
+            "status": str(row["status"] or "active"),
+            "expires_at": str(row["expires_at"]) if row["expires_at"] else None,
+            "revoked_at": str(row["revoked_at"]) if row["revoked_at"] else None,
+            "meta": json.loads(row["meta_json"] or "{}"),
+            "created_at": str(row["created_at"]),
+            "updated_at": str(row["updated_at"]),
+        }
+
+    def upsert_resource_grant(self, grant: dict[str, Any]) -> dict[str, Any]:
+        stamp = utc_stamp()
+        gid = str(grant["grant_id"])
+        with self._transaction() as con:
+            existing = con.execute("SELECT created_at FROM resource_grants WHERE grant_id=?", (gid,)).fetchone()
+            created_at = str(existing[0]) if existing else str(grant.get("created_at") or stamp)
+            con.execute(
+                """INSERT INTO resource_grants (
+                    grant_id, principal_id, resource_id, capability, lease_token_hash,
+                    allowed_hosts_json, allowed_methods_json, allowed_paths_json,
+                    budget_cap_eur, spent_eur, status, expires_at, revoked_at, meta_json,
+                    created_at, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(grant_id) DO UPDATE SET
+                    principal_id=excluded.principal_id,
+                    resource_id=excluded.resource_id,
+                    capability=excluded.capability,
+                    lease_token_hash=excluded.lease_token_hash,
+                    allowed_hosts_json=excluded.allowed_hosts_json,
+                    allowed_methods_json=excluded.allowed_methods_json,
+                    allowed_paths_json=excluded.allowed_paths_json,
+                    budget_cap_eur=excluded.budget_cap_eur,
+                    spent_eur=excluded.spent_eur,
+                    status=excluded.status,
+                    expires_at=excluded.expires_at,
+                    revoked_at=excluded.revoked_at,
+                    meta_json=excluded.meta_json,
+                    updated_at=excluded.updated_at""",
+                (
+                    gid,
+                    str(grant["principal_id"]),
+                    str(grant["resource_id"]),
+                    str(grant["capability"]),
+                    grant.get("lease_token_hash"),
+                    canonical(list(grant.get("allowed_hosts") or [])),
+                    canonical(list(grant.get("allowed_methods") or [])),
+                    canonical(list(grant.get("allowed_paths") or [])),
+                    grant.get("budget_cap_eur"),
+                    float(grant.get("spent_eur") or 0.0),
+                    str(grant.get("status") or "active"),
+                    grant.get("expires_at"),
+                    grant.get("revoked_at"),
+                    canonical(dict(grant.get("meta") or {})),
+                    created_at,
+                    stamp,
+                ),
+            )
+            con.row_factory = sqlite3.Row
+            row = con.execute("SELECT * FROM resource_grants WHERE grant_id=?", (gid,)).fetchone()
+            if row is None:
+                raise RuntimeError(f"resource grant {gid!r} disappeared after upsert")
+            return self._decode_resource_grant(row)
+
+    def get_resource_grant(self, grant_id: str) -> dict[str, Any] | None:
+        with self._connection() as con:
+            con.row_factory = sqlite3.Row
+            row = con.execute("SELECT * FROM resource_grants WHERE grant_id=?", (grant_id,)).fetchone()
+            return self._decode_resource_grant(row) if row is not None else None
+
+    def get_resource_grant_by_lease_hash(self, lease_token_hash: str) -> dict[str, Any] | None:
+        with self._connection() as con:
+            con.row_factory = sqlite3.Row
+            row = con.execute(
+                "SELECT * FROM resource_grants WHERE lease_token_hash=?",
+                (lease_token_hash,),
+            ).fetchone()
+            return self._decode_resource_grant(row) if row is not None else None
+
+    def list_resource_grants(
+        self,
+        *,
+        principal_id: str = "",
+        resource_id: str = "",
+        active_only: bool = False,
+    ) -> list[dict[str, Any]]:
+        clauses: list[str] = []
+        params: list[Any] = []
+        if principal_id:
+            clauses.append("principal_id=?")
+            params.append(principal_id)
+        if resource_id:
+            clauses.append("resource_id=?")
+            params.append(resource_id)
+        if active_only:
+            clauses.append("status='active' AND revoked_at IS NULL")
+        where = (" WHERE " + " AND ".join(clauses)) if clauses else ""
+        with self._connection() as con:
+            con.row_factory = sqlite3.Row
+            rows = con.execute(
+                f"SELECT * FROM resource_grants{where} ORDER BY created_at DESC, grant_id ASC",  # noqa: S608
+                params,
+            ).fetchall()
+            return [self._decode_resource_grant(r) for r in rows]
+
+    def revoke_resource_grant(self, grant_id: str, revoked_at: str | None = None) -> bool:
+        stamp = parse_strict_utc(revoked_at) if revoked_at else utc_stamp()
+        with self._transaction() as con:
+            cur = con.execute(
+                "UPDATE resource_grants SET status='revoked', revoked_at=?, updated_at=? WHERE grant_id=?",
+                (stamp, stamp, grant_id),
+            )
+            return cur.rowcount > 0
+
+    def list_audit_events(self, *, kind: str = "", limit: int = 100) -> list[dict[str, Any]]:
+        bound = max(1, min(1000, int(limit)))
+        with self._connection() as con:
+            con.row_factory = sqlite3.Row
+            if kind:
+                rows = con.execute(
+                    "SELECT * FROM audit_events WHERE kind=? ORDER BY seq DESC LIMIT ?",
+                    (kind, bound),
+                ).fetchall()
+            else:
+                rows = con.execute(
+                    "SELECT * FROM audit_events ORDER BY seq DESC LIMIT ?",
+                    (bound,),
+                ).fetchall()
+            return [
+                {
+                    "seq": int(r["seq"]),
+                    "event_id": str(r["event_id"]),
+                    "thread_id": str(r["thread_id"] or ""),
+                    "actor_principal_id": str(r["actor_principal_id"] or ""),
+                    "effective_principal_id": str(r["effective_principal_id"] or ""),
+                    "correlation_id": str(r["correlation_id"] or ""),
+                    "causation_id": str(r["causation_id"] or ""),
+                    "kind": str(r["kind"] or ""),
+                    "payload": json.loads(r["payload_json"]) if r["payload_json"] else {},
+                    "record_hash": str(r["record_hash"] or ""),
+                    "created_at": str(r["created_at"] or ""),
+                }
+                for r in rows
+            ]
 
     def get_thread(self, thread_id: str) -> tuple[dict[str, Any], int] | None:
         with self._connection() as con:
@@ -2583,10 +3088,17 @@ class SqliteBoardStore:
                 body["id"] = thread_id
                 body["status"] = status_val
                 body.setdefault("title", "")
+                if "where" in body and not isinstance(body["where"], str):
+                    body["where"] = ""
                 body["updatedAt"] = stamp
                 body["createdByFederation"] = principal_id
                 ids = self._ids(con)
-                ids.setdefault(thread_id, thread_ids.identity())
+                uid = ids.setdefault(thread_id, thread_ids.identity())
+                body["displayId"] = thread_id
+                body["uuid"] = uid
+                body.setdefault("mode", "default")
+                body.setdefault("allowed", [])
+                body.setdefault("runner", False)
                 self._put_thread(con, thread_id, body, ids)
                 new_rev = int(con.execute("SELECT rev FROM threads WHERE display_id=?", (thread_id,)).fetchone()[0])
                 summary = thread_rollup_summary(thread_id, body, board_id=board_id, rev=new_rev)
@@ -2654,6 +3166,7 @@ class SqliteBoardStore:
                     raise ValueError("empty message text")
                 message_id = str(payload.get("message_id") or f"rm-{uuid.uuid4().hex[:10]}")
                 msg_seq = int(con.execute("SELECT COALESCE(MAX(seq), -1) + 1 FROM messages").fetchone()[0])
+                held_local = not body.get("cloud")
                 # Force queued state and non-user federation principal so remote words never confer user go-aheads.
                 msg: dict[str, Any] = {
                     "id": message_id,
@@ -2667,6 +3180,11 @@ class SqliteBoardStore:
                     "at": stamp,
                     "requestId": request_id,
                 }
+                if held_local:
+                    msg["federationHeld"] = True
+                    body["federationHeld"] = True
+                    if not body.get("needs"):
+                        body["needs"] = FEDERATION_HELD_NEEDS
                 if "spend_usd" in payload:
                     raw_spend = payload["spend_usd"]
                     if not isinstance(raw_spend, (int, float)) or isinstance(raw_spend, bool) or raw_spend < 0:
@@ -3009,6 +3527,447 @@ class SqliteBoardStore:
             messages = [json.loads(body) for (body,) in con.execute("SELECT body_json FROM messages ORDER BY seq")]
             permissions = [json.loads(body) for (body,) in con.execute("SELECT body_json FROM permissions ORDER BY seq")]
             return {"threads": threads, "messages": messages, "permissions": permissions}
+
+    @staticmethod
+    def _result_card_row(row: tuple[Any, ...]) -> dict[str, Any]:
+        return {
+            "card_id": str(row[0]),
+            "thread_id": str(row[1]),
+            "turn_id": str(row[2]),
+            "kind": str(row[3]),
+            "title": str(row[4]),
+            "summary": str(row[5] or ""),
+            "status": str(row[6] or "open"),
+            "artifacts": json.loads(row[7]) if row[7] else [],
+            "actions": json.loads(row[8]) if row[8] else [],
+            "created_at": str(row[9] or ""),
+            "settled_at": str(row[10]) if row[10] else None,
+            "settlement": json.loads(row[11]) if row[11] else None,
+        }
+
+    def upsert_result_card(
+        self,
+        card: dict[str, Any],
+        *,
+        preserve_title: bool = False,
+        preserve_summary: bool = False,
+    ) -> dict[str, Any]:
+        """Insert a per-turn Result Card or enrich an existing card for (thread_id, turn_id) while preserving settlement."""
+        artifacts_json = canonical(card.get("artifacts") or [])
+        actions_json = canonical(card.get("actions") or [])
+        settlement_val = card.get("settlement")
+        settlement_json = canonical(settlement_val) if settlement_val is not None else None
+        with self._transaction() as con:
+            existing = con.execute(
+                "SELECT card_id, status, created_at, settled_at, settlement_json, title, summary "
+                "FROM result_cards WHERE thread_id=? AND turn_id=?",
+                (str(card["thread_id"]), str(card["turn_id"])),
+            ).fetchone()
+            if existing is not None:
+                card_id = str(existing[0])
+                status = str(existing[1])
+                created_at = str(existing[2])
+                settled_at = existing[3]
+                existing_settlement = existing[4]
+                existing_title = str(existing[5] or "")
+                existing_summary = str(existing[6] or "")
+                if status != "open":
+                    # settled, superseded or dismissed: the record of what was decided never changes afterwards
+                    row = con.execute(
+                        "SELECT card_id, thread_id, turn_id, kind, title, summary, status, artifacts_json, actions_json, "
+                        "created_at, settled_at, settlement_json FROM result_cards WHERE card_id=?", (card_id,),
+                    ).fetchone()
+                    return self._result_card_row(row)
+                if status == "open" and card.get("status") in ("settled", "superseded", "dismissed"):
+                    status = str(card["status"])
+                    settled_at = card.get("settled_at")
+                    existing_settlement = settlement_json
+                next_title = existing_title if (preserve_title and existing_title) else str(card["title"])
+                next_summary = existing_summary if (preserve_summary and existing_summary) else str(card.get("summary") or "")
+                con.execute(
+                    "UPDATE result_cards SET kind=?, title=?, summary=?, status=?, artifacts_json=?, "
+                    "actions_json=?, settled_at=?, settlement_json=? WHERE card_id=?",
+                    (
+                        str(card["kind"]),
+                        next_title,
+                        next_summary,
+                        status,
+                        artifacts_json,
+                        actions_json,
+                        settled_at,
+                        existing_settlement,
+                        card_id,
+                    ),
+                )
+            else:
+                card_id = str(card["card_id"])
+                created_at = utc_stamp(card.get("created_at"))
+                if str(card["kind"]) == "turn_result" and str(card.get("status") or "open") == "open":
+                    # a newer turn result replaces the older open ones of its thread: they never crowd out escalations
+                    con.execute(
+                        "UPDATE result_cards SET status='superseded', settled_at=? "
+                        "WHERE thread_id=? AND kind='turn_result' AND status='open'",
+                        (created_at, str(card["thread_id"])),
+                    )
+                con.execute(
+                    "INSERT INTO result_cards "
+                    "(card_id, thread_id, turn_id, kind, title, summary, status, artifacts_json, actions_json, "
+                    "created_at, settled_at, settlement_json) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                    (
+                        card_id,
+                        str(card["thread_id"]),
+                        str(card["turn_id"]),
+                        str(card["kind"]),
+                        str(card["title"]),
+                        str(card.get("summary") or ""),
+                        str(card.get("status") or "open"),
+                        artifacts_json,
+                        actions_json,
+                        created_at,
+                        card.get("settled_at"),
+                        settlement_json,
+                    ),
+                )
+            row = con.execute(
+                "SELECT card_id, thread_id, turn_id, kind, title, summary, status, artifacts_json, actions_json, "
+                "created_at, settled_at, settlement_json FROM result_cards WHERE card_id=?",
+                (card_id,),
+            ).fetchone()
+            if row is None:
+                raise RuntimeError(f"result card {card_id} vanished after upsert")
+            return self._result_card_row(row)
+
+    def get_result_card(self, card_id: str) -> dict[str, Any] | None:
+        with self._connection() as con:
+            row = con.execute(
+                "SELECT card_id, thread_id, turn_id, kind, title, summary, status, artifacts_json, actions_json, "
+                "created_at, settled_at, settlement_json FROM result_cards WHERE card_id=?",
+                (str(card_id),),
+            ).fetchone()
+            return self._result_card_row(row) if row is not None else None
+
+    def list_result_cards(
+        self,
+        *,
+        thread_id: str | None = None,
+        status: str | None = None,
+        limit: int = 100,
+    ) -> list[dict[str, Any]]:
+        bound = max(1, min(int(limit), 500))
+        tid_arg = str(thread_id) if thread_id is not None else None
+        status_arg = str(status) if status is not None else None
+        with self._connection() as con:
+            rows = con.execute(
+                "SELECT card_id, thread_id, turn_id, kind, title, summary, status, artifacts_json, actions_json, "
+                "created_at, settled_at, settlement_json FROM result_cards "
+                "WHERE (? IS NULL OR thread_id=?) AND (? IS NULL OR status=?) "
+                "ORDER BY created_at DESC, rowid DESC LIMIT ?",
+                (tid_arg, tid_arg, status_arg, status_arg, bound),
+            ).fetchall()
+            return [self._result_card_row(r) for r in rows]
+
+    def settle_result_card(
+        self,
+        card_id: str,
+        *,
+        status: str,
+        settled_at: str,
+        settlement: dict[str, Any],
+    ) -> tuple[dict[str, Any] | None, bool]:
+        """Atomically settle an open result card. Returns (card_dict, newly_settled).
+        If the card does not exist, returns (None, False).
+        If the card is already settled, returns (existing_card, False)."""
+        settlement_json = canonical(settlement)
+        stamp = utc_stamp(settled_at)
+        with self._transaction() as con:
+            row = con.execute(
+                "SELECT card_id, thread_id, turn_id, kind, title, summary, status, artifacts_json, actions_json, "
+                "created_at, settled_at, settlement_json FROM result_cards WHERE card_id=?",
+                (str(card_id),),
+            ).fetchone()
+            if row is None:
+                return None, False
+            if str(row[6]) != "open":
+                return self._result_card_row(row), False
+            con.execute(
+                "UPDATE result_cards SET status=?, settled_at=?, settlement_json=? WHERE card_id=? AND status='open'",
+                (str(status), stamp, settlement_json, str(card_id)),
+            )
+            updated = con.execute(
+                "SELECT card_id, thread_id, turn_id, kind, title, summary, status, artifacts_json, actions_json, "
+                "created_at, settled_at, settlement_json FROM result_cards WHERE card_id=?",
+                (str(card_id),),
+            ).fetchone()
+            if updated is None:
+                raise RuntimeError(f"result card {card_id} vanished after settle")
+            return self._result_card_row(updated), True
+
+    @staticmethod
+    def _supervisor_handover_row(row: tuple[Any, ...]) -> dict[str, Any]:
+        raw_payload = row[8] or "{}"
+        try:
+            parsed = json.loads(raw_payload)
+        except ValueError:
+            parsed = {}
+        out: dict[str, Any] = dict(parsed) if isinstance(parsed, dict) else {}
+        last_triggered = str(row[1] or out.get("last_triggered_at") or out.get("last_fired_at") or "")
+        next_allowed = str(row[2] or out.get("next_allowed_at") or "")
+        from_engine = str(row[3] or out.get("from_engine") or "")
+        to_engine = str(row[4] or out.get("to_engine") or "")
+        raw_rem = row[5]
+        remaining_pct: float | None = None
+        if raw_rem is not None and not isinstance(raw_rem, bool):
+            try:
+                val = float(raw_rem)
+                if math.isfinite(val):
+                    remaining_pct = val
+            except (TypeError, ValueError):
+                remaining_pct = None
+        reason = str(row[6] or out.get("reason") or "")
+        brief = str(row[7] or out.get("brief") or "")
+        updated_at = str(row[9] or out.get("updated_at") or "")
+        out.update({
+            "last_triggered_at": last_triggered,
+            "last_fired_at": last_triggered,
+            "next_allowed_at": next_allowed,
+            "from_engine": from_engine,
+            "to_engine": to_engine,
+            "remaining_pct": remaining_pct,
+            "reason": reason,
+            "brief": brief,
+        })
+        if updated_at:
+            out["updated_at"] = updated_at
+        return out
+
+    @staticmethod
+    def _supervisor_handover_params(state: Mapping[str, Any], row_id: str) -> tuple[Any, ...]:
+        last_triggered = str(state.get("last_triggered_at") or state.get("last_fired_at") or "")
+        next_allowed = str(state.get("next_allowed_at") or "")
+        from_engine = str(state.get("from_engine") or "")
+        to_engine = str(state.get("to_engine") or "")
+        raw_rem = state.get("remaining_pct")
+        remaining_pct: float | None = None
+        if raw_rem is not None and not isinstance(raw_rem, bool) and isinstance(raw_rem, (int, float)):
+            try:
+                val = float(raw_rem)
+            except (TypeError, ValueError, OverflowError):
+                val = math.nan
+            if math.isfinite(val):
+                remaining_pct = val
+        reason = str(state.get("reason") or "")
+        brief = str(state.get("brief") or "")
+        updated_at = utc_stamp(state.get("updated_at") or last_triggered or None)
+        clean_payload: dict[str, Any] = {}
+        for k, v in state.items():
+            key = str(k)
+            if isinstance(v, float) and not math.isfinite(v):
+                continue
+            clean_payload[key] = v
+        clean_payload.update({
+            "last_triggered_at": last_triggered,
+            "last_fired_at": last_triggered,
+            "next_allowed_at": next_allowed,
+            "from_engine": from_engine,
+            "to_engine": to_engine,
+            "remaining_pct": remaining_pct,
+            "reason": reason,
+            "brief": brief,
+            "updated_at": updated_at,
+        })
+        payload_json = canonical(clean_payload)
+        return (
+            str(row_id),
+            last_triggered,
+            next_allowed,
+            from_engine,
+            to_engine,
+            remaining_pct,
+            reason,
+            brief,
+            payload_json,
+            updated_at,
+        )
+
+    def read_supervisor_handover(self, row_id: str = "current") -> dict[str, Any]:
+        """Read persisted supervisor handover lock state, or {} when absent."""
+        with self._connection() as con:
+            row = con.execute(
+                "SELECT id, last_triggered_at, next_allowed_at, from_engine, to_engine, "
+                "remaining_pct, reason, brief, payload_json, updated_at "
+                "FROM supervisor_handover WHERE id=?",
+                (str(row_id),),
+            ).fetchone()
+            return self._supervisor_handover_row(row) if row is not None else {}
+
+    def write_supervisor_handover(self, state: Mapping[str, Any], row_id: str = "current") -> dict[str, Any]:
+        """Atomically persist supervisor handover lock state in SQLite."""
+        params = self._supervisor_handover_params(state, row_id)
+        with self._transaction() as con:
+            con.execute(
+                "INSERT INTO supervisor_handover (id, last_triggered_at, next_allowed_at, from_engine, to_engine, "
+                "remaining_pct, reason, brief, payload_json, updated_at) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?) "
+                "ON CONFLICT(id) DO UPDATE SET "
+                "last_triggered_at=excluded.last_triggered_at, next_allowed_at=excluded.next_allowed_at, "
+                "from_engine=excluded.from_engine, to_engine=excluded.to_engine, "
+                "remaining_pct=excluded.remaining_pct, reason=excluded.reason, brief=excluded.brief, "
+                "payload_json=excluded.payload_json, updated_at=excluded.updated_at",
+                params,
+            )
+            saved = con.execute(
+                "SELECT id, last_triggered_at, next_allowed_at, from_engine, to_engine, "
+                "remaining_pct, reason, brief, payload_json, updated_at "
+                "FROM supervisor_handover WHERE id=?",
+                (str(row_id),),
+            ).fetchone()
+            if saved is None:
+                raise RuntimeError(f"supervisor_handover row {row_id} vanished after write")
+            return self._supervisor_handover_row(saved)
+
+    def import_supervisor_handover_if_absent(
+        self,
+        state: Mapping[str, Any],
+        row_id: str = "current",
+    ) -> tuple[bool, dict[str, Any]]:
+        """Atomically import a legacy handover lock only if no SQLite row exists.
+
+        Returns (True, imported_lock) when inserted, or (False, existing_lock) when a
+        SQLite row already exists, never overwriting a concurrent acquisition.
+        """
+        params = self._supervisor_handover_params(state, row_id)
+        with self._transaction() as con:
+            existing = con.execute(
+                "SELECT id, last_triggered_at, next_allowed_at, from_engine, to_engine, "
+                "remaining_pct, reason, brief, payload_json, updated_at "
+                "FROM supervisor_handover WHERE id=?",
+                (str(row_id),),
+            ).fetchone()
+            if existing is not None:
+                return False, self._supervisor_handover_row(existing)
+            con.execute(
+                "INSERT OR IGNORE INTO supervisor_handover (id, last_triggered_at, next_allowed_at, from_engine, to_engine, "
+                "remaining_pct, reason, brief, payload_json, updated_at) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                params,
+            )
+            saved = con.execute(
+                "SELECT id, last_triggered_at, next_allowed_at, from_engine, to_engine, "
+                "remaining_pct, reason, brief, payload_json, updated_at "
+                "FROM supervisor_handover WHERE id=?",
+                (str(row_id),),
+            ).fetchone()
+            if saved is None:
+                raise RuntimeError(f"supervisor_handover row {row_id} vanished after import")
+            return True, self._supervisor_handover_row(saved)
+
+    def acquire_supervisor_handover_lock(
+        self,
+        state: Mapping[str, Any],
+        *,
+        now_epoch: float,
+        row_id: str = "current",
+        legacy_state: Mapping[str, Any] | None = None,
+    ) -> tuple[bool, dict[str, Any]]:
+        """Atomically acquire the supervisor handover lock inside BEGIN IMMEDIATE.
+
+        When no SQLite row exists and ``legacy_state`` carries an active lock
+        (``next_allowed_at > now_epoch``), atomically imports that legacy lock
+        without overwriting any concurrent SQLite row and returns (False, legacy_lock).
+        Returns (True, saved_lock) when acquired, or (False, existing_lock) when an active
+        lock with next_allowed_at > now_epoch is already held.
+        """
+        params = self._supervisor_handover_params(state, row_id)
+        with self._transaction() as con:
+            existing = con.execute(
+                "SELECT id, last_triggered_at, next_allowed_at, from_engine, to_engine, "
+                "remaining_pct, reason, brief, payload_json, updated_at "
+                "FROM supervisor_handover WHERE id=?",
+                (str(row_id),),
+            ).fetchone()
+            if existing is None and legacy_state:
+                legacy_until = occurrence_time(legacy_state.get("next_allowed_at"))
+                if legacy_until is not None and now_epoch < legacy_until:
+                    legacy_params = self._supervisor_handover_params(legacy_state, row_id)
+                    con.execute(
+                        "INSERT OR IGNORE INTO supervisor_handover (id, last_triggered_at, next_allowed_at, from_engine, to_engine, "
+                        "remaining_pct, reason, brief, payload_json, updated_at) "
+                        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                        legacy_params,
+                    )
+                    saved_legacy = con.execute(
+                        "SELECT id, last_triggered_at, next_allowed_at, from_engine, to_engine, "
+                        "remaining_pct, reason, brief, payload_json, updated_at "
+                        "FROM supervisor_handover WHERE id=?",
+                        (str(row_id),),
+                    ).fetchone()
+                    if saved_legacy is None:
+                        raise RuntimeError(f"supervisor_handover row {row_id} vanished after legacy import")
+                    return False, self._supervisor_handover_row(saved_legacy)
+            if existing is not None:
+                existing_dict = self._supervisor_handover_row(existing)
+                until = occurrence_time(existing_dict.get("next_allowed_at"))
+                if until is not None and now_epoch < until:
+                    return False, existing_dict
+            con.execute(
+                "INSERT INTO supervisor_handover (id, last_triggered_at, next_allowed_at, from_engine, to_engine, "
+                "remaining_pct, reason, brief, payload_json, updated_at) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?) "
+                "ON CONFLICT(id) DO UPDATE SET "
+                "last_triggered_at=excluded.last_triggered_at, next_allowed_at=excluded.next_allowed_at, "
+                "from_engine=excluded.from_engine, to_engine=excluded.to_engine, "
+                "remaining_pct=excluded.remaining_pct, reason=excluded.reason, brief=excluded.brief, "
+                "payload_json=excluded.payload_json, updated_at=excluded.updated_at",
+                params,
+            )
+            saved = con.execute(
+                "SELECT id, last_triggered_at, next_allowed_at, from_engine, to_engine, "
+                "remaining_pct, reason, brief, payload_json, updated_at "
+                "FROM supervisor_handover WHERE id=?",
+                (str(row_id),),
+            ).fetchone()
+            if saved is None:
+                raise RuntimeError(f"supervisor_handover row {row_id} vanished after acquire")
+            return True, self._supervisor_handover_row(saved)
+
+    def clear_supervisor_handover(self, row_id: str = "current") -> None:
+        """Delete persisted supervisor handover lock state."""
+        with self._transaction() as con:
+            con.execute("DELETE FROM supervisor_handover WHERE id=?", (str(row_id),))
+
+    @staticmethod
+    def read_recorded_pid_records(db_path: Path) -> list[tuple[Any, Any]]:
+        """Read-only snapshot of (pid, started) pairs persisted in threads and active runs."""
+        records: list[tuple[Any, Any]] = []
+        if not db_path.is_file():
+            return records
+        con: sqlite3.Connection | None = None
+        try:
+            con = sqlite3.connect(f"{db_path.resolve().as_uri()}?mode=ro", uri=True, timeout=2.0)
+            tables = {str(r[0]) for r in con.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+            if "threads" in tables:
+                for (body_json,) in con.execute("SELECT body_json FROM threads"):
+                    try:
+                        body = json.loads(body_json)
+                    except (TypeError, ValueError):
+                        continue
+                    if isinstance(body, dict):
+                        records.append((body.get("pid"), body.get("pidStarted")))
+            if "runs" in tables:
+                for (payload_json,) in con.execute("SELECT payload_json FROM runs WHERE state = 'active'"):
+                    try:
+                        payload = json.loads(payload_json)
+                    except (TypeError, ValueError):
+                        continue
+                    if isinstance(payload, dict):
+                        records.append((payload.get("pid"), payload.get("pidStarted")))
+                        records.append((payload.get("watcher_pid"), payload.get("watcher_started")))
+        except (OSError, sqlite3.Error):
+            return records
+        finally:
+            if con is not None:
+                con.close()
+        return records
 
 
 def thread_rollup_summary(

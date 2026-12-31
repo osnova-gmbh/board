@@ -63,8 +63,33 @@ class OwnRoutes(unittest.TestCase):
                 self.assertEqual(policy.board_own(curl), [], route)
                 self.assertEqual(policy.board_own(self.python_call(route)), [], route)
 
+    def test_the_dynamic_orchestrator_retire_route_is_open_to_agents_and_only_that_shape(self):
+        for route in ("/api/orchestrators/batch-ab12/retire", "/api/orchestrators/base/retire"):
+            with self.subTest(route=route):
+                self.assertTrue(web._is_agent_path(route))
+                curl = f'curl -s -X POST {self.url}{route} -H "Origin: {self.url}" --data-binary @b.json'
+                self.assertEqual(policy.board_own(curl), [], route)
+                self.assertEqual(policy.board_own(self.python_call(route)), [], route)
+        for route in ("/api/orchestrators/x/retire/more", "/api/orchestrators//retire", "/api/orchestrators/x/other"):
+            with self.subTest(route=route):
+                self.assertEqual([c for c, _ in policy.board_own(self.python_call(route))], ["change-credentials"], route)
+
     def test_the_routes_that_are_the_users_stay_the_users(self):
-        for route in ("/api/policy", "/api/permission", "/api/settings", "/api/threads/accept", "/api/perm/answer", *PERMISSION_BRIDGE):
+        for route in (
+            "/api/policy",
+            "/api/permission",
+            "/api/settings",
+            "/api/threads/accept",
+            "/api/perm/answer",
+            "/api/plugins/install",
+            "/api/plugins/toggle",
+            "/api/plugins/action",
+            "/api/plugins/reload",
+            "/api/supervisor/handover",
+            "/api/supervisor/handover/check",
+            "/api/supervisor/handover/trigger",
+            *PERMISSION_BRIDGE,
+        ):
             with self.subTest(route=route):
                 cmd = self.python_call(route)
                 self.assertEqual([c for c, _ in policy.board_own(cmd)], ["change-credentials"], route)

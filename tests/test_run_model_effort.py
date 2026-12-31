@@ -8,6 +8,7 @@ import pathlib
 import sys
 import tempfile
 import unittest
+from typing import ClassVar
 from unittest import mock
 
 TMP = pathlib.Path(tempfile.mkdtemp(prefix="board-effort-test-"))
@@ -218,6 +219,47 @@ class EveryKindOfRun(unittest.TestCase):
         r = usage.load()[0][rid]
         self.assertEqual((r["model"], r["effort"], r["outcome"]), ("claude-opus-5-5", "xhigh", "answered"))
         self.assertEqual(msg["title"], "conversation compacted")     # the board's first line didn't hide the result
+
+    def _compact_wait_row(self, tid, lines):
+        t = {"id": tid, "title": "x", "engine": "claude", "run": "idle", "status": "idle", "cwd": str(TMP),
+             "options": [], "ccid": "c1"}
+        store.state["threads"][tid] = t
+        msg = {"id": "m" + tid, "thread": tid, "text": "/compact", "compact": True, "state": "queued", "at": store.now()}
+        store.state["messages"].append(msg)
+        log = TMP / f"compact-{tid}.log"
+        log.write_text("\n".join([json.dumps(usage.header({"engine": "claude", "kind": "compact"}))]
+                                  + [json.dumps(x) for x in lines]) + "\n", encoding="utf-8")
+
+        class Done:
+            def wait(self, _):
+                return 0
+        with mock.patch.object(store, "save_and_push"):
+            runs._compact_wait(tid, msg, Done(), log, {"status": "idle", "needs": ""}, False)
+        return usage.compaction_events()[-1]
+
+    CUM: ClassVar[dict] = {"claude-haiku-5-5": {"inputTokens": 900, "outputTokens": 20000, "cacheReadInputTokens": 500000,
+                                "cacheCreationInputTokens": 40000, "costUSD": 0.149376}}
+
+    def test_a_stream_json_compaction_records_only_its_own_share(self):
+        own = {"claude-haiku-5-5": {"inputTokens": 5, "outputTokens": 3407, "cacheReadInputTokens": 90000,
+                                    "cacheCreationInputTokens": 0, "costUSD": 0.016838}}
+        row = self._compact_wait_row("T31", [
+            {"type": "system", "subtype": "compact_boundary",
+             "compact_metadata": {"pre_tokens": 95000, "post_tokens": 6100, "cumulative_dropped_tokens": 1, "duration_ms": 9}},
+            {"type": "result", "is_error": False, "usage": {}, "modelUsage": self.CUM, "total_cost_usd": 0.149376,
+             "model_usage_since_last_result": own}])
+        self.assertEqual(row["overheadUsd"], 0.016838)
+        self.assertEqual((row["overheadTokens"]["cw"], row["overheadTokens"]["out"]), (0, 3407))
+        self.assertEqual(row["postContextTokens"], 6100)
+        self.assertEqual(row["preContextTokens"], 95000)
+
+    def test_a_legacy_json_compaction_never_records_the_cumulative_totals(self):
+        row = self._compact_wait_row("T32", [
+            {"type": "result", "is_error": False, "usage": {"input_tokens": 0, "output_tokens": 0},
+             "modelUsage": self.CUM, "total_cost_usd": 0.149376}])
+        self.assertIsNone(row["overheadUsd"])
+        self.assertEqual(row["overheadTokens"]["total"], 0)
+        self.assertEqual(row["overheadTokens"]["cw"], 0)
 
     def test_the_orchestrator_intake_records_its_run(self):
         store.state["threads"]["ORCH"] = {"id": "ORCH", "title": "orchestrator", "engine": "claude", "run": "running",

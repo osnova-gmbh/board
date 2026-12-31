@@ -62,7 +62,7 @@ class Detect(unittest.TestCase):
 class Matching(unittest.TestCase):
     def setUp(self):
         self._state, self._save, self._can, self._log = store.state, store.save_and_push, buttons.release_possible, store.log_decision
-        store.save_and_push = lambda: None
+        store.save_and_push = lambda *a, **k: None
         store.log_decision = lambda e: None
         store.state = {"threads": {}, "messages": []}
 
