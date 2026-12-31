@@ -3420,7 +3420,7 @@ ${statCard(m,"failovers","moved to another engine",false,Object.entries(n.failov
     return `<section class="sc-engines sc-trend" data-evidence="decisionsTrend"><div class="sc-engines-h"><h3>Decisions per thread · trend</h3><span class="sc-trend-sum ${cls}">${sum}</span></div>`
       +`<div class="sc-trend-plot">${scTrendSvg(t,scTrendWidth())}</div>`
       +`<p class="sc-trend-note">${t.periodDays===1?"Two-hour":"Daily"} UTC spans ending now · owner-facing decisions on active work threads ÷ active work threads · fewer is better</p></section>`; }
-  { let rt=0; addEventListener("resize",()=>{ clearTimeout(rt); rt=setTimeout(()=>{ const plot=document.querySelector("#dash-body .sc-trend-plot"); if(plot&&scTrend) plot.innerHTML=scTrendSvg(scTrend,scTrendWidth()); },120); }); }
+  if(typeof addEventListener==="function"){ let rt=0; addEventListener("resize",()=>{ clearTimeout(rt); rt=setTimeout(()=>{ const plot=document.querySelector("#dash-body .sc-trend-plot"); if(plot&&scTrend) plot.innerHTML=scTrendSvg(scTrend,scTrendWidth()); },120); }); }
   function quietScorecard(d,q,per,filt){
     const c=d.scorecard, now=c.current, metrics=now.metrics, ref=c.reference?.metrics||{};
     const date=t=>new Date(t*1000).toISOString().slice(0,16).replace("T"," ");

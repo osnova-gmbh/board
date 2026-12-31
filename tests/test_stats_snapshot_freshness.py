@@ -20,8 +20,8 @@ sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1]))
 for name in list(sys.modules):
     if name == "board" or name.startswith("board."):
         del sys.modules[name]
-from board import compaction, config, cycle, measurements as m, quality, scorecard, statscache, store, tokenstats, usage, web  # noqa: E402
-from board.db import SqliteBoardStore  # noqa: E402
+from board import compaction, config, cycle, measurements as m, scorecard, statscache, store, tokenstats, usage, web
+from board.db import SqliteBoardStore
 
 assert config.DATA == DATA
 
@@ -111,7 +111,7 @@ def test_measurements_are_reduced_per_file_as_read_and_match_a_full_dedup(tmp_pa
     live_dir.mkdir()
     now = 40 * m.DAY
     live = m.live_files(ledger, now)
-    rng = random.Random(7)
+    rng = random.Random(7)  # noqa: S311 - a reproducible fixture, not a secret
 
     def rows(n, prefix):
         out = []
@@ -147,7 +147,7 @@ def test_measurements_are_reduced_per_file_as_read_and_match_a_full_dedup(tmp_pa
 # ---- indexed readers give the full scan's numbers --------------------------------------------------------------------
 
 def cost_rows(n_merges=120, seed=3):
-    rng = random.Random(seed)
+    rng = random.Random(seed)  # noqa: S311 - a reproducible fixture, not a secret
     rows = []
     for pr in range(1, n_merges + 1):
         tags = dict(repo="o/r", pr=pr)
@@ -236,7 +236,7 @@ def test_clocks_and_quota_read_the_index_the_same_as_the_rows():
 
 
 def test_eta_estimates_over_the_cohort_index_equal_a_scan_of_every_history():
-    rng = random.Random(11)
+    rng = random.Random(11)  # noqa: S311 - a reproducible fixture, not a secret
     now = 100 * m.DAY
     history = []
     for i in range(400):

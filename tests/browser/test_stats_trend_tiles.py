@@ -8,6 +8,7 @@ import math
 import os
 import sys
 import time
+from itertools import pairwise
 from pathlib import Path
 
 import pytest
@@ -100,7 +101,7 @@ def check_trend(page, points: int):
     labels = boxes(page, ".sc-trend svg .sc-tx")
     assert len(labels) >= 2
     labels.sort(key=lambda b: b["x"])
-    for a, b in zip(labels, labels[1:]):
+    for a, b in pairwise(labels):
         assert a["x"] + a["w"] <= b["x"] + 0.5, labels          # no two date labels overlap
     plot = boxes(page, ".sc-trend svg")[0]
     section = boxes(page, ".sc-trend")[0]
