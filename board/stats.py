@@ -153,8 +153,10 @@ def _memoized(what: str, m: dict[str, Any], ans: str, repo: str, compute: Any) -
 
 
 def gather(state: dict[str, Any] | None = None, runs: dict[str, dict[str, Any]] | None = None,
-           decisions: list[dict[str, Any]] | None = None) -> dict[str, Any]:
-    """Everything the metrics need, as plain lists with epoch times."""
+           decisions: list[dict[str, Any]] | None = None,
+           resolved: dict[str, tuple[float | None, Any]] | None = None) -> dict[str, Any]:
+    """Everything the metrics need, as plain lists with epoch times. resolved: usage.resolve_own_runs of the timed runs,
+    when the caller already worked it out."""
     if state is None:
         state = snapshot()
         msgs = _messages(state)
@@ -168,7 +170,8 @@ def gather(state: dict[str, Any] | None = None, runs: dict[str, dict[str, Any]] 
 
     # run tokens: cumulative sessions (legacy Claude or resumed codex exec/cloud) are differenced by (engine, session or thread)
     timed_runs = {rid: r for rid, r in runs.items() if isinstance(r.get("at"), (int, float))}
-    resolved = usage.resolve_own_runs(timed_runs)
+    if resolved is None:
+        resolved = usage.resolve_own_runs(timed_runs)
     run_list = []
     for rid, r in sorted(timed_runs.items(), key=lambda pair: float(pair[1]["at"])):
         own, _ = resolved.get(rid, (None, None))
@@ -192,8 +195,13 @@ def gather(state: dict[str, Any] | None = None, runs: dict[str, dict[str, Any]] 
     canonical_merges: dict[str, dict[str, Any]] = {}
     restated: list[float] = []      # the orchestrator's questions its row dropped as repeats (orch.drop_restated)
     told: dict[str, tuple[str, str]] = {}     # a thread's last decision for the user: its kind and the run it was on
-    for d in sorted(decisions, key=lambda x: store.ts(x.get("at")) or 0):
-        k, at, tid = d.get("decision"), store.ts(d.get("at")), str(d.get("thread") or "")
+    def when(d: dict[str, Any]) -> float:
+        """A decision line's time: the stats cache read it once already ("_at", the same store.ts of "at")."""
+        at = d.get("_at")
+        return at if isinstance(at, (int, float)) else store.ts(d.get("at"))
+
+    for d in sorted(decisions, key=lambda x: when(x) or 0):
+        k, at, tid = d.get("decision"), when(d), str(d.get("thread") or "")
         if not at or not tid:
             continue
         if k in ("cloud-merge", "trunk-pr-merged") and d.get("repo") and type(d.get("pr")) is int:

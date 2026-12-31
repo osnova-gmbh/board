@@ -1,0 +1,19 @@
+id: E-002
+title: Sonnet routing vs Opus baseline on small and medium work threads
+parent: AA-001
+mode: paired_tasks
+hypothesis: Sonnet halves list-price cost per thread on small and medium tasks and loses at most 15 points of first-pass success
+factor: {setting: claude_routing}
+arms:
+  control: {claude_routing: false}
+  sonnet: {claude_routing: true}
+workload: {tasks: board-small-medium, rev: 3, repeats: 2, task_count: 15}
+unit: task pair
+primary: first-pass success (hidden tests pass, no must-fix)
+guardrails: [cost per thread, turns per thread, wall time]
+rule: reject if Opus wins 21 or more of 30 pairs; adopt if not and cost ratio <= 0.6; else inconclusive
+sample: 30 pairs; sees a win rate of 70% or more, nothing smaller
+treatment_check: exact served model id matches arm, matching effort/tools/worktree SHA, BOARD_NO_FAILOVER=1
+budget: {usd: 300, window_share: 0.10, gh_calls: 0, boards: 4, hours: 12}
+where: vps
+status: proposed

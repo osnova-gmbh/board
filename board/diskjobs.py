@@ -23,8 +23,29 @@ import pathlib
 from collections.abc import Callable
 from typing import Any
 
-from . import cleanup, config
+from . import config
 from .memjobs import Ctx, act, leave, norm, result
+
+
+class _CleanupProxy:
+    """Lazy facade over board.cleanup so read-only dry-runs never import board.store or board.peers."""
+
+    @staticmethod
+    def _is_link(p: pathlib.Path) -> bool:
+        try:
+            return p.is_symlink() or bool(getattr(p, "is_junction", lambda: False)()) or (
+                os.name == "nt" and bool(getattr(os.lstat(p), "st_file_attributes", 0) & 0x400)
+            )
+        except (OSError, AttributeError):
+            return True
+
+    @staticmethod
+    def rmtree(p: pathlib.Path) -> None:
+        from . import cleanup as _cleanup
+        _cleanup.rmtree(p)
+
+
+cleanup = _CleanupProxy()
 
 DAY_S = 86400
 WORKTREE_DAYS = 3.0

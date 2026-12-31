@@ -8,6 +8,11 @@ resolution-markers = [
 ]
 
 [[package]]
+name = "agent-engines"
+version = "0.1.0"
+source = { git = "https://github.com/osnova-gmbh/agent-engines.git?rev=v0.1.0#f3e0904a2819c0a680acfff6d4459d295e7aa96d" }
+
+[[package]]
 name = "annotated-types"
 version = "0.8.0"
 source = { registry = "https://pypi.org/simple" }
@@ -83,8 +88,9 @@ wheels = [
 [[package]]
 name = "board"
 version = "0.1.0"
-source = { virtual = "." }
+source = { editable = "." }
 dependencies = [
+    { name = "agent-engines" },
     { name = "cryptography" },
     { name = "pydantic" },
     { name = "pywinpty", marker = "sys_platform == 'win32'" },
@@ -106,6 +112,7 @@ dev = [
 
 [package.metadata]
 requires-dist = [
+    { name = "agent-engines", git = "https://github.com/osnova-gmbh/agent-engines.git?rev=v0.1.0" },
     { name = "cryptography", specifier = ">=42.0" },
     { name = "pydantic", specifier = ">=2.0,<3" },
     { name = "pywinpty", marker = "sys_platform == 'win32'", specifier = ">=3.0.2,<4" },

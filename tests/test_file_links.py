@@ -188,6 +188,10 @@ class Routes(unittest.TestCase):
         cls.srv.server_close()
         FileLinks.tearDownClass()
 
+    def setUp(self):
+        filelinks._trees.clear()
+        CALLS.clear()
+
     def req(self, method, path, body=None, cookie=True):
         c = http.client.HTTPConnection("127.0.0.1", self.port, timeout=10)
         h = {"Host": HOST, "Origin": f"http://{HOST}", "Content-Type": "application/json"}
@@ -211,8 +215,11 @@ class Routes(unittest.TestCase):
 
     def test_policy_denials_never_reach_remote(self):
         CALLS.clear()
-        for path in ["%2e%2e%2foutside.txt", "%252e%252e%252foutside.txt", ".git/config", "data/state.json",
-                     "innocent.md", "away.md", "docs/../board/drivers.py", ".ssh/config", "config/gh-token.txt"]:
+        paths = ["%2e%2e%2foutside.txt", "%252e%252e%252foutside.txt", ".git/config", "data/state.json",
+                 "docs/../board/drivers.py", ".ssh/config", "config/gh-token.txt"]
+        if LINKS:
+            paths.extend(["innocent.md", "away.md"])
+        for path in paths:
             self.assertEqual(self.req("GET", "/api/file?thread=T1&path=" + path)[0], 404)
         self.assertEqual(CALLS, [])
         self.assertEqual(self.req("GET", "/api/file?thread=T2&path=docs/only-on-branch.md")[0], 404)

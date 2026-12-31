@@ -203,8 +203,9 @@ class Parked(Base):
 
     def settle(self, kind):
         t = store.state["threads"]["T1"]
+        # the decision runs a real engine process; a loaded Windows runner needs far longer than 5 s to start one
         self.assertTrue(wait_for(lambda: not t.get("deciding") and (t.get("lastDecision") or {}).get("kind") == kind
-                                 and t["status"] == "need"))
+                                 and t["status"] == "need", secs=60))
         return t
 
     def park(self):

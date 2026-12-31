@@ -1,6 +1,7 @@
 """Independent reviews at decision points: when to offer which, and the temporary review threads that run them."""
 import hashlib
 import json
+import os
 import pathlib
 import re
 import threading
@@ -245,6 +246,8 @@ def engine_fallback(
     the next engine that can run it, Claude first, with the same request. True when it started again (the message
     is queued). Each engine is tried once per review. Cloud reviews stay strictly on available subscription cloud
     providers and never fall back to local PC or paid Pi. Called under the lock, whether or not continuity is on."""
+    if os.environ.get("BOARD_NO_FAILOVER", "").strip().lower() in ("1", "true", "yes", "on") or rt.get("no_failover") is True or config.setting("failover_disabled") is True:
+        return False
     if rt.get("kind") != "review" or rt.get("reviewDone") or not broke_off(msg):
         return False
     if rt.get("cloud") and NO_SESSION_LAUNCH.search(str(msg.get("answer") or "")):
@@ -346,13 +349,20 @@ def fixture_work(t) -> bool:
     return str(t.get("engine") or "") == engines.FIXTURE
 
 
+def fleet_mode() -> bool:
+    """BOARD_FLEET_MODE=1: an experiment fleet board, where nothing may start work nobody asked for."""
+    return os.environ.get("BOARD_FLEET_MODE", "").strip().lower() in ("1", "true", "yes", "on")
+
+
 def skip_fixture_review(tid, t, msg, kind) -> bool:
     """An automatic review of fixture-agent work never starts: there is no real work to judge, and every reviewer
     engine is a real, paid one (the fixture agent itself can't review). The gate counts the kind as accepted for this
     work, so it doesn't ask again for the same run. Under the lock."""
-    if not (automatic(msg) and fixture_work(t)):
+    fleet = fleet_mode() and automatic(msg)
+    if not (automatic(msg) and (fixture_work(t) or fleet)):
         return False
-    why = f"no automatic {kind} review: the work was done by the fixture agent, and a review would run on a real engine"
+    why = (f"no automatic {kind} review: this is an experiment fleet board (BOARD_FLEET_MODE=1)" if fleet else
+           f"no automatic {kind} review: the work was done by the fixture agent, and a review would run on a real engine")
     t.setdefault("gateAccepted", {})[kind] = {"by": "board", "at": store.now(), "why": why,
                                               "work": (reviewgate.last_work(tid) or {}).get("id", "")}
     msg.update(state="answered", answeredAt=store.now(), answer=why[0].upper() + why[1:] + ".")
@@ -660,7 +670,7 @@ def _can_return(parent: str, pt: Thread, pm: Message | None, revision: int) -> b
     # cannot undo a later closure, including a closure followed by a manual reopen.
     standalone = pm is None or (not pm.get("review") and "reviewRevision" not in pm)
     return (store.state["threads"].get(parent) is pt and pt.get("decisionRevision", 0) == revision
-            and not (pt.get("waitFor") or pt.get("waitingReview") or pt.get("discarded") or pt.get("held")
+            and not (pt.get("waitFor") or pt.get("waitingReview") or pt.get("discarded")
                      or holds.hold_of(pt) or startwhen.waiting(pt) or status.asks_user(parent, pt))
             and (pt.get("status") != "done" or standalone)
             and (pm is None or (pm.get("state") == "answered" and status.is_latest(parent, pm))))
@@ -671,7 +681,7 @@ def _busy_since(parent: str, pt: Thread, revision: int) -> bool:
     and nothing else changed (the same decision revision; no stop, question, wait, hold or close). Its findings then
     go to it after that work instead of being dropped: every finding goes back to the building thread by itself."""
     return (store.state["threads"].get(parent) is pt and pt.get("decisionRevision", 0) == revision
-            and not (pt.get("waitFor") or pt.get("waitingReview") or pt.get("discarded") or pt.get("held")
+            and not (pt.get("waitFor") or pt.get("waitingReview") or pt.get("discarded")
                      or holds.hold_of(pt) or startwhen.waiting(pt) or status.asks_user(parent, pt))
             and pt.get("status") != "done")
 
@@ -685,8 +695,9 @@ def route_empty_review(tid: str, t: Thread, msg: Message, kind: str, seen: dict[
     if t.get("run") == "running" or any(m["thread"] == tid and not m.get("review") and m.get("state") == "queued"
                                         for m in store.state["messages"]):
         return False
-    if t.get("heldAsk") or any(p.get("thread") == tid and p.get("state") in ("waiting", "deciding")
-                               for p in store.state.get("permissions", [])):
+    from . import stops
+    if stops.pending_ask(t) or any(p.get("thread") == tid and p.get("state") in ("waiting", "deciding")
+                                   for p in store.state.get("permissions", [])):
         return False
     if isinstance(t.get("limit"), dict) and t["limit"].get("rest") == "stuck":
         t.pop("limit", None)       # the review decision supersedes this automatic no-progress wake-up

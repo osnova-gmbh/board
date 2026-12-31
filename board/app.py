@@ -12,7 +12,7 @@ import webbrowser
 from http.server import ThreadingHTTPServer
 from typing import IO, Any
 from . import retries
-from . import agents, ciwatch, cleanup, cloudturns, holds, intake, config, continuity, decisions, grants, limits, orch, pagefiles, payload, permissions, quiet, relay, rounds, runs, selfupdate, startwhen, status, steps, store, summaries, textrules, threads, trunk_webhooks, waits, web
+from . import agents, ciwatch, cleanup, cloudturns, holds, intake, config, continuity, decisions, grants, limits, multi_orch, orch, pagefiles, payload, permissions, plugins, quiet, relay, rounds, runs, selfupdate, startwhen, status, steps, store, summaries, super_agent, textrules, threads, trunk_webhooks, waits, web
 
 
 class Server(ThreadingHTTPServer):
@@ -84,10 +84,11 @@ def _resume_ready(tid, t, cut, *, check_cloud=True):
         return False
     last = next((m for m in reversed(store.state["messages"]) if m["thread"] == tid and m["state"] != "deleted"), None)
     if (not last or last.get("id") != cut or last.get("state") != "stopped" or last.get("answer") != store.CUT_OFF_ANSWER
+            or last.get("stoppedBy") or t.get("cloudCancel")
             or t.get("status") == "done" or t.get("kind") == "probe" or t.get("driver") not in ("board", None)):
         t.pop("cutOff", None)
         return False
-    return not (tid in store.procs or t.get("run") == "running" or t.get("limit") or t.get("held")
+    return not (tid in store.procs or t.get("run") == "running" or t.get("limit")
                 or holds.hold_of(t) or t.get("waitFor") or t.get("deciding") or status.asks_user(tid)
                 or store.ts(t.get("snoozeUntil")) > time.time())
 
@@ -183,7 +184,7 @@ def redecide_cut_off() -> list[str]:
             mine = [m for m in store.state["messages"] if m["thread"] == tid and m.get("state") != "deleted"]
             last = mine[-1] if mine else None
             if (last and last.get("state") == "answered" and last.get("reviewThread") and last.get("answer")
-                    and not status.asks_user(tid, t) and tid not in store.procs and not t.get("hold") and not t.get("held") and t.get("status") != "done"):
+                    and not status.asks_user(tid, t) and tid not in store.procs and not t.get("hold") and t.get("status") != "done"):
                 t["asked"] = "" if textrules.is_none(t.get("needs")) or t.get("needs") == RESTART_NOTE else t.get("needs", "")
                 t["deciding"], t["status"], t["needs"] = True, "working", status.DECIDING_NOTE
                 again.append((tid, last))
@@ -234,7 +235,8 @@ def reconcile_startup_state(state: dict[str, Any], reattached: set[str]) -> None
                 msg["answer"] = store.CUT_OFF_ANSWER
                 msg["answeredAt"] = msg.get("answeredAt") or store.now()
                 if (thread.get("status") != "done" and thread.get("kind") != "probe"
-                        and thread.get("driver") in ("board", None)):
+                        and thread.get("driver") in ("board", None)
+                        and not holds.hold_of(thread) and not msg.get("stoppedBy") and not thread.get("cloudCancel")):
                     thread["cutOff"] = msg["id"]
     for tid, thread in threads_map.items():
         if (isinstance(thread, dict) and tid not in reattached and thread.get("run") != "running"
@@ -249,11 +251,12 @@ def reconcile_startup_state(state: dict[str, Any], reattached: set[str]) -> None
         if (not isinstance(thread, dict) or tid in reattached or thread.get("run") == "running"
                 or thread.get("cutOff") or thread.get("handoff") or not thread.get("cwd") or thread.get("status") == "done"
                 or thread.get("kind") == "probe" or thread.get("driver") not in ("board", None)
-                or thread.get("held") or holds.hold_of(thread)):
+                or holds.hold_of(thread) or thread.get("cloudCancel")):
             continue
         latest = next((m for m in reversed(messages)
                        if isinstance(m, dict) and m.get("thread") == tid and m.get("state") != "deleted"), None)
-        if latest and latest.get("id") and latest.get("state") == "stopped" and latest.get("answer") == store.CUT_OFF_ANSWER:
+        if (latest and latest.get("id") and latest.get("state") == "stopped"
+                and latest.get("answer") == store.CUT_OFF_ANSWER and not latest.get("stoppedBy")):
             thread["cutOff"] = latest["id"]
 
 
@@ -263,13 +266,19 @@ _active_claim: list[tuple[Server, IO[str]]] = []
 def _terminate(_signum, _frame) -> None:
     """SIGTERM (update-board.sh, a service stop, kill): leave through the normal exit, so the state is written once more
     (store._shutdown_flush runs at exit) instead of the process vanishing mid-write."""
+    try:
+        plugins.stop_all()
+    except Exception as ex:      # a plugin that fails to stop must not keep the board from leaving
+        print(f"plugins did not stop cleanly: {ex}", file=sys.stderr)
     sys.exit(0)
 
 
 def release_for_restart() -> None:
     """Close the HTTP listening socket and data-folder lock immediately before process replacement."""
-    from . import federation
+    from . import federation, keyhole
+    plugins.stop_all()
     federation.stop_active()
+    keyhole.stop_active()
     while _active_claim:
         srv, lock = _active_claim.pop()
         try:
@@ -337,6 +346,7 @@ def main() -> None:
         print(f"made {name} from its example: edit it freely, it stays out of git", flush=True)
     if threads.ensure_orch():                     # a fresh board: the orchestrator's row, where the first task goes
         print("made the orchestrator's row", flush=True)
+    multi_orch.ensure_base()                      # base orchestrator registry entry (1..N ORCHs)
     with store.lock:                              # the orchestrator's intake run from before: its messages wait again
         intake.recover_at_start()
         reconcile_startup_state(store.state, {str(r[0]) for r in store.REATTACH})
@@ -418,6 +428,7 @@ def main() -> None:
     steps.resume()                               # steps the orchestrator was deciding when the board stopped
     orch.WATCHES.append(decisions.policy_changed)   # policy.json edited by hand: waiting threads are decided again
     orch.WATCHES.append(runs.auto_continue_due)     # the continue a broken-off run was promised, kept in the state: a restart keeps it
+    orch.WATCHES.append(runs.auto_compact_due)      # opt-in pre-idle and settled boundary auto-compaction (default off)
     orch.WATCHES.append(limits.resume_due)          # threads that wait for the usage limit or rest go on after it
     orch.WATCHES.append(limits.flush_rest_events)   # rests and hand-overs noted under the lock reach ORCH's row
     orch.WATCHES.append(continuity.return_due)      # a thread moved off an engine that ran out goes back after its reset
@@ -438,23 +449,34 @@ def main() -> None:
     orch.WATCHES.append(continue_cut_off)
     orch.WATCHES.append(waits.due)                  # threads that wait on a check: woken once it holds or can't happen
     orch.WATCHES.append(status.resurface_expired_snoozes)  # snoozed threads return to needs you promptly when snooze expires
-    orch.WATCHES.append(rounds.tick)                # ORCH's review round over the threads that need attention
-    orch.WATCHES.append(ciwatch.tick)               # red main and red pull requests of board threads reach ORCH
-    orch.WATCHES.append(trunk_webhooks.reconcile_tick)  # offline safety net for tracked open Trunk-queued PRs
-    from . import claims, cloudhelper, cloudobserve, hotfixsweep, pr_recovery, watchdog
-    orch.WATCHES.append(claims.tick)
-    orch.WATCHES.append(pr_recovery.tick)
-    orch.WATCHES.append(hotfixsweep.tick)           # merges older than 24h get their revert/hotfix check (cost per clean PR)
-    orch.WATCHES.append(cloudobserve.tick)
-    orch.WATCHES.append(cloudhelper.tick)           # Claude cloud runs still going after a restart get their helper back
-    orch.WATCHES.append(watchdog.tick)
-    orch.WATCHES.append(cleanup.disk_pressure_tick)
+    if fleet_mode():
+        print("fleet mode: GitHub pollers, self-update, cleanup and housekeeping are off", flush=True)
+    else:
+        orch.WATCHES.append(rounds.tick)                # ORCH's review round over the threads that need attention
+        orch.WATCHES.append(ciwatch.tick)               # red main and red pull requests of board threads reach ORCH
+        orch.WATCHES.append(trunk_webhooks.reconcile_tick)  # offline safety net for tracked open Trunk-queued PRs
+        from . import claims, cloudhelper, cloudobserve, hotfixsweep, pr_recovery, watchdog
+        orch.WATCHES.append(claims.tick)
+        orch.WATCHES.append(pr_recovery.tick)
+        orch.WATCHES.append(hotfixsweep.tick)           # merges older than 24h get their revert/hotfix check (cost per clean PR)
+        orch.WATCHES.append(cloudobserve.tick)
+        orch.WATCHES.append(cloudhelper.tick)           # Claude cloud runs still going after a restart get their helper back
+        orch.WATCHES.append(watchdog.tick)
+        orch.WATCHES.append(cleanup.disk_pressure_tick)
+        orch.WATCHES.append(plugins.tick)
+        orch.WATCHES.append(super_agent.retire_watch)  # auto-retire completed scoped batch orchestrators (not in shadow mode)
+        orch.WATCHES.append(super_agent.periodic_tick) # calm executive supervisor tick (shadow by default)
+    if orch.supervisor_handover_watch not in orch.WATCHES:
+        orch.WATCHES.append(orch.supervisor_handover_watch)  # opt-in supervisor handover watch (default off)
     # threads an older board left in needs-you after an outage get today's handling, once (cloud ones: later, their probe is slow)
     threading.Thread(target=parked.recover, daemon=True, name="parked-recover").start()
-    threading.Thread(target=selfupdate.loop, daemon=True).start()       # merged to main: fast-forward and restart, quietly
+    if not fleet_mode():
+        threading.Thread(target=selfupdate.loop, daemon=True).start()       # merged to main: fast-forward and restart, quietly
     threading.Thread(target=orch.events_loop, daemon=True).start()      # batched engine events to ORCH (pending ones survive a restart)
-    start_cleanup()
-    start_housekeeping()
+    if not fleet_mode():
+        start_cleanup()
+        start_housekeeping()
+        plugins.start_enabled()
     for tid, m, pid, log in store.REATTACH:
         store.procs[tid] = type("P", (), {"pid": pid})()
         threading.Thread(target=runs.read_run, args=(tid, m, pid, pathlib.Path(log), True), daemon=True).start()
@@ -468,6 +490,8 @@ def main() -> None:
         web.resume_answers()
         from . import federation
         federation.start_if_enabled()
+        from . import keyhole
+        keyhole.start_if_enabled()                          # only with "keyhole": {"enabled": true}
         from . import fleet_autoscale
         fleet_autoscale.start_if_enabled(config.DATA)       # only with "fleet": {"autoscale": true}
     quiet.STARTED.set()
@@ -476,6 +500,11 @@ def main() -> None:
     threading.Thread(target=_run_startup_deferred, daemon=True, name="startup-deferred").start()
     sign_in()
     srv.serve_forever()
+
+
+def fleet_mode() -> bool:
+    """True when BOARD_FLEET_MODE=1 silences GitHub pollers, self-update, cleanup and housekeeping."""
+    return os.environ.get("BOARD_FLEET_MODE", "").strip().lower() in ("1", "true", "yes", "on")
 
 
 def start_cleanup() -> bool:

@@ -121,6 +121,11 @@ def summarize(msg):
         with store.lock:
             buttons.add_generated(msg.get("thread"), msg)
         buttons.match_decision_buttons(msg.get("thread"))
+        with store.lock:
+            t_snap = dict(store.state["threads"].get(tid) or {})
+            msg_snap = dict(msg)
+        from . import result_cards
+        result_cards.record_turn_card(tid, t_snap, msg_snap)
         store.save_and_push()
     except Exception as e:
         with store.lock:

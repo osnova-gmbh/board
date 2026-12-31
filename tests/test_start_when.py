@@ -578,8 +578,10 @@ class ReviewFindings(Base):
         self.assertEqual(self.started, [])
 
     def test_held_discard_counts_as_discarded(self):
+        from board import stops
         store.state["threads"]["T03"].update(held=True, options=[dict(o) for o in threads.HELD_OPTIONS])
         store.state["messages"].append({"id": "h1", "thread": "T03", "text": "x", "at": stamp(), "state": "held"})
+        stops.normalize_state(store.state)
         tid, _ = self.new([{"thread": "T03"}])
         self.assertEqual(call("/api/send", {"thread": "T03", "text": web.HELD_DISCARD})[0], 200)
         startwhen.due()

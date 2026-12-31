@@ -495,7 +495,7 @@ def _remote_proof(tid: str, thread: dict, repo: str, info: dict, login: str,
     pushed = _timestamp(activity.get("timestamp"))
     commits = info.get("commits")
     actor, author = activity.get("actor"), info.get("author")
-    if (not created or not login or not re.fullmatch("[0-9a-f]{40}", head)
+    if (not created or not login or not re.fullmatch("[0-9a-f]{40,64}", head)
             or not isinstance(actor, dict) or str(actor.get("login")).lower() != login.lower()
             or not isinstance(author, dict) or str(author.get("login")).lower() != login.lower()
             or activity.get("activity_type") not in ("push", "branch_creation")

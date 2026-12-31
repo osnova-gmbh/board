@@ -226,7 +226,7 @@ def cover(src: str, item: str, owner: str, why: str, by: str) -> tuple[int, dict
     if refused:
         return 400, {"error": refused}
     reason = textrules.short(" ".join(str(why or "").split()), 200)
-    entry = {"thread": src, "decision": "followup-covered", "source": by, "owner": owner, "sentTo": sent_to,
+    entry: dict[str, Any] = {"thread": src, "decision": "followup-covered", "source": by, "owner": owner, "sentTo": sent_to,
              "item": textrules.short(item, 300), "reason": reason, "message": textrules.short(title, 120)}
     if not sent_to:
         store.log_decision(entry)

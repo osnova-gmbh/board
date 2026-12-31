@@ -49,7 +49,7 @@ def cloud_folder(repo):
 def enabled():
     with store.lock:
         orch = store.state["threads"].get("ORCH") or {}
-        return config.setting("ci_watch", True) is not False and not (orch.get("hold") or orch.get("held"))
+        return config.setting("ci_watch", True) is not False and not orch.get("hold")
 
 
 def threshold(name, default):
@@ -117,7 +117,7 @@ def _rest_cached(path, ttl=REPO_META_TTL):
 
 
 def _has_local_commit(cwd, head):
-    if not cwd or not re.fullmatch("[0-9a-f]{40}", str(head or "")):
+    if not cwd or not re.fullmatch("[0-9a-f]{40,64}", str(head or "")):
         return False
     try:
         result = subprocess.run(
@@ -136,7 +136,7 @@ def conflicts(repo, cwd, p):
     if _has_local_commit(cwd, p.get("headRefOid")):
         data = ghcalls.rest("ciwatch", path)
         base = (data.get("base") or {}).get("sha") if isinstance(data, dict) else ""
-        if re.fullmatch("[0-9a-f]{40}", base or ""):
+        if re.fullmatch("[0-9a-f]{40,64}", base or ""):
             try:
                 result = subprocess.run(["git", *config.GIT_SAFE, "merge-tree", "--write-tree", "--name-only", str(base), p["headRefOid"]],
                                         cwd=cwd, timeout=10, capture_output=True, encoding="utf-8", errors="replace")
@@ -202,7 +202,7 @@ def _owner_wait(tid, *, allow_parked=False, pr_key=""):
         return "the owning thread is closed"
     if status.asks_user(tid, t):
         return "the owner is waiting for the user's answer"
-    if t.get("hold") or t.get("held"):
+    if t.get("hold"):
         return "the owner is on hold"
     for field, what in (("waitingReview", "a review"), ("waitingProbe", "a probe"),
                         ("waitingWinVerify", "verification"), ("slotWait", "a free slot")):
@@ -793,7 +793,7 @@ def sweep(repo, w, prs, now):
                 seen.add(key)
                 _note(steps, key, "", "left to its author: a fork, an experiment or a merge-queue branch")
                 continue
-            if not pr["branch"] or cloudmerge.PROTECTED.match(pr["branch"]) or not re.fullmatch("[0-9a-f]{40}", pr["head"]):
+            if not pr["branch"] or cloudmerge.PROTECTED.match(pr["branch"]) or not re.fullmatch("[0-9a-f]{40,64}", pr["head"]):
                 seen.add(key)
                 _note(steps, key, "", "not a feature-branch pull request: the board leaves it to its author")
                 continue

@@ -90,8 +90,39 @@ def _finish(rows: dict[Any, dict[str, Any]], keys: tuple[str, ...]) -> list[dict
     return out
 
 
+def _unique(rows: list[dict[str, Any]]) -> Iterator[dict[str, Any]]:
+    """The rows in order, a call id's first row only (a call written twice is one call)."""
+    seen: set[str] = set()
+    for row in rows:
+        key = row.get("callId")
+        if key:
+            if key in seen:
+                continue
+            seen.add(key)
+        yield row
+
+
+def prepare_calls(calls: list[dict[str, Any]], uses: list[dict[str, Any]]) -> dict[str, Any]:
+    """What every unfiltered window reads of the engine calls, worked out once: each call's first row (its start, its
+    end without figures, its figures) and which calls reported figures or ended without them."""
+    call_rows = list(_unique([c for c in calls if c.get("ev") != "call-end"]))
+    call_ends = list(_unique([c for c in calls if c.get("ev") == "call-end"]))
+    uniq = list(_unique(uses))
+    return {"callRows": call_rows, "uses": uniq,
+            "reported": {c["callId"] for c in uniq if c.get("callId") and c.get("use")},
+            "endedNoUsage": {c["callId"] for c in call_ends if c.get("callId")}}
+
+
+def _within(at: Any, lo: float, hi: float) -> bool:
+    return isinstance(at, (int, float)) and lo <= at < hi
+
+
 def window(runs: dict[str, dict[str, Any]], calls: list[dict[str, Any]], uses: list[dict[str, Any]],
-           lo: float, hi: float, filters: dict[str, list[str]] | None = None) -> dict[str, Any]:
+           lo: float, hi: float, filters: dict[str, list[str]] | None = None, *,
+           resolved: dict[str, tuple[float | None, Any]] | None = None,
+           prepared: dict[str, Any] | None = None) -> dict[str, Any]:
+    """resolved: usage.resolve_own_runs(runs), when the caller already has it; prepared: prepare_calls(calls, uses),
+    used when no filter is set (a filter selects the calls first)."""
     by: dict[tuple[str, str, str], dict[str, Any]] = {}
     by_kind: dict[str, dict[str, Any]] = {}
     helpers: dict[tuple[str, str, str], dict[str, Any]] = {}
@@ -99,7 +130,8 @@ def window(runs: dict[str, dict[str, Any]], calls: list[dict[str, Any]], uses: l
     no_figures_by_engine: dict[str, int] = {}
     coverage: dict[tuple[str, str, str], dict[str, Any]] = {}
     filters = {k: v for k, v in (filters or {}).items() if v}
-    resolved = usage.resolve_own_runs(runs)
+    if resolved is None:
+        resolved = usage.resolve_own_runs(runs)
     for rid, r in runs.items():
         if any(usage._value(r, k) not in v for k, v in filters.items()):
             continue
@@ -136,26 +168,16 @@ def window(runs: dict[str, dict[str, Any]], calls: list[dict[str, Any]], uses: l
             _add(krow, u, base_engine, m)
             _add(total, u, base_engine, m)
 
-    def unique(rows: list[dict[str, Any]]) -> Iterator[dict[str, Any]]:
-        seen: set[str] = set()
-        for row in rows:
-            key = row.get("callId")
-            if key:
-                if key in seen:
-                    continue
-                seen.add(key)
-            yield row
-
-    if filters:
-        selected = {c["callId"] for c in calls if c.get("callId") and all(usage._value(c, k) in v for k, v in filters.items())}
-        calls = [c for c in calls if c.get("callId") in selected]
-        uses = [c for c in uses if c.get("callId") in selected]
-    call_rows = list(unique([c for c in calls if c.get("ev") != "call-end"]))
-    call_ends = list(unique([c for c in calls if c.get("ev") == "call-end"]))
-    uses = list(unique(uses))
-    reported = {c["callId"] for c in uses if c.get("callId") and c.get("use")}
-    ended_no_usage = {c["callId"] for c in call_ends if c.get("callId")}
-    win_uses = [c for c in uses if isinstance(c.get("at"), (int, float)) and lo <= c["at"] < hi]
+    if filters or prepared is None:
+        if filters:
+            selected = {c["callId"] for c in calls if c.get("callId") and all(usage._value(c, k) in v for k, v in filters.items())}
+            calls = [c for c in calls if c.get("callId") in selected]
+            uses = [c for c in uses if c.get("callId") in selected]
+        prepared = prepare_calls(calls, uses)
+    reported, ended_no_usage = prepared["reported"], prepared["endedNoUsage"]
+    # only the calls of the window from here on: deduplicated once for every window, filtered to [lo, hi) here
+    call_rows = [c for c in prepared["callRows"] if _within(c.get("at"), lo, hi)]
+    win_uses = [c for c in prepared["uses"] if _within(c.get("at"), lo, hi)]
     used = len(win_uses)
     for c in win_uses:
         for m, u in (c.get("use") or {}).items():
@@ -177,8 +199,6 @@ def window(runs: dict[str, dict[str, Any]], calls: list[dict[str, Any]], uses: l
     ncalls = 0
     for c in call_rows:
         cat = c.get("at")
-        if not (isinstance(cat, (int, float)) and lo <= cat < hi):
-            continue
         ncalls += 1
         cid = c.get("callId")
         if not cid:

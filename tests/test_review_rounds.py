@@ -61,7 +61,7 @@ class Base(unittest.TestCase):
         self.orch_reply = {"state": "answered", "answer": "T01: sent it the fix."}   # how ORCH's run on a round ends
         rounds.threads.enqueue = self.fake_enqueue
         rounds.PR_CHECK = lambda pr: self.prs.get(pr, "")
-        store.save_and_push = lambda: None
+        store.save_and_push = lambda *a, **k: None
         self.n = 0
 
     def fake_enqueue(self, tid, text, **kw):
@@ -191,7 +191,7 @@ class TabClassification(Base):
             ({"limit": {"until": "2099-01-01T00:00:00Z", "rest": "brake", "why": "brake: 40 decisions"}}, [], [], "waiting"),
             ({"limit": {"until": "2099-01-01T00:00:00Z", "when": "4:30am"}}, [], [], "need"),
             ({"slotWait": {"reason": "cloud_runs_max", "limit": 2}}, [{"state": "queued"}], [], "waiting"),
-            ({"held": True}, [{"state": "held"}], [], "paused"),
+            ({"hold": {"by": "user", "stop": True, "legacyProposal": True}}, [{"state": "queued"}], [], "paused"),
             ({"hold": {"by": "orch"}}, [{"state": "queued"}], [], "paused"),
             ({"hold": {"by": "user"}}, [{"state": "queued"}], [], "paused"),
             ({"hold": {"by": "user"}, "snoozeUntil": "2099-01-01T00:00:00Z"}, [{"state": "queued"}], [], "waiting"),

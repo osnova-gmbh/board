@@ -594,10 +594,12 @@ def native_text(tid: str, thread: dict[str, Any], text: str, session_id: str, re
 # A cloud session can't merge (13 Dec: nine pull requests of eight threads were merged by hand from the PC):
 # `gh pr merge --admin` needs GraphQL, which the cloud blocks (403), and the REST merge is refused with 405 because the
 # ruleset requires an approving review. The board merges from the PC when asked (board/cloudmerge.py).
-MERGE_RULE = ("(board: merging. Never merge with `gh pr merge`, the GraphQL API or `PUT /pulls/<n>/merge`: from the cloud "
-              "they fail (403, 405). Open feature and fix pull requests against the repository's configured target branch "
-              "(`staging` when configured, otherwise the default branch). When your pull request is green and a merge is "
-              "yours to do (the repository's unprotected target branch, admin-merge rule or a go-ahead), write the one line "
+MERGE_RULE = ("(board: merging. Never merge with `gh pr merge`, the GraphQL API, `PUT /pulls/<n>/merge`, or by posting "
+              "`/trunk merge` (including `--direct`) on a PR comment: direct merges fail from the cloud (403, 405) and "
+              "`/trunk merge` bypasses the board's merge pipeline on protected branches. Open feature and fix pull requests "
+              "against the repository's configured target branch (`staging` when configured, otherwise the default branch). "
+              "When your pull request is green and a merge is yours to do (the repository's unprotected target branch, "
+              "admin-merge rule or a go-ahead), write the one line "
               "`MERGE REQUEST: <owner/repo>#<n> <full head sha>` in your reply, on a line of its own above your closing "
               "lines, which stay last (the sha from `gh pr view <n> --json headRefOid`, the head the checks went green on). "
               "The board merges it from the PC when the pull request is your own and goes into the repository's target branch, "

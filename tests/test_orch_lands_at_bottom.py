@@ -32,7 +32,9 @@ const wait=ms=>new Promise(r=>setTimeout(r,ms));
 async function open(id){ sel=id; conv.innerHTML=chat(6); $("dock").hidden=true; conv.scrollTop=0;
   convSel=id; toLatest(); new ResizeObserver(followLate).observe(conv); await wait(50);
   conv.insertAdjacentHTML("beforeend",'<div class="waiting" style="height:240px">waiting threads</div>');
-  $("dock").hidden=false; await wait(300); }
+  $("dock").hidden=false; await wait(300);
+  // the observer runs when the browser draws its next frame: a loaded machine draws late, so wait for the landing (bounded)
+  for(let i=0;i<100&&off()>1;i++) await wait(50); }
 (async()=>{ const out={};
   await open("T1"); out.workOff=off();
   await open("ORCH"); out.orchOff=off();

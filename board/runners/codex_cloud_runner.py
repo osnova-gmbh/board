@@ -23,7 +23,7 @@ sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[2]))  # started 
 from board.engines.base import json_line, kill_child_tree
 from board.engines import cloudreceipts
 # Importing delivery loads the server store and takes a SQLite write lock before submission.
-from board import cloudturns, fence
+from board import cloudturns, fence, peers
 
 PROVIDER = "codex"
 # Codex Cloud keeps a turn open, sending nothing more, while its agent waits for the user's answer to a question it
@@ -124,6 +124,12 @@ def _lines(stream: Any, lines: queue.Queue[str | None]) -> None:
         lines.put(None)
 
 
+def _stop_tree(child: subprocess.Popen[str]) -> None:
+    """End the provider and every descendant; on Windows through the job it was started in."""
+    if not (sys.platform == "win32" and peers.terminate_job(child.pid)):
+        kill_child_tree(child)
+
+
 def _interrupt(child: subprocess.Popen[str]) -> None:
     if child.poll() is not None:
         return
@@ -133,7 +139,7 @@ def _interrupt(child: subprocess.Popen[str]) -> None:
             child.wait(timeout=3)
         except (OSError, subprocess.TimeoutExpired):
             pass
-    kill_child_tree(child)
+    _stop_tree(child)
     child.wait(timeout=5)
 
 
@@ -192,7 +198,7 @@ def _waiting(child: subprocess.Popen[str], cfg: dict[str, Any], question: str, r
     # it is refused like an active turn, not retired as delivered.
     cfg["interaction" if cfg["turn_submitted"] or not resumed else "interaction_unsent"] = question
     # No interrupt: SIGINT could cancel the remote turn the user is asked to answer.
-    kill_child_tree(child)
+    _stop_tree(child)
     child.wait(timeout=5)
     return False, False
 
@@ -346,7 +352,8 @@ def run(cfg: dict[str, Any]) -> int:
     with error_file.open("w", encoding="utf-8") as errors:
         child = subprocess.Popen(arguments(cfg), cwd=str(cfg["cwd"]), stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                  stderr=errors, text=True, encoding="utf-8", errors="replace", env=env,
-                                 start_new_session=os.name != "nt", creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+                                 start_new_session=os.name != "nt", creationflags=(getattr(subprocess, "CREATE_NO_WINDOW", 0) | 0x4) if os.name == "nt" else 0)
+        peers.contain(child, str(cfg.get("thread") or "cloud"))   # 0x4: CREATE_SUSPENDED; contain resumes it
         try:
             if child.stdin is None:
                 raise OSError("Codex has no input stream")

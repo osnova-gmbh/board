@@ -75,7 +75,7 @@ class Closing(unittest.TestCase):
         self.addCleanup(setattr, runs, "start_run", runs.start_run)
         self.addCleanup(setattr, store, "save_and_push", store.save_and_push)
         runs.start_run = lambda tid, msg: self.started.append(msg)
-        store.save_and_push = lambda: None
+        store.save_and_push = lambda *a, **k: None
 
     def messages(self):
         return [m for m in store.state["messages"] if m["thread"] == "T01"]

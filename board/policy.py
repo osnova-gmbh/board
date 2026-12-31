@@ -18,6 +18,7 @@ import posixpath
 import re
 import shlex
 import stat
+import sys
 import threading
 import time
 from collections.abc import Callable
@@ -25,9 +26,32 @@ from itertools import pairwise
 from typing import Any, NamedTuple
 
 # the board's own folder; the command hook runs this file from a copy (board/agents.py runtime) and names the folder
-HERE = pathlib.Path(os.environ.get("BOARD_HOME") or pathlib.Path(__file__).resolve().parent.parent)
-POLICY_FILE = HERE / "policy.json"                  # the user's own (stays out of git)
-EXAMPLE_FILE = HERE / "policy.example.json"         # shipped; copied on first start
+_PKG_DIR = pathlib.Path(__file__).resolve().parent
+HERE = pathlib.Path(os.environ.get("BOARD_HOME") or _PKG_DIR.parent)
+IS_PACKAGED_INSTALL = (
+    not (HERE / "server.py").is_file()
+    and not (HERE / ".git").exists()
+    and ((HERE / "board" / "_assets").is_dir() or (_PKG_DIR / "_assets").is_dir())
+)
+
+
+def _default_user_config_base() -> pathlib.Path:
+    if not IS_PACKAGED_INSTALL:
+        return HERE
+    explicit_data = (os.environ.get("BOARD_DATA") or "").strip()
+    if explicit_data:
+        return pathlib.Path(explicit_data)
+    if sys.platform == "win32":
+        base = pathlib.Path(os.environ.get("LOCALAPPDATA") or pathlib.Path.home() / "AppData" / "Local")
+        return base / "board"
+    base = pathlib.Path(os.environ.get("XDG_DATA_HOME") or pathlib.Path.home() / ".local" / "share")
+    return base / "board"
+
+
+_USER_CONFIG_BASE = _default_user_config_base()
+POLICY_FILE = _USER_CONFIG_BASE / "policy.json"     # the user's own (stays out of git)
+_REPO_EXAMPLE = HERE / "policy.example.json"
+EXAMPLE_FILE = _REPO_EXAMPLE if _REPO_EXAMPLE.exists() else (_PKG_DIR / "_assets" / "policy.example.json")  # shipped; copied on first start
 FORCED: dict[str, Any] | None = None                # tests set this instead of a file
 
 
@@ -35,10 +59,13 @@ def provider_cli() -> str:
     """The VPS provider's CLI. Its name is written only in the adapter file in deploy/vps, which the command check's
     runtime copy holds next to this file. Without a name this file does not load: the command check then asks instead of
     letting provider commands through unchecked."""
-    for path in sorted((pathlib.Path(__file__).resolve().parent.parent / "deploy" / "vps").glob("*.py")):
-        found = re.search(r'^CLI = "([\w.-]+)"', path.read_text(encoding="utf-8"), re.M)
-        if found:
-            return found.group(1)
+    for folder in (_PKG_DIR.parent / "deploy" / "vps", _PKG_DIR / "_assets" / "deploy" / "vps"):
+        if not folder.is_dir():
+            continue
+        for path in sorted(folder.glob("*.py")):
+            found = re.search(r'^CLI = "([\w.-]+)"', path.read_text(encoding="utf-8"), re.M)
+            if found:
+                return found.group(1)
     raise RuntimeError("no provider CLI named: the adapter file in deploy/vps is missing")
 
 
@@ -232,6 +259,7 @@ def load() -> dict[str, Any]:
         seen = bool(_cache.get("seen"))
         gen = _cache.get("gen", 0)
         cached_key, cached = _cache.get("key"), _cache.get("built")
+        cached_text = _cache.get("text")
     text = ""
     source = path
     try:
@@ -248,9 +276,13 @@ def load() -> dict[str, Any]:
         else:
             seen = True
         key = (source, st.st_ino, st.st_mtime_ns, st.st_ctime_ns, st.st_size)
-        if cached_key == key and cached is not None:
+        if cached_key == key and cached is not None and sys.platform != "win32":
             return cached
         text = _read_regular(source)
+        if cached_key == key and cached is not None and text == cached_text:
+            # Windows has no change time to look at (st_ctime is the creation time there), so a rewrite of the same
+            # size with the old modified time put back can only be told by the content
+            return cached
         raw = json.loads(text)
     except (OSError, ValueError, RecursionError) as e:
         if seen:
@@ -268,7 +300,7 @@ def load() -> dict[str, Any]:
                 _cache["seen"] = True
             if not pol["problems"]:
                 _cache["valid"] = pol
-            _cache.update(key=key, built=pol, gen=gen + 1)
+            _cache.update(key=key, built=pol, text=text, gen=gen + 1)
     return pol
 
 
@@ -631,6 +663,7 @@ def _write_file(raw: dict[str, Any]) -> str:
                              "The board reads it fresh every time. See README.md, 'Who decides what'.")
     tmp = target.with_suffix(".json.tmp")
     try:
+        target.parent.mkdir(parents=True, exist_ok=True)
         tmp.write_text(json.dumps(raw, indent=1) + "\n", encoding="utf-8")
         tmp.replace(target)
     except OSError as e:
@@ -905,7 +938,7 @@ MERGE_VALUE_OPTS = {"-R", "--repo", "-t", "--subject", "-b", "--body", "--match-
 # -b "$HOME") or reads a file into it (--body-file, -F) is more than that step and goes the normal way
 FILLED_IN = re.compile(r"[`]|\$[\w({?!$#@*-]|[<>]\(|%\w+%")
 MERGE_FLAGS = {"--admin", "--merge", "-m", "--delete-branch", "-d"}
-HEAD_SHA = re.compile(r"(?i)^[0-9a-f]{40}$")
+HEAD_SHA = re.compile(r"(?i)^[0-9a-f]{40,64}$")
 # What an agent puts behind the merge to keep its output short: `2>&1` and read-only filters (`| tail -3`). The merge
 # check reads the command without them; a filter that writes a file or runs something (tee, xargs, sh) is not one
 _FILTER = (r"(?:tail|head)(?:\s+-n\s*[+]?\d+|\s+-[+]?\d+)?|cat|wc(?:\s+-[lwc])?|"
@@ -4099,7 +4132,7 @@ ONLY_READS = re.compile(r"(?i)^\s*(cat|type|more|less|head|tail|bat|get-content|
 # which no shell command may forge): a call to one is the agent's own business, whatever it sends (the orchestrator's
 # own call to close threads is no step about credentials). Every other route is the user's page. A test keeps this
 # list and web.py's together.
-OPEN_ROUTES = (r"(?:send|control|orch/view|cards/answer|policy/repo-rules|github|health|housekeeping|stats/(?:period|compare|baselines?)|"
+OPEN_ROUTES = (r"(?:send|control|orch/view|orchestrators/spawn|orchestrators/[A-Za-z0-9_-]+/retire|cards/answer|policy/repo-rules|github|health|housekeeping|stats/(?:period|compare|baselines?)|"
                r"threads/(?:new|rename|follow-ups|hold|release|cloud|engine|start-when|wait|batch|review-limit|discard|covered))")
 
 
@@ -5114,12 +5147,32 @@ def file_verdict(tool: str, inp: Any, cwd: str, data_folder: str = "") -> Verdic
     if os.name != "nt" and _DRIVE.match(_unquote(path.strip())):
         return Verdict("user", ["flagged-step"], "the Windows file path cannot be resolved on this host")
     forms = never_forms(path, cwd)
-    data_folder = data_folder or os.environ.get("BOARD_DATA") or str(HERE / "data")
+    default_data = str(_USER_CONFIG_BASE) if IS_PACKAGED_INSTALL else str(HERE / "data")
+    data_folder = data_folder or os.environ.get("BOARD_DATA") or default_data
     data_roots = never_forms(data_folder)
-    rights = {never_spelled(str(HERE / name)) for name in ("policy.json", "authority.md", "board-settings.json")}
+    rights_paths: list[pathlib.Path] = [
+        POLICY_FILE,
+        _USER_CONFIG_BASE / "policy.json",
+        _USER_CONFIG_BASE / "authority.md",
+        _USER_CONFIG_BASE / "board-settings.json",
+        HERE / "policy.json",
+        HERE / "authority.md",
+        HERE / "board-settings.json",
+    ]
+    for env_var in ("BOARD_SETTINGS", "BOARD_AUTHORITY"):
+        val = os.environ.get(env_var) or ""
+        if val:
+            rights_paths.append(pathlib.Path(val))
     pfile = os.environ.get("BOARD_POLICY") or ""
     if pfile and pfile not in PRESETS:
-        rights.add(never_spelled(pfile))
+        rights_paths.append(pathlib.Path(pfile))
+    cfg_mod = sys.modules.get("board.config")
+    if cfg_mod is not None:
+        for attr in ("SETTINGS_FILE", "AUTHORITY_FILE"):
+            p = getattr(cfg_mod, attr, None)
+            if isinstance(p, (str, os.PathLike)):
+                rights_paths.append(pathlib.Path(p))
+    rights = {f for rp in rights_paths for f in never_forms(str(rp))}
     # Normalizing traversal can put both target spellings outside the data folder.
     checked = forms + never_forms(cwd) if ".." in path.replace("\\", "/").split("/") else forms
     if any(f == data or f.startswith(data.rstrip("/") + "/") for data in data_roots for f in checked):

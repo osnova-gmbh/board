@@ -31,7 +31,7 @@ KEEP_MAX = 500                  # cached answers kept, at most
 RATE_LIMITED = re.compile(r"(?i)rate limit|HTTP 403: API rate|secondary rate")
 _WRITE_FLAGS = frozenset({"-X", "--method", "-f", "-F", "--field", "--raw-field", "--input"})
 _DIFF_VIEW_FIELDS = frozenset({"files", "additions", "deletions", "headRefName", "headRefOid", "state", "url", "statusCheckRollup"})
-_HEX40 = re.compile(r"^[0-9a-f]{40}$", re.IGNORECASE)
+_HEX40 = re.compile(r"^[0-9a-f]{40,64}$", re.IGNORECASE)
 
 
 def _run(args: list[str], cwd: str | None, timeout: float) -> tuple[int, str, str]:
@@ -223,6 +223,9 @@ def _note_rate(resource: str, remaining: Any, limit: Any, reset_at: Any) -> None
 def read_rate(force: bool = False) -> dict[str, dict[str, float]]:
     """The core and GraphQL limits, read at most every RATE_EVERY seconds (the rate_limit endpoint costs nothing)."""
     global _rate_asked
+    if os.environ.get("BOARD_FLEET_MODE", "").strip().lower() in ("1", "true", "yes", "on") and os.environ.get("BOARD_FLEET_ALLOW_GH") != "1":
+        with _lock:
+            return {k: dict(v) for k, v in _rate.items()}
     now = CLOCK()
     with _lock:
         if not force and now - _rate_asked < RATE_EVERY:

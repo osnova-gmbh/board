@@ -234,7 +234,7 @@ def resolve(tid, info, record, data, ready):
                 if m["thread"] == tid and m.get("state") == "queued" and m.get("remoteWait")
                 and _matches_message(record, m)), None)
     if (not msg or msg["state"] != "queued" or not msg.get("remoteWait") or rejected(tid, t, msg) != record
-            or info.get("run") != record.get("run") or not t.get("cloud") or t.get("hold") or t.get("held")):
+            or info.get("run") != record.get("run") or not t.get("cloud") or t.get("hold")):
         return
     history = data.get("history") if isinstance(data, dict) and data.get("session") == record["session"] else None
     turns = [p["turn"] for p in history] if (isinstance(history, list) and all(

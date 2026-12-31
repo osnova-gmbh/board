@@ -2,19 +2,31 @@
 (in a temporary home folder), a live steer runner driving the fixture agent, and real process liveness.
 Run:  python -I -m pytest tests/test_session_attach.py -q
 """
+import http.client
 import json
+import os
 import pathlib
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import unittest
 import uuid
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
+TMP = pathlib.Path(tempfile.mkdtemp(prefix="board-attach-data-"))
+os.environ["BOARD_DATA"] = str(TMP)
+for _name in [n for n in sys.modules if n == "board" or n.startswith("board.")]:
+    del sys.modules[_name]           # a fresh board for this file, on its own BOARD_DATA
 
+from http.server import ThreadingHTTPServer
+
+from board import config, store, web
 from board import session_attach as sa
+
+assert config.DATA == TMP, "tests must never touch the real data folder"
 
 SID = "01a2c368-978f-7c73-aff9-037dd1f52aaa"
 
@@ -271,6 +283,154 @@ class LiveSteerRunner(unittest.TestCase):
             self.assertFalse(ended["live"])
             self.assertEqual(ended["send"], "resume")
             self.assertEqual(ended["follow"], str(log))                      # no agy transcript: the last run log
+
+
+class HttpRoutes(unittest.TestCase):
+    """GET /api/session-attach and POST /api/session-attach/steer over a real HTTP server: the page's session may use
+    them; no session and an agent run's calls (also with the page's cookie) are refused."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory(prefix="board-attach-http-")
+        self.dir = pathlib.Path(self.tmp.name)
+        self._state, self._procs = store.state, dict(store.procs)
+        store.state = {"threads": {}, "messages": [], "permissions": []}
+        store.procs.clear()
+        self.srv = ThreadingHTTPServer(("127.0.0.1", 0), web.H)
+        self.port = self.srv.server_port
+        self._hosts, self._origins = set(web.HOSTS), set(web.ORIGINS)
+        web.HOSTS.add(f"127.0.0.1:{self.port}")
+        web.ORIGINS.add(f"http://127.0.0.1:{self.port}")
+        threading.Thread(target=self.srv.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True).start()
+        self.sleeper = subprocess.Popen([sys.executable, "-I", "-c", "import time; time.sleep(120)"])
+        self.steer = self.dir / "steer"
+        self.steer.mkdir()
+        self.log = self.dir / "T1-r1.jsonl"
+        self.log.write_text(jl(
+            {"type": "user", "message": {"role": "user", "content": "first question"}},
+            {"type": "assistant", "message": {"content": [{"type": "text", "text": "first answer"}]}},
+            {"type": "user", "message": {"role": "user", "content": "second question"}},
+        ), encoding="utf-8")
+
+    def tearDown(self):
+        self.sleeper.kill()
+        self.sleeper.wait(10)
+        self.srv.shutdown()
+        self.srv.server_close()
+        web.HOSTS.clear()
+        web.HOSTS.update(self._hosts)
+        web.ORIGINS.clear()
+        web.ORIGINS.update(self._origins)
+        store.state = self._state
+        store.procs.clear()
+        store.procs.update(self._procs)
+        self.tmp.cleanup()
+
+    def live_thread(self, tid="T1"):
+        store.state["threads"][tid] = {"id": tid, "engine": "claude", "ccid": SID, "cwd": str(self.dir), "run": "running",
+                                       "pid": self.sleeper.pid, "log": str(self.log), "runner": True, "steerDir": str(self.steer)}
+
+    def call(self, method, path, body=None, authed=True):
+        conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=10)
+        headers = {"Host": f"127.0.0.1:{self.port}"}
+        if authed:
+            headers["Cookie"] = f"{web.COOKIE}={config.SESSION}"
+            headers["Origin"] = f"http://127.0.0.1:{self.port}"
+        raw = None
+        if body is not None:
+            raw = json.dumps(body).encode()
+            headers["Content-Type"] = "application/json"
+        try:
+            conn.request(method, path, body=raw, headers=headers)
+            resp = conn.getresponse()
+            data = resp.read().decode()
+            return resp.status, (json.loads(data) if data else {})
+        finally:
+            conn.close()
+
+    def test_the_routes_belong_to_the_page_only(self):
+        for route in ("/api/session-attach", "/api/session-attach/steer"):
+            self.assertNotIn(route, web.AGENT_PATHS)
+            self.assertNotIn(route, web.AGENT_READS)
+            self.assertNotIn(route, web.RELAY_ACTIONS)
+        self.assertTrue(web.needs_user("/api/session-attach/steer", {"thread": "T1", "text": "x"}))
+
+    def test_no_session_is_refused(self):
+        self.live_thread()
+        self.assertEqual(self.call("GET", "/api/session-attach", authed=False)[0], 401)
+        self.assertEqual(self.call("GET", "/api/session-attach?thread=T1", authed=False)[0], 401)
+        status, _ = self.call("POST", "/api/session-attach/steer", {"thread": "T1", "text": "hi"}, authed=False)
+        self.assertEqual(status, 403)
+        self.assertEqual(list(self.steer.iterdir()), [])
+
+    def test_an_agent_run_with_the_pages_cookie_is_refused(self):
+        self.live_thread()
+        store.state["threads"]["T7"] = {"id": "T7", "engine": "claude", "run": "running", "pid": os.getpid(), "runId": "r7",
+                                        "cwd": str(self.dir)}     # this test process stands for T7's agent run
+        status, body = self.call("GET", "/api/session-attach?thread=T1")
+        self.assertEqual(status, 403, body)
+        status, body = self.call("POST", "/api/session-attach/steer", {"thread": "T1", "text": "hi"})
+        self.assertEqual(status, 403, body)
+        self.assertEqual(list(self.steer.iterdir()), [])
+
+    def test_list_and_inspect_with_the_transcript_tail(self):
+        self.live_thread()
+        store.state["threads"]["T2"] = {"id": "T2", "engine": "claude", "run": "idle"}          # no session: not listed
+        status, body = self.call("GET", "/api/session-attach")
+        self.assertEqual(status, 200)
+        self.assertEqual(body["sessions"], [{"thread": "T1", "engine": "claude", "session": SID, "run": "running", "live": True}])
+        status, body = self.call("GET", "/api/session-attach?thread=T1")
+        self.assertEqual(status, 200, body)
+        self.assertTrue(body["live"])
+        self.assertEqual(body["send"], "steer")
+        self.assertEqual(body["thread"], "T1")
+        self.assertEqual([e["text"] for e in body["events"] if e["kind"] in ("user", "say")],
+                         ["first question", "first answer", "second question"])
+        self.assertEqual(body["next"], self.log.stat().st_size)
+        for private in ("follow", "steer_dir", "stop_file"):
+            self.assertNotIn(private, body)
+        self.assertNotIn(str(self.log), json.dumps(body))
+        self.assertNotIn(str(self.steer), json.dumps(body))
+        status, body = self.call("GET", "/api/session-attach?thread=T1&lines=1")
+        self.assertEqual([e["text"] for e in body["events"]], ["second question"])
+        with self.log.open("a", encoding="utf-8") as fh:
+            fh.write(jl({"type": "assistant", "message": {"content": [{"type": "text", "text": "later answer"}]}}))
+        status, more = self.call("GET", f"/api/session-attach?thread=T1&start={body['next']}")
+        self.assertEqual([e["text"] for e in more["events"]], ["later answer"])
+
+    def test_inspect_by_session_id_and_bad_asks(self):
+        self.live_thread()
+        status, body = self.call("GET", f"/api/session-attach?session={SID.upper()}&engine=claude")
+        self.assertEqual((status, body["thread"], body["send"]), (200, "T1", "steer"))
+        status, body = self.call("GET", f"/api/session-attach?session={uuid.uuid4()}&engine=claude")
+        self.assertEqual(status, 200)
+        self.assertEqual((body["thread"], body["live"], body["send"], body["following"]), ("", False, "resume", False))
+        self.assertEqual(self.call("GET", "/api/session-attach?session=../../etc/passwd&engine=claude")[0], 400)
+        self.assertEqual(self.call("GET", f"/api/session-attach?session={SID}&engine=gemini")[0], 400)
+        self.assertEqual(self.call("GET", "/api/session-attach?thread=T404")[0], 404)
+
+    def test_steer_hands_the_message_to_the_running_runner(self):
+        self.live_thread()
+        status, body = self.call("POST", "/api/session-attach/steer", {"thread": "T1", "text": "change course"})
+        self.assertEqual(status, 200, body)
+        self.assertTrue(body["ok"])
+        files = list(self.steer.glob("*.json"))
+        self.assertEqual([f.stem for f in files], [body["id"]])
+        self.assertEqual(json.loads(files[0].read_text(encoding="utf-8")), {"id": body["id"], "text": "change course"})
+
+    def test_steer_refuses_what_cannot_take_a_live_message(self):
+        self.live_thread()
+        self.assertEqual(self.call("POST", "/api/session-attach/steer", {"thread": "T1", "text": "  "})[0], 400)
+        self.assertEqual(self.call("POST", "/api/session-attach/steer", {"thread": "T1", "text": 5})[0], 400)
+        self.assertEqual(self.call("POST", "/api/session-attach/steer", {"text": "hi"})[0], 400)
+        self.assertEqual(self.call("POST", "/api/session-attach/steer", {"thread": "T404", "text": "hi"})[0], 404)
+        store.state["threads"]["T1"]["pid"] = 0                         # the run ended: nothing to steer, resume instead
+        status, body = self.call("POST", "/api/session-attach/steer", {"thread": "T1", "text": "hi"})
+        self.assertEqual(status, 409, body)
+        self.assertEqual(body["send"], "resume")
+        self.assertEqual(body["resume"]["cli"], ["claude", "--resume", SID])
+        status, body = self.call("POST", "/api/session-attach/steer", {"session": SID, "engine": "claude", "text": "hi"})
+        self.assertEqual(status, 409, body)
+        self.assertEqual(list(self.steer.iterdir()), [])
 
 
 if __name__ == "__main__":

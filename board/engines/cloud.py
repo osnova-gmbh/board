@@ -95,7 +95,7 @@ class Cloud:
             return None                          # a command the rules cannot read is no finding here: the local check asks
         if v.action not in ("user", "orchestrator", "refuse"):
             return None
-        step = {"command": short(" ".join(command.split()), 160), "action": v.action, "classes": list(v.classes),
+        step: dict[str, Any] = {"command": short(" ".join(command.split()), 160), "action": v.action, "classes": list(v.classes),
                 "why": short(v.why, 200)}
         with store.lock:
             steps = msg.setdefault("cloudSteps", [])

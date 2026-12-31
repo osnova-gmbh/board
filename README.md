@@ -1,27 +1,10 @@
 # 🚀 welcome to board
 
-![board: run your coding agents side by side](docs/board.png)
-
 hi, i'm board 🤖 – i run your coding agents side by side, let an orchestrator decide what they may do on their own, and bring you only what really needs you.
 
 > where it stands: a small local tool, one python file to start, a few declared python dependencies (installed by `uv sync` from `uv.lock`), runs on `127.0.0.1` only.
 
 ---
-
-## 👀 how i look
-
-![board: the needs you tab, with the orchestrator's chat in the panel on the left](docs/screenshots/board.png)
-
-*the whole board: on the right the threads, here the "needs you" tab; on the left the panel with the chat of the row you picked, here the orchestrator's check-in.*
-
-| | |
-|---|---|
-| ![a permission card: the thread's agent wants to run a migration on a staging database](docs/screenshots/permission-card.png) | ![a thread at work: its live run in the panel, on the working tab](docs/screenshots/thread-working.png) |
-| **a permission card** – a step your policy keeps for you waits in the thread and on its row: allow or don't | **a thread at work** – the orchestrator's instruction and the agent's run as it happens |
-| ![a thread that asks you: its answer, and the buttons that answer it](docs/screenshots/thread-question.png) | ![screens: what needs you, one full screen at a time](docs/screenshots/screens.png) |
-| **a thread that asks you** – the answer in short, and one click on a button sends the next step | **screens** – what needs you, one screen at a time: scroll, swipe or use the arrow keys |
-
-![screens: a question with its buttons, and the thread beside it](docs/screenshots/screens-question.png)
 
 ## 👋 what i do
 
@@ -37,10 +20,10 @@ hi, i'm board 🤖 – i run your coding agents side by side, let an orchestrato
 
 ## 🧰 what you need
 
-- **python 3.11+ and [`uv`](https://docs.astral.sh/uv/)** – built and used on windows; macOS and linux are untested. the board is not standard-library only: it needs the dependencies declared in `pyproject.toml` and pinned in `uv.lock` (`pydantic` and `cryptography`; on windows also `tzdata` and `pywinpty`, which Antigravity subscription cloud uses). `uv sync` installs them into `.venv`; a plain `python -I server.py` on a python without them stops at the first import. See [subscription cloud setup and limits](docs/subscription-cloud.md).
+- **python 3.11+ and [`uv`](https://docs.astral.sh/uv/)** – built and used on windows; macOS and linux are untested. the board is not standard-library only: it needs the dependencies declared in `pyproject.toml` and pinned in `uv.lock` (`pydantic`, `cryptography` and `agent-engines`, the engines' shared pure modules from their tagged release on GitHub; on windows also `tzdata` and `pywinpty`, which Antigravity subscription cloud uses). `uv sync` installs them into `.venv`; a plain `python -I server.py` on a python without them stops at the first import. See [subscription cloud setup and limits](docs/engines.md#subscription-cloud).
 - at least one agent CLI on your `PATH`, signed in: [`claude`](https://docs.claude.com/en/docs/claude-code) and/or [`codex`](https://github.com/openai/codex) and/or [`pi`](https://github.com/earendil-works/pi) (pi threads also need `node`, and pi signed in to openrouter for its default model, deepseek v4.1 flash) and/or [`agy`](https://antigravity.google/docs/cli/headless/), google's antigravity cli (`winget install Google.AntigravityCLI`; it shares the sign-in of the antigravity app, or run `agy` once to sign in)
 - `git` (and `gh` if your agents push to GitHub)
-- **codex cloud client (optional, auto-provisioned)**: when Codex is installed and `.cloud-clients/codex-exec` is missing, startup checks whether the patched standalone cloud client is needed and builds it automatically if `rustup`/`cargo` are on `PATH` (otherwise logs a non-fatal notice). You can also run `python tools/build_codex_cloud_client.py --if-missing --allow-missing-rust` during setup, or set `BOARD_CODEX_CLOUD` / `codex_cloud_executable`. See [subscription cloud setup and limits](docs/subscription-cloud.md).
+- **codex cloud client (optional, auto-provisioned)**: when Codex is installed and `.cloud-clients/codex-exec` is missing, startup checks whether the patched standalone cloud client is needed and builds it automatically if `rustup`/`cargo` are on `PATH` (otherwise logs a non-fatal notice). You can also run `python tools/build_codex_cloud_client.py --if-missing --allow-missing-rust` during setup, or set `BOARD_CODEX_CLOUD` / `codex_cloud_executable`. See [subscription cloud setup and limits](docs/engines.md#subscription-cloud).
 
 ## ▶️ start me
 
@@ -125,7 +108,7 @@ on first start i copy `authority.example.md` to `authority.md` and `board-settin
 | `review_tiers` | the review model and effort per engine, e.g. `{"claude": {"deep": {"model": "opus", "effort": "high"}}}` (defaults: claude opus/high, codex `codex_model` high, pi `pi_model` high, unless the thread names another model) |
 | `test_workers` | how many pytest workers local checks use (`-n`). empty or 0: what this machine's RAM fits (`board/hostmem.py`: one worker per 4 GB, at least 1, at most 6; 6 where memory can't be read). `BOARD_TEST_WORKERS` in the environment wins. agents get it as `PYTEST_XDIST_AUTO_NUM_WORKERS`, and `scripts/pre_pr_check.py` follows it too |
 | `local_free_mb_min` | no further local run starts while free memory is under this many MB (default `2048`; the first run always may; `0`: no floor). a thread that waits says so ("waits for a free local slot … free memory under N MB") |
-| `continuity` | what happens when an engine's account runs out (`docs/continuity.md`), plus the subscription calendar: `reset_schedule` (weekly or rolling reset windows per account), `probe_minutes` (idle probe of an engine marked out, 30–60, default 45; `0`: off), `reset_probe_minutes` (probe every 2–30 minutes, default 5, from 15 minutes before to 90 minutes after a reset, which wakes the engine as soon as it answers), `prefer_expiring_quota`, `burn_before_reset_hours`. 24/7 supervision: `supervisor_reserve_pct` (`0` = off) keeps new work threads and reviews off the supervisor engine (`supervisor_engine`, else the orchestrator's) once a window of it is that full, so the orchestrator and decision engine keep running; `supervisor_allow_work_fallback` lets it take work as a last resort; `pool_cycling` parks board-started work as "waiting for a reset" while every build engine is Red or out, and starts it on the greenest engine when one is back. `GET /api/quota` shows the readings, `parkedWorkCount` and `nextBuildReset`. every key is listed with its default in `board-settings.example.json` |
+| `continuity` | what happens when an engine's account runs out, plus the subscription calendar: `reset_schedule` (weekly or rolling reset windows per account), `probe_minutes` (idle probe of an engine marked out, 30–60, default 45; `0`: off), `reset_probe_minutes` (probe every 2–30 minutes, default 5, from 15 minutes before to 90 minutes after a reset, which wakes the engine as soon as it answers), `prefer_expiring_quota`, `burn_before_reset_hours`. 24/7 supervision: `supervisor_reserve_pct` (`0` = off) keeps new work threads and reviews off the supervisor engine (`supervisor_engine`, else the orchestrator's) once a window of it is that full, so the orchestrator and decision engine keep running; `supervisor_allow_work_fallback` lets it take work as a last resort; `pool_cycling` parks board-started work as "waiting for a reset" while every build engine is Red or out, and starts it on the greenest engine when one is back. `GET /api/quota` shows the readings, `parkedWorkCount` and `nextBuildReset`. every key is listed with its default in `board-settings.example.json` |
 | `storage` | bounded disk telemetry and safe cleanup of the board's own growth: merged clean worktrees, stale temp folders, old artifacts, tool caches. low-space levels are a free-GB or free-percent threshold; a percent threshold fires only while free space is also at or below `warn_pct_max_free_gb` / `critical_pct_max_free_gb` (defaults 50 / 25 GB; `0`: uncapped), so a large drive isn't "low" at 15 % of several terabytes. `agy_cli_cleanup: true` (off by default) also deletes antigravity cli history (`conversations/` and `brain/`) older than `agy_cli_min_age_days` (default 14); telemetry is read-only either way |
 | `housekeeping` | switches the memory and folder jobs on by name (`jobs`); they are off until you do. list, dry-run or run one by hand with `uv run python -I scripts/housekeeping.py list` (`dry-run <job>`, `run <job>`); `GET /api/housekeeping` shows the last runs |
 
@@ -160,7 +143,7 @@ what `policy.json` can hold:
 | `commands` | your own command patterns per kind (regular expressions), checked before mine |
 | `limits` | money per step and per thread that counts as "within your limit", steps in a row without you, decisions and spend per hour |
 | `protected_setup` | machine setup no agent ever changes |
-| `never_touch` | path globs no agent ever writes, `["~/keys/**", {"glob": "**/.env", "read": true, "match": ["/srv/app/.env"], "not_match": ["/srv/app/.env.example"]}]`; `read: true` also stops reads. claude gets deny rules, pi / antigravity / codex get a block (it also ends a pi run), a codex thread whose folder holds a listed path runs read-only, and a shell command that names one is refused (a speed bump). only you change it: this file, or `POST /api/policy` from your browser, which no agent may call. [details](docs/never-touch.md) |
+| `never_touch` | path globs no agent ever writes, `["~/keys/**", {"glob": "**/.env", "read": true, "match": ["/srv/app/.env"], "not_match": ["/srv/app/.env.example"]}]`; `read: true` also stops reads. claude gets deny rules, pi / antigravity / codex get a block (it also ends a pi run), a codex thread whose folder holds a listed path runs read-only, and a shell command that names one is refused (a speed bump). only you change it: this file, or `POST /api/policy` from your browser, which no agent may call. [details](docs/engines.md#protected-paths) |
 | `repo_rules` | your exceptions for single repositories: `[{"repo": "osnova-gmbh/board", "allow": ["admin-merge"], "note": "..."}]`. there, and nowhere else, the agents take that step themselves. a rule holds in every clone and worktree whose origin remote is that repository on github.com, and in no other folder; when the folder has another remote or a `gh repo set-default`, the merge has to name the repository with `-R`. `admin-merge`: `gh pr merge <n> --admin --merge --match-head-commit <sha>` on a pull request whose head is still that commit and whose checks are all green (i ask github before i let it through). the board records who added or changed a rule; a broken rule in the file is left out and shown as a problem, never stops the board. add, change and remove them under "who decides", repository rules; the orchestrator can add one for you with `POST /api/policy/repo-rules`. every thread whose folder belongs to that repository gets the rule in its prompt, and so does the orchestrator |
 
 how it holds:
@@ -226,7 +209,7 @@ before "accept as done" i decide by myself which independent review runs (`board
 | `board/hostmem.py`, `board/reset_schedule.py`, `board/cycle.py`, `board/storage.py`, `board/housekeeping.py` | this machine's memory; the subscription reset calendar and probe timing; cycle-time episodes behind `GET /api/stats/cycle-times` (also `/api/stats/cycles`); bounded disk telemetry and cleanup; the registry of the board's housekeeping jobs |
 | `deploy/linux/`, `deploy/vps/` | running a board on a Linux server. `deploy/vps/` is provider-neutral: `create_board_server.py`, `render_cloud_init.py` (with `cloud-init.yaml.tmpl`) and `server_lifecycle.py` hold no provider call; the one adapter file next to them is the only place that names the provider (`docs/vps.md`, `docs/fleet.md`) |
 | `scripts/` | helpers run outside board: the restart that waits for idle, the Herdr "thread from selection" item, `pre_pr_check.py`, `housekeeping.py`, and `cycle_time_report.py` (the cycle and burn-rate report of a data snapshot; `--by-engine` regroups it by engine, service tier and complexity with end-to-end medians and p90, tokens per minute and minutes per million tokens, `--json` for JSON) |
-| `docs/` | the pictures in this readme, and designs (`continuity.md`: moving work to another engine when an account runs out; `engines.md`: the approval layers of each agent CLI and the one interface for engines; `repository-structure.md`: which module owns which decision; `relay.md`: how the user's own assistant session speaks to the board as the user) |
+| `docs/` | [engines, cloud and policy](docs/engines.md) · [relay and mobile authentication](docs/relay.md) · [merge queue](docs/merge-queue.md) · [server setup](docs/vps.md) · [fleet operations](docs/fleet.md) |
 | `data/` | your threads – private, never committed |
 
 ## 🛡️ safety notes

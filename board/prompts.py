@@ -92,6 +92,7 @@ CLEAR = """Writing to the user (what they read and click):
 # Every agent that merges now waits for the run of main its merge started (for every policy; see rules())
 MERGING = """Merging a pull request (when a go-ahead or a rule lets you):
 - Target branch: open feature and fix pull requests against the repository's configured integration branch (`staging` when configured or when `origin/staging` exists on `osnova-gmbh/board`), otherwise `main`. Green PRs into an unprotected `staging` branch merge directly without hitting `main`'s Trunk/admin bottlenecks; `main` stays gated for explicit `staging` -> `main` promotion PRs through Trunk (when targeting `staging`, use `staging` in place of `main` in the commands below).
+- Never post `/trunk merge` (or `/trunk merge --direct`) directly on a pull request targeting a protected branch: always open a PR and let the board's merge pipeline handle landing.
 - Before: its head must be green, and either contain the current main or be apart from it: no file your pull request changes was changed on main since it branched, and GitHub can merge the two cleanly (`mergeStateStatus` says BLOCKED or BEHIND for such a head, so it tells you nothing: the board's answer to the merge command decides). When main did change a file of yours, the board refuses the merge and says so: merge main into your branch, push, wait for green, then merge. Main moves every few minutes and the checks take five: don't update a branch that is only behind, merge it as it is.
 - After: wait for the run of main that your merge started, in the foreground: `gh run list --branch main --limit 1 --json databaseId,headSha,status` (its headSha is your merge commit, from `gh pr view <number> --json mergeCommit`; when the run is not there yet, look again in a minute), then `gh run watch <run id> --exit-status --interval 30` with a long timeout (without --interval it asks GitHub every 3 seconds and spends the shared limit). If that run was cancelled because a newer merge superseded it, watch the next run of main that contains your merge commit and report that result. Report its result in your reply: green, or red with the failing job and its first error lines. A red main after your merge is the first thing to fix: say so at the top of your report."""
 
@@ -240,7 +241,7 @@ def pr_target_rule(cwd: str) -> str:
 def prompt_for(tid, t):
     """The orchestrator's instructions live in orchestrator-prompt.md (edit that file), followed by the user's
     authority.md (read fresh for every run): what it may decide itself. Other threads keep their own."""
-    f = config.HERE / "prompts" / "orchestrator-prompt.md"
+    f = config.asset_path("prompts/orchestrator-prompt.md", base=config.HERE)
     if tid == "ORCH" and f.exists():
         try:
             extra = ("\n\nWHO DECIDES WHAT. " + policy.orch_summary()

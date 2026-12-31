@@ -124,6 +124,21 @@
   "max_tests": 12
  },
  "_windows_staging_verify": "Optional bounded local Windows staging verification helper for Linux cloud branches touching Windows-specific paths/code. Set staging_dir (or env BOARD_STAGING_DIR) to an isolated staging checkout (never Main); Board fetches the branch into a clean detached worktree, runs targeted/smoke pytest, removes the worktree, and hands back a structured PASS/FAIL receipt.",
+ "compaction": {
+  "mode": "off",
+  "boundary_threshold_tokens": 275000,
+  "pre_idle_threshold_tokens": 200000,
+  "cache_ttl_s": 3600,
+  "pre_idle_lead_s": 600,
+  "pre_idle_after_expiry": false,
+  "cooldown_s": 1800,
+  "claude_auto_compact_window": 0,
+  "claude_use_cli_flag": false,
+  "codex_post_turn_compact_pct": 0,
+  "include_orch": false,
+  "experiment_arm": ""
+ },
+ "_compaction": "Configurable auto-compaction prototype (Experiment Engine E-004). Default mode is \"off\". Modes: \"off\", \"boundary\" (compact at turn boundary above boundary_threshold_tokens), \"pre_idle\" (compact open idle threads before prompt-cache expiry above pre_idle_threshold_tokens), or \"both\". Optional engine knobs: claude_auto_compact_window (>=100000 sets CLAUDE_CODE_AUTO_COMPACT_WINDOW and optionally --autocompact) and codex_post_turn_compact_pct (1-100 sets model_post_turn_compact_threshold_percent).",
  "storage": {
   "enabled": true,
   "warn_free_gb": 15,
@@ -142,5 +157,26 @@
   "max_items_per_run": 50,
   "max_delete_gb": 5
  },
- "_storage": "Bounded storage telemetry and safe cleanup for merged/clean .worktrees, stale board-* temp dirs, old uat-artifacts/scratch runs, aged tool caches (uv, pnpm, .pytest_cache, ruff, mypy), and opt-in aged ~/.gemini/antigravity-cli history (conversations/ and brain/; telemetry always safe, deletion requires agy_cli_cleanup: true). Percentage pressure thresholds only fire when free space is also at or below warn_pct_max_free_gb / critical_pct_max_free_gb (0 = uncapped). Optional repo_roots, scratch_dirs, and cache_paths extend discovered paths; never prunes active, dirty, or unmerged worktrees or active/credential CLI files."
+ "_storage": "Bounded storage telemetry and safe cleanup for merged/clean .worktrees, stale board-* temp dirs, old uat-artifacts/scratch runs, aged tool caches (uv, pnpm, .pytest_cache, ruff, mypy), and opt-in aged ~/.gemini/antigravity-cli history (conversations/ and brain/; telemetry always safe, deletion requires agy_cli_cleanup: true). Percentage pressure thresholds only fire when free space is also at or below warn_pct_max_free_gb / critical_pct_max_free_gb (0 = uncapped). Optional repo_roots, scratch_dirs, and cache_paths extend discovered paths; never prunes active, dirty, or unmerged worktrees or active/credential CLI files.",
+ "keyhole": {
+  "enabled": false,
+  "port": 0,
+  "host": "127.0.0.1",
+  "socket_path": ""
+ },
+ "_keyhole": "Opt-in Keyhole blind proxy (board/keyhole.py). Off by default: no socket and no folder are created. When enabled it listens on <DATA>/runtime/keyhole.sock (Unix socket, owner only) or, with a port above 0 (or where there is no Unix socket), on that loopback port.",
+ "federation": {
+  "mode": "off",
+  "enabled": false
+ },
+ "_federation": "Opt-in multi-VPS federation (board/federation.py). Off by default. For VPS fleets, carrier \"cogit_gateway\" (Cogit Messaging Gateway A2A 1.0 + Ed25519 inner envelopes and peer-signed receipts) is the primary carrier; carrier \"direct\" remains supported for local development and direct tailnet peers. See deploy/vps/federation-gateway.example.json and docs/vps.md. Private keys and gateway tokens stay in <DATA>/runtime/federation-keys.json (mode 0600), never inline here.",
+ "plugins": {
+  "storage-manager": {
+   "enabled": false,
+   "drop_1h_gb": 5,
+   "drop_24h_gb": 15,
+   "alert_cooldown_s": 1800
+  }
+ },
+ "_plugins": "Toggle-on background plugins (board/plugins.py). Plugins stay off until enabled from the board page or here. Per-plugin runtime state is stored under <DATA>/plugins/<id>/data.json."
 }

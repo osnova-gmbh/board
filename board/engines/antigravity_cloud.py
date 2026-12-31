@@ -68,7 +68,7 @@ def plan_run(ctx: RunContext) -> RunPlan:
         # a new session launches a new cloud VM: past the daily VM limit, route around it instead of a blind retry
         decision = agy_vm_limit.decide()
         if decision["target"] != "cloud_agy":
-            raise RuntimeError(agy_vm_limit.refusal(decision))
+            raise agy_vm_limit.AgyVmLimitError(decision)
     read_only = agents.read_only(thread)
     text = cloud.native_text(ctx.tid, thread, ctx.text, session, read_only)
     folder = ctx.run_dir()

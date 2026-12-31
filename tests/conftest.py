@@ -124,6 +124,24 @@ def _board_modules() -> dict:
     return {k: m for k, m in sys.modules.items() if k == "board" or k.startswith("board.")}
 
 
+def _set_board_modules(mods: dict) -> None:
+    for k in list(_board_modules()):
+        if k not in mods:
+            del sys.modules[k]
+    sys.modules.update(mods)
+
+
+def _import_board(path: Any) -> dict | None:
+    """The board modules already imported for this file or an already-imported test file it imports."""
+    key = _file_key(path)
+    if key in _BOARDS:
+        return _BOARDS[key]
+    for dep in _imported_test_files(path, _test_files_loaded()):
+        if dep in _BOARDS:
+            return _BOARDS[dep]
+    return None
+
+
 _SLOW_FILE_RANK = {
     name: idx for idx, name in enumerate((
         "test_followups_http.py",
@@ -205,14 +223,20 @@ def pytest_make_collect_report(collector):
         if not _BASE_ENV:
             _BASE_ENV.update(os.environ)
         _set_environment(_import_environment(collector.path))
+        prior_board = _import_board(collector.path)
+        if prior_board:
+            _set_board_modules(prior_board)
         before = set(_test_files_loaded().values())
     report = yield
     if module:
-        _BOARDS[str(collector.path)] = _board_modules()
+        key = _file_key(collector.path)
+        boards = _board_modules()
+        _BOARDS[key] = boards
         env = dict(os.environ)
-        _ENVS[_file_key(collector.path)] = env
+        _ENVS[key] = env
         for other in set(_test_files_loaded().values()) - before:     # test files this one imported first
             _ENVS.setdefault(other, env)
+            _BOARDS.setdefault(other, boards)
         _set_environment(_BASE_ENV)
     return report
 
@@ -239,12 +263,9 @@ def _restore_gate_environment():
 
 @pytest.fixture(autouse=True, scope="module")
 def _own_board(request):
-    mods = _BOARDS.get(str(request.path))
+    mods = _BOARDS.get(_file_key(request.path))
     if mods:
-        for k in list(_board_modules()):
-            if k not in mods:
-                del sys.modules[k]
-        sys.modules.update(mods)
+        _set_board_modules(mods)
     env = _ENVS.get(_file_key(request.path))
     if env is not None:
         _set_environment(env)

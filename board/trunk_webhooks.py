@@ -1312,7 +1312,7 @@ def process_event(
             # The standing sweep verifies the current head and owns adoption, including repeat deliveries.
             store.save_and_push()
             return {"ok": True, "action": "removed", "thread": owner, "scheduled": True, "woke": False, "escalated": False}
-        if not escalate_why and owner and not (t and (t.get("hold") or t.get("held"))) and pr_recovery.ejection(repo, pr, owner, eff_head):
+        if not escalate_why and owner and not (t and t.get("hold")) and pr_recovery.ejection(repo, pr, owner, eff_head):
             store.save_and_push()
             return {"ok": True, "action": "removed", "thread": owner, "scheduled": True, "woke": False, "escalated": False}
         woke = False

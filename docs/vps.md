@@ -31,7 +31,7 @@ The board listens on 127.0.0.1 only. There are two ways in:
      tailnet name comes from the server's own address and is refused.
 
    Anything else through the proxy is refused, as it was before. An agent run can't open a socket as root, so it
-   can't pass for the proxy. The mobile credentials (`docs/mobile-auth-contract.md`) work through the same address.
+   can't pass for the proxy. The mobile credentials (`docs/relay.md#mobile-authentication-v1`) work through the same address.
 2. **SSH over the tailnet (the owner's relay, administration).** The VPS's firewall has no SSH rule at all: port 22 is
    closed to the internet, so the admin PC's changing public address does not matter. SSH is reachable only through
    Tailscale, with keys only. The firewall lets in Tailscale's direct-connection port (UDP 41641) and ping. The relay runs
@@ -195,6 +195,26 @@ one board (Board Main) is the watcher, and the server's board watches only what 
   folder's own remote still counts as the user's for the decision engine.
 - `board-settings.json` on the server: `"nightly_ci_autodispatch": false` (nightly failures are Board Main's).
 - Copy the rest of Board Main's settings (engines, models, continuity, merge queue), not its Windows paths.
+
+## Federation via Cogit Messaging Gateway (`cogit_gateway`)
+
+For multi-VPS federation, `carrier: "cogit_gateway"` (`CogitGatewayTransport` in `board/federation_transport.py`) is
+the primary VPS federation carrier; `carrier: "direct"` remains supported for local development and direct tailnet
+links.
+
+- **Gateway binary and unit (`deploy/vps/cogit-messaging.service`):** build `cogit-messaging` from
+  `osnova-gmbh/cogit-core` (`packages/agent-messaging/go/cmd/cogit-messaging/`), install it at
+  `/usr/local/bin/cogit-messaging`, place its configuration under `/etc/cogit-messaging/config.json` (secrets in
+  `/etc/cogit-messaging/secrets.env`, mode `0600`), and run it alongside `board.service` using
+  `deploy/vps/cogit-messaging.service`.
+- **Board configuration (`deploy/vps/federation-gateway.example.json`):** configure `federation` in
+  `board-settings.json` with `carrier: "cogit_gateway"`, `gateway_url`, `recipient_id` (`board:<board_id>`), and each
+  peer's `peer_public_key_b64` (Ed25519 receipt verification is mandatory for `cogit_gateway`).
+- **Isolated secrets (`0600`):** store `node_private_key_b64`, `gateway_auth_token`, and per-peer `private_key_b64` /
+  `gateway_token` only in `<DATA>/runtime/federation-keys.json` (mode `0600`), never inline in `board-settings.json`.
+- **Fresh VPS folder picker:** set `codex_dirs` (e.g. `["/home/person/work"]`) and/or `default_folder` in
+  `board-settings.json` so `GET /api/folders` (and `GET /api/folders?browse=<path>`, strictly scoped to configured work
+  roots) and `board.folders.list` work immediately on a new server before any threads have run.
 
 ## Agents on the PC
 

@@ -11,7 +11,7 @@ import subprocess
 import time
 import uuid
 from typing import Any
-from . import config, fence, grants, intake, ownbranches, policy, store, textrules
+from . import config, fence, grants, intake, ownbranches, policy, stops, store, taint, textrules
 
 # Tools that never need a question.
 # Agent (once called Task) starts a sub-agent: each step the sub-agent takes reaches the board on its own, like the thread's.
@@ -717,10 +717,9 @@ def hold_unanswered(t: dict[str, Any], req: dict[str, Any], classes: list[str], 
     card = {"command": command, "rule": rule, "classes": list(dict.fromkeys(classes)), "took": took, "at": store.now(),
             "userAlone": [c for c in classes if c in grants.USER_ALONE]}
     restore_cards(t)
-    old = t.get("heldAsk") if isinstance(t.get("heldAsk"), dict) else None
+    old = stops.pending_ask(t)
     cards = [c for c in held_cards(old) if c.get("command") != command] + [card]
-    t["heldAsk"] = held_of(cards, old if old and not old.get("card") else None)
-    return t["heldAsk"]
+    return stops.set_pending_ask(t, held_of(cards, old if old and not old.get("card") else None)) or {}
 
 
 def restore_cards(t: dict[str, Any]) -> None:
@@ -729,11 +728,11 @@ def restore_cards(t: dict[str, Any]) -> None:
     cards = held_cards(asked)
     if not cards:
         return
-    pending = t.get("heldAsk")
+    pending = stops.pending_ask(t)
     new = held_cards(pending)
     commands = {c["command"] for c in new}
-    t["heldAsk"] = held_of([c for c in cards if c["command"] not in commands] + new,
-                           pending if pending and not pending.get("card") else None)
+    stops.set_pending_ask(t, held_of([c for c in cards if c["command"] not in commands] + new,
+                                     pending if pending and not pending.get("card") else None))
     t.pop("askedStep", None)
     t.pop("askedClasses", None)
 
@@ -745,7 +744,7 @@ def superseded(t: dict[str, Any], by: str) -> list[dict[str, Any]]:
     card of a kind this sender may never approve (grants.alone_for) stays for the user; so does the orchestrator's own
     held step, unless a supervisor, whose word counts as the user's here, sent the newer one. Returns the cards that
     went. Under the lock."""
-    asked, pending = t.get("askedStep") or {}, t.get("heldAsk")
+    asked, pending = t.get("askedStep") or {}, stops.pending_ask(t)
     cards = held_cards(asked) + held_cards(pending)
     gone = [c for c in cards if not grants.alone_for(by, [k for k in c.get("classes") or [] if k in policy.BY_ID],
                                                     c.get("command"))]
@@ -755,14 +754,14 @@ def superseded(t: dict[str, Any], by: str) -> list[dict[str, Any]]:
     if not gone and not drop_prose:
         return []
     restore_cards(t)                                 # what was shown goes back with the rest, then the stale ones go
-    pending = t.get("heldAsk") if isinstance(t.get("heldAsk"), dict) else None
+    pending = stops.pending_ask(t)
     commands = {str(c.get("command")) for c in gone}
     keep = [c for c in held_cards(pending) if str(c.get("command")) not in commands]
     prose = None if drop_prose or not pending or pending.get("card") else pending
     if keep or prose:
-        t["heldAsk"] = held_of(keep, prose) if keep else {k: v for k, v in (prose or {}).items() if k != "cards"}
+        stops.set_pending_ask(t, held_of(keep, prose) if keep else {k: v for k, v in (prose or {}).items() if k != "cards"})
     else:
-        t.pop("heldAsk", None)
+        stops.pop_pending_ask(t)
     return [*gone, *([{"command": str(pending.get("q")), "rule": "the orchestrator's held step", "classes":
                        list(pending.get("classes") or [])}] if drop_prose and pending else [])]
 
@@ -979,6 +978,16 @@ def _route(t: dict[str, Any] | None, req: dict[str, Any], *, guard_only: bool = 
                                         "live": policy.live_step(command, where)}
             return "card", {"policy": {"classes": list(v.need), "why": v.why}}
         if v.action == "orchestrator":
+            tainted = taint.downgrade_for_classes(t, list(v.need), have=grants.current(t, run, command=command))
+            if tainted:
+                return "card", {
+                    "taintDowngraded": True,
+                    "policy": {
+                        "classes": list(v.need),
+                        "why": taint.card_reason(v.why, t, tainted),
+                        "taintDowngraded": True,
+                    },
+                }
             return "orchestrator", {"classes": list(v.need), "why": v.why}
         if v.classes and v.clean:
             # every step in it is the agent's own under the policy, or has its go-ahead, and nothing else rides along
@@ -1137,7 +1146,13 @@ def false_alarm(t: dict[str, Any] | None, req: dict[str, Any]) -> bool:
 def orchestrator_may_answer(t: dict[str, Any] | None, req: dict[str, Any]) -> tuple[bool, str]:
     """(may it, why): the card's every kind of step is the agent's or the orchestrator's under the policy now, or it
     is a false alarm (see false_alarm). Any other card stays the user's. Not under the lock: it may run git."""
-    classes = list((req.get("policy") or {}).get("classes") or [])
+    pol = req.get("policy") or {}
+    classes = list(pol.get("classes") or [])
+    if req.get("taintDowngraded") or pol.get("taintDowngraded"):
+        return False, "taint flow rule downgraded this card to user confirmation"
+    tainted = taint.downgrade_for_classes(t, classes)
+    if tainted:
+        return False, taint.summary_reason(taint.active_taint(t), tainted)
     if classes and all(policy.tier(c) in (policy.T, policy.O) for c in classes):
         return True, "the policy gives this to the agent or the orchestrator: " + titles(classes)
     if false_alarm(t, req):
@@ -1279,6 +1294,8 @@ def take_request(raw: dict[str, Any], f: pathlib.Path | None = None) -> str:
             return ""
         with policy.gh_memo(memo or {}):
             what, more = route(t, req)
+        if more.get("taintDowngraded"):
+            req["taintDowngraded"] = True
         if more.get("policy"):
             req["policy"] = more["policy"]
             if always_kinds(req):

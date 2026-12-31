@@ -600,7 +600,7 @@ def verify_wip(tid: str, t: Thread, answer: str) -> dict[str, Any]:
 
 def _still_current(tid: str, t: Thread, snapshot: Thread) -> bool:
     keys = ("runId", "run", "cloud", "cloudProvider", "cloudSid", "engine", "cwd", "status", "mode", "hold",
-            "held", "adoptedPr", "redHandover", "movedFrom")
+            "adoptedPr", "redHandover", "movedFrom")
     return (store.state["threads"].get(tid) is t and tid not in store.procs
             and all(t.get(k) == snapshot.get(k) for k in keys))
 
@@ -662,7 +662,7 @@ def red_handover(tid: str, t: Thread, msg_id: str = "", *,
                 for m in store.state["messages"]):
             return _cloud_switch(tid, t, pending, msg_id, wip_proof or {}, available_cloud)
         return ""
-    if not on() or agents.read_only(t) or t.get("hold") or t.get("held") or t.get("adoptedPr") or t.get("status") == "done":
+    if not on() or agents.read_only(t) or t.get("hold") or t.get("adoptedPr") or t.get("status") == "done":
         return ""
     from_cloud = bool(t.get("cloud"))
     old = cloud.provider(t) if from_cloud else str(t.get("engine") or engines.CLAUDE)
@@ -820,7 +820,7 @@ def _cloud_switch(tid: str, t: Thread, pending: dict[str, Any], msg_id: str, pro
                                       + f"; the thread stays on its {old} session instead of leaving work behind"})
         return ""
     # The verified commit names a specific destination. Never redirect it to a different one.
-    if (not on() or agents.read_only(t) or t.get("hold") or t.get("held") or t.get("adoptedPr")
+    if (not on() or agents.read_only(t) or t.get("hold") or t.get("adoptedPr")
             or t.get("status") == "done" or cloud.provider(t) != old
             or (not _pool_switch_holds(tid, t, old, new, available_cloud) if pool else
                 (not leave_why(tid, t, old)
@@ -831,7 +831,7 @@ def _cloud_switch(tid: str, t: Thread, pending: dict[str, Any], msg_id: str, pro
         t["now"] = f"Hand-over to {new} no longer eligible, staying on {old}"
         reason = t["now"]
         if keep_off and t.get("status") != "done" and _held_back(tid, t, pending):
-            if t.get("hold") or t.get("held"):    # (the hold stopped it, not the push: no try counted)
+            if t.get("hold"):    # (the hold stopped it, not the push: no try counted)
                 reason += "; it stays parked, and the hand-over is asked again once the hold ends"
             else:                             # it stays parked: a try counted, so a reason that holds asks no push
                 reason += "; it waits for " + _next_try(tid, t, old, new, "the hand-over was no longer eligible")
@@ -1015,7 +1015,7 @@ def waiting_for_reset(tid: str, t: Any) -> bool:
     stays. Under the lock."""
     p, lim = _park_of(t), t.get("limit") if isinstance(t, dict) else None
     if (not p or tid == "ORCH" or t.get("status") == "done" or tid in store.procs or t.get("run") == "running"
-            or t.get("hold") or t.get("held") or (isinstance(lim, dict) and lim.get("rest") != QUOTA_RESET)):
+            or t.get("hold") or (isinstance(lim, dict) and lim.get("rest") != QUOTA_RESET)):
         return False
     waits, bound = False, None
     for m in store.state["messages"]:
@@ -1112,7 +1112,7 @@ def _stay_parked(t: Thread) -> None:
     park anyway (_wake: _push_due, the provider's rank). A hold or a close owns the thread's state: only the park's
     own facts change then. Under the lock."""
     t["updated"] = store.now()
-    if not (t.get("hold") or t.get("held") or t.get("status") == "done"):
+    if not (t.get("hold") or t.get("status") == "done"):
         t.update(run="idle", needs="", status="working")
 
 
@@ -1340,7 +1340,7 @@ def sweep_leaves(tid: str, t: Any) -> bool:
     if waiting_for_reset(tid, t):
         return True
     p = _park_of(t)
-    if not p or not (t.get("hold") or t.get("held")) or t.get("status") == "done":
+    if not p or not t.get("hold") or t.get("status") == "done":
         return False
     mine = [m for m in store.state["messages"] if m.get("thread") == tid and m.get("state") == "queued"]
     return any(m.get("id") == p.get("msg") for m in mine) and not any(_users(m) for m in mine)
@@ -2208,6 +2208,11 @@ def view() -> dict[str, Any]:
         parked = sum(1 for tid, t in store.state["threads"].items() if waiting_for_reset(tid, t))
     return {"yellow": y, "red": r, "enforce": on(), "accounts": out, "probes": health,
             "resetScheduleProblem": reset_schedule.problem(settings, agents.ENGINES), **cycling_view(now, settings, parked)}
+
+
+def snapshot() -> dict[str, Any]:
+    """Live quota snapshot used by supervisor handover preview, checks, and watch hooks."""
+    return view()
 
 
 def cycling_view(now: float, settings: dict[str, Any], parked: int) -> dict[str, Any]:

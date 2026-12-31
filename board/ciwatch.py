@@ -38,7 +38,10 @@ NIGHTLY_REPRO_HINTS: dict[str, str] = {
         "BOARD_RECORD_WALKTHROUGH=1 BOARD_RECORD_UAT=1 pytest tests/browser/test_nightly_walkthrough.py "
         "tests/browser/ -v && python -I scripts/nightly_video_review.py --uat-dir uat-artifacts"
     ),
-    "nightly-windows": "pytest tests --ignore=tests/browser -n auto --dist loadfile --no-loadscope-reorder -q",
+    "nightly-windows": (
+        "python scripts/test_shard.py --shard 1 --total 3 --windows-full --run -- -n auto --dist loadfile "
+        "--no-loadscope-reorder -v   (the nightly runs shards 1, 2 and 3; use --shard <1|2|3> for the one that failed or timed out)"
+    ),
     "nightly": "re-run the commands of the failing scheduled workflow jobs",
 }
 TEST_ID = re.compile(r"^(?:FAILED|ERROR)\s+(\S+::\S+)")   # pytest's summary line: "FAILED tests/x.py::T::test - why"
@@ -76,7 +79,7 @@ policy.MAIN_CI_STATE = lambda repo: main_ci_state(repo)
 
 
 def main_runs(repo: str) -> list[dict[str, Any]] | None:
-    """The newest run on main of each workflow that was not cancelled: [{"id", "status", "conclusion", "sha", "title", "url", "workflow", "event", "path"}];
+    """The newest run on main of each workflow that was not cancelled (a cancelled scheduled run is kept: it timed out): [{"id", "status", "conclusion", "sha", "title", "url", "workflow", "event", "path"}];
     None when gh could not tell. Each workflow on its own: a green run of another workflow (pages, a schedule) says
     nothing about a red test run."""
     data = _rest(f"repos/{repo}/actions/runs?branch=main&per_page=30")   # unchanged (a 304) costs nothing
@@ -89,9 +92,11 @@ def main_runs(repo: str) -> list[dict[str, Any]] | None:
             continue
         if str(r.get("event") or "").startswith("pull_request"):
             continue                                 # a pull request from a fork's branch named main: not this main
-        if str(r.get("conclusion") or "").lower() == "cancelled":
+        if str(r.get("conclusion") or "").lower() == "cancelled" and str(r.get("event") or "").strip().lower() != "schedule":
             continue                                 # superseded by a newer merge's run (concurrency), or stopped by
-            #                                          hand: it says nothing about main; the run after it does
+            #                                          hand: it says nothing about main; the run after it does.
+            #                                          A scheduled run is never superseded: its "cancelled" is the
+            #                                          workflow's timeout-minutes, a real failure of the nightly
         out[str(r.get("name") or "")] = {
             "id": str(r.get("id") or ""), "status": str(r.get("status") or ""),
             "conclusion": str(r.get("conclusion") or "").upper(), "sha": str(r.get("head_sha") or ""),
@@ -374,7 +379,7 @@ def look(now_s: float) -> tuple[set[str], set[str], list[dict[str, Any]]]:
             owner = _owner(w, pr["number"], pr["branch"])
             with store.lock:
                 t = store.state["threads"].get(owner) or {}
-                unavailable = t.get("hold") or t.get("held") or t.get("adoptedPr")
+                unavailable = t.get("hold") or t.get("adoptedPr")
             if not owner or unavailable:
                 continue                             # not a board thread's pull request
             key = f"{repo}#{pr['number']}"
@@ -524,7 +529,7 @@ def run_watch(now_s: float | None = None, force: bool = False) -> str | None:
         b = box()
         if not o or not on() or not (force or due(now_s)):
             return None
-        if holds.hold_of(o) or o.get("held"):
+        if holds.hold_of(o):
             b["lastAt"], b["last"] = now_s, {"at": store.now(), "result": "skipped: the orchestrator is on hold"}
             return None
         if orch_busy() and not policy.load()["own_orgs"]:
@@ -1154,7 +1159,7 @@ def hand_over_ci_waits() -> list[str]:
             t = store.state["threads"].get(tid)
             if (not isinstance(t, dict) or m.get("state") != "answered" or not m.get("answer") or m.get("review")
                     or t.get("status") == "done" or t.get("kind") in ("review", "probe") or t.get("waitFor")
-                    or t.get("startWhen") or t.get("deciding") or running(tid) or holds.hold_of(t) or t.get("held")
+                    or t.get("startWhen") or t.get("deciding") or running(tid) or holds.hold_of(t)
                     or status.asks_user(tid, t)):
                 continue
             summary = textrules.parse_summary(str(m["answer"]))

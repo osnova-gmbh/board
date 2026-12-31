@@ -326,7 +326,7 @@ class Reconnect(unittest.TestCase):
 
     def test_abandonment_preserves_user_hold_and_refuses_closed_or_proposed_work(self):
         self.dead_claim()
-        for change in ({"status": "done"}, {"held": True}):
+        for change in ({"status": "done"},):
             self.thread.update(change)
             before = dict(self.thread)
             self.assertEqual(self.abandon_request()[0], 409)

@@ -15,7 +15,9 @@ import json
 import posixpath
 import re
 import shlex
+import shutil
 import subprocess
+import sys
 from collections.abc import Callable, Sequence
 from typing import Any, Protocol
 
@@ -78,6 +80,16 @@ def _run(argv: Sequence[str], *, stdin: bytes | None = None, timeout: float = 12
     return subprocess.run(list(argv), input=stdin, capture_output=True, timeout=timeout, check=False)
 
 
+def _resolve_az(az: Sequence[str]) -> list[str]:
+    """On Windows the bare ``az`` is a ``.cmd`` wrapper that CreateProcess does not find, and ``shutil.which("az")``
+    can pick the extensionless POSIX script ahead of it (WinError 193). Prefer az.cmd, then az.bat, az.exe, az.
+    Anything else (empty, other platforms, an explicit path or command) is left as given."""
+    argv = list(az)
+    if sys.platform != "win32" or len(argv) != 1 or argv[0].lower() != "az":
+        return argv
+    return [shutil.which("az.cmd") or shutil.which("az.bat") or shutil.which("az.exe") or shutil.which("az") or argv[0]]
+
+
 class KeyVaultSource:
     """Azure Key Vault through the az CLI, with the sign-in already on the controller (the owner's own or a
     controller service principal with `Key Vault Secrets User` on this vault only)."""
@@ -87,7 +99,7 @@ class KeyVaultSource:
             raise FleetSecretsError(f"fleet.vault {vault!r} is not a Key Vault name (3 to 24 letters, digits, dashes)")
         self.name = f"Key Vault {vault}"
         self.vault = vault
-        self.az = list(az)
+        self.az = _resolve_az(az)
         self.runner = runner
 
     def get(self, secret_name: str) -> Secret:

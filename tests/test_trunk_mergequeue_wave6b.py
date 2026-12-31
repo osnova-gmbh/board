@@ -375,7 +375,9 @@ class Queue(unittest.TestCase):
         self.assertIn("-n auto", win_cmd)
         self.assertIn("--dist loadfile", win_cmd)
         self.assertIn("--no-loadscope-reorder", win_cmd)
-        self.assertIn("--ignore=tests/browser", win_cmd)
+        # the shard script selects the files and never picks tests/browser, so no --ignore is needed
+        self.assertIn("scripts/test_shard.py", win_cmd)
+        self.assertEqual(win_job["strategy"]["matrix"]["shard"], [1, 2, 3])
 
         # Keep pytest collection scheduling in tests/conftest.py aligned with scripts/test_shard.py WEIGHTS.
         import importlib.util
