@@ -36,6 +36,7 @@ def test_live_child_survives_reader_failure(tmp_path, monkeypatch):
                 assert incident.health == "telemetry_degraded"
                 assert not incident.should_restart and not incident.should_kill
                 marked = leases.get_component_lease(db, "worker")
+                assert marked is not None
                 assert marked.status == "telemetry_degraded" and marked.lease_until == 10
                 assert not supervisor.tick(now_ms=300_001)[0].should_escalate
                 assert not outbox.list_commands(db)
@@ -48,6 +49,7 @@ def test_live_child_survives_reader_failure(tmp_path, monkeypatch):
             assert json.loads(command.payload_json)["action"] == "escalate_to_owner"
             assert child.poll() is None
         finally:
+            assert child.stdin is not None
             child.stdin.close()
             child.wait(timeout=10)
 
@@ -55,6 +57,7 @@ def test_live_child_survives_reader_failure(tmp_path, monkeypatch):
 def test_unknown_probe_stale_heartbeat_and_fingerprint(tmp_path):
     db = SqliteBoardStore(tmp_path / "board.db")
     lease = leases.acquire_component_lease(db, "a", "server", 1, 2, 10, now_ms=0).lease
+    assert lease is not None
     unknown = ProcessProbe(None, None, "permission denied")
     assert assess_component_health(lease, unknown, now_ms=9).health == "healthy"
     stale = assess_component_health(lease, unknown, now_ms=10)
@@ -67,6 +70,7 @@ def test_unknown_probe_stale_heartbeat_and_fingerprint(tmp_path):
 def test_executor_modes(tmp_path):
     db = SqliteBoardStore(tmp_path / "board.db")
     lease = leases.acquire_component_lease(db, "a", "server", 1, 2, 10, now_ms=0).lease
+    assert lease is not None
     dead = assess_component_health(lease, ProcessProbe(False, None), now_ms=1)
     observe = SupervisorExecutor(db)
     active = SupervisorExecutor(db, "active")

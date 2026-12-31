@@ -175,7 +175,7 @@ class BoardWatchdog:
                 if not isinstance(payload, dict):
                     raise CommandError("payload must be an object")
                 handler(cmd, payload)
-            except Exception as exc:  # noqa: BLE001 - every failure goes back to the outbox with its reason
+            except Exception as exc:  # every failure goes back to the outbox with its reason
                 nack_command(self.store, cmd.id, self.component_id, cmd.claim_epoch,
                              f"{type(exc).__name__}: {exc}"[:500], retry_delay_ms=self.retry_delay_ms,
                              now_ms=self.clock())
@@ -431,8 +431,15 @@ def read_run_lease_view(repo: Any) -> RunLeaseView | None:
             latest[lease.thread_id] = lease
     dead = frozenset(lease.run_id for lease in latest.values() if lease.state == "running" and lease.agent_pid
                      and inspect_process(lease.agent_pid, lease.agent_start_ns).alive is False)
-    snapshots = {lease.run_id: read_run_snapshot(repo, lease.run_id) for lease in latest.values()
-                 if lease.state in TERMINAL}
+    snapshots: dict[str, dict[str, Any]] = {}
+    for lease in latest.values():
+        if lease.state not in TERMINAL:
+            continue
+        snap = read_run_snapshot(repo, lease.run_id)
+        if snap.get("state") != lease.state or snap.get("last_event_seq") != lease.last_event_seq:
+            # the row is committed before its summary: read the summary line from the log itself
+            snap = {**snap, "last_line": _final_line(Path(lease.log_path), lease.log_offset)}
+        snapshots[lease.run_id] = snap
     return RunLeaseView(latest, dead, snapshots)
 
 
@@ -462,8 +469,9 @@ def apply_run_lease_view(view: RunLeaseView | None, state: dict[str, Any], cut_o
     """Make state's threads and messages say what board-watchdog's rows say. Call with store.lock held."""
     if view is None:
         return RunLeaseSync(frozenset(), frozenset(), False)
-    threads = state.get("threads") if isinstance(state.get("threads"), dict) else {}
-    messages = state.get("messages") if isinstance(state.get("messages"), list) else []
+    raw_threads, raw_messages = state.get("threads"), state.get("messages")
+    threads: dict[str, Any] = raw_threads if isinstance(raw_threads, dict) else {}
+    messages: list[Any] = raw_messages if isinstance(raw_messages, list) else []
     managed: set[str] = set()
     active: set[str] = set()
     changed = False
