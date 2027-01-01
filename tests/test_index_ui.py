@@ -1680,6 +1680,16 @@ class Screens(unittest.TestCase):
         self.assertEqual(got, {"label": "a", "title": "do a", "primary": True, "off": False, "path": "/api/send",
                                "body": {"thread": "T1", "text": "do a", "by": "you", "via": "button"}})
 
+    def test_a_process_deep_link_button_is_live_and_carries_its_link_not_a_reply(self):
+        # a recurring process's thread (board/processes.py) is driven by the board's processes, not an agent: its
+        # deep-link button is still clickable, and it opens the app instead of sending its label as a message
+        got = self.ask(self.state() + "S.threads.T8={id:'T8',title:'morning report',status:'need',run:'idle',driver:'process',"
+                       "kind:'process',updated:'2026-01-01T18:00:00Z',needs:'0 decision points',options:[{label:'view report',"
+                       "text:'view report',rec:true,process:'morning-report',deep_link:'#app/stats/morning-report'}]};"
+                       "const a=scrOf(S.threads.T8).acts.find(x=>x.label==='view report');"
+                       "console.log(JSON.stringify([a.off,a.primary,a.deep&&a.deep.deep_link,a.deep&&a.deep.process]));")
+        self.assertEqual(got, [False, True, "#app/stats/morning-report", "morning-report"])
+
     def test_a_card_says_one_sentence_per_line_and_cuts_long_ones(self):
         got = self.ask("console.log(JSON.stringify([scrLine('One. Two.'), scrLine('no stop at all'), scrLine('x '.repeat(200)).length<=180, scrLine('')]));")
         self.assertEqual(got, ["One.", "no stop at all", True, ""])
@@ -1956,20 +1966,18 @@ class CompareView(unittest.TestCase):
 
 @unittest.skipUnless(NODE, "node is not installed")
 class DeepAppLinks(unittest.TestCase):
-    """A deep link (#app/<app>/<tab> or #<app>/<tab>) names a canvas app and its tab; a thread's address is no app link."""
+    """A deep link (#app/<app>/<tab>, or #<app>/<tab> for the four apps) names a canvas app and its tab; a thread's
+    address (#T42, a uuid) is no app link; tab aliases resolve to the app's own tab names."""
 
     def test_links_name_an_app_and_a_tab(self):
-        body = func("appLink") + ("console.log(JSON.stringify(['app/stats/morning-report','settings/appearance','app/boards/all',"
-                                  "'app/threads/needs','APP/Stats','app/stats/','T42','app/nope/x','','app/settings/a/b'].map(appLink)));")
-        self.assertEqual(run(body), [{"app": "stats", "tab": "morning-report"}, {"app": "settings", "tab": "appearance"},
-                                     {"app": "boards", "tab": "all"}, {"app": "threads", "tab": "needs"},
-                                     {"app": "stats", "tab": ""}, {"app": "stats", "tab": ""}, None, None, None, None])
-
-    def test_tab_names_resolve_to_the_apps_own_tabs(self):
-        threads = run(const("THREAD_TABS") + "console.log(JSON.stringify(['needs','needs-you','need','working','all','x'].map(t=>THREAD_TABS[t]||null)));")
-        self.assertEqual(threads, ["need", "need", "need", "working", "all", None])
-        stats = run(const("STATS_TAB_ALIAS") + "console.log(JSON.stringify(['morning-report','morning','latency','x'].map(t=>STATS_TAB_ALIAS[t]||null)));")
-        self.assertEqual(stats, ["morning", "morning", "latency", None])
+        body = const("APP_TAB_ALIAS") + const("DEEP_APPS") + func("deepLinkTarget") + (
+            "console.log(JSON.stringify(['#app/stats/morning-report','#settings/appearance','#app/boards/all','#app/threads/needs',"
+            "'#threads/needs-you','#APP/Stats','#app/stats/','#T42','#00000000-0000-4000-8000-000000000042','#app/nope/x','','#app/settings/a/b']"
+            ".map(h=>{ const d=deepLinkTarget(h); return d&&[d.app,d.tab,d.href]; })));")
+        self.assertEqual(run(body), [["stats", "morning", "#app/stats/morning-report"], ["settings", "appearance", "#app/settings/appearance"],
+                                     ["boards", "all", "#app/boards/all"], ["threads", "need", "#app/threads/needs"],
+                                     ["threads", "need", "#app/threads/needs-you"], ["stats", "", "#app/stats"], ["stats", "", "#app/stats"],
+                                     None, None, ["nope", "x", "#app/nope/x"], None, None])
 
 
 @unittest.skipUnless(NODE, "node is not installed")

@@ -281,8 +281,8 @@ def test_hairline_bridge_desktop(tmp_path):
             page.goto("/#threads/done")
             expect(page.locator('.threads-tabs [data-f="done"]')).to_have_attribute("aria-selected", "true")
             assert strips() == ["threads-tabs"], strips()
-            # the address goes back after the jump, so the same link works again from a link in a chat
-            assert "app/" not in page.evaluate("location.hash")
+            # the short form lands on the canonical link; a link followed from a chat opens its app too
+            assert page.evaluate("location.hash") == "#app/threads/done"
             page.evaluate("location.hash = 'app/stats/quality'")
             expect(page.locator('.stats-tabs [data-stab-go="quality"]')).to_have_attribute("aria-selected", "true")
             page.screenshot(path=OUT / "bridge-deeplink-stats-1440.png", animations="disabled")
