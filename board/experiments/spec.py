@@ -5,6 +5,7 @@ import json
 import math
 import pathlib
 import re
+import statistics
 import time
 from dataclasses import asdict, dataclass, field
 from typing import Any
@@ -15,6 +16,8 @@ STATUSES = ("proposed", "checked", "canary", "running", "stopped", "decided", "i
 _SAFE_ARM_NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$")
 BUDGET_KEYS = ("usd", "window_share", "gh_calls", "boards", "hours")
 _ID_RE = re.compile(r"^[A-Z]{1,4}-\d{3,4}$")
+DESIGNS = ("single_factor", "bundle")
+_ID_PREFIX_RE = re.compile(r"^[A-Z]{1,4}$")
 
 
 class SpecError(ValueError):
@@ -42,6 +45,8 @@ class ExperimentSpec:
     mode: str = "paired_tasks"
     base_sha: str = ""
     case_study: bool = False
+    design: str = "single_factor"
+    bundle_factors: list[str] = field(default_factory=list)
     raw: dict[str, Any] = field(default_factory=dict)
 
     def to_dict(self) -> dict[str, Any]:
@@ -291,7 +296,15 @@ def _infer_mode(workload: dict[str, Any], explicit: str | None) -> str:
 
 
 def load_spec(path: pathlib.Path) -> ExperimentSpec:
-    raw = parse_yaml_or_json(path.read_text(encoding="utf-8"))
+    return spec_from_dict(parse_yaml_or_json(path.read_text(encoding="utf-8")))
+
+
+def _bundle_list(value: Any) -> list[str]:
+    return [str(x).strip() for x in value] if isinstance(value, list) else []
+
+
+def spec_from_dict(raw: dict[str, Any]) -> ExperimentSpec:
+    """Build an ExperimentSpec from an already parsed mapping (what load_spec reads from a file)."""
     workload_raw = raw.get("workload")
     workload: dict[str, Any] = dict(workload_raw) if isinstance(workload_raw, dict) else {}
     budget_raw = raw.get("budget")
@@ -311,6 +324,9 @@ def load_spec(path: pathlib.Path) -> ExperimentSpec:
     factor: dict[str, Any] = dict(factor_raw) if isinstance(factor_raw, dict) else {}
     guardrails = raw.get("guardrails")
     g_list = [str(x) for x in guardrails] if isinstance(guardrails, list) else []
+    bundle_factors = _bundle_list(raw.get("bundle_factors")) or _bundle_list(factor.get("bundle"))
+    design_raw = str(raw.get("design") or "").strip().lower()
+    design = design_raw or ("bundle" if isinstance(factor.get("bundle"), list) else "single_factor")
     spec = ExperimentSpec(
         id=str(raw.get("id") or "").strip(),
         title=str(raw.get("title") or "").strip(),
@@ -331,6 +347,8 @@ def load_spec(path: pathlib.Path) -> ExperimentSpec:
         mode=_infer_mode(workload, str(raw.get("mode") or "")),
         base_sha=str(raw.get("base_sha") or "").strip(),
         case_study=bool(raw.get("case_study", False)) or ("case study" in str(raw.get("sample") or "").lower()),
+        design=design,
+        bundle_factors=bundle_factors,
         raw=raw,
     )
     return spec
@@ -365,12 +383,19 @@ def validate_spec(spec: ExperimentSpec, *, blocked_names: list[str] | None = Non
         errs.append(f"invalid mode {spec.mode!r} (expected one of {MODES})")
     if spec.status not in STATUSES:
         errs.append(f"invalid status {spec.status!r} (expected one of {STATUSES})")
-    if len(spec.factor) != 1:
-        errs.append("factor must declare exactly one switchable dimension")
+    is_aa = spec.id.startswith("AA-")
+    if spec.design not in DESIGNS:
+        errs.append(f"invalid design {spec.design!r} (expected one of {DESIGNS})")
+    elif spec.design == "bundle":
+        errs.extend(_validate_bundle(spec, is_aa))
+    else:
+        if spec.bundle_factors:
+            errs.append("bundle_factors apply only to design 'bundle'")
+        if len(spec.factor) != 1:
+            errs.append("factor must declare exactly one switchable dimension")
     if len(spec.arms) < 2:
         errs.append("arms must define at least control and one variant")
-    fkey = _factor_key(spec.factor)
-    is_aa = spec.id.startswith("AA-")
+    fkey = _factor_key(spec.factor) if spec.design == "single_factor" else ""
     if fkey and len(spec.arms) >= 2:
         non_factor_keys = {k for arm in spec.arms.values() for k in arm if k != fkey}
         arm_list = list(spec.arms.items())
@@ -423,6 +448,125 @@ def validate_spec(spec: ExperimentSpec, *, blocked_names: list[str] | None = Non
         elif isinstance(tasks_n, int) and isinstance(repeats, int) and tasks_n * repeats < 10:
             errs.append("paired_tasks sample < 10 pairs must be marked case_study: true")
     return errs
+
+
+def _validate_bundle(spec: ExperimentSpec, is_aa: bool) -> list[str]:
+    """Swing-Big bundle rules: at least two declared factors, arms differ only on them, and at least one varies."""
+    errs: list[str] = []
+    factors = spec.bundle_factors
+    if len(factors) < 2:
+        errs.append("design 'bundle' needs at least two bundle_factors (else use a single_factor design)")
+    if any(not f for f in factors) or len(set(factors)) != len(factors):
+        errs.append("bundle_factors must be distinct non-empty names")
+    declared = spec.factor.get("bundle")
+    if spec.factor and (set(spec.factor) != {"bundle"} or not isinstance(declared, list)):
+        errs.append("a bundle design's factor must be empty or {bundle: [...]} listing the bundle_factors")
+    elif isinstance(declared, list) and sorted(str(x).strip() for x in declared) != sorted(factors):
+        errs.append("factor.bundle and bundle_factors name different factors")
+    if len(spec.arms) < 2 or not factors:
+        return errs
+    bundled = set(factors)
+    arm_list = list(spec.arms.items())
+    base_name, base_cfg = arm_list[0]
+    other_keys = {k for arm in spec.arms.values() for k in arm if k not in bundled}
+    for arm_name, arm_cfg in arm_list[1:]:
+        for k in sorted(other_keys):
+            if arm_cfg.get(k) != base_cfg.get(k):
+                errs.append(f"arms {base_name!r} and {arm_name!r} differ outside bundle {sorted(bundled)}: key {k!r}")
+    if not is_aa:
+        varies = any(
+            len({json.dumps(cfg.get(k), sort_keys=True) for cfg in spec.arms.values()}) >= 2 for k in factors
+        )
+        if not varies:
+            errs.append(f"arms must vary at least one bundled factor of {factors} (use AA-* id for A/A sanity runs)")
+    return errs
+
+
+def _arm_suffix(name: str) -> str:
+    return re.sub(r"[^A-Za-z0-9_.-]+", "_", name).strip("_.-") or "factor"
+
+
+def generate_ablation_specs(
+    spec: ExperimentSpec, *, winner_arm: str, baseline_arm: str = "", id_prefix: str = "A"
+) -> list[dict[str, Any]]:
+    """Single-factor follow-up specs for a bundle: each reverts one differing factor of the winner to the baseline.
+
+    The result of a Swing-Big bundle says only that the bundle as a whole won; these specs isolate which factor did it.
+    Each dict is a complete spec (it passes validate_spec(spec_from_dict(d))) with arms {winner, ablate_<factor>}.
+    """
+    if spec.design != "bundle" or not spec.bundle_factors:
+        raise SpecError("ablation specs need a design 'bundle' spec with bundle_factors")
+    if not _ID_PREFIX_RE.match(id_prefix):
+        raise SpecError(f"ablation id prefix {id_prefix!r} must be 1-4 capital letters")
+    if winner_arm not in spec.arms:
+        raise SpecError(f"unknown winner arm {winner_arm!r} (arms: {list(spec.arms)})")
+    if not baseline_arm:
+        baseline_arm = next((a for a in spec.arms if a != winner_arm), "")
+    if baseline_arm not in spec.arms or baseline_arm == winner_arm:
+        raise SpecError(f"baseline arm {baseline_arm!r} must be another arm of {list(spec.arms)}")
+    win_cfg, base_cfg = spec.arms[winner_arm], spec.arms[baseline_arm]
+    out: list[dict[str, Any]] = []
+    for k in spec.bundle_factors:
+        if win_cfg.get(k) == base_cfg.get(k):
+            continue
+        ablated = {key: val for key, val in win_cfg.items() if key != k}
+        if k in base_cfg:
+            ablated[k] = base_cfg[k]
+        n = len(out) + 1
+        arm_name = f"ablate_{_arm_suffix(k)}"[:64]
+        out.append({
+            "id": f"{id_prefix}-{n:03d}",
+            "title": f"Ablate {k} from {spec.id} winner {winner_arm}",
+            "hypothesis": (
+                f"Reverting only {k} of arm {winner_arm} to the {baseline_arm} value changes "
+                f"{spec.primary or 'the primary metric'} measurably."
+            ),
+            "parent": spec.id,
+            "design": "single_factor",
+            "ablates": k,
+            "factor": {"setting": k},
+            "arms": {winner_arm: dict(win_cfg), arm_name: ablated},
+            "workload": json.loads(json.dumps(spec.workload)),
+            "primary": spec.primary,
+            "rule": spec.rule,
+            "budget": dict(spec.budget),
+            "guardrails": list(spec.guardrails),
+            "unit": spec.unit,
+            "sample": spec.sample,
+            "where": spec.where,
+            "mode": spec.mode,
+            "case_study": spec.case_study,
+            "status": "proposed",
+        })
+    return out
+
+
+def _mean(values: list[float]) -> float:
+    return round(sum(values) / len(values), 4) if values else 0.0
+
+
+def compute_arm_summary(task_results: list[dict[str, Any]]) -> dict[str, Any]:
+    """Aggregate one arm's per-task results into its comparison numbers (pass rate, turns, latency, cost, tokens)."""
+    def num(row: dict[str, Any], key: str) -> float:
+        v = row.get(key)
+        return float(v) if isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v) else 0.0
+
+    total = len(task_results)
+    passed = sum(1 for r in task_results if r.get("passed"))
+    latencies = [num(r, "latency_s") for r in task_results if isinstance(r.get("latency_s"), (int, float))]
+    cost = round(sum(num(r, "cost_usd") for r in task_results), 6)
+    return {
+        "tasks_total": total,
+        "tasks_passed": passed,
+        "pass_rate": round(passed / total, 4) if total else 0.0,
+        "mean_turns": _mean([num(r, "turns") for r in task_results]),
+        "mean_decisions_per_thread": _mean([num(r, "decisions") for r in task_results]),
+        "median_latency_s": round(statistics.median(latencies), 4) if latencies else 0.0,
+        "mean_latency_s": _mean(latencies),
+        "total_cost_usd": cost,
+        "cost_per_pass_usd": round(cost / passed, 6) if passed else None,
+        "tokens_total": int(sum(num(r, "tokens") for r in task_results)),
+    }
 
 
 def append_event(ledger_path: pathlib.Path, event: dict[str, Any]) -> None:
