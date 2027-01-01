@@ -117,7 +117,7 @@ def test_hairline_bridge_desktop(tmp_path):
             assert page.locator(".toolbar #dash-open, .toolbar #menu-btn").count() == 0
             assert "fractal" not in page.locator("body").inner_text().lower()
             bb = bridge.bounding_box()
-            assert bb and abs(bb["width"] - 52) < 0.5, bb
+            assert bb and abs(bb["width"] - 56) < 0.5, bb
             key = page.locator(".panel .key").first.bounding_box()
             for sel in ICONS:
                 btn = page.locator(sel).bounding_box()
@@ -258,6 +258,34 @@ def test_hairline_bridge_desktop(tmp_path):
             assert app["x"] >= workspace["x"] - 1 and app["x"] + app["width"] <= workspace["x"] + workspace["width"] + 1, (app, workspace)
             page.keyboard.press(",")
             expect(page.locator("#who")).to_be_hidden()
+            _no_overflow(page, 1440)
+
+            # deep app links: #app/<app>/<tab> (or #<app>/<tab>) opens a canvas app straight on a tab, no pop-up
+            def strips():
+                return page.evaluate("[...document.querySelectorAll('.toolbar .tabs, #who .tabs')].filter(e=>e.offsetParent).map(e=>[...e.classList].find(c=>/^(threads|boards|stats|settings)-tabs$/.test(c)))")
+            page.goto("/#app/stats/latency")
+            expect(page.locator('.stats-tabs [data-stab-go="latency"]')).to_have_attribute("aria-selected", "true")
+            expect(page.locator("#dash-open")).to_have_attribute("aria-pressed", "true")
+            assert strips() == ["stats-tabs"], strips()
+            page.goto("/#app/stats/morning-report")
+            expect(page.locator("#dash-morning")).to_be_visible()
+            page.goto("/#app/settings/appearance")
+            expect(page.locator("#who")).to_be_visible()
+            expect(page.locator('[data-settings-tab="appearance"]')).to_have_attribute("aria-selected", "true")
+            expect(page.locator("#theme-toggle")).to_be_visible()
+            assert strips() == ["settings-tabs"], strips()
+            assert page.locator("dialog[open]").count() == 0
+            page.goto("/#app/boards/all")
+            expect(page.locator("#boards-row .board-card")).to_have_count(1)
+            assert strips() == ["boards-tabs"], strips()
+            page.goto("/#threads/done")
+            expect(page.locator('.threads-tabs [data-f="done"]')).to_have_attribute("aria-selected", "true")
+            assert strips() == ["threads-tabs"], strips()
+            # the address goes back after the jump, so the same link works again from a link in a chat
+            assert "app/" not in page.evaluate("location.hash")
+            page.evaluate("location.hash = 'app/stats/quality'")
+            expect(page.locator('.stats-tabs [data-stab-go="quality"]')).to_have_attribute("aria-selected", "true")
+            page.screenshot(path=OUT / "bridge-deeplink-stats-1440.png", animations="disabled")
             _no_overflow(page, 1440)
         finally:
             browser.close()

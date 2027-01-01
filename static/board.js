@@ -1291,6 +1291,21 @@
     if(typeof dashShow==="function"&&(v==="stats")!==!!dashOn){ dashShow(v==="stats"); return; }   // dashShow syncs the view
     syncView();
   }
+  // ---- deep app links: #app/<app>/<tab> or #<app>/<tab> (#app/stats/morning-report, #app/settings/appearance,
+  // #app/boards/all, #app/threads/needs) open that canvas app on that tab, with no pop-up; the address then goes back to
+  // the chat open in the right canvas (or to nothing), so the same link works again
+  const THREAD_TABS={need:"need",needs:"need","needs-you":"need",working:"working",paused:"paused",waiting:"waiting",done:"done",all:"all"};
+  const STATS_TAB_ALIAS={"morning-report":"morning",morning:"morning",overview:"overview",performance:"performance",quality:"quality",latency:"latency"};
+  function appLink(h){ const m=/^(?:app\/)?(boards|threads|stats|settings)(?:\/([\w-]+))?\/?$/i.exec(String(h||"")); return m?{app:m[1].toLowerCase(),tab:(m[2]||"").toLowerCase()}:null; }
+  function openApp(app,tab){
+    if(app==="settings"&&tab&&typeof settingsPanels==="object"&&settingsPanels[tab]) selectSettingsTab(tab);   // before it opens: it opens on the chosen tab
+    setMainView(app);
+    if(app==="threads"&&THREAD_TABS[tab]){ filter=THREAD_TABS[tab]; render(); if(filter==="done"||filter==="all") ensureTabLoaded(filter); }
+    else if(app==="stats"&&STATS_TAB_ALIAS[tab]&&typeof dashTabSet==="function") dashTabSet(STATS_TAB_ALIAS[tab]);
+  }
+  let appLinked=false;
+  function goAppHash(){ const l=appLink(decodeURIComponent(location.hash.slice(1))); if(!l) return false;
+    openApp(l.app,l.tab); history.replaceState(null,"",location.pathname+location.search+(sel&&rchatOpen?"#"+sel:"")); return true; }
   // ---- boards view: this board and the boards federated with it, as cards left to right (one card when it stands alone).
   // threads never appear here; they stay in the threads view
   function boardsList(){
@@ -2626,7 +2641,7 @@
     if(!matchMedia("(max-width:820px)").matches) return;
     const pane=$("rchat"); (pane&&!pane.hidden?pane:document.querySelector(".panel")).scrollIntoView({block:"start",behavior});
   }
-  function goHash(){ const h=hashThread(); if(h&&(S.threads[h]||(/^(?:T\d+|[a-f0-9-]{36})$/i.test(h)&&S.tabCounts))){ selectThread(h); revealPhonePanel(); } }
+  function goHash(){ if(goAppHash()) return; const h=hashThread(); if(h&&(S.threads[h]||(/^(?:T\d+|[a-f0-9-]{36})$/i.test(h)&&S.tabCounts))){ selectThread(h); revealPhonePanel(); } }
   window.addEventListener("hashchange",goHash);
 
   document.addEventListener("click",e=>{ const g=e.target.closest("[data-goto]"); if(!g) return; e.preventDefault(); if(S.threads[g.dataset.goto]){ selectThread(g.dataset.goto); } });
@@ -3394,6 +3409,7 @@
         if(filter==="done"||filter==="all") ensureTabLoaded(filter);
         if(view==="chat"&&sel&&d.threads.del.includes(sel)) hydrateThread(sel);
       }
+      if(!appLinked){ appLinked=true; goAppHash(); }   // a deep app link in the address opens its app and tab first
       if(!sel){ const h=hashThread(); if(h&&S.threads[h]){ sel=h; if(view!=="screens") openRchat(h); if(S.threads[h].lazyStub) hydrateThread(h); if(view==="screens"&&!isOrch(S.threads[h])) scrPin=h; } else if(h&&/^(?:T\d+|[a-f0-9-]{36})$/i.test(h)&&S.tabCounts){ sel=h; if(view==="screens") scrPin=h; else openRchat(h); hydrateThread(h); } else if(S.threads.ORCH) sel="ORCH"; else { const first=Object.values(S.threads).sort((a,b)=>a.id.localeCompare(b.id)).find(t=>t.status==="need"); if(first) sel=first.id; } }
       if(first){
         render();

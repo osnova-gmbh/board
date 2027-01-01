@@ -1955,6 +1955,24 @@ class CompareView(unittest.TestCase):
 
 
 @unittest.skipUnless(NODE, "node is not installed")
+class DeepAppLinks(unittest.TestCase):
+    """A deep link (#app/<app>/<tab> or #<app>/<tab>) names a canvas app and its tab; a thread's address is no app link."""
+
+    def test_links_name_an_app_and_a_tab(self):
+        body = func("appLink") + ("console.log(JSON.stringify(['app/stats/morning-report','settings/appearance','app/boards/all',"
+                                  "'app/threads/needs','APP/Stats','app/stats/','T42','app/nope/x','','app/settings/a/b'].map(appLink)));")
+        self.assertEqual(run(body), [{"app": "stats", "tab": "morning-report"}, {"app": "settings", "tab": "appearance"},
+                                     {"app": "boards", "tab": "all"}, {"app": "threads", "tab": "needs"},
+                                     {"app": "stats", "tab": ""}, {"app": "stats", "tab": ""}, None, None, None, None])
+
+    def test_tab_names_resolve_to_the_apps_own_tabs(self):
+        threads = run(const("THREAD_TABS") + "console.log(JSON.stringify(['needs','needs-you','need','working','all','x'].map(t=>THREAD_TABS[t]||null)));")
+        self.assertEqual(threads, ["need", "need", "need", "working", "all", None])
+        stats = run(const("STATS_TAB_ALIAS") + "console.log(JSON.stringify(['morning-report','morning','latency','x'].map(t=>STATS_TAB_ALIAS[t]||null)));")
+        self.assertEqual(stats, ["morning", "morning", "latency", None])
+
+
+@unittest.skipUnless(NODE, "node is not installed")
 class Dashboard(unittest.TestCase):
     """The stats page: 7-day metrics on top, then agent runs as stacked bars per hour or day with filters, read from
     GET /api/stats."""
