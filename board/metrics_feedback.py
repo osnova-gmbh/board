@@ -33,7 +33,7 @@ from collections import Counter, defaultdict
 from collections.abc import Callable, Iterable
 from typing import Any, Protocol
 
-from . import config, fence, measurements, scorecard, stats, store, textrules, usage
+from . import config, fence, measurements, store, textrules, usage
 
 Row = dict[str, Any]
 
@@ -447,6 +447,7 @@ def _is_work(tid: str, kind: Any) -> bool:
 def _owner_facing(decisions: list[Row]) -> list[Row]:
     """The decision lines that reached the owner (board/stats.py): ask, pause, a park on the owner, a completion; the
     same outcome decided again on the same run counts once."""
+    from . import stats
     told: dict[str, tuple[str, str]] = {}
     out = []
     for d in decisions:
@@ -515,6 +516,7 @@ def _step_head(p: Row) -> str:
 
 def span_counts(tr: Traces, lo: float, hi: float) -> Row:
     """The raw counts of [lo, hi) that every KPI is a ratio of (the federation's unit: counts add up across boards)."""
+    from . import scorecard, stats
     runs = [r for r in tr.runs if lo <= r["at"] < hi]
     decisions = [d for d in tr.decisions if lo <= d["_at"] < hi]
     perms = [p for p in tr.permissions if lo <= p["_at"] < hi]
@@ -791,6 +793,7 @@ def kpi_deltas(cur: Row, prior: Row) -> Row:
 def _per_thread(tr: Traces, lo: float, hi: float) -> dict[str, Row]:
     """Each thread's own trace of [lo, hi): decisions and why, cards and their rules, spend, turns, tokens, rework,
     failed runs, red checks."""
+    from . import stats
     th: dict[str, Row] = defaultdict(lambda: {"decisions": 0, "by_reason": Counter(), "reasons": Counter(), "rules": Counter(),
                                              "spend_usd": 0.0, "turns": 0, "tokens": 0, "cache_write_tokens": 0, "runs": 0,
                                              "rework": 0, "must_fix": 0, "failed_runs": Counter(), "red_checks": [],
@@ -904,6 +907,7 @@ def _drivers(cur: dict[str, Row], prior: dict[str, Row], tr: Traces) -> Row:
 
 
 def _automation_shift(tr: Traces, cur_span: tuple[float, float], prior_span: tuple[float, float], cur_c: Row, prior_c: Row) -> Row:
+    from . import scorecard
     def kinds(lo: float, hi: float) -> Counter:
         c: Counter = Counter()
         for d in tr.decisions:

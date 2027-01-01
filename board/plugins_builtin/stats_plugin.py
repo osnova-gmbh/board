@@ -11,10 +11,8 @@ import threading
 from collections.abc import Mapping
 from typing import Any, TypedDict
 
-from ..plugins import BasePlugin, PluginContext, PluginManifest
+from . import TAB_ID, StatsPlugin as StatsPlugin
 
-PLUGIN_ID = "stats"
-TAB_ID = "morning-report"
 PERIODS = ("day", "week", "month")
 
 
@@ -57,54 +55,19 @@ class StatsMetricService:
 SERVICE = StatsMetricService()
 
 
-class StatsPlugin(BasePlugin):
-    """Core-shipped stats plugin: a typed metric service and the Morning Report tab, with no work at start or tick."""
-
-    manifest = PluginManifest(
-        id=PLUGIN_ID,
-        name="Stats",
-        version="1.0.0",
-        description="Stats metrics and scorecard service with the Morning Report tab; loads only when used",
-        default_enabled=True,
-        tick_interval_s=3600.0,
-        capabilities=("stats_metrics", "scorecard", "morning_report_tab"),
-        source="builtin",
-        tier="core",
-        ui_slots=(f"tab:{TAB_ID}",),
-    )
-
-    def tick(self, ctx: PluginContext, now: float) -> dict[str, Any]:
-        return {"ok": True}                                    # nothing to precompute
-
-    def status(self, ctx: PluginContext) -> dict[str, Any]:
-        import sys
-        loaded = "board.statscache" in sys.modules
-        if not loaded:
-            return {"ok": True, "loaded": False, "ready": False}
-        from .. import statscache
-        return {"ok": True, "loaded": True, "ready": statscache.current() is not None,
-                "building": bool(statscache.rebuilding())}
-
-    def card(self, ctx: PluginContext) -> dict[str, Any]:
-        st = self.status(ctx)
-        headline = "not loaded yet" if not st["loaded"] else ("ready" if st["ready"] else "building")
-        return {"pluginId": self.manifest.id, "title": self.manifest.name, "status": "ok", "headline": headline,
-                "details": ["Loads when the stats or the Morning Report tab are first opened"],
-                "metrics": {}, "actions": [], "updatedAt": None}
-
-    def handle_action(self, ctx: PluginContext, action: str, params: Mapping[str, Any]) -> dict[str, Any]:
-        if action == "metrics":
-            snap = SERVICE.snapshot(_period(params.get("period")), _filters(params.get("filters")))
-            return dict(snap)
-        if action == "morning_report_tab":
-            from .. import morning_report
-            tag = str(params.get("tag") or "")
-            snap = SERVICE.snapshot(_period(params.get("period")), None)
-            raw = morning_report.load_data().get("latest")   # the stored report only: this never makes one (no GitHub calls)
-            report = morning_report.view(raw, tag=tag) if isinstance(raw, dict) else None
-            return {"tab": TAB_ID, "report": report,
-                    "metrics": {"ready": snap["ready"], "stale": snap["stale"], "metrics": snap["metrics"]}}
-        raise ValueError(f"unknown stats action: {action}")
+def handle_action(action: str, params: Mapping[str, Any]) -> dict[str, Any]:
+    if action == "metrics":
+        snap = SERVICE.snapshot(_period(params.get("period")), _filters(params.get("filters")))
+        return dict(snap)
+    if action == "morning_report_tab":
+        from .. import morning_report
+        tag = str(params.get("tag") or "")
+        snap = SERVICE.snapshot(_period(params.get("period")), None)
+        raw = morning_report.load_data().get("latest")   # the stored report only: this never makes one (no GitHub calls)
+        report = morning_report.view(raw, tag=tag) if isinstance(raw, dict) else None
+        return {"tab": TAB_ID, "report": report,
+                "metrics": {"ready": snap["ready"], "stale": snap["stale"], "metrics": snap["metrics"]}}
+    raise ValueError(f"unknown stats action: {action}")
 
 
 def _period(raw: Any) -> str:

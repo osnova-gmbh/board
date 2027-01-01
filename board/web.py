@@ -24,8 +24,8 @@ from . import adopt, mobile_auth, pagefiles, quiet
 from . import capabilities, local_worktree, session_attach
 from . import cloudend
 from . import federation_guard
-from . import cycle, measurements, scorecard, statscache, threadcontrol
-from . import agents, batches, brief, cleanup, cloud, config, conv_links, decisions, discard, events, followups, grants, holds, intake, multi_orch, openwork, orch, orders, payload, peers, periods, relay, result_cards, runsettings, permissions, policy, probes, reviewgate, rounds, runs, scratch, selfupdate, startwhen, status, steer, stats, store, super_agent, tags, tailnet, taint, textrules, threads, trunk_webhooks, usage, waits
+from . import cycle, measurements, threadcontrol
+from . import agents, batches, brief, cleanup, cloud, config, conv_links, decisions, discard, events, followups, grants, holds, intake, multi_orch, openwork, orch, orders, payload, peers, relay, result_cards, runsettings, permissions, policy, probes, reviewgate, rounds, runs, scratch, selfupdate, startwhen, status, steer, store, super_agent, tags, tailnet, taint, textrules, threads, trunk_webhooks, usage, waits
 from .engines.caps import ANTIGRAVITY, CLAUDE, CODEX, FIXTURE, PI
 
 SENDER_LIMIT = 64
@@ -99,6 +99,7 @@ _STATS_TTL = 60.0
 
 
 def _stats_payload(period: str, by: str, filters: dict[str, list[str]], facts=None) -> dict[str, Any]:
+    from . import stats, statscache
     with _STATS_LOCK:
         if facts is None and not store.CANARY:
             usage.ensure_backfill()
@@ -759,7 +760,7 @@ class H(BaseHTTPRequestHandler):
         """The metrics feedback loop's reads (board/metrics_feedback.py): release boundaries, the latest (or a fresh,
         read-only) release evaluation, and the federated fleet metrics. Counts, thread ids and titles, never what a
         thread said."""
-        from . import metrics_feedback
+        from . import metrics_feedback, periods
         first = lambda k: (pq.get(k) or [""])[0].strip()
         try:
             if path == "/api/metrics/feedback/boundaries":
@@ -788,7 +789,7 @@ class H(BaseHTTPRequestHandler):
             return self._json(500, {"error": f"metrics feedback failed: {type(e).__name__}"})
 
     def _metrics_feedback_evaluate(self, body: dict[str, Any]) -> None:
-        from . import metrics_feedback
+        from . import metrics_feedback, periods
         mode = str(body.get("mode") or "deterministic")
         try:
             window = None
@@ -1186,6 +1187,7 @@ class H(BaseHTTPRequestHandler):
             except Exception as e:
                 return self._json(500, {"error": f"couldn't count the tokens: {type(e).__name__}"})
         elif url.path in ("/api/stats", "/api/stats/quality"):
+            from . import scorecard, statscache
             # the stats page: runs and threads by dimension (board/usage.py) and the 7-day metrics (board/stats.py),
             # counts only, never what a run said. ?period=day|week|month&by=<dimension>&engine=claude&repo=...
             pq = parse_qs(url.query)
@@ -1214,6 +1216,7 @@ class H(BaseHTTPRequestHandler):
         elif url.path.startswith("/api/metrics/feedback/") and url.path in AGENT_READS:
             return self._metrics_feedback_get(url.path, parse_qs(url.query))
         elif url.path in ("/api/stats/period", "/api/stats/compare", "/api/stats/baselines"):
+            from . import periods
             # comparing periods (board/periods.py), the same numbers the stats page shows, as JSON for agents too:
             # /api/stats/period?from=2026-12-06&to=2026-12-13 (or ?days=7), /api/stats/compare?...&baseline=<id>,
             # /api/stats/baselines (the recorded ones)
@@ -2392,6 +2395,7 @@ class H(BaseHTTPRequestHandler):
         if self.path == "/api/stats/baseline":
             if not self._may_orchestrate("record a baseline at"):
                 return self._json(403, {"error": "only the orchestrator and the user record baselines"})
+            from . import periods
             # record the numbers of a period as a baseline to compare later periods against (data/baselines)
             try:
                 q = {k: [str(body[k])] for k in ("from", "to", "days") if body.get(k) not in (None, "")}

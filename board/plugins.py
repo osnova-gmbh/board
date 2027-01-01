@@ -1647,7 +1647,7 @@ def ensure_builtins_registered(registry: PluginRegistry | None = None) -> list[s
         if target is REGISTRY and _builtins_loaded:
             return target.list_ids()
         from .plugins_builtin.morning_report import MorningReportPlugin
-        from .plugins_builtin.stats_plugin import StatsPlugin
+        from .plugins_builtin import StatsPlugin
         from .plugins_builtin.storage_manager import StorageManagerPlugin
 
         if target.get(StorageManagerPlugin.manifest.id) is None:
