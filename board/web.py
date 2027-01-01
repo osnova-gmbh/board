@@ -24,6 +24,7 @@ from . import adopt, mobile_auth, pagefiles, quiet
 from . import capabilities, local_worktree, session_attach
 from . import cloudend
 from . import federation_guard
+from . import provisioner
 from . import cycle, measurements, scorecard, statscache, threadcontrol
 from . import agents, batches, brief, cleanup, cloud, config, conv_links, decisions, discard, events, followups, grants, holds, intake, multi_orch, openwork, orch, orders, payload, peers, periods, relay, result_cards, runsettings, permissions, policy, probes, reviewgate, rounds, runs, scratch, selfupdate, startwhen, status, steer, stats, store, super_agent, tags, tailnet, taint, textrules, threads, trunk_webhooks, usage, waits
 from . import engines
@@ -167,7 +168,7 @@ UNNAMED = "-"         # a message to a thread whose sender the board can't name 
 # housekeeping's jobs, their last runs and actions (board/housekeeping.py: names, counts and reasons, no thread text).
 AGENT_READS = {"/api/stats/period", "/api/stats/compare", "/api/stats/baselines", "/api/github", "/api/health",
                "/api/housekeeping", "/api/metrics/feedback/boundaries", "/api/metrics/feedback/report",
-               "/api/metrics/feedback/federated", "/api/dag/status"}
+               "/api/metrics/feedback/federated"}
 # Read-only context the page and the board's own agent runs may read (never a caller the board can't name): the private
 # context index, read on demand (board/context_layer.py), and the capability profile catalog (board/capabilities.py).
 CONTEXT_READS = {"/api/context/index", "/api/capabilities"}
@@ -181,7 +182,7 @@ AGENT_PATHS = {"/api/orch/view", "/api/send", "/api/threads/new", "/api/threads/
                "/api/threads/wait", "/api/threads/cloud", "/api/threads/engine", "/api/threads/batch", "/api/threads/review-limit",
                "/api/threads/discard", "/api/stats/baseline", "/api/threads/follow-ups", "/api/threads/covered", "/api/control",
                "/api/orchestrators/spawn", "/api/threads/profile", "/api/threads/tags", "/api/super/inbox",
-               "/api/metrics/feedback/evaluate", "/api/dag/plan", "/api/dag/dispatch"}
+               "/api/metrics/feedback/evaluate"}
 _THREAD_CARDS_RE = re.compile(r"^/api/threads/([^/]+)/cards$")
 _THREAD_TAGS_RE = re.compile(r"^/api/threads/([^/]+)/tags$")
 _CARD_SETTLE_RE = re.compile(r"^/api/cards/([^/]+)/settle$")
@@ -206,9 +207,6 @@ RELAY_ACTIONS = frozenset({
     "/api/control",                                    # thread control: start, stop, hold, re-dispatch, report
     "/api/orchestrators/spawn",                        # spawn a scoped batch orchestrator
     "/api/threads/tags",                               # set, add or remove a thread's project tags
-    "/api/dag/plan",                                   # preview a task DAG's waves, models and boards
-    "/api/dag/dispatch",                               # dispatch a task DAG (board/dag_dispatch.py)
-    "/api/dag/status",                                 # read a dispatched DAG's progress
     "/api/super/tick",                                 # run a Super supervisor cycle
     "/api/super/mode",                                 # switch Super supervisor mode (shadow/active)
     "/api/super/inbox",                                # report to Super as an orchestrator (or the board)
@@ -1122,6 +1120,13 @@ class H(BaseHTTPRequestHandler):
             return self._json(200, capabilities.catalog_view())
         elif self.path in ("/api/run-settings", "/api/settings"):
             self._json(200, runsettings.describe())
+        elif match := re.fullmatch(r"/api/federation/peers/([^/]+)/threads", url.path):
+            from . import federation
+            view = federation.fleet_view()
+            peer = match[1]
+            if not any(n["board"] == peer and not n["self"] for n in view["nodes"]):
+                return self._json(404, {"error": "unknown peer"})
+            return self._json(200, {"board": peer, "threads": [r for r in view["threads"] if r["board"] == peer]})
         elif self.path == "/api/fleet/threads":
             # a master's nodes and their threads, read-only, from its own mirror (board/federation.py)
             from . import federation
@@ -1422,14 +1427,6 @@ class H(BaseHTTPRequestHandler):
             items = multi_orch.list_orchestrators(include_retired=include_retired)
             active_count = sum(1 for o in items if o.get("status") in ("active", "draining"))
             self._json(200, {"base_id": multi_orch.BASE_ID, "active_count": active_count, "orchestrators": items})
-        elif url.path == "/api/dag/status":
-            # a dispatched DAG's progress (board/dag_dispatch.py): node states and wave counts, no thread text
-            from . import dag_dispatch
-            dag_id = (parse_qs(url.query).get("dag_id") or [""])[0].strip()
-            try:
-                self._json(200, {"ok": True, **dag_dispatch.dag_status(dag_id)})
-            except KeyError as exc:
-                return self._json(404, {"error": str(exc).strip("'\"")})
         elif url.path == "/api/super/feed":
             pq = parse_qs(url.query)
             try:
@@ -1965,6 +1962,36 @@ class H(BaseHTTPRequestHandler):
         threading.Thread(target=_launch, daemon=True, name=f"federation-run-{tid}").start()
         return self._json(200, {"ok": True, "released": len(held)})
 
+    def _federation_command(self, path: str, body: dict[str, Any]) -> None:
+        from . import federation
+        match = re.fullmatch(r"/api/federation/peers/([^/]+)/threads(?:/([^/]+)/(steer|cancel|force-stop))?", path)
+        if not match and path != "/api/federation/dispatch":
+            return self._json(404, {"error": "unknown federation route"})
+        try:
+            node = match[1] if match else _str_field(body, "peer") or _str_field(body, "board")
+            tid = match[2] if match else ""
+            action = match[3] if match else ""
+            op = "thread.dispatch" if not action else "thread.steer" if action == "steer" else "thread.cancel"
+            data = {}
+            if op != "thread.cancel":
+                text = _str_field(body, "text") or _str_field(body, "first_message")
+                if not text.strip():
+                    raise ValueError("message required")
+                data["text"] = text
+                if op == "thread.dispatch":
+                    data["title"] = (_str_field(body, "title") or threads.title_from(text))[:200]
+                    engine = _str_field(body, "engine")
+                    if engine:
+                        if engine not in (CLAUDE, CODEX, ANTIGRAVITY):
+                            raise ValueError("unknown cloud engine")
+                        data["engine"] = engine
+            result = federation.queue_remote(op, _str_field(body, "request_id"), node, tid, data)
+        except ValueError as exc:
+            return self._json(400, {"error": str(exc)})
+        except federation.PlacementError as exc:
+            return self._json(409, {"error": str(exc)})
+        return self._json(202, result)
+
     def _place(self, body):
         """POST /api/threads/place {board, first_message, title?, engine?}: the new-thread form's "runs on" choice of
         one of this master's nodes (board/federation.py). The thread is made on that board, runs in its cloud, and is
@@ -2328,6 +2355,10 @@ class H(BaseHTTPRequestHandler):
             return self._json(400, {"error": "bad request"})
         if not isinstance(body, dict):
             return self._json(400, {"error": "bad request"})
+        if path_only.startswith("/api/federation/"):
+            if remote or not self._authed or not self._browser():
+                return self._json(403, {"error": "only the board page may dispatch"})
+            return self._federation_command(path_only, body)
         try:
             body = thread_ids.links(body, _aliases())
             thread_id = _str_field(body, "thread")
@@ -3471,6 +3502,12 @@ class H(BaseHTTPRequestHandler):
             # the board fills in the rest
             if body.get("cloud") and not self._may_orchestrate("create a cloud thread at"):
                 return (403, {"error": "only the orchestrator and the user create cloud threads"})
+            if body.get("provision") is not None:
+                # the page's "new board" form: a checked BoardSpec becomes the setup thread's first message
+                try:
+                    body = {**body, "first_message": provisioner.setup_message(provisioner.parse_spec(body["provision"]))}
+                except provisioner.ProvisionError as e:
+                    return (400, {"error": str(e)})
             if not self._authed:
                 why = brief.check(body)
                 if why:
@@ -4230,19 +4267,6 @@ class H(BaseHTTPRequestHandler):
             except ValueError as exc:
                 return self._json(400, {"error": str(exc)})
             return self._json(200, {"ok": True, "orchestrator": created})
-        if self.path in ("/api/dag/plan", "/api/dag/dispatch"):
-            # a task DAG from the orchestrator, Super or a supervisor (board/dag_dispatch.py): plan previews waves,
-            # models and boards; dispatch makes the threads, later waves waiting through start_when
-            from . import dag_dispatch
-            dry = self.path.endswith("/plan")
-            if not self._may_orchestrate("plan a task DAG at" if dry else "dispatch a task DAG at"):
-                return self._json(403, {"error": "only the orchestrator, a supervisor and the user dispatch DAGs"})
-            spec = body.get("dag") if isinstance(body.get("dag"), dict) else body
-            try:
-                out = dag_dispatch.dispatch_dag(spec, actor=self._creator(), dry_run=dry)
-            except dag_dispatch.DagError as exc:
-                return self._json(exc.status, {"error": str(exc), **exc.extra})
-            return self._json(200, out)
         if (retire_match := _ORCH_RETIRE_RE.match(self.path.split("?", 1)[0])) is not None:
             if not self._may_orchestrate("retire a scoped orchestrator at"):
                 return self._json(403, {"error": "only the orchestrator, a supervisor and the user retire scoped orchestrators"})

@@ -115,7 +115,9 @@ class ProjectTagsBrowser(RelayBoard):
                 self.assertEqual(self.shown(page), ["T5", "T6", "T7", "T8"])
                 expect(bar.locator("[data-filter-clear]")).to_have_count(0)
 
-                # inline editing in the thread's panel
+                # inline editing in the thread's chat, opened in the right canvas (the cards carry no tag editor)
+                if page.locator("#panel-view").get_attribute("aria-pressed") == "true":
+                    page.locator("#panel-view").click()
                 page.locator('#rows tr[data-t="T8"] .row-id').click()
                 panel = page.locator("#panel-tags")
                 expect(panel).to_be_visible()

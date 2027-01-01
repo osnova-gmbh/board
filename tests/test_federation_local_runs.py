@@ -10,6 +10,7 @@ import json
 import os
 from pathlib import Path
 import sqlite3
+import subprocess
 import sys
 import tempfile
 import threading
@@ -36,7 +37,7 @@ _real_start = runs._start_run
 
 
 @pytest.fixture()
-def node(tmp_path, monkeypatch):
+def node(tmp_path, monkeypatch, request):
     data_dir = tmp_path / "node"
     data_dir.mkdir()
     monkeypatch.setattr(config, "DATA", data_dir)
@@ -52,7 +53,7 @@ def node(tmp_path, monkeypatch):
     assert isinstance(repo, SqliteBoardStore)
     repo.write_state(store.state)
     ks = FederationKeyStore(repo)
-    ks.register(kid, "master", pub, role="manager")
+    ks.register(kid, "master", pub, role=getattr(request, "param", "manager"))
     srv = federation_http.start_server("127.0.0.1", 0, board_id="vps-run", repository=repo, key_store=ks,
                                        enforce_start_time=False, mutation_hook=federation.reconcile_live_mutation)
     peer = PeerTarget(board_id="vps-run", carrier="direct", url=f"http://127.0.0.1:{srv.server_address[1]}",
@@ -371,3 +372,41 @@ def test_federation_run_returns_immediately_without_blocking_on_slow_start_run(n
         gate.set()
     assert finished.wait(timeout=2.0), "background runs.start_run did not complete after releasing gate"
     assert seen == [(tid, "run slowly")]
+
+
+@pytest.mark.parametrize("node", ["master"], indirect=True)
+def test_signed_controls_steer_and_kill_a_live_cloud_runner(node, tmp_path):
+    worker, _ = node
+    tid = "remote-live"
+    assert _send(worker, tid, "thread.dispatch", {"text": "first", "engine": "codex"}, 0, "start")["outcome"] == "acked"
+    inbox = tmp_path / "steering"
+    inbox.mkdir()
+    with subprocess.Popen([sys.executable, "-I", "-c", "import time; time.sleep(60)"]) as runner:
+        try:
+            with store.lock:
+                store.procs[tid] = runner
+                t = store.state["threads"][tid]
+                t.update(run="running", status="working", runner=True, runnerEngine="codex", steerDir=str(inbox))
+                store.state["messages"][0]["state"] = "running"
+            store.save_and_push()
+            assert _send(worker, tid, "thread.steer", {"text": "check the result"}, None, "follow")["outcome"] == "acked"
+            files = list(inbox.glob("*.json"))
+            assert len(files) == 1
+            text = json.loads(files[0].read_text(encoding="utf-8"))["text"]
+            assert "no user consent" in text and "check the result" in text
+            assert runner.poll() is None
+            assert _send(worker, tid, "thread.cancel", {}, None, "cancel")["outcome"] == "acked"
+            assert runner.wait(timeout=5) != 0
+            assert t["hold"]["stop"] and t["run"] == "idle"
+            assert store.state["messages"][0]["state"] == "stopped"
+        finally:
+            if runner.poll() is None:
+                runner.kill()
+            store.procs.pop(tid, None)
+
+
+def test_manager_cannot_dispatch_or_cancel(node):
+    worker, _ = node
+    assert _send(worker, "T1", "thread.dispatch", {"text": "first"}, 0, "deny")["outcome"] == "rejected"
+    assert _send(worker, "T1", "thread.cancel", {}, None, "stop")["outcome"] == "rejected"
+    assert not store.state["threads"]

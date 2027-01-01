@@ -1,9 +1,11 @@
-"""Real-server Playwright check of the primary Super channel in the left rail, at 1440x900 and 390x844:
-- ORCH's row carries the channel pill; switching it shows Super's calm header instead of ORCH's chatter
-- orchestrator chatter (events, review rounds, routine inbox reports) stays behind the noise counter
-- a critical orchestrator report shows as an alert; the left-rail composer writes to Super (POST /api/super/chat)
+"""Real-server Playwright check of the Super-anchored left panel, at 1440x900 and 390x844:
+- the left panel always talks to Super: no channel pill, Super's calm header, a composer that writes to Super
+- ORCH's conversation (its chatter included) opens in the right canvas, never in the left panel
+- orchestrator chatter (events, review rounds, routine inbox reports) stays behind Super's noise counter
+- a critical orchestrator report shows as an alert; the left composer writes to Super (POST /api/super/chat)
 - the orchestrator drawer spawns a cloud orchestrator (POST /api/super/orchestrators/spawn)
-- a thread row goes back to that thread's own conversation
+- a thread opens as a second tab in the right canvas; the tabs switch and close, the left panel stays on Super
+- screens mode shows the cards alone: no chat keys, no thread meta, no right canvas
 - 0 console/page errors and 0px horizontal overflow
 Screenshots go to BOARD_SUPER_SHOTS (a folder) when set, else to the e2e output folder.
 """
@@ -79,38 +81,37 @@ def _walk(browser, url: str, width: int, height: int, errors: list[str]) -> None
     page.on("pageerror", lambda exc: errors.append(f"{tag} pageerror: {exc}"))
     page.on("console", lambda msg: errors.append(f"{tag} console: {msg.text}") if msg.type == "error" else None)
 
-    page.goto("/#ORCH")
-    pill = page.locator("#superchannel-pill")
-    expect(pill).to_be_visible(timeout=20000)
-    expect(pill).to_have_text("channel: orch")
+    with page.expect_response(lambda r: "/api/super/chat" in r.url and r.request.method == "GET" and r.ok):
+        page.goto("/#ORCH")
+    expect(page.locator("#superchannel-pill")).to_have_count(0)
+    head = page.locator("#super-head")
+    expect(head).to_be_visible(timeout=20000)
+    expect(head).to_contain_text("super · shadow")
+    left = page.locator("#super-conv")
+    box = page.locator("#super-msg")
+    expect(box).to_have_attribute("placeholder", "write to Super")
+
+    # ORCH's own conversation opens in the right canvas, chatter and all; the left panel never shows it
+    rchat = page.locator("#rchat")
+    expect(rchat).to_be_visible()
+    expect(page.locator("#panel-thread")).to_have_text("ORCH")
     conv = page.locator("#conv")
-    expect(conv).to_contain_text("Events (board, 10:00)")       # ORCH's own conversation, chatter and all
+    expect(conv).to_contain_text("Events (board, 10:00)")
+    for chatter in CHATTER:
+        expect(left).not_to_contain_text(chatter.split(":")[0])
+    if width >= 900:
+        panel = page.locator('.panel[data-anchor="supervisor"]').bounding_box()
+        bridge = page.locator("#bridge").bounding_box()
+        pane = rchat.bounding_box()
+        assert panel["x"] < bridge["x"] < pane["x"], (panel, bridge, pane)
+        assert abs(bridge["x"] + bridge["width"] - pane["x"]) <= 1, "the right canvas starts at the bridge"
 
     # orchestrators report: two routine ones (noise) and one critical one (an alert for the user)
     for sev, text in (("info", "batch 2 of 4 green"), ("warning", "one slow review"), ("critical", f"deploy blocked {tag}")):
         res = _api(page, "POST", "/api/super/inbox", {"sender": "ORCH", "message": text, "severity": sev})
         assert res["status"] == 200, res
 
-    with page.expect_response(lambda r: "/api/super/chat" in r.url and r.request.method == "GET" and r.ok):
-        pill.click()
-    expect(pill).to_have_text("channel: super")
-    expect(pill).to_have_attribute("aria-pressed", "true")
-    head = page.locator("#super-head")
-    expect(head).to_be_visible()
-    expect(head).to_contain_text("super · shadow")
-    expect(page.locator("#super-need")).to_contain_text("real escalation")
-    expect(page.locator("#super-noise")).to_contain_text("orchestrator updates tucked away")
-    noise = int(page.locator("#super-noise").inner_text().split()[0])
-    assert noise >= 2, noise
-    for chatter in CHATTER:
-        expect(conv).not_to_contain_text(chatter.split(":")[0])
-    expect(page.locator(".super-alert").first).to_contain_text(f"deploy blocked {tag}")
-    _no_overflow(page, width)
-    page.screenshot(path=SHOTS / f"super-channel-{tag}.png", animations="disabled")
-
-    # the left-rail composer writes to Super
-    box = page.locator("#msg")
-    expect(box).to_have_attribute("placeholder", "write to Super")
+    # the left composer writes to Super; its answer carries the fresh header, noise count and alerts
     box.fill("status")
     with page.expect_response(lambda r: r.url.endswith("/api/super/chat") and r.request.method == "POST" and r.ok):
         box.press("Enter")
@@ -118,8 +119,16 @@ def _walk(browser, url: str, width: int, height: int, errors: list[str]) -> None
     expect(chat.locator(".message.user").last).to_contain_text("status")
     expect(chat.locator(".message.super").last).to_contain_text("working")
     expect(box).to_have_value("")
+    expect(page.locator("#super-need")).to_contain_text("real escalation")
+    expect(page.locator("#super-noise")).to_contain_text("orchestrator updates tucked away")
+    noise = int(page.locator("#super-noise").inner_text().split()[0])
+    assert noise >= 2, noise
     for chatter in CHATTER:
-        expect(conv).not_to_contain_text(chatter.split(":")[0])
+        expect(left).not_to_contain_text(chatter.split(":")[0])
+    expect(page.locator(".super-alert").first).to_contain_text(f"deploy blocked {tag}")
+    assert page.locator("#msg").get_attribute("placeholder") != "write to Super"   # the right canvas writes to ORCH
+    _no_overflow(page, width)
+    page.screenshot(path=SHOTS / f"super-channel-{tag}.png", animations="disabled")
 
     # the drawer spawns a cloud orchestrator
     with page.expect_response(lambda r: "/api/orchestrators" in r.url and r.ok):
@@ -139,18 +148,44 @@ def _walk(browser, url: str, width: int, height: int, errors: list[str]) -> None
     expect(row).to_contain_text(f"cloud pool {tag}")
     _no_overflow(page, width)
     page.screenshot(path=SHOTS / f"super-channel-spawn-{tag}.png", animations="disabled")
+    page.locator("#orchdrawer-key").click()
+    expect(drawer).to_be_hidden()
 
-    # a thread row goes back to that thread's own conversation
+    # a thread opens as a second tab in the right canvas; the left panel stays on Super
     if width >= 900:
         page.locator('.tab[data-f="all"]').click()
         page.locator('#rows tr[data-t="T42"]').click()
     else:
-        page.goto("/#T42")
+        page.evaluate("location.hash = '#T42'")
     expect(page.locator("#panel-thread")).to_have_text("T42", timeout=20000)
-    expect(pill).to_be_hidden()
-    expect(page.locator("#super-head")).to_have_count(0)
+    tabs = page.locator("#rchat-tabs [data-rchat-tab]")
+    expect(tabs).to_have_count(2)
+    expect(page.locator('#rchat-tabs [data-rchat-tab="T42"]')).to_have_attribute("aria-selected", "true")
+    expect(head).to_be_visible()
+    expect(box).to_have_attribute("placeholder", "write to Super")
     assert page.locator("#msg").get_attribute("placeholder") != "write to Super"
     _no_overflow(page, width)
+    page.screenshot(path=SHOTS / f"super-channel-tabs-{tag}.png", animations="disabled")
+    page.locator('#rchat-tabs [data-rchat-tab="ORCH"]').click()
+    expect(page.locator("#panel-thread")).to_have_text("ORCH")
+    expect(head).to_be_visible()
+    page.locator('#rchat-tabs [data-rchat-close="T42"]').click()
+    expect(tabs).to_have_count(1)
+    page.locator("#rchat-close").click()
+    expect(rchat).to_be_hidden()
+    expect(head).to_be_visible()
+    _no_overflow(page, width)
+
+    # screens: only the cards and the essential navigation
+    page.locator("#panel-view").click()
+    expect(page.locator("#scr-feed")).to_be_visible()
+    for gone in ("#cleankey", "#compactkey", "#runkey", "#panel-meta", "#rchat", "#super-pane", "#superchannel-pill"):
+        expect(page.locator(gone)).to_be_hidden()
+    expect(page.locator("#bridge")).to_be_visible()
+    _no_overflow(page, width)
+    page.screenshot(path=SHOTS / f"super-channel-screens-{tag}.png", animations="disabled")
+    page.locator("#panel-view").click()
+    expect(page.locator("#super-pane")).to_be_visible()
     context.close()
 
 
