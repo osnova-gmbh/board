@@ -626,7 +626,7 @@ tr.snoozed td:has(.snooze-menu){opacity:1;position:relative;z-index:30}
 
 /* Option A settings sheet: reuses toolbar .tabs/.tab component and Board CSS theme variables. */
 #who {top:5dvh; bottom:auto; left:0; right:0; margin:0 auto; width:min(900px, calc(100vw - 32px)); max-height:90dvh; padding:24px; background:var(--paper); color:var(--ink);}
-.settings-tabs {flex:none; border-bottom:1px solid var(--rule); margin:14px 0 12px; padding-bottom:3px;}
+#who .settings-tabs {flex:none; border-bottom:1px solid var(--rule); margin:14px 0 12px; padding-bottom:3px;}
 #who .settings-tabs .tab {font-family:var(--sans); font-size:14px; padding:10px 16px 12px;}
 #who .settings-tabs .tab[aria-selected="true"] {font-size:14px; font-weight:600; padding:10px 16px 12px;}
 .settings-content {flex:1 1 auto; overflow-y:auto; overflow-x:hidden; scrollbar-gutter:stable; min-height:0; padding:0 4px;}
