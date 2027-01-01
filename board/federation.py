@@ -15,6 +15,7 @@ from datetime import UTC, datetime, timedelta
 import json
 import os
 import pathlib
+import re
 import threading
 import time
 from typing import Any
@@ -1397,12 +1398,14 @@ def fleet_view(*, now: datetime | None = None) -> dict[str, Any]:
                         "waiting_cards_total": _sum("waiting_cards"), "spend_usd_total": round(_sum("spend_usd"), 6)}}
 
 
-def place_on_node(node: str, title: str, text: str, *, engine: str = "") -> dict[str, Any]:
+def place_on_node(node: str, title: str, text: str, *, engine: str = "", thread_id: str = "") -> dict[str, Any]:
     """Make a thread on one of the master's nodes and hand it its first message, through the outbox.
 
     The thread runs in that board's cloud (thread.create carries cloud: true), and the node's own guard still holds
     any local run for its owner's click. Delivery is tried at once; a node that can't be reached gets the commands
-    from the outbox loop later. Raises PlacementError when this board is not a master or the node is unknown."""
+    from the outbox loop later. Raises PlacementError when this board is not a master or the node is unknown.
+    thread_id: a caller's stable id (board/dag_dispatch.py): a retried placement is the same outbox request (its
+    request_id repeats), so the node gets one thread, not two."""
     rt = active_runtime()
     if rt is None or not rt.cfg.runs_master:
         raise PlacementError("federation is off on this board: set it to master in Settings first")
@@ -1412,7 +1415,9 @@ def place_on_node(node: str, title: str, text: str, *, engine: str = "") -> dict
     text = str(text or "").strip()
     if not text:
         raise PlacementError("the thread needs a first message")
-    tid = f"{rt.cfg.board_id[:40]}-{uuid.uuid4().hex[:8]}"   # its name says which board placed it
+    tid = str(thread_id or "").strip() or f"{rt.cfg.board_id[:40]}-{uuid.uuid4().hex[:8]}"   # names the placing board
+    if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.:-]{0,95}", tid):
+        raise PlacementError("a placed thread's id is 1-96 letters, digits, '.', ':', '_' or '-'")
     payload: dict[str, Any] = {"title": " ".join(str(title or "").split())[:200], "cloud": True}
     if engine:
         payload["engine"] = engine
