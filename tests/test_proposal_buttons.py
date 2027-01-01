@@ -196,7 +196,7 @@ class LeftHandShortcutHelpers(unittest.TestCase):
         const("scrLastMsg"), const("scrLast"), const("scrBody"), const("FIXED_NEED"), const("DESTRUCTIVE"),
         const("scrSnoozedAway"), const("scrHidden"), const("scrNeeds"), const("scrLine"),
         "const sameAsk=()=>false, optTargets=()=>[];", func("dupOpts"),
-        const("ACTIVE_ST"), const("sinceAnswer"), const("optSent"), const("optKey"), const("optOnWay"), const("optMark"),
+        const("ACTIVE_ST"), const("sinceAnswer"), const("optSent"), const("optKey"), const("optOnWay"), const("optMark"), const("APP_ROUTES"), func("parseAppLink"), func("optLink"),
         func("scrOf"), func("scrButtons"),
     ])
 
