@@ -2086,3 +2086,21 @@ def test_live_federation_trials_with_real_processes_and_gateway(script):
     lines = [line for line in proc.stdout.splitlines() if line.startswith(("[PASS]", "[FAIL]"))]
     assert proc.returncode == 0, proc.stdout[-4000:] + proc.stderr[-2000:]
     assert lines and all(line.startswith("[PASS]") for line in lines), "\n".join(lines)
+
+
+def test_cloud_preflight_routing_and_redaction(tmp_path):
+    import sys
+
+    from board import cloudhelper
+
+    assert "Install" in cloudhelper._probe(str(tmp_path / "missing"))
+    assert "OAuth" in cloudhelper._probe(sys.executable)
+    manager = federation.QuotaDigestManager(SqliteBoardStore(tmp_path / "probe.db"), "master", federation.QuotaDigestConfig())
+    peers = {name: federation.PeerTarget(board_id=name) for name in ("a", "b")}
+    digest = manager.compute_local_digest()
+    digest["cloud_claude"] = {"healthy": False, "diagnostic": "Refresh OAuth"}
+    manager.ingest_peer_digest("a", digest)
+    assert manager.select_dispatch_target(peers, cloud_claude=True)["board_id"] == "b"
+    assert manager.select_dispatch_target(peers)["board_id"] == "a"
+    manager.ingest_peer_digest("b", digest)
+    assert manager.select_dispatch_target(peers, cloud_claude=True)["throttled"]

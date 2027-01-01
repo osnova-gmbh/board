@@ -1121,6 +1121,9 @@ class H(BaseHTTPRequestHandler):
             return self._json(200, capabilities.catalog_view())
         elif self.path in ("/api/run-settings", "/api/settings"):
             self._json(200, runsettings.describe())
+        elif self.path == "/api/federation/health":
+            from . import cloudhelper, federation
+            self._json(200, {"cloud_claude": cloudhelper.health(), "fleet": federation.fleet_view()})
         elif self.path == "/api/fleet/threads":
             # a master's nodes and their threads, read-only, from its own mirror (board/federation.py)
             from . import federation
@@ -1272,7 +1275,9 @@ class H(BaseHTTPRequestHandler):
             for row in engine_rows:
                 if row["name"] == CODEX and offered:
                     row["models"] = offered
-            self._json(200, {"default": agents.threads_engine(), "engines": engine_rows})
+            from . import cloudhelper
+            self._json(200, {"default": agents.threads_engine(), "engines": engine_rows,
+                             "cloud_claude": cloudhelper.health()})
         elif url.path == "/api/quota":
             # each subscription's usage windows and its level (green, yellow, red, out): board/quota.py
             from . import agy_vm_limit, quota
