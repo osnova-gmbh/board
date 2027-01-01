@@ -1441,35 +1441,12 @@ def fleet_view(*, now: datetime | None = None) -> dict[str, Any]:
                         "waiting_cards_total": _sum("waiting_cards"), "spend_usd_total": round(_sum("spend_usd"), 6)}}
 
 
-def retire_placed(node: str, thread_id: str, why: str = "", *, attempt: int = 1) -> str:
-    """Take back a thread this master placed on a node (a caller rolling back a placement): a thread.delete
-    through the outbox, tried at once. Returns the delivery's outcome: "acked" (gone on that board), "pending" or
-    "retry" (not reached yet: the outbox keeps trying), or the node's refusal. attempt numbers the request, so a
-    refused try can be made again later. Raises PlacementError when this board is not a master or the node is
-    unknown."""
-    rt = active_runtime()
-    if rt is None or not rt.cfg.runs_master:
-        raise PlacementError("federation is off on this board: set it to master in Settings first")
-    node = str(node or "").strip().lower()
-    if node not in rt.cfg.peers:
-        raise PlacementError(f"{node or 'no board'} is not one of this board's nodes")
-    tid = str(thread_id or "").strip()
-    if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.:-]{0,95}", tid):
-        raise PlacementError("a placed thread's id is 1-96 letters, digits, '.', ':', '_' or '-'")
-    d = rt.outbox.enqueue(node, tid, "thread.delete", {"reason": " ".join(str(why or "").split())[:200]},
-                          request_id=f"retire-{tid}-{max(1, int(attempt))}")
-    rt.outbox.drain_target(node)
-    return str((rt.repository.get_outbox_item(d["delivery_id"]) or {}).get("outcome") or "pending")
-
-
-def place_on_node(node: str, title: str, text: str, *, engine: str = "", thread_id: str = "") -> dict[str, Any]:
+def place_on_node(node: str, title: str, text: str, *, engine: str = "") -> dict[str, Any]:
     """Make a thread on one of the master's nodes and hand it its first message, through the outbox.
 
     The thread runs in that board's cloud (thread.create carries cloud: true), and the node's own guard still holds
     any local run for its owner's click. Delivery is tried at once; a node that can't be reached gets the commands
-    from the outbox loop later. Raises PlacementError when this board is not a master or the node is unknown.
-    thread_id: a caller's stable id: a retried placement is the same outbox request (its
-    request_id repeats), so the node gets one thread, not two."""
+    from the outbox loop later. Raises PlacementError when this board is not a master or the node is unknown."""
     rt = active_runtime()
     if rt is None or not rt.cfg.runs_master:
         raise PlacementError("federation is off on this board: set it to master in Settings first")
@@ -1479,9 +1456,7 @@ def place_on_node(node: str, title: str, text: str, *, engine: str = "", thread_
     text = str(text or "").strip()
     if not text:
         raise PlacementError("the thread needs a first message")
-    tid = str(thread_id or "").strip() or f"{rt.cfg.board_id[:40]}-{uuid.uuid4().hex[:8]}"   # names the placing board
-    if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.:-]{0,95}", tid):
-        raise PlacementError("a placed thread's id is 1-96 letters, digits, '.', ':', '_' or '-'")
+    tid = f"{rt.cfg.board_id[:40]}-{uuid.uuid4().hex[:8]}"   # its name says which board placed it
     payload: dict[str, Any] = {"title": " ".join(str(title or "").split())[:200], "cloud": True}
     if engine:
         payload["engine"] = engine
