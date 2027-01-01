@@ -82,7 +82,6 @@ def open_stats(page):
     with page.expect_response(lambda r: r.url.split("?", 1)[0].endswith("/api/quota") and r.ok, timeout=30000):
         page.locator("#dash-open").click()
     expect(page.locator("#dash")).to_be_visible()
-    page.locator(".stats-tabs").get_by_role("tab", name="latency").click()      # cycle times and quota sit on the latency tab
     section = page.locator('[data-cy="cycles"]')
     expect(section.locator(".cy-grid")).to_be_visible(timeout=20000)
     expect(page.locator('[data-cy="quota"] h3')).to_be_visible()

@@ -1327,9 +1327,7 @@ class Layout(unittest.TestCase):
         # 8 Dec: four windows on one screen, the text box sat below the window's edge
         foot = HTML.index('<div class="panel-foot" id="panel-foot">')
         self.assertLess(foot, HTML.index('id="dock"'))
-        # the thread chat's text box lives in the right canvas (the cards take it into the panel); Super's stays left
-        self.assertLess(HTML.index('<div class="composer super-composer"'), HTML.index("</aside>"))
-        self.assertLess(HTML.index('<section class="rchat"'), HTML.index('<div class="composer" id="composer"'))
+        self.assertLess(HTML.index('<div class="composer"'), HTML.index("</aside>"))
         narrow = CSS[CSS.index("@media (max-width:820px)"):]
         self.assertIn(".panel-foot{position:fixed;left:0;right:0;bottom:0;", narrow)
         self.assertIn(".frame{padding-bottom:calc(var(--foot-h,150px) + 12px)}", narrow)
@@ -1756,8 +1754,7 @@ class Screens(unittest.TestCase):
         workspace = HTML.split('<main class="workspace">')[1].split("</main>")[0]
         self.assertIn('id="scr-feed"', panel)                          # in the panel, beside the chat
         self.assertNotIn('id="screens"', workspace)                    # not in place of the table
-        self.assertIn('id="scr-actions"', HTML.split('<section class="rchat"')[1].split("</section>\n\n")[0])
-        self.assertIn('home=on?document.querySelector(".panel"):$("rchat")', PAGE)   # the cards take the foot into the panel
+        self.assertIn('id="scr-actions"', panel)
         self.assertNotIn('id="view-switch"', workspace)                 # the top bar has no screens button
         self.assertIn('id="panel-view"', panel)
         self.assertIn("scroll-snap-type:x mandatory", CSS)
@@ -2057,7 +2054,7 @@ class Dashboard(unittest.TestCase):
     def test_page_has_the_button_and_the_view(self):
         bridge = HTML.split('<nav class="bridge"', 1)[1].split("</nav>", 1)[0]
         self.assertIn('id="dash-open" data-view-go="stats" aria-pressed="false" aria-label="stats" data-tip="stats · 3"', bridge)
-        self.assertIn('<section class="dash" id="dash" data-tab="overview" hidden aria-label="stats">', HTML)
+        self.assertIn('<section class="dash" id="dash" hidden aria-label="stats">', HTML)
         self.assertIn("body.in-dash .table-container", CSS)
 
     def test_the_page_says_what_the_period_changes_and_opens_at_its_top(self):
@@ -2066,7 +2063,7 @@ class Dashboard(unittest.TestCase):
         h = self.html()
         self.assertIn("each number is its average over the 7 days up to now; the period above sets how far back", h)
         self.assertIn("threads worked on in the last 7 days", h)
-        self.assertIn("body.in-dash .threads-tabs{display:none}", CSS)     # the stats show their own tabs in its place
+        self.assertIn('body.in-dash .tab[aria-selected="true"]{color:var(--muted);background:none', CSS)
         show = PAGE[PAGE.index("function dashShow("):PAGE.index("dashLoad(); } }", PAGE.index("function dashShow("))]
         self.assertIn('scrollIntoView({block:"start"})', show)
 
@@ -2074,10 +2071,10 @@ class Dashboard(unittest.TestCase):
         # the page reloads itself when the board's files change; the open stats, their period and filters come back
         mem = "const store={}; const sessionStorage={setItem:(k,v)=>{store[k]=v;},getItem:k=>store[k]??null};"
         body = "\n".join([mem, const("DASH_KEY"), func("dashKeep"), func("dashKept"),
-                          "let dashOn=true, dashTab='latency'; const dashQ={period:'day',by:'repo',f:{engine:'codex'}}; dashKeep();",
+                          "let dashOn=true; const dashQ={period:'day',by:'repo',f:{engine:'codex'}}; dashKeep();",
                           "const a=dashKept(); store[DASH_KEY]='{broken'; const b=dashKept();",
                           "console.log(JSON.stringify([a,b]));"])
-        self.assertEqual(run(body), [{"on": True, "q": {"period": "day", "by": "repo", "f": {"engine": "codex"}}, "tab": "latency"}, None])
+        self.assertEqual(run(body), [{"on": True, "q": {"period": "day", "by": "repo", "f": {"engine": "codex"}}}, None])
         boot = PAGE[PAGE.index('const kept=dashKept();'):PAGE.index("dashShow(true); }")]
         self.assertIn("if(kept&&kept.on)", boot)
         self.assertIn("dashKeep();", PAGE[PAGE.index("function dashShow("):PAGE.index("function dashShow(") + 600])
@@ -2120,9 +2117,8 @@ class ReplyFromNeedsYou(unittest.TestCase):
         ])
         self.assertEqual(run(body), [{"id": "T1", "status": "need"}, {"id": "T1", "status": "working"}])
 
-    def test_needs_you_keeps_the_open_chat(self):
-        # the right canvas stays on the thread the user answered: no jump back to the orchestrator
-        self.assertEqual(self.after_send("need"), "T1")
+    def test_needs_you_goes_back_to_the_orchestrator(self):
+        self.assertEqual(self.after_send("need"), "ORCH")
 
     def test_a_working_thread_keeps_the_panel(self):
         self.assertEqual(self.after_send("working"), "T1")
