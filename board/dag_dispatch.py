@@ -28,6 +28,8 @@ Hardening (docs/dag-hardening-audit.md maps each guard to a failure mode of the 
   may have made, and remote placements carry a deterministic thread id, so a retry never makes a duplicate.
 - restart reconciliation: reconcile() (every round of the board's loop) rolls back a dispatch a restarted or crashed
   process left half made, releases nothing it cannot account for, and applies the on_failure "cancel" policy.
+- remote rollback: a remote node placed before a rollback is taken back at once (a thread.delete through the
+  federation outbox) and, while its board hasn't acknowledged that, again by reconcile() with backoff.
 - start bursts: startwhen.due starts at most startwhen.START_BURST threads per round, so a finished wave doesn't
   start fifty runs (and fifty cloud launches) in one instant.
 """
@@ -67,6 +69,8 @@ RETRY_MAX_S = 4.0
 MAX_DISPATCHES_PER_ID = 3           # a rolled-back dag_id may be sent this often in all
 REDISPATCH_BACKOFF_S = 30.0         # ... each time after REDISPATCH_BACKOFF_S * 2 ** (attempts - 1)
 IDEMPOTENCY_WINDOW_S = 120.0        # the same spec without a dag_id, by the same actor, in this window: a retry
+ORPHAN_BACKOFF_S = 30.0             # an orphaned remote node is retired again after this, doubling
+ORPHAN_BACKOFF_MAX_S = 3600.0       # ... up to this: it is retried until its board says it is gone
 PENDING_LEASE_S = 900.0             # a dispatch pending longer than this is taken for crashed and rolled back
 BOOT = uuid.uuid4().hex             # this process: a pending dispatch of another process was cut off by a restart
 _sleep: Callable[[float], None] = time.sleep     # tests put a recorder here
@@ -587,6 +591,17 @@ class BoardDispatchBackend:
     def spawn_orchestrator(self, tids: list[str], *, summary: str, batch_id: str, actor: str) -> dict[str, Any]:
         return multi_orch.spawn_scoped(tids, summary=summary, batch_id=batch_id, actor=actor)
 
+    def retire_remote(self, entry: dict[str, Any], *, why: str, attempt: int) -> bool:
+        """Take back a remote node of a rolled-back DAG (federation.retire_placed: a thread.delete through the
+        outbox). True once its board acknowledged it; False while it is not reached or refused (tried again)."""
+        from . import federation
+        try:
+            outcome = federation.retire_placed(str(entry.get("board") or ""), str(entry.get("thread") or ""), why,
+                                               attempt=attempt)
+        except federation.PlacementError:
+            return False
+        return outcome == "acked"
+
     def place_remote_thread(self, node: dict[str, Any], *, dag_id: str, actor: str) -> dict[str, Any]:
         from . import federation
         engine = node["engine"] if node["engine"] in (CLAUDE, CODEX, ANTIGRAVITY) else ""
@@ -860,11 +875,13 @@ def dispatch_dag(raw_spec: Any, *, backend: DispatchBackend | None = None, actor
         **({"warnings": warnings} if warnings else {}),
     }
     if error:
-        orphans = [p for p in remote if p.get("thread")]
+        orphans = [{"board": p.get("board"), "thread": p.get("thread"), "node": p["node"]}
+                   for p in remote if p.get("thread")]
+        for entry in orphans:                      # best effort at once; reconcile() retries what is not gone
+            _retire_one(be, dag_id, entry, time.time())
         record.update({"error": textrules.short(error, 400), "failed_s": time.time(),
                        "rolled_back": True, "rolled_back_threads": rolled_back,
-                       **({"orphaned_remote": [{"board": p.get("board"), "thread": p.get("thread"), "node": p["node"]}
-                                               for p in orphans]} if orphans else {})})
+                       **({"orphaned_remote": orphans} if orphans else {})})
     with store.lock:
         box = _dags()
         box[dag_id] = record
@@ -891,7 +908,28 @@ def dispatch_dag(raw_spec: Any, *, backend: DispatchBackend | None = None, actor
     return result
 
 
+def _retire_one(be: Any, dag_id: str, entry: dict[str, Any], now_s: float) -> bool:
+    """One try to take back an orphaned remote node; updates entry (attempts, removed, next_s). Outside the lock."""
+    attempt = int(entry.get("attempts") or 0) + 1
+    gone = False
+    retire = getattr(be, "retire_remote", None)
+    if callable(retire):
+        try:
+            gone = bool(retire(entry, why=f"DAG {dag_id} was rolled back", attempt=attempt))
+        except Exception as exc:                  # a peer that errors is tried again later, never raised here
+            entry["last_error"] = textrules.short(f"{type(exc).__name__}: {exc}", 160)
+    entry["attempts"] = attempt
+    if gone:
+        entry["removed"] = store.now()
+        entry.pop("next_s", None)
+    else:
+        entry["next_s"] = now_s + min(ORPHAN_BACKOFF_MAX_S, ORPHAN_BACKOFF_S * (2 ** (attempt - 1)))
+    return gone
+
+
 def _terminal(rec: dict[str, Any]) -> bool:
+    if any(isinstance(e, dict) and not e.get("removed") for e in rec.get("orphaned_remote") or []):
+        return False                              # still taking back a remote node: kept as long as possible
     return bool(rec.get("rolled_back") or rec.get("cancelled") or rec.get("error") or rec.get("finished"))
 
 
@@ -918,15 +956,23 @@ def reconcile(now_s: float | None = None, *, backend: Any = None) -> dict[str, A
     - a held node whose DAG is not being dispatched in this process: discarded the same way (no orphan waits forever);
     - a committed DAG with on_failure "cancel" and a failed node (discarded, gone, blocked for good): every node of it
       still waiting to start is discarded, once; the record says why;
-    - a DAG all of whose local nodes ended: marked finished (so it is pruned first).
+    - a DAG all of whose local nodes ended: marked finished (so it is pruned first);
+    - a remote node of a rolled-back DAG (orphaned_remote) not yet gone: retired again through the backend
+      (federation.retire_placed), with a doubling ORPHAN_BACKOFF_S up to ORPHAN_BACKOFF_MAX_S, until its board
+      acknowledges it.
     Returns what it did."""
     now_s = time.time() if now_s is None else now_s
     be: Any = backend if backend is not None else BoardDispatchBackend()
     interrupted: dict[str, list[str]] = {}
     strays: list[str] = []
     cancels: dict[str, tuple[str, list[str]]] = {}
+    orphans: list[tuple[str, dict[str, Any]]] = []
     with store.lock:
         box = _dags()
+        for did, rec in box.items():               # remote nodes of a rolled-back DAG, until their boards drop them
+            for entry in rec.get("orphaned_remote") or []:
+                if isinstance(entry, dict) and not entry.get("removed") and now_s >= float(entry.get("next_s") or 0):
+                    orphans.append((did, dict(entry)))
         live_pending = set()
         for did, rec in box.items():
             if not rec.get("pending"):
@@ -967,6 +1013,14 @@ def reconcile(now_s: float | None = None, *, backend: Any = None) -> dict[str, A
                 rec["cancelled"] = {"at": store.now(), "because": failed, "threads": waiting_tids}
                 cancels[did] = (", ".join(failed), waiting_tids)
     done: dict[str, Any] = {"rolled_back": {}, "strays": [], "cancelled": {}}
+    for did, entry in orphans:
+        if _retire_one(be, did, entry, now_s):
+            done.setdefault("retired_remote", []).append(f"{entry.get('board')}/{entry.get('thread')}")
+        with store.lock:                           # written back by identity: the record may have been pruned
+            owner = _dags().get(did) or {}
+            for kept in owner.get("orphaned_remote") or []:
+                if kept.get("board") == entry.get("board") and kept.get("thread") == entry.get("thread"):
+                    kept.update(entry)
     for did, tids in interrupted.items():
         gone = be.rollback(tids, f"DAG {did} was rolled back: its dispatch was cut off (a restart or a crash)")
         with store.lock:
@@ -982,7 +1036,9 @@ def reconcile(now_s: float | None = None, *, backend: Any = None) -> dict[str, A
     for did, (why, tids) in cancels.items():
         done["cancelled"][did] = [tid for tid in tids
                                   if startwhen.discard(tid, "rule", f"DAG {did} was cancelled: {why} failed")]
-    if done["rolled_back"] or done["strays"] or done["cancelled"]:
+    if orphans:
+        store.save_and_push()
+    if done["rolled_back"] or done["strays"] or done["cancelled"] or done.get("retired_remote"):
         store.log_decision({"thread": "ORCH", "decision": "dag-reconciled", "source": "rule",
                             "message": textrules.short(json.dumps(done, sort_keys=True), 240)})
         store.save_and_push()
@@ -1089,5 +1145,7 @@ def dag_status(dag_id: str = "") -> dict[str, Any]:
                     "current_wave": next((w["wave"] for w in waves if not w["complete"]), None),
                     "waves": waves, "nodes": views, **({"error": rec["error"]} if rec.get("error") else {}),
                     **({"warnings": rec["warnings"]} if rec.get("warnings") else {}),
-                    **({"cancelled": rec["cancelled"]} if rec.get("cancelled") else {})})
+                    **({"cancelled": rec["cancelled"]} if rec.get("cancelled") else {}),
+                    **({"orphaned_remote": [dict(e) for e in rec["orphaned_remote"]]}
+                       if rec.get("orphaned_remote") else {})})
     return out[0] if dag_id else {"dags": out}

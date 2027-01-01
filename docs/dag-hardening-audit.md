@@ -259,10 +259,33 @@ The state machine had no transition for fail combined with max continuations.
 
 ## Limits that remain
 
-- A remote node placed before a local failure cannot be un-placed from here. The rollback records it under
-  `orphaned_remote` (board and thread), so an operator or the peer's own policy can discard it.
-- The `threads/new` fallback in `HttpDagAdapter._dispatch_by_waves` is for boards without `/api/dag/dispatch`, and
-  it has no transaction. It now passes `repo`/`repos`, but a failure part-way through still leaves the nodes
-  already made. Boards with the DAG route take the transactional path.
-- `START_BURST` caps starts per round, not per hour. Rate limits per provider remain the job of the quota and
-  route layers.
+Two limits listed here earlier are now closed:
+
+- **Orphaned remote nodes are taken back.** When a rollback happens after a remote node was placed, the node is
+  retired at once: `BoardDispatchBackend.retire_remote` sends a `thread.delete` through the federation outbox
+  (`federation.retire_placed`). If the peer does not acknowledge it (unreachable, refused, or an error), the entry
+  stays under `orphaned_remote` in the DAG record. `reconcile()` then retries it on every loop round once its
+  backoff has passed (`ORPHAN_BACKOFF_S`, doubling up to `ORPHAN_BACKOFF_MAX_S`), with no attempt limit, until the
+  peer acknowledges it (`removed`). A record that still has such an entry is never pruned first, and `dag_status`
+  shows the entries. Tests: `OrphanedRemoteRollback.*` and
+  `RealFederationRetire.test_the_board_backend_retires_through_a_real_outbox_until_the_peer_acks`.
+- **The `threads/new` fallback is all or nothing.** This is `HttpDagAdapter._dispatch_by_waves`, used for boards
+  without `/api/dag/dispatch`.
+  - Every node is created waiting. Edges become `goal_reached` waits. A wave with no edges into it waits for the
+    previous wave to answer, instead of the adapter blocking until those runs end. The first wave waits on a time
+    `FALLBACK_HOLD_S` ahead.
+  - Once every node exists, the first wave is started through `/api/threads/start-when`.
+  - If a node fails part-way, every thread made so far is discarded through the same route, and the error names any
+    thread that could not be discarded.
+  - Tests: `FallbackAllOrNothing.*`, which run against the board's real HTTP handler.
+
+What remains:
+
+- A remote peer can refuse `thread.delete`, for example when the master's key does not have the peer's owner role.
+  Such an entry is retried with capped backoff indefinitely, and it stays visible under `orphaned_remote` until
+  someone removes that thread on the peer.
+- The fallback's stagger waits on at most `FALLBACK_MAX_CONDS` (10) threads of the previous wave. This is the limit
+  on start conditions per thread, so a wider previous wave staggers on its first ten threads only. If the commit
+  cannot start a first-wave thread, the error says so, and that thread starts by itself when its hold time passes.
+- `START_BURST` caps starts per round, not per hour. Rate limits per provider remain the job of the quota and route
+  layers.
