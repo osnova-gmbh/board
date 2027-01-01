@@ -25,6 +25,7 @@ from collections.abc import Callable
 from typing import Any, Protocol
 
 from . import batches, fence, multi_orch, startwhen, store, textrules
+from .engines.caps import ANTIGRAVITY, CLAUDE, CODEX
 
 MAX_DAG_NODES = 50
 MAX_DAGS_KEPT = 100
@@ -104,7 +105,7 @@ def route_node_model(node: dict[str, Any], *, prefer_fast_models: bool = True) -
     explicit = str(node.get("model") or "").strip()
     if explicit:
         return explicit
-    if str(node.get("engine") or "claude").lower() != "claude" or not prefer_fast_models:
+    if str(node.get("engine") or CLAUDE).lower() != CLAUDE or not prefer_fast_models:
         return ""
     size = str(node.get("size") or "small").lower()
     if size == "tiny" or str(node.get("complexity") or "").lower() == "trivial":
@@ -211,7 +212,7 @@ def _defaults(raw: Any) -> dict[str, Any]:
     return {
         "repo": _str(raw.get("repo"), "defaults.repo", limit=200),
         "cwd": _str(raw.get("cwd"), "defaults.cwd", limit=500),
-        "engine": (_str(raw.get("engine"), "defaults.engine") or "claude").lower(),
+        "engine": (_str(raw.get("engine"), "defaults.engine") or CLAUDE).lower(),
         "cloud": _bool(raw.get("cloud"), "defaults.cloud", True),
         "effort": effort,
         "dep_condition": _choice(raw.get("dep_condition"), "defaults.dep_condition", DEP_CONDITIONS, "goal_reached"),
@@ -383,7 +384,6 @@ class BoardDispatchBackend:
         import pathlib
 
         from . import agents, cloud, threads
-        from .engines.caps import ANTIGRAVITY, CLAUDE, CODEX
         engine, model, why = agents.pick_engine(node["engine"], node["model"] or None)
         if why:
             raise DagError(f"node {node['id']}: {why}")
@@ -480,7 +480,7 @@ class BoardDispatchBackend:
 
     def place_remote_thread(self, node: dict[str, Any], *, dag_id: str, actor: str) -> dict[str, Any]:
         from . import federation
-        engine = node["engine"] if node["engine"] in ("claude", "codex", "antigravity") else ""
+        engine = node["engine"] if node["engine"] in (CLAUDE, CODEX, ANTIGRAVITY) else ""
         text = node["first_message"].rstrip() + f"\n\n(DAG {dag_id}, node {node['id']}, placed by {actor})"
         try:
             return federation.place_on_node(node["target"], node["title"], text, engine=engine)
