@@ -286,3 +286,32 @@ class TestSuperAgent(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestSuperFederatedRollup(unittest.TestCase):
+    def test_federated_nodes_join_the_registry_rollup_by_name_and_escalate_when_unhealthy(self):
+        from board import federation
+        registry = fleet.Registry(config.STATE_FILE.with_name("board.db"))
+        registry.put("vps-east-1", state="healthy", address="192.0.2.9", tailnet_host="vps-east-1")
+        registry.put("peer-a", state="healthy", address="192.0.2.10", tailnet_host="peer-a")
+        view = {"role": "master", "board": "main", "summary": {"boards_total": 3},
+                "nodes": [{"board": "main", "self": True, "healthy": True},
+                          {"board": "peer-a", "self": False, "healthy": False},
+                          {"board": "peer-b", "self": False, "healthy": True}], "threads": []}
+        real = federation.fleet_view
+        federation.fleet_view = lambda **_: view
+        try:
+            roll = super_agent._safe_fleet_rollup()
+        finally:
+            federation.fleet_view = real
+        self.assertEqual(roll["unhealthy"], ["peer-a"], "a federated peer overrides its registry row by name")
+        self.assertEqual(roll["total"], 4)                           # vps-east-1 + main + peer-a + peer-b, no duplicate
+        self.assertEqual(roll["healthy"], 3)
+        self.assertEqual(roll["federated_role"], "master")
+        self.assertEqual(len(roll["federated_nodes"]), 3)
+        self.assertEqual(roll["federated_summary"], {"boards_total": 3})
+
+    def test_a_board_without_federation_keeps_the_registry_only_rollup(self):
+        roll = super_agent._safe_fleet_rollup()
+        self.assertNotIn("federated_role", roll)
+        self.assertEqual(set(roll) & {"total", "healthy", "unhealthy"}, {"total", "healthy", "unhealthy"})
