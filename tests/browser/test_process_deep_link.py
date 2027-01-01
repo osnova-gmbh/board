@@ -1,6 +1,7 @@
 """A recurring process's green button is a deep app link: run the morning report process on a live board, click
-"view report" on its thread under needs you, and the stats canvas opens on its morning report tab in place (no modal,
-no reply sent), the run is acked and the same thread settles into done; the next run reopens that same thread."""
+"view report" on its thread under needs you, and the stats canvas app opens on its morning report tab in place (no
+dialog, no reply sent), the run is acked and the same thread settles into done; the next run reopens that same thread,
+and the link in the address opens the tab too."""
 import os
 import sys
 from pathlib import Path
@@ -35,12 +36,11 @@ def test_view_report_button_opens_the_stats_morning_report_tab_in_place(tmp_path
 
         button.click()
         expect(page.locator("#dash")).to_be_visible()
-        expect(page.locator('[data-dash-tab="morning-report"]')).to_have_attribute("aria-selected", "true")
+        expect(page.locator('.stats-tabs [data-stab-go="morning"]')).to_have_attribute("aria-selected", "true")
         assert page.evaluate("location.hash") == "#app/stats/morning-report"
-        report = page.locator("#dash-report #morning-report-view")
-        expect(report).to_be_visible()
+        expect(page.locator("#dash-morning")).to_be_visible()
         expect(page.locator("#mr-sum")).not_to_have_text("loading the report…", timeout=15000)
-        assert page.evaluate("document.querySelector('#morning-report-view').matches(':modal')") is False
+        assert page.evaluate("document.querySelectorAll('dialog[open]').length") == 0, "no pop-up"
         expect(page.locator("#dash-body")).to_be_hidden()
         capture(page, [], "process-deep-link-report.png", "stats canvas, morning report tab")
 
@@ -51,14 +51,17 @@ def test_view_report_button_opens_the_stats_morning_report_tab_in_place(tmp_path
         assert state["threads"][tid]["status"] == "done"
         assert not [m for m in state["messages"] if m.get("thread") == tid and m.get("text") == "view report"]
 
-        # back to the table: the report returns to its dialog, the overview tab is a click away
+        # another stats tab follows in the address; leaving the stats app drops the app link
+        page.locator('.stats-tabs [data-stab-go="latency"]').click()
+        assert page.evaluate("location.hash") == "#app/stats/latency"
         page.locator("#dash-open").click()
         expect(page.locator("#dash")).to_be_hidden()
-        assert page.evaluate("document.querySelector('#morning-report-view').parentElement === document.body")
+        assert not page.evaluate("location.hash").startswith("#app/")
 
         # the next run lands on the same thread, back under needs you; the address alone opens the tab too
         assert _run(page, url)["thread"] == tid
         expect(row.locator("button[data-act-opt]", has_text="view report")).to_be_visible(timeout=15000)
         page.goto(url + "/#app/stats/morning-report")
-        expect(page.locator("#dash-report #morning-report-view")).to_be_visible()
+        expect(page.locator("#dash-morning")).to_be_visible()
+        expect(page.locator('.stats-tabs [data-stab-go="morning"]')).to_have_attribute("aria-selected", "true")
         browser.close()

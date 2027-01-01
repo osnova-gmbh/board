@@ -390,12 +390,15 @@ def test_live_emitters_owner_kpis_and_http_stats_endpoint():
             body = json.load(resp)
 
             metrics = body["scorecard"]["current"]["metrics"]
-            # Decisions per thread: 3 work decisions (T1 ask-user, T1 complete, T2 complete) / 3 active work threads = 1.0
-            assert metrics["decisionsPerThread"]["value"] == 1.0
-            assert metrics["decisionsPerThread"]["decisionsScope"] == {"work": 3, "orch": 1, "stale": 0}
-            # Decisions per day: 4 total user decisions / 7 days
-            assert round(metrics["decisionsPerDay"]["value"], 2) == round(4 / 7, 2)
-            assert metrics["decisionsPerDay"]["numerator"] == 4
+            # Decisions reaching the owner: only the two unanswered ask-user escalations (T1, ORCH); the two
+            # completions are automated and never counted. Per thread: 1 on work / 3 active work threads.
+            assert abs(metrics["decisionsPerThread"]["value"] - 1 / 3) < 1e-9
+            assert metrics["decisionsPerThread"]["decisionsScope"] == {"work": 1, "orch": 1, "stale": 0}
+            # Decisions per day: 2 open escalations / 7 days
+            assert round(metrics["decisionsPerDay"]["value"], 2) == round(2 / 7, 2)
+            assert metrics["decisionsPerDay"]["numerator"] == 2
+            assert (metrics["decisionsPerDay"]["ownerActions"], metrics["decisionsPerDay"]["openEscalations"]) == (0, 2)
+            assert metrics["decisionsPerDay"]["automatedEvents"] == 2
 
             # Power of the Swarm: PR #10 (T1 large=3) + T2 non-PR completion (medium=2) = 5 pts (T1 NOT double counted!)
             pow_m = metrics["powerOfSwarm"]

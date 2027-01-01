@@ -75,6 +75,10 @@ def check_tiles(page):
     for kicker in ("North star · output", "North star · autonomy", "Efficiency · cost", "Quality · CI"):
         expect(page.locator(".sc-grid > details .sc-kicker").filter(has_text=kicker)).to_have_count(1)
     expect(page.locator(".sc-grid > details summary .sc-line")).to_have_count(4)
+    formula = page.locator("[data-decisions-formula]")      # the owner-burden formula is on the tile itself
+    expect(formula).to_contain_text("0 owner clicks/answers + ")
+    expect(formula).to_contain_text("open escalations awaiting you")
+    expect(formula).to_contain_text("automated completions/parks excluded")
     # the "more" line sits at the bottom of every tile, at the same height across a row
     more = boxes(page, ".sc-grid > details summary .sc-more")
     rows: dict[int, list[float]] = {}

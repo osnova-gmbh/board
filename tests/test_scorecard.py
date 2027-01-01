@@ -426,3 +426,78 @@ def test_a_measurement_recorded_in_the_same_clock_tick_is_in_the_summary_until_n
     quality.record(coldLoadMs=123)
     assert quality.summary()["coldLoadMs"] == 123
     assert "coldLoadMs" not in quality.summary(lo=0, hi=1_800_000_000.0)      # an explicit window still ends before its end
+
+
+def test_decisions_reaching_you_excludes_automated_completions_and_parks():
+    now = 1_800_000_000.0
+    facts = _split_facts(now)
+    auto = [{"at": now - 10 - i, "thread": "T1" if i % 2 else "T2", "why": "done" if i < 100 else "engine"} for i in range(120)]
+    facts["stats"] = {**facts["stats"], "events": [], "automatedEvents": auto, "escalations": [], "ownerActions": []}
+    zero = scorecard.window(facts, now - m.DAY, now)["metrics"]
+    for key in ("decisionsPerDay", "decisionsPerThread"):
+        assert zero[key]["numerator"] == 0 and zero[key]["value"] == 0
+        assert zero[key]["automatedEvents"] == 120 and zero[key]["ownerActions"] == 0 and zero[key]["openEscalations"] == 0
+    assert zero["decisionsPerDay"]["automatedBy"]["done"] == 100
+    facts["stats"] = {**facts["stats"],
+                      "events": [{"at": now - 50, "thread": "T1", "why": "owner"}, {"at": now - 40, "thread": "T1", "why": "escalation"}],
+                      "escalations": [{"at": now - 40, "thread": "T1", "kind": "ask", "answered": False},
+                                      {"at": now - 70, "thread": "T1", "kind": "ask", "answered": True}]}
+    real = scorecard.window(facts, now - m.DAY, now)["metrics"]["decisionsPerDay"]
+    assert (real["numerator"], real["ownerActions"], real["openEscalations"], real["escalationsToOwner"]) == (2, 1, 1, 2)
+
+
+# ---- formula audit regressions (docs/stats-formula-audit.md) -------------------------------------------------------
+
+def _swarm_facts(now, merge_at, complete_at, sizes=None):
+    iso = lambda at: time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(at))
+    lines = [dict(thread="T1", decision="complete", source="rule", at=iso(complete_at), _at=complete_at)]
+    rows = [row("merge", "o/r#1", merge_at, repo="o/r", pr=1, thread="T1")]
+    runs = [dict(run="r1", thread="T1", kind="work", at=now - 100, end=now - 90)]
+    stats = {"events": [], "answers": [], "sizes": sizes or {"T1": ("large", False)}, "ownerActions": []}
+    return {"at": now, "runList": runs, "runTimes": [r["at"] for r in runs], "runs": {}, "quality": rows, "history": [],
+            "gens": {}, "decisions": lines, "splitLines": [], "stats": stats, "baselines": {}}
+
+
+def test_a_thread_is_scored_once_even_when_its_merge_and_completion_fall_in_different_windows():
+    now = 1_800_000_000.0
+    # completed one day before the window's start, merged inside it: the merge scores 3 points, the completion none
+    facts = _swarm_facts(now, merge_at=now - 100, complete_at=now - 2 * m.DAY)
+    day = scorecard.window(facts, now - m.DAY, now)["metrics"]["powerOfSwarm"]
+    assert day["swarmPoints"] == 3 and day["components"]["completedThreadsWithoutPR"] == 0
+    # completed inside the window, merged a day later (after the window): the completion is not scored on its own
+    facts = _swarm_facts(now, merge_at=now + m.DAY, complete_at=now - 100)
+    day = scorecard.window(facts, now - m.DAY, now)["metrics"]["powerOfSwarm"]
+    assert day["swarmPoints"] == 0 and day["components"]["completedThreadsWithoutPR"] == 0
+    # a completion with no pull request anywhere still scores its size
+    facts = _swarm_facts(now, merge_at=now - 100, complete_at=now - 100)
+    facts["quality"] = []
+    day = scorecard.window(facts, now - m.DAY, now)["metrics"]["powerOfSwarm"]
+    assert day["swarmPoints"] == 3 and day["components"]["completedThreadsWithoutPR"] == 1
+
+
+def test_sizes_that_went_through_json_still_weigh_the_pull_request():
+    now = 1_800_000_000.0
+    facts = _swarm_facts(now, merge_at=now - 100, complete_at=now - 100, sizes={"T1": ["hierarchical", False]})
+    assert scorecard.window(facts, now - m.DAY, now)["metrics"]["powerOfSwarm"]["swarmPoints"] == 4
+
+
+def test_card_wait_counts_each_card_once_and_never_goes_negative():
+    now = 1_800_000_000.0
+    facts = _split_facts(now)
+    facts["stats"]["cards"] = [
+        {"at": now - 600, "thread": "T1", "end": now - 300, "waiting": True},      # has an end: waited 5 minutes, not pending too
+        {"at": now - 500, "thread": "T1", "end": now - 600, "waiting": False},     # ended before it began (clock skew): missing
+        {"at": now - 100, "thread": "T2", "end": None, "waiting": True},           # still waiting
+    ]
+    wait = scorecard.window(facts, now - m.DAY, now)["metrics"]["cardWaitMinutes"]
+    assert (wait["value"], wait["pending"], wait["cards"]) == (5, 1, 3)
+    assert wait["coverage"]["missing"] == 1
+
+
+def test_token_shares_below_zero_count_as_nothing():
+    run = dict(run="a", thread="T1", engine="claude", model="m", at=5, end=15, kind="work",
+               use={"m": {"in": -50, "cw": 10, "out": 20, "cr": -5, "usd": -1.0}})
+    window = tokenstats.window({"a": run}, [], [], 0, 100)
+    total = window["totals"]
+    assert (total["new"], total["cacheWrite"], total["output"], total["cacheRead"]) == (0, 10, 20, 0)
+    assert total["knownUSD"] in (0, 0.0, None) or total["knownUSD"] >= 0
