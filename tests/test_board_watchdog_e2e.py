@@ -26,7 +26,7 @@ from board.daemons.leases import RunLease
 from board.daemons.outbox import enqueue_command
 from board.daemons.supervisor import Supervisor
 from board.daemons.watchdog import read_run_snapshot, split_daemons_enabled, sync_run_leases_into_state
-from board.db import SqliteBoardStore
+from board.db import FinishedMessageConflict, SqliteBoardStore, message_finished
 
 ROOT = Path(__file__).resolve().parents[1]
 CUT_OFF_ANSWER = "the run ended while the board was down."     # board.store.CUT_OFF_ANSWER, without importing the store
@@ -411,3 +411,80 @@ def test_board_watchdog_cancel_steer_and_failed_final_event(tmp_path: Path) -> N
     finally:
         daemon.drain()
         stand.stop_all()
+
+
+def test_board_watchdog_sync_never_mutates_persisted_finished_message(stand: Stand) -> None:
+    seed_board(stand)
+    m1 = {"id": "M1", "thread": "T1", "from": "user", "text": "run the detached agent", "state": "stopped",
+          "at": "2026-12-31T19:00:00", "answeredAt": "2026-12-31T19:00:01", "answer": CUT_OFF_ANSWER}
+    seed = json.loads((stand.data / "state.json").read_text(encoding="utf-8"))
+    seed["messages"] = [m1]
+    seed["threads"]["T1"].update(run="idle", status="need", cutOff="M1")
+    stand.db.write_state(seed)
+    (stand.data / "state.json").unlink()
+    assert message_finished(m1)
+
+    stand.watchdog("1", 3000)
+    stand.dispatch()
+    paused = stand.wait_paused()
+    server = BoardServer(stand, free_port())
+    first = server.start()
+    page = until(server.state, lambda p: _thread(p, "T1").get("run") == "running", what="T1 running on server #1")
+    assert not _thread(page, "T1").get("cutOff")
+
+    def persisted() -> dict[str, dict[str, Any]]:
+        state = held(stand.db.read_state())
+        return {m["id"]: m for m in state["messages"] if isinstance(m, dict)}
+
+    def assert_unchanged(got: dict[str, Any]) -> None:       # board.db adds bookkeeping keys such as principal
+        assert {k: got.get(k) for k in m1} == m1
+
+    def no_conflict() -> None:
+        assert "FinishedMessageConflict" not in (stand.data / "server.log").read_text(errors="replace")
+
+    until(persisted, lambda got: got.get("wd-run-1", {}).get("state") == "running", what="wd-run-1 running")
+    assert_unchanged(persisted()["M1"])
+    no_conflict()
+
+    first.kill()
+    first.wait(timeout=15)
+    assert alive(paused) is True
+    server.start()
+    page = server.state()
+    t1 = _thread(page, "T1")
+    assert t1.get("run") == "running" and not t1.get("cutOff"), t1
+    no_conflict()
+
+    stand.resume.touch()
+    done = stand.wait_completed()
+    assert done.state == "completed"
+    stand.assert_exact_lines(done)
+    page = until(server.state, lambda p: _thread(p, "T1").get("run") == "idle", what="T1 idle")
+    assert "cutOff" not in _thread(page, "T1")
+    final = until(persisted, lambda got: got.get("wd-run-1", {}).get("state") == "answered", what="wd-run-1 answered")
+    assert f"after {LINES} events" in final["wd-run-1"]["answer"]
+    assert_unchanged(final["M1"])
+    no_conflict()
+
+
+def test_board_watchdog_dispatch_after_answered_message_writes_cleanly(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("BOARD_DATA", str(tmp_path))
+    monkeypatch.setenv("BOARD_SPLIT_DAEMONS", "1")
+    db = SqliteBoardStore(tmp_path / "board.db")
+    done = {"id": "M0", "thread": "T1", "from": "user", "text": "earlier", "state": "answered",
+            "at": "2026-12-31T18:00:00", "answeredAt": "2026-12-31T18:00:05", "answer": "done"}
+    state: dict[str, Any] = {"threads": {"T1": {"id": "T1", "run": "idle", "status": "need", "cwd": str(tmp_path),
+                                                "driver": "board"}},
+                             "messages": [dict(done)], "permissions": []}
+    db.write_state(state)
+    leases.upsert_run_lease(db, "run-9", "T1", "local", str(tmp_path / "x.log"), agent_pid=os.getpid(), agent_start_ns=1)
+    previous = json.loads(json.dumps(state))
+    sync = sync_run_leases_into_state(db, state, CUT_OFF_ANSWER)
+    assert sync.changed and state["threads"]["T1"]["run"] == "running"
+    assert state["messages"][0] == done
+    assert [m["id"] for m in state["messages"]] == ["M0", "wd-run-9"] and state["messages"][1]["state"] == "running"
+    try:
+        db.write_state(state)
+        db.write_changes(state, previous, "test")
+    except FinishedMessageConflict as exc:                # pragma: no cover - the regression itself
+        pytest.fail(str(exc))
