@@ -4,9 +4,9 @@ The experiment engine never imports the orchestration or surface layers (tests/t
 through its public HTTP API, so this module (and board/experiments as a whole) can move into a standalone plugin:
 
   ExperimentDispatchAdapter   the protocol the runner drives: build_arm_dag, dispatch_arm, collect_arm_results
-  HttpDagAdapter              one board: POST /api/dag/dispatch, or /api/threads/new per wave when that route is absent
-  FederatedExperimentAdapter  arms on several boards: through a master's /api/dag/dispatch with target_board, or one
-                              HttpDagAdapter per arm (isolated fleet boards), with per-arm receipts and spend
+  HttpDagAdapter              one board: /api/threads/new per node in wave order, later waves waiting through start_when
+  FederatedExperimentAdapter  arms on several boards: one HttpDagAdapter per arm (isolated fleet boards), with per-arm
+                              receipts and spend
   ExperimentPluginBridge      a BoardPlugin-shaped facade (manifest_dict, handle_action) without importing board.plugins
 
 Fail closed: a loopback URL on a production port (7820 Main, 7821 Staging) is refused unless allow_live_board=True.
@@ -33,7 +33,6 @@ from .spec import ExperimentSpec, SpecError, compute_arm_summary, generate_ablat
 PRODUCTION_PORTS = frozenset({7820, 7821})
 LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost", "::1", "0.0.0.0", "[::1]"})  # noqa: S104 - names hosts to refuse, binds nothing
 RELAY_HEADER = "X-Board-Relay"
-DAG_PATH = "/api/dag/dispatch"
 NEW_THREAD_PATH = "/api/threads/new"
 START_WHEN_PATH = "/api/threads/start-when"
 FALLBACK_HOLD_S = 86400           # the threads/new fallback holds its first wave this long at most (until its commit)
@@ -135,11 +134,8 @@ def build_dag_payload(
     arm_name: str,
     arm_cfg: dict[str, Any],
     tasks: list[dict[str, Any]],
-    *,
-    target_board: str = "",
-    federated_boards: list[str] | None = None,
 ) -> dict[str, Any]:
-    """A POST /api/dag/dispatch payload for one arm: one node per task carrying the arm's engine settings."""
+    """The dispatch payload for one arm: one node per task carrying the arm's engine settings."""
     if arm_name not in spec.arms:
         raise AdapterError(f"unknown arm {arm_name!r}")
     ids = [_task_id(t, i) for i, t in enumerate(tasks)]
@@ -173,7 +169,7 @@ def build_dag_payload(
         node["cloud"] = bool(arm_cfg.get("cloud", False))
         node["where"] = "cloud" if node["cloud"] else "local"
         # where the node works: the task's own folder wins, else its repository, else the arm's; a cloud node needs a
-        # repository (board/dag_dispatch.py refuses one without), so the task's repo must reach the node
+        # repository, so the task's repo must reach the node
         if task.get("cwd"):
             node["cwd"] = str(task["cwd"])
             node.pop("repo", None)
@@ -198,12 +194,6 @@ def build_dag_payload(
         "waves": (max(waves.values()) + 1) if waves else 0,
         "nodes": nodes,
     }
-    target = str(arm_cfg.get("target_board") or target_board or "").strip()
-    if target:
-        payload["target_board"] = target
-    boards = federated_boards if federated_boards is not None else arm_cfg.get("federated_boards")
-    if isinstance(boards, list) and boards:
-        payload["federated_boards"] = [str(b) for b in boards]
     return payload
 
 
@@ -234,8 +224,6 @@ class HttpDagAdapter:
         relay_key_file: str | pathlib.Path | None = None,
         driver_key: str = "",
         evaluator: Evaluator | None = None,
-        target_board: str = "",
-        federated_boards: list[str] | None = None,
         poll_interval_s: float = 0.5,
         request_timeout_s: float = 20.0,
         name: str = "",
@@ -258,8 +246,6 @@ class HttpDagAdapter:
         if self._driver_key and not self.relay_via:
             raise AdapterError("driver_key needs relay_via")
         self.evaluator = evaluator or default_evaluator
-        self.target_board = target_board
-        self.federated_boards = list(federated_boards or [])
         self.poll_interval_s = poll_interval_s
         self.request_timeout_s = request_timeout_s
         self.name = name or self.base_url
@@ -354,9 +340,7 @@ class HttpDagAdapter:
     def build_arm_dag(
         self, spec: ExperimentSpec, arm_name: str, arm_cfg: dict[str, Any], tasks: list[dict[str, Any]]
     ) -> dict[str, Any]:
-        return build_dag_payload(
-            spec, arm_name, arm_cfg, tasks, target_board=self.target_board, federated_boards=self.federated_boards or None
-        )
+        return build_dag_payload(spec, arm_name, arm_cfg, tasks)
 
     def dispatch_arm(self, dag_payload: dict[str, Any], *, dry_run: bool = False) -> dict[str, Any]:
         receipt: dict[str, Any] = {
@@ -369,50 +353,12 @@ class HttpDagAdapter:
         }
         if dry_run:
             return {**receipt, "dry_run": True, "route": "none", "dag": dag_payload}
-        status, data = self.request("POST", DAG_PATH, dag_payload)
-        if status in (404, 405):
-            receipt["route"] = "threads/new"
-            receipt["nodes"] = self._dispatch_by_waves(dag_payload)
-            return receipt
-        if status >= 400 or not isinstance(data, dict) or data.get("ok") is False:
-            raise AdapterError(f"HTTP {status} from {DAG_PATH}: {_remote_text(json.dumps(data))}")
-        receipt["route"] = "dag/dispatch"
-        receipt["nodes"] = self._nodes_from_dag_reply(dag_payload, data)
+        receipt["route"] = "threads/new"
+        receipt["nodes"] = self._dispatch_by_waves(dag_payload)
         return receipt
 
-    def _nodes_from_dag_reply(self, dag_payload: dict[str, Any], data: dict[str, Any]) -> dict[str, dict[str, Any]]:
-        by_id = {n["id"]: n for n in dag_payload.get("nodes") or []}
-        raw = data.get("nodes") if data.get("nodes") is not None else data.get("threads")
-        rows: list[tuple[str, Any]] = []
-        if isinstance(raw, dict):
-            rows = list(raw.items())
-        elif isinstance(raw, list):
-            rows = [(str(r.get("id") or r.get("node") or ""), r) for r in raw if isinstance(r, dict)]
-        out: dict[str, dict[str, Any]] = {}
-        for node_id, val in rows:
-            if node_id not in by_id:
-                continue
-            row = val if isinstance(val, dict) else {"thread": val}
-            thread = str(row.get("thread") or row.get("thread_id") or "")
-            if not thread:
-                continue
-            board_url = str(row.get("board_url") or "").rstrip("/")
-            if board_url:
-                check_target_url(board_url, allow_live_board=self.allow_live_board)
-            out[node_id] = {
-                "thread": thread,
-                "task_id": by_id[node_id]["task_id"],
-                "board": str(row.get("board") or self.name),
-                "board_url": board_url,
-                "engine": by_id[node_id].get("engine", ""),
-            }
-        missing = sorted(set(by_id) - set(out))
-        if missing:
-            raise AdapterError(f"{DAG_PATH} returned no thread for node(s) {missing}")
-        return out
-
     def _dispatch_by_waves(self, dag_payload: dict[str, Any]) -> dict[str, dict[str, Any]]:
-        """Fallback for a board without /api/dag/dispatch: /api/threads/new per node in topological order, all or
+        """/api/threads/new per node in topological order, all or
         nothing. Every node is made waiting: a depends_on edge becomes a start_when wait on the parent thread (goal
         reached); a wave with no edges into it waits for the previous wave's threads to answer (their runs ended:
         the max_wave_width stagger, on at most FALLBACK_MAX_CONDS of them); the first wave waits on a time
@@ -583,9 +529,7 @@ class HttpDagAdapter:
 class FederatedExperimentAdapter:
     """Arms across several boards: each arm keeps its own board, receipts and spend.
 
-    Route 1 (master): every arm goes through one master board's /api/dag/dispatch with target_board (arm_targets[arm])
-    and federated_boards set, and the master places the nodes. Route 2 (per-arm): arm_adapters maps each arm to its own
-    HttpDagAdapter (for example isolated fleet boards), so arms never share a board.
+    arm_adapters maps each arm to its own HttpDagAdapter (for example isolated fleet boards), so arms never share a board.
     """
 
     adapter_name = "federated"
@@ -593,23 +537,15 @@ class FederatedExperimentAdapter:
     def __init__(
         self,
         *,
-        master: HttpDagAdapter | None = None,
-        arm_targets: Mapping[str, str] | None = None,
-        federated_boards: list[str] | None = None,
-        arm_adapters: Mapping[str, HttpDagAdapter] | None = None,
+        arm_adapters: Mapping[str, HttpDagAdapter],
     ) -> None:
-        if (master is None) == (not arm_adapters):
-            raise AdapterError("give either a master adapter or arm_adapters (one per arm), not both or neither")
-        self.master = master
-        self.arm_targets = dict(arm_targets or {})
-        self.federated_boards = list(federated_boards or [])
+        if not arm_adapters:
+            raise AdapterError("give arm_adapters (one board adapter per arm)")
         self.arm_adapters = dict(arm_adapters or {})
         self.spent_by_arm: dict[str, float] = {}
         self.receipts: dict[str, dict[str, Any]] = {}
 
     def adapter_for(self, arm_name: str) -> HttpDagAdapter:
-        if self.master is not None:
-            return self.master
         try:
             return self.arm_adapters[arm_name]
         except KeyError:
@@ -618,19 +554,12 @@ class FederatedExperimentAdapter:
     def build_arm_dag(
         self, spec: ExperimentSpec, arm_name: str, arm_cfg: dict[str, Any], tasks: list[dict[str, Any]]
     ) -> dict[str, Any]:
-        adapter = self.adapter_for(arm_name)
-        if self.master is not None:
-            target = self.arm_targets.get(arm_name, "")
-            if self.federated_boards and not target:
-                target = self.federated_boards[list(spec.arms).index(arm_name) % len(self.federated_boards)]
-            return build_dag_payload(spec, arm_name, arm_cfg, tasks, target_board=target,
-                                     federated_boards=self.federated_boards or None)
-        return adapter.build_arm_dag(spec, arm_name, arm_cfg, tasks)
+        return self.adapter_for(arm_name).build_arm_dag(spec, arm_name, arm_cfg, tasks)
 
     def dispatch_arm(self, dag_payload: dict[str, Any], *, dry_run: bool = False) -> dict[str, Any]:
         arm = str(dag_payload.get("arm") or "")
         receipt = self.adapter_for(arm).dispatch_arm(dag_payload, dry_run=dry_run)
-        receipt = {**receipt, "federated": True, "target_board": dag_payload.get("target_board", "")}
+        receipt = {**receipt, "federated": True}
         self.receipts[arm] = receipt
         return receipt
 
