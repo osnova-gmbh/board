@@ -48,7 +48,7 @@ def main(argv: list[str] | None = None) -> int:
     r.add_argument("spec")
     r.add_argument("--write-result", action="store_true", help="write result.yaml beside the spec")
 
-    d = sub.add_parser("run-dag", help="run a spec's arms as DAGs on one board or per-arm boards")
+    d = sub.add_parser("run-dag", help="plan dependencies locally and dispatch threads on one board or per-arm boards")
     d.add_argument("spec")
     d.add_argument("--tasks", required=True, help="JSON file: a list of tasks {id, title, prompt, depends_on?}")
     d.add_argument("--board-url", default="", help="board base URL")
@@ -56,7 +56,7 @@ def main(argv: list[str] | None = None) -> int:
     d.add_argument("--relay-via", default="", help="relay driver name for X-Board-Relay signing")
     d.add_argument("--relay-key-file", default="", help="the board's relay key file (the driver key is derived)")
     d.add_argument("--allow-live-board", action="store_true", help="allow production ports 7820/7821 on purpose")
-    d.add_argument("--dry-run", action="store_true", help="plan the DAGs only; send nothing")
+    d.add_argument("--dry-run", action="store_true", help="plan thread waves locally and send nothing")
     d.add_argument("--write-result", action="store_true", help="write result.yaml beside the spec")
     d.add_argument("--timeout", type=float, default=600.0, help="seconds to wait for each arm's threads")
 

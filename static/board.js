@@ -509,7 +509,7 @@
     const rowOff = rowHide(t);   // the orchestrator's row: no button its latest answer closed or a thread's row asks
     // a button already sent (or on its way) says so and can't be sent twice, here as in the chat (optMark)
     const optBtns = (t.options||[]).map((o,i)=>{ if(dropOpt(t,o)||rowOff.has(i)) return ""; const mk=optMark(t.id,o.text||o.label);
-      return `<button class="act${o.rec&&!t.complete&&!mk?" primary":""}${o.review?" review":""}${mk?" sent":""}" data-act-opt="${i}" data-thread="${esc(t.id)}" title="${esc(o.text||o.label)}"${onBoard&&!mk?"":" disabled"}>${mk?esc(mk)+" ":""}${esc(o.label)}${o.grants&&o.grants.length?` <span class="grants">· ${esc(o.grants.join(", "))}</span>`:""}</button>`; }).join("");
+      return `<button class="act${o.rec&&!t.complete&&!mk?" primary":""}${o.review?" review":""}${mk?" sent":""}" data-act-opt="${i}" data-thread="${esc(t.id)}" title="${esc(o.text||o.label)}"${(onBoard||o.deep_link)&&!mk?"":" disabled"}>${mk?esc(mk)+" ":""}${esc(o.label)}${o.grants&&o.grants.length?` <span class="grants">· ${esc(o.grants.join(", "))}</span>`:""}</button>`; }).join("");
     const doneBtn = `<button class="act${t.complete?" primary accept-button":""}" data-act-status="done" data-thread="${esc(t.id)}" title="${t.complete?"the goal is reached; accept it (the other buttons are optional extras)":"close this thread"}">${t.complete?"accept":"move to done"}</button>`;
     const acts = perms.length
       ? `<button class="act primary" data-act-perm="${esc(perms[0].id)}" data-allow="1">allow</button><button class="act" data-act-perm="${esc(perms[0].id)}" data-allow="0">deny</button>`
@@ -1105,7 +1105,7 @@
     const fixedWait=tabOf(t)==="waiting"&&waitFixed(t);
     const qBtns=doneQ+(fixedWait?[]:t.options||[]).map((o,i)=>{ if(dropOpt(t,o)||hideOpt.has(i)) return ""; const u=optMark(t.id,o.text||o.label,all);
       const idx=qSlot<OPT_KEYS.length?qSlot++:-1, hint=idx>=0&&!u&&onBoard?OPT_KEYS[idx]:"";
-      return `<button class="button${o.rec&&!u&&!doneQ?" primary":""}${o.review?" review":""}${u?" sent":""}" data-i="${i}" title="${esc(o.text||o.label)}"${idx>=0?` data-kbd-idx="${idx}" data-kbd="${esc(OPT_KEYS[idx])}"`:""} ${u||!onBoard?"disabled":""}>${hint?`<kbd class="kbd-hint" aria-hidden="true">${esc(hint)}</kbd>`:""}${u?esc(u)+" ":""}${esc(o.label)}${o.grants&&o.grants.length?` <span class="grants">· ${esc(o.grants.join(", "))}</span>`:""}</button>`; }).join("")
+      return `<button class="button${o.rec&&!u&&!doneQ?" primary":""}${o.review?" review":""}${u?" sent":""}" data-i="${i}" title="${esc(o.text||o.label)}"${idx>=0?` data-kbd-idx="${idx}" data-kbd="${esc(OPT_KEYS[idx])}"`:""} ${u||!(onBoard||o.deep_link)?"disabled":""}>${hint?`<kbd class="kbd-hint" aria-hidden="true">${esc(hint)}</kbd>`:""}${u?esc(u)+" ":""}${esc(o.label)}${o.grants&&o.grants.length?` <span class="grants">· ${esc(o.grants.join(", "))}</span>`:""}</button>`; }).join("")
       +(redecidable(t)?againBtn(t.id):"");   // where its row has it: "decide again", quietly, after the thread's own buttons
     // the orchestrator's buttons can be hidden when you dealt with them elsewhere
     const notNow=orchT&&ansRec>=0 ? `<button class="qb" data-dismiss="${esc(all[ansRec].id)}" title="hide these buttons: you've dealt with it">not now ✕</button>` : "";
@@ -1279,6 +1279,7 @@
   const MAIN_VIEW_KEY="board.mainView";
   function syncView(){
     document.body.dataset.mainView=mainView;
+    if(location.hash.startsWith("#app/")&&!location.hash.startsWith("#app/"+mainView)) history.replaceState(null,"",sel?"#"+sel:location.pathname+location.search);
     document.querySelectorAll("#bridge [data-view-go]").forEach(b=>b.setAttribute("aria-pressed",String(b.dataset.viewGo===mainView)));
     if(mainView==="boards") renderBoards();
     const app=$("who"); if(app){ const was=!app.hidden; app.hidden=mainView!=="settings";
@@ -2626,7 +2627,7 @@
     if(!matchMedia("(max-width:820px)").matches) return;
     const pane=$("rchat"); (pane&&!pane.hidden?pane:document.querySelector(".panel")).scrollIntoView({block:"start",behavior});
   }
-  function goHash(){ const h=hashThread(); if(h&&(S.threads[h]||(/^(?:T\d+|[a-f0-9-]{36})$/i.test(h)&&S.tabCounts))){ selectThread(h); revealPhonePanel(); } }
+  function goHash(){ if(location.hash.startsWith("#app/")){ openDeepLink(location.hash); return; } const h=hashThread(); if(h&&(S.threads[h]||(/^(?:T\d+|[a-f0-9-]{36})$/i.test(h)&&S.tabCounts))){ selectThread(h); revealPhonePanel(); } }
   window.addEventListener("hashchange",goHash);
   // Plugin canvases share hash navigation and the native modal focus boundary.
   const canvases = new Map();
@@ -2761,6 +2762,7 @@
       try{ await scrPost(tid,"/api/stop",{thread:tid},SLOW_WAIT); status(tid+": stopping. it ends its turn first."); }catch(err){ stopAsked.delete(tid); renderTable(); status(err.message,true); } return; }
     const ap=e.target.closest("[data-act-perm]"); if(ap){ e.stopPropagation(); ap.disabled=true; try{ await scrPost(ap.closest("[data-t]")?.dataset.t,"/api/permission",{id:ap.dataset.actPerm,allow:ap.dataset.allow==="1",always:false}); }catch(err){ ap.disabled=false; status(err.message,true); } return; }
     const ao=e.target.closest("[data-act-opt]"); if(ao){ e.stopPropagation(); const t=S.threads[ao.dataset.thread]; const o=t&&(t.options||[])[+ao.dataset.actOpt]; if(!o) return;
+      if(o.deep_link){ followDeepLink(o); return; }
       if(sel!==t.id){ selectThread(t.id); } sendOpt(t.id,o.text||o.label); return; }
     // "decide again" on a waiting row or under an open thread's answer; an older server has no /api/redecide (404)
     const rd=e.target.closest("[data-redecide]"); if(rd){ e.stopPropagation(); const id=rd.dataset.redecide; rd.disabled=true;
@@ -2779,6 +2781,7 @@
     const qb=e.target.closest(".quick .button"); if(qb&&(qb.dataset.i!=null||qb.dataset.oi!=null)){ const t=S.threads[sel]; if(!t) return;
       const m=qb.dataset.oi!=null&&msgById(qb.dataset.mid);
       const o=qb.dataset.oi!=null ? m&&(m.options||[])[+qb.dataset.oi] : (t.options||[])[+qb.dataset.i];
+      if(o&&o.deep_link){ followDeepLink(o); return; }
       if(o) sendOpt(t.id,o.text||o.label); return; }
     const ol=e.target.closest("[data-older]"); if(ol){ loadOlder(ol.dataset.older,ol); return; }
     const dx=e.target.closest("[data-dismiss]"); if(dx){ dismissed.add(dx.dataset.dismiss); saveDismissed(); renderPanel(); return; }
@@ -3174,7 +3177,7 @@
       // message on the card and is never preselected: its short label alone could hide what it sends
       (t.options||[]).forEach((o,i)=>{ if(dropOpt(t,o)||hide.has(i)) return; const mk=optMark(t.id,o.text||o.label);
         const risky=DESTRUCTIVE.test((o.label||"")+" "+(o.text||"")); if((risky||o.gen)&&!mk) warn.push(`“${o.label}” sends: ${o.text||o.label}`);
-        acts.push({grants:o.grants, label:(mk?mk+" ":"")+o.label, title:o.text||o.label, primary:!!o.rec&&!t.complete&&!mk&&!risky&&!o.gen, off:!onBoard||!!mk, path:"/api/send", body:{thread:t.id,text:o.text||o.label,by:"you",via:"button"}}); });
+        acts.push({grants:o.grants, label:(mk?mk+" ":"")+o.label, title:o.text||o.label, primary:!!o.rec&&!t.complete&&!mk&&!risky&&!o.gen, off:!(onBoard||o.deep_link)||!!mk, path:"/api/send", body:{thread:t.id,text:o.text||o.label,by:"you",via:"button"}, ...(o.deep_link?{deep:o}:{})}); });
       // a cloud task's question: no "continue" (the server refuses it), the chat takes the written answer
       if(!acts.length&&onBoard&&!base.orch&&!t.startWhen&&!t.held&&!cloudAsks(t)&&(tab!=="waiting"||(!onHold(t)&&!t.complete))) acts.push({label:"continue", primary:tab!=="waiting", path:"/api/continue", body:{thread:t.id}}); }
     // "open the chat" only when the card has no other button: the thread's id at the card's top already opens it
@@ -3367,6 +3370,7 @@
     const s=scrList.find(x=>x.key===key); if(!s) return false;
     const a=k>=0 ? s.acts[k] : {path:"/api/send",body:{thread:s.tid,text,by:"you",via:"typed"}}; if(!a||a.off) return false;
     if(a.local==="chat"){ selectThread(s.tid); setView("chat"); return true; }
+    if(a.deep){ followDeepLink(a.deep); return true; }
     if(s.state!=="open") return false;
     if(scrPending.has(key)) return false;
     scrPending.add(key); scrActions(scrIndex());
@@ -3920,6 +3924,7 @@ ${note}${d.scorecard?"</details>":""}
     document.querySelectorAll(".stats-tabs [data-stab-go]").forEach(b=>b.setAttribute("aria-selected",String(b.dataset.stabGo===t)));
     const m=$("dash-morning"); if(m) m.hidden=t!=="morning";
     const b=$("dash-body"); if(b) b.hidden=t==="morning";
+    if(dashOn&&location.hash.startsWith("#app/stats")) history.replaceState(null,"","#app/stats/"+(t==="morning"?"morning-report":t));
     dashKeep();
     if(s&&dashOn) s.dispatchEvent(new CustomEvent("dash-tab",{detail:t})); }
   const DASH_REFRESH_MS=700, DASH_REFRESH_MAX=10;
@@ -4033,6 +4038,20 @@ ${note}${d.scorecard?"</details>":""}
           status(`board "${name}": setup thread ${j.thread||j.id||""} started`.trim(),false); }
         catch(err){ say(err.message,true); } finally{ making=false; go.disabled=false; } };
     } }
+  // ---- deep app links: a button may carry deep_link "#app/<app>/<tab>" (board/processes.py). its click opens that canvas app
+  // (boards, threads, stats) and tab in place, with no pop-up and no reply sent, and acks the process's run, which settles
+  // its thread until the next run. the same link in the address opens it too (goHash). stats' "morning-report" is its
+  // "morning" tab; a threads tab is one of its filters
+  const APP_TAB_ALIAS={stats:{"morning-report":"morning"}};
+  function openDeepLink(href){ const m=/^#app\/([a-z0-9][a-z0-9-]*)(?:\/([a-z0-9][a-z0-9-]*))?$/.exec(href||""); if(!m) return false;
+    const app=m[1], tab=(APP_TAB_ALIAS[app]||{})[m[2]]||m[2]||"";
+    if(!["boards","threads","stats"].includes(app)){ status("this board has no app "+app,true); return false; }
+    setMainView(app);
+    if(app==="stats") dashTabSet(tab||"overview");
+    else if(app==="threads"&&tab){ const t=document.querySelector(`.toolbar .threads-tabs .tab[data-f="${CSS.escape(tab)}"]`); if(t) t.click(); }
+    history.replaceState(null,"",href); return true; }
+  function followDeepLink(o){ if(!openDeepLink(o.deep_link)) return;
+    if(o.process) post("/api/processes/"+encodeURIComponent(o.process)+"/ack",{}).catch(err=>status(err.message,true)); }
   // the board page reloads itself when static/index.html, board.js or board.css changes, so an open tab never runs old code.
   // it waits while you're typing, editing a waiting message, selecting text, using the right-click menu or the "who decides" panel.
   let pageSig=null, noPageSig=false;
@@ -4174,5 +4193,6 @@ ${note}${d.scorecard?"</details>":""}
   let checkPageBusy=false;
   checkPage(); setInterval(checkPage,4000);
   const newsTimer=setInterval(()=>{ if(connected) showNews(); },3000);
+  if(location.hash.startsWith("#app/")) openDeepLink(location.hash);
   connect(); tick();
 })();
