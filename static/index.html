@@ -19,29 +19,23 @@
 </head><body>
 
 <div class="frame">
-  <aside class="panel marked" data-anchor="supervisor" aria-label="conversation with the selected thread">
-    <div class="brand"><strong>board</strong><span class="conn"><span class="live" id="live" title="board connection"><i></i></span><span id="data-t"></span><span id="relay-t"></span></span><button class="key" id="panel-view" data-view="screens" aria-pressed="false" aria-label="screens" title="screens"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="6" y="3.5" width="12" height="17" rx="1.6"/><path d="M8.5 7.2h7"/><circle class="key-dot" cx="12" cy="16.8" r="1.4"/></svg></button><button class="key" id="cleankey" aria-label="clean this thread's history" title="clean history: archive this thread's messages and start a fresh conversation" disabled><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13M10 11v6M14 11v6"/></svg></button><button class="key" id="compactkey" aria-label="compact the conversation" title="compact: shorten the agent's conversation so it uses less memory and fewer tokens (hard for the orchestrator, gentle for threads). While it works, the compact waits in the queue; you can also send /compact (with your own instructions after it) as a message" disabled><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 9h5V4M20 9h-5V4M4 15h5v5M20 15h-5v5"/></svg></button><button class="key" id="runkey" data-mode="play" aria-label="run" title="run" disabled><svg viewBox="0 0 24 24" aria-hidden="true"><path id="runkey-icon" d="M7 5l12 7-12 7z"/></svg></button></div>
-    <div class="panel-meta" id="panel-meta" hidden><span class="panel-thread" id="panel-thread"></span><div class="panel-meta-acts"><button type="button" class="act panel-chip" id="superchannel-pill" aria-pressed="false" title="talk to Super (your primary channel) or to ORCH" hidden>channel: orch</button><button type="button" class="act panel-chip" id="supermode-pill" aria-pressed="false" title="Super supervisor mode: click to toggle shadow or active" hidden>super: shadow</button><button type="button" class="act panel-chip" id="orchdrawer-key" aria-expanded="false" aria-controls="panel-orch-drawer" title="Scoped orchestrators and Super feed" hidden>orchestrators</button></div></div>
-    <div class="panel-tags" id="panel-tags" role="group" aria-label="project tags of this thread" hidden></div>
-    <div class="panel-drawer" id="panel-orch-drawer" hidden aria-label="Scoped orchestrators and Super feed"></div>
-    <p class="panel-sub" id="p-sub">click a row in the list. your messages go to that thread's agent word for word.</p>
-    <div class="conversation" id="conv" role="log" tabindex="0"></div>
+  <aside class="panel marked" data-anchor="supervisor" aria-label="conversation with Super">
+    <div class="brand"><strong>board</strong><span class="conn"><span class="live" id="live" title="board connection"><i></i></span><span id="data-t"></span><span id="relay-t"></span></span><button class="key" id="panel-view" data-view="screens" aria-pressed="false" aria-label="screens" title="screens"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="6" y="3.5" width="12" height="17" rx="1.6"/><path d="M8.5 7.2h7"/><circle class="key-dot" cx="12" cy="16.8" r="1.4"/></svg></button></div>
+    <!-- the leftmost panel always talks to Super (GET/POST /api/super/chat); other chats open in the right canvas -->
+    <section class="super-pane" id="super-pane" aria-label="conversation with Super">
+      <div class="panel-meta super-bar"><span class="panel-thread" id="super-label">Super</span><div class="panel-meta-acts"><button type="button" class="act panel-chip" id="supermode-pill" aria-pressed="false" title="Super supervisor mode: click to toggle shadow or active" hidden>super: shadow</button><button type="button" class="act panel-chip" id="orchdrawer-key" aria-expanded="false" aria-controls="panel-orch-drawer" title="Scoped orchestrators and Super feed">orchestrators</button><button type="button" class="act panel-chip" id="orch-chat" data-rchat-open="ORCH" title="open ORCH's conversation in the right canvas">ORCH chat</button></div></div>
+      <div class="panel-drawer" id="panel-orch-drawer" hidden aria-label="Scoped orchestrators and Super feed"></div>
+      <div class="conversation super-conv" id="super-conv" role="log" tabindex="0"></div>
+      <div class="composer super-composer" id="super-composer">
+        <label for="super-msg" class="mono" style="position:absolute;left:-9999px">message to Super</label>
+        <textarea id="super-msg" placeholder="write to Super" autocomplete="off"></textarea>
+        <button class="orb" id="super-orb" aria-label="send to Super" data-state="idle"><span class="orb-dot"></span></button>
+      </div>
+    </section>
     <!-- screens: the panel as small cards, one at a time, in place of the chat (static/board.js, "screens") -->
     <section class="screens" id="screens" hidden aria-label="the panel as cards, one at a time">
       <div class="scr-feed" id="scr-feed" tabindex="0" aria-label="cards: swipe sideways or use the arrow keys; enter picks the marked button"></div>
     </section>
-    <div class="panel-foot" id="panel-foot">
-    <div class="dock" id="dock" hidden aria-label="questions waiting for you"></div>
-    <div class="att-tray" id="att-tray" hidden></div>
-    <div class="scr-acts" id="scr-actions" aria-label="active card actions" hidden></div>
-    <div class="composer" id="composer">
-      <div class="skill-pick" id="skill-pick" role="listbox" aria-label="skills" hidden></div>
-      <label for="msg" class="mono" style="position:absolute;left:-9999px">message</label>
-      <textarea id="msg" placeholder="type here" autocomplete="off" disabled></textarea>
-      
-      <button class="orb" id="orb" aria-label="send" data-state="idle" disabled><span class="orb-dot" id="orb-dot"></span></button>
-    </div>
-    </div>
   </aside>
 
   <!-- the hairline bridge: the middle bar between the panel and the workspace (static/board.js, "hairline bridge").
@@ -56,6 +50,7 @@
       <button type="button" class="bridge-btn" id="menu-btn" aria-haspopup="menu" aria-expanded="false" aria-label="board settings" data-tip="settings · ," aria-keyshortcuts=","><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M12 2.8v2.6M12 18.6v2.6M2.8 12h2.6M18.6 12h2.6M5.5 5.5l1.8 1.8M16.7 16.7l1.8 1.8M5.5 18.5l1.8-1.8M16.7 7.3l1.8-1.8"/></svg><i class="bridge-dot" aria-hidden="true"></i></button>
       <div role="menu" id="board-menu" hidden>
         <button role="menuitem" data-menu="settings" aria-haspopup="dialog">Settings</button>
+        <button role="menuitem" data-menu="morning" id="morning-report-btn" aria-haspopup="dialog" aria-controls="morning-report-view" title="morning report: what merged, what needs a decision, what went stale">morning report</button>
         <button role="menuitem" data-menu="restart" title="Restart the local Board server process on the current code without pulling">restart board (same code)</button>
         <button role="menuitem" data-menu="update" id="menu-update" hidden title="Fetch origin/main, run canary health check, fast-forward, and restart if needed">update &amp; restart (pull main)</button>
         <button role="menuitem" data-menu="stop-all">stop all agents</button>
@@ -64,6 +59,27 @@
       </div>
     </div>
   </nav>
+
+  <!-- the right canvas: thread and orchestrator chats open here, next to the bridge; the left panel stays on Super -->
+  <section class="rchat" id="rchat" hidden aria-label="conversation with the selected thread">
+    <div class="rchat-head"><div class="rchat-tabs" id="rchat-tabs" role="tablist" aria-label="open chats"></div><div class="rchat-keys"><button class="key" id="cleankey" aria-label="clean this thread's history" title="clean history: archive this thread's messages and start a fresh conversation" disabled><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13M10 11v6M14 11v6"/></svg></button><button class="key" id="compactkey" aria-label="compact the conversation" title="compact: shorten the agent's conversation so it uses less memory and fewer tokens (hard for the orchestrator, gentle for threads). While it works, the compact waits in the queue; you can also send /compact (with your own instructions after it) as a message" disabled><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 9h5V4M20 9h-5V4M4 15h5v5M20 15h-5v5"/></svg></button><button class="key" id="runkey" data-mode="play" aria-label="run" title="run" disabled><svg viewBox="0 0 24 24" aria-hidden="true"><path id="runkey-icon" d="M7 5l12 7-12 7z"/></svg></button><button class="key rchat-close" id="rchat-close" aria-label="close this chat" title="close the chat pane"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg></button></div></div>
+    <div class="panel-meta" id="panel-meta" hidden><span class="panel-thread" id="panel-thread"></span></div>
+    <div class="panel-tags" id="panel-tags" role="group" aria-label="project tags of this thread" hidden></div>
+    <p class="panel-sub" id="p-sub">click a row in the list. your messages go to that thread's agent word for word.</p>
+    <div class="conversation" id="conv" role="log" tabindex="0"></div>
+    <div class="panel-foot" id="panel-foot">
+    <div class="dock" id="dock" hidden aria-label="questions waiting for you"></div>
+    <div class="att-tray" id="att-tray" hidden></div>
+    <div class="scr-acts" id="scr-actions" aria-label="active card actions" hidden></div>
+    <div class="composer" id="composer">
+      <div class="skill-pick" id="skill-pick" role="listbox" aria-label="skills" hidden></div>
+      <label for="msg" class="mono" style="position:absolute;left:-9999px">message</label>
+      <textarea id="msg" placeholder="type here" autocomplete="off" disabled></textarea>
+      
+      <button class="orb" id="orb" aria-label="send" data-state="idle" disabled><span class="orb-dot" id="orb-dot"></span></button>
+    </div>
+    </div>
+  </section>
 
   <main class="workspace">
     <div class="notice" id="notice" hidden></div>
@@ -88,7 +104,6 @@
           <div class="filter-bar" id="filter-bar" role="group" aria-label="filter threads by project tag or repository" hidden></div>
         </div>
         <button type="button" class="new-thread" id="new-thread" aria-haspopup="dialog" title="start a thread yourself: write what it should do">new thread</button>
-        <button type="button" class="view-switch morning-report-btn" id="morning-report-btn" aria-haspopup="dialog" aria-controls="morning-report-view" title="morning report: what merged, what needs a decision, what went stale">morning report</button>
         <button type="button" class="new-thread new-board" id="new-board" aria-haspopup="dialog" title="create a new board">new board</button>
       </div>
       <div class="board-menu">
