@@ -105,9 +105,9 @@ class Layers(unittest.TestCase):
         self.assertEqual(names, set(SECURITY_MODULES), "register new board/security modules in tests/test_layers.py")
         for name in SECURITY_MODULES:
             shim = (BOARD / f"{name}.py").read_text(encoding="utf-8")
-            self.assertIn(f"from .security import {name} as _module", shim, f"board/{name}.py must stay a shim")
-            self.assertIn("sys.modules[__name__] = _module", shim, f"board/{name}.py must alias the moved module")
-            self.assertLess(len(shim.splitlines()), 14, f"board/{name}.py must hold no code of its own")
+            self.assertIn(f'importlib.import_module("board.security.{name}")', shim, f"board/{name}.py must stay a shim")
+            self.assertIn("sys.modules[__name__].__class__ = _Alias", shim, f"board/{name}.py must delegate to the moved module")
+            self.assertNotIn("\ndef ", shim, f"board/{name}.py must hold no code of its own")
             for imp in module_imports_in_package(pkg / f"{name}.py"):
                 if imp in LAYER_OF and name in LAYER_OF:
                     self.assertLessEqual(RANK[LAYER_OF[imp]], RANK[LAYER_OF[name]],

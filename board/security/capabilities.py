@@ -22,7 +22,7 @@ import re
 from collections.abc import Mapping
 from typing import Any
 
-PROFILE_NAMES = ("minimal", "code", "review", "ops", "web", "comms")
+PROFILE_NAMES: tuple[str, ...] = ("minimal", "code", "review", "ops", "web", "comms")
 DEFAULT_PROFILE = "minimal"
 BOARD_SERVER = "board"                                   # the permission bridge: every profile has it
 ALWAYS_BLOCKED = ("SendMessage", "ListAgents")           # board agents talk to the user only through the board
