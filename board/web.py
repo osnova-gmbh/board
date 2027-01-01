@@ -2364,6 +2364,13 @@ class H(BaseHTTPRequestHandler):
         if path_only.startswith("/api/federation/"):
             if remote or not self._authed or not self._browser():
                 return self._json(403, {"error": "only the board page may dispatch"})
+            if path_only == "/api/federation/role":
+                role = body.get("role")
+                if role not in ("master", "peer", "node"):
+                    return self._json(400, {"error": "expected master, peer or node"})
+                mode = "node" if role == "peer" else role
+                why = runsettings.save("federation.mode", mode)
+                return self._json(400 if why else 200, {"error": why} if why else {"role": mode})
             return self._federation_command(path_only, body)
         try:
             body = thread_ids.links(body, _aliases())
