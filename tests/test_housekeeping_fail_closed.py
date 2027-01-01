@@ -114,14 +114,14 @@ class Folders(unittest.TestCase):
         (d / "inner").mkdir()
         (d / "inner" / "f.txt").write_text("1234")
         junction = d / "inner"
-        real_is_link = diskjobs.cleanup._is_link
+        real_is_link = diskjobs.fsguard.is_link
         marked = lambda p: pathlib.Path(p) in (junction, d) or real_is_link(p)
-        with mock.patch.object(diskjobs.cleanup, "_is_link", marked):
+        with mock.patch.object(diskjobs.fsguard, "is_link", marked):
             self.assertFalse(diskjobs._child_of(d, self.scratch))
             res = diskjobs.old_scratch(self.ctx(), dry=False)
         self.assertEqual(res["actions"], [])
         self.assertTrue((d / "inner" / "f.txt").is_file())
-        with mock.patch.object(diskjobs.cleanup, "_is_link", lambda p: pathlib.Path(p) == junction or real_is_link(p)):
+        with mock.patch.object(diskjobs.fsguard, "is_link", lambda p: pathlib.Path(p) == junction or real_is_link(p)):
             walked = diskjobs._walk(d)
         self.assertEqual(walked[1], 1)                      # only a.txt: the folder behind the junction is not counted
 
