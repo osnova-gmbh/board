@@ -11,7 +11,7 @@ import sys
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent.parent))
 
-from board.plugins import cli  # noqa: E402
+from board.plugins import cli
 
 if __name__ == "__main__":
     sys.exit(cli.main())

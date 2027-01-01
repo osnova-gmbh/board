@@ -375,7 +375,7 @@ def main(argv: Sequence[str] | None = None, *, out: Any = None, err: Any = None)
     err = sys.stderr if err is None else err
     args = list(sys.argv[1:] if argv is None else argv)
     as_json = False
-    while args and args[0] in ("--data", "--json") or (args and args[0].startswith("--data=")):
+    while (args and args[0] in ("--data", "--json")) or (args and args[0].startswith("--data=")):
         flag = args.pop(0)
         if flag == "--json":
             as_json = True
@@ -414,7 +414,8 @@ def main(argv: Sequence[str] | None = None, *, out: Any = None, err: Any = None)
         parser.print_help(out)
         return 2
     op = provider.spec().op(ns.operation)
-    assert op is not None
+    if op is None:                              # argparse only offers the spec's operations
+        return _fail(f"{name}: unknown operation {ns.operation}", as_json, out, err)
     values = {p.name: getattr(ns, p.name) for p in op.params}
     try:
         result = provider.run(op, values)

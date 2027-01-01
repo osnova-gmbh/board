@@ -25,9 +25,9 @@ os.environ.setdefault("BOARD_SETTINGS", str(TMP / "board-settings.json"))
 os.environ.setdefault("BOARD_DOTENV", "0")
 (TMP / "data").mkdir(parents=True, exist_ok=True)
 
-from board import config, plugins  # noqa: E402
-from board.plugins import event_bus, host, registry  # noqa: E402
-from board.plugins.registry import LazyPlugin, PluginLoadError  # noqa: E402
+from board import config, plugins
+from board.plugins import event_bus, host, registry
+from board.plugins.registry import LazyPlugin, PluginLoadError
 
 BUILTIN_MODULES = ("board.plugins.builtin.storage_manager", "board.plugins.builtin.morning_report")
 

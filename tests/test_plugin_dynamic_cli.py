@@ -18,7 +18,7 @@ import unittest
 HERE = pathlib.Path(__file__).resolve().parent.parent
 SCRIPT = HERE / "scripts" / "board_cli.py"
 
-from board.plugins import cli  # noqa: E402
+from board.plugins import cli
 
 
 def run_cli(data: pathlib.Path, *args: str, code: str | None = None) -> subprocess.CompletedProcess[str]:
@@ -39,7 +39,7 @@ class SpecParsing(unittest.TestCase):
                 {"name": "tags", "type": "list"},
                 {"name": "extra", "type": "json", "default": {}},
                 {"name": "mode", "type": "str", "choices": ["a", "b"]}]}]})
-        provider = cli.Provider("demo", "s", lambda: {}, lambda op, a: a)
+        provider = cli.Provider("demo", "s", dict, lambda op, a: a)
         provider._spec = spec
         parser = cli.build_provider_parser(provider)
         ns = parser.parse_args(["do-it", "--count", "3", "--no-dry-run", "--tags", "x", "y", "--extra", '{"k": 1}',

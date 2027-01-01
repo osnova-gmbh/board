@@ -17,7 +17,7 @@ import tempfile
 import threading
 import unittest
 from http.server import ThreadingHTTPServer
-from typing import Any
+from typing import Any, ClassVar
 
 TMP = pathlib.Path(tempfile.mkdtemp(prefix="board-plugin-routes-"))
 os.environ.setdefault("BOARD_DATA", str(TMP / "data"))
@@ -25,10 +25,10 @@ os.environ.setdefault("BOARD_SETTINGS", str(TMP / "board-settings.json"))
 os.environ.setdefault("BOARD_DOTENV", "0")
 (TMP / "data").mkdir(parents=True, exist_ok=True)
 
-from board import config, plugins, web  # noqa: E402
-from board.plugins import host, routes  # noqa: E402
-from board.plugins.registry import LazyPlugin  # noqa: E402
-from board.plugins.routes import RouteRefused, RouteRequest, Router  # noqa: E402
+from board import config, plugins, web
+from board.plugins import host, routes
+from board.plugins.registry import LazyPlugin
+from board.plugins.routes import RouteRefused, RouteRequest, Router
 
 SECRET = b"route-test-secret"
 
@@ -100,7 +100,7 @@ class _HookPlugin(host.BasePlugin):
 
     manifest = host.PluginManifest(id="route-demo", name="Route Demo", version="1.0.0", description="route demo",
                                    webhook_auth="hmac-sha256")
-    hits: list[str] = []
+    hits: ClassVar[list[str]] = []
 
     def handle_webhook(self, ctx: host.PluginContext, headers: dict, body: bytes) -> dict:
         sig = {k.lower(): v for k, v in headers.items()}.get("x-signature", "")

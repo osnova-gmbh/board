@@ -84,7 +84,7 @@ def package_imports(pkg: str) -> set[str]:
             base = parts[:len(parts) - (node.level - 1)]
             if node.level - 1 > len(parts):
                 continue
-            targets = [base + node.module.split(".")] if node.module else [base + [a.name] for a in node.names]
+            targets = [[*base, *node.module.split(".")]] if node.module else [[*base, a.name] for a in node.names]
             for t in targets:
                 if t and t[0] != pkg:
                     out.add(t[0])

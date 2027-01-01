@@ -43,7 +43,7 @@ def resolve_target(target: str) -> Any:
 class LazyPlugin:
     """A registry entry that imports and instantiates its plugin on first use."""
 
-    __slots__ = ("_manifest", "_target", "_factory", "_lock", "_plugin", "_error", "_describe")
+    __slots__ = ("_describe", "_error", "_factory", "_lock", "_manifest", "_plugin", "_target")
 
     def __init__(self, manifest: PluginManifest, target: str | Callable[[], Any], *,
                  describe: Mapping[str, Any] | None = None) -> None:

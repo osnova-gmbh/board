@@ -278,14 +278,14 @@ class ThreadSafety(BusCase):
                 while not stop.is_set():
                     s = self.bus.subscribe("churn", lambda e: None, max_queue=16)
                     s.cancel()
-            except BaseException as exc:   # noqa: BLE001 - the test reports any failure
+            except BaseException as exc:
                 errors.append(exc)
 
         def publish() -> None:
             try:
                 while not stop.is_set():
                     self.bus.publish("churn", 1)
-            except BaseException as exc:   # noqa: BLE001
+            except BaseException as exc:
                 errors.append(exc)
 
         threads = [threading.Thread(target=churn) for _ in range(3)] + [threading.Thread(target=publish) for _ in range(3)]

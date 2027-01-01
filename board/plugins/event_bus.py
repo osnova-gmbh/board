@@ -46,7 +46,7 @@ DISPATCH_BATCH = 64
 LATENCY_SAMPLES = 8192
 
 
-class OverflowPolicy(str, enum.Enum):
+class OverflowPolicy(enum.StrEnum):
     DROP_OLDEST = "drop_oldest"
     DROP_NEWEST = "drop_newest"
 
