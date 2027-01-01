@@ -130,10 +130,14 @@ class CleanTopBar(unittest.TestCase):
         self.assertEqual(HTML.count('id="accept-done"'), 1)
         self.assertIn('data-f="paused"', HTML)
         # the search and tags filter sit inline where the stats button was; stats and settings moved to the hairline bridge
-        self.assertRegex(HTML, r'(?s)id="toolbar-actions">.*id="accept-done".*id="finder".*id="thread-search".*id="filter-open".*id="new-thread".*</div>\s*<div class="board-menu">')
+        self.assertRegex(HTML, r'(?s)id="toolbar-actions">.*id="accept-done".*id="finder".*id="thread-search".*id="filter-open".*id="new-thread".*</div>')
         toolbar = HTML.split('<div class="toolbar">', 1)[1].split('<p class="tab-note"', 1)[0]
         self.assertNotIn('id="dash-open"', toolbar)
         self.assertNotIn('id="menu-btn"', toolbar)
+        # dark mode moved into the settings app: no moon or sun button is left in the top toolbar
+        self.assertNotIn('id="theme-toggle"', toolbar)
+        self.assertNotIn("theme-moon", toolbar)
+        self.assertRegex(HTML, r'(?s)id="settings-appearance".*?id="theme-toggle"')
         self.assertIn('post("/api/accept-done"', PAGE)
         self.assertIn('post("/api/resume-held"', PAGE)
         self.assertIn('post("/api/stop-all"', PAGE)
@@ -1115,8 +1119,9 @@ class WhoDecides(unittest.TestCase):
                         + "globalThis.fetch=(_url,opts)=>new Promise((_res,rej)=>{ opts.signal.addEventListener('abort',()=>rej(new DOMException('aborted','AbortError'))); });"
                         + "(async()=>{ try{ await whoLoad(); console.log(JSON.stringify('unexpected')); }catch(e){ console.log(JSON.stringify([e.message, !!e.timeout])); } })();")
         self.assertEqual(run(timeout_body), ["no answer in time", True])
-        # the menu item opens the panel only with the policy in hand; anything else is a line in the menu
-        self.assertIn("try{ await whoOpen(); shut(); }catch(err){ say(err.message); }", PAGE)
+        # entering the settings view loads the policy; a failure is a line in the settings status, never a hang
+        self.assertIn("try{ await whoOpen(); }", PAGE)
+        self.assertIn('st.textContent=err.message||String(err); st.classList.add("err");', PAGE)
         self.assertIn("whoPol=await settingsOpen();", PAGE)
 
     def test_usage_component_distinguishes_unknown_measurements(self):
@@ -2057,7 +2062,7 @@ class Dashboard(unittest.TestCase):
     def test_page_has_the_button_and_the_view(self):
         bridge = HTML.split('<nav class="bridge"', 1)[1].split("</nav>", 1)[0]
         self.assertIn('id="dash-open" data-view-go="stats" aria-pressed="false" aria-label="stats" data-tip="stats · 3"', bridge)
-        self.assertIn('<section class="dash" id="dash" hidden aria-label="stats">', HTML)
+        self.assertIn('<section class="dash" id="dash" data-tab="overview" hidden aria-label="stats">', HTML)
         self.assertIn("body.in-dash .table-container", CSS)
 
     def test_the_page_says_what_the_period_changes_and_opens_at_its_top(self):
@@ -2066,7 +2071,7 @@ class Dashboard(unittest.TestCase):
         h = self.html()
         self.assertIn("each number is its average over the 7 days up to now; the period above sets how far back", h)
         self.assertIn("threads worked on in the last 7 days", h)
-        self.assertIn('body.in-dash .tab[aria-selected="true"]{color:var(--muted);background:none', CSS)
+        self.assertIn("body.in-dash .threads-tabs{display:none}", CSS)     # the stats show their own tabs in its place
         show = PAGE[PAGE.index("function dashShow("):PAGE.index("dashLoad(); } }", PAGE.index("function dashShow("))]
         self.assertIn('scrollIntoView({block:"start"})', show)
 
@@ -2074,10 +2079,10 @@ class Dashboard(unittest.TestCase):
         # the page reloads itself when the board's files change; the open stats, their period and filters come back
         mem = "const store={}; const sessionStorage={setItem:(k,v)=>{store[k]=v;},getItem:k=>store[k]??null};"
         body = "\n".join([mem, const("DASH_KEY"), func("dashKeep"), func("dashKept"),
-                          "let dashOn=true; const dashQ={period:'day',by:'repo',f:{engine:'codex'}}; dashKeep();",
+                          "let dashOn=true, dashTab='latency'; const dashQ={period:'day',by:'repo',f:{engine:'codex'}}; dashKeep();",
                           "const a=dashKept(); store[DASH_KEY]='{broken'; const b=dashKept();",
                           "console.log(JSON.stringify([a,b]));"])
-        self.assertEqual(run(body), [{"on": True, "q": {"period": "day", "by": "repo", "f": {"engine": "codex"}}}, None])
+        self.assertEqual(run(body), [{"on": True, "q": {"period": "day", "by": "repo", "f": {"engine": "codex"}}, "tab": "latency"}, None])
         boot = PAGE[PAGE.index('const kept=dashKept();'):PAGE.index("dashShow(true); }")]
         self.assertIn("if(kept&&kept.on)", boot)
         self.assertIn("dashKeep();", PAGE[PAGE.index("function dashShow("):PAGE.index("function dashShow(") + 600])
@@ -2297,6 +2302,14 @@ class AdditiveUiSurfacesAndDefectFixes(unittest.TestCase):
         self.assertIn('<svg class="sc-ico"', PAGE)
         self.assertIn('id="tab-plugins"', HTML)
         self.assertIn('id="settings-plugins"', HTML)
+
+    def test_settings_is_a_canvas_app_with_the_shared_tab_skeleton(self):
+        self.assertNotIn('<dialog class="who marked" id="who"', HTML)
+        self.assertRegex(HTML, r'<section class="canvas-app settings-app who" id="who" hidden')
+        tabs = re.findall(r'data-settings-tab="([a-z]+)"', HTML)
+        self.assertEqual(tabs, ["general", "engines", "federation", "plugins", "appearance"])
+        self.assertIn('data-view-go="settings"', HTML)
+        self.assertNotIn('role="menu"', HTML)
 
     def test_browser_additive_ui_surfaces_import_does_not_open_default_store(self):
         import sys

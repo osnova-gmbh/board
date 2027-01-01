@@ -1,18 +1,16 @@
 (function(){
   const $=id=>document.getElementById(id);
 
-  // The head script applies the saved theme before paint; read the actual class, as Academy does.
+  // The head script applies the saved theme before paint; the dark-mode switch lives in the settings app (appearance tab).
   {
-    const button=$("theme-toggle"), root=document.documentElement;
-    function syncTheme(){
+    const sw=$("theme-toggle"), root=document.documentElement;
+    const syncTheme=()=>{
       const dark=root.classList.contains("dark");
-      const label=dark?"Switch to light version":"Switch to dark version";
-      button.setAttribute("aria-label",label);
-      button.title=label;
+      if(sw) sw.checked=dark;
       document.querySelector('meta[name="theme-color"]').content=dark?"#090b09":"#f4f2eb";
-    }
-    button.addEventListener("click",()=>{
-      const dark=root.classList.toggle("dark");
+    };
+    if(sw) sw.addEventListener("change",()=>{
+      const dark=root.classList.toggle("dark",sw.checked);
       try{localStorage.setItem("theme",dark?"dark":"light");}catch(e){/* blocked storage: this page still switches */}
       syncTheme();
     });
@@ -51,7 +49,7 @@
     });
   })();
   let S={threads:{},messages:[],permissions:[]}, threads=[], filter="need", tagFilter="", repoFilter="", sel=null, connected=false, dataAt=null, sending=false;
-  let mainView="threads";   // the workspace view the hairline bridge picks: boards, threads or stats (setMainView)
+  let mainView="threads";   // the workspace view the hairline bridge picks: boards, threads, stats or settings (setMainView)
   let fleet={role:"off",nodes:[],threads:[]};   // a master board's nodes and their threads (fleetRows, loadFleet)
   const loadedTabs=typeof Set!=="undefined"?new Set():{has:()=>false,add:()=>{},delete:()=>{},clear:()=>{}};
   const hydrating=typeof Set!=="undefined"?new Set():{has:()=>false,add:()=>{},delete:()=>{},clear:()=>{}};
@@ -1283,11 +1281,13 @@
     document.body.dataset.mainView=mainView;
     document.querySelectorAll("#bridge [data-view-go]").forEach(b=>b.setAttribute("aria-pressed",String(b.dataset.viewGo===mainView)));
     if(mainView==="boards") renderBoards();
+    const app=$("who"); if(app){ const was=!app.hidden; app.hidden=mainView!=="settings";
+      if(mainView==="settings"&&!was) settingsEnter(); }
   }
   function setMainView(v){
-    if(!["boards","threads","stats"].includes(v)) v="threads";
+    if(!["boards","threads","stats","settings"].includes(v)) v="threads";
     mainView=v;
-    try{ localStorage.setItem(MAIN_VIEW_KEY,v==="stats"?"threads":v); }catch(_){}   // the stats keep their own memory (dashKeep)
+    try{ localStorage.setItem(MAIN_VIEW_KEY,v==="stats"||v==="settings"?"threads":v); }catch(_){}   // the stats keep their own memory (dashKeep)
     if(typeof dashShow==="function"&&(v==="stats")!==!!dashOn){ dashShow(v==="stats"); return; }   // dashShow syncs the view
     syncView();
   }
@@ -1724,25 +1724,10 @@
     return !c.on ? "review round: off (settings menu)" : `review round every ${c.every} min · `+(l?`last ${hm(l.at)}: ${l.result}`:"none yet"); }
   function roundsLabel(){ const c=roundsCfg(); return c.on?`review round: every ${c.every} min`:"review round: off"; }
 
-  // settings menu (top right): who decides what, the review round, restart the board, stop every running agent
-  { const btn=$("menu-btn"), menu=$("board-menu"), note=$("menu-note");
-    const shut=()=>{ menu.hidden=true; btn.setAttribute("aria-expanded","false"); note.hidden=true; };
+  // board actions (settings app, general tab): restart the board, update and restart
+  { const menu=$("board-menu"), note=$("menu-note");
     const say=t=>{ note.textContent=t; note.hidden=false; };
-    btn.addEventListener("click",e=>{ e.stopPropagation(); const open=menu.hidden; shut(); if(open){ menu.hidden=false; btn.setAttribute("aria-expanded","true"); } });
-    document.addEventListener("click",e=>{ if(!menu.hidden&&!e.target.closest(".bridge-settings")) shut(); });
-    document.addEventListener("keydown",e=>{ if(e.key==="Escape"&&!menu.hidden){ shut(); btn.focus(); } });
     menu.addEventListener("click",async e=>{ const it=e.target.closest("[data-menu]"); if(!it) return; e.stopPropagation();
-      if(it.dataset.menu==="morning"){ shut(); return; }
-      if(it.dataset.menu==="settings"){
-        // the panel opens only with the policy in hand: an older server (no /api/policy) gets a note here instead
-        say("opening…"); try{ await whoOpen(); shut(); }catch(err){ say(err.message); }
-        return; }
-      if(it.dataset.menu==="stop-all"){
-        const n=Object.values(S.threads).filter(t=>t.run==="running").length;
-        if(!n){ say("no agent is running."); return; }
-        if(!confirm(`Stop all ${n} running agent${n>1?"s":""}?`)) return;
-        try{ const j=await post("/api/stop-all",{},SLOW_WAIT); const stopped=j.stopped||[], held=stopped.filter(id=>id!=="ORCH"); stopped.forEach(id=>markStopping(id)); render(); say(`stopping: ${stopped.join(", ")||"none"}.${held.length?" work threads stay on hold until you write to them.":""}${stopped.includes("ORCH")?" ORCH stays ready for your next message.":""}`); }catch(err){ say(err.message); }
-        return; }
       if(it.dataset.menu==="update"){
         // the board's folder takes main now (a fast-forward) and restarts when Python code changed
         say("updating…");
@@ -1761,7 +1746,6 @@
         await new Promise(r=>{setTimeout(r,1000);}); }
       say("the board didn't come back within a minute: start it with start-board.cmd.");
     }
-    btn.addEventListener("click",()=>{ if(!menu.hidden) loadUpdate(); });
   }
 
   // keeping the board current (board/selfupdate.py): only show pending/held/disabled update state (never running commit SHA)
@@ -1785,7 +1769,10 @@
     ["pointerdown","keydown","wheel"].forEach(ev=>document.addEventListener(ev,seen,{capture:true,passive:true})); }
 
   let settingsData=null;
-  const settingsPanels={"Runs":"settings-runs","Reviews":"settings-reviews","Limits & Safety":"settings-limits","Decisions":"settings-decisions","Plugins":"settings-plugins"};
+  // the settings app's tabs (the shared canvas tab skeleton) and where each server group of settings is drawn
+  const settingsPanels={general:"settings-general",engines:"settings-engines",federation:"settings-federation",plugins:"settings-plugins",appearance:"settings-appearance"};
+  const settingsGroups={"Runs":"settings-runs","Reviews":"settings-reviews","Limits & Safety":"settings-limits"};
+  const settingsOn=()=>mainView==="settings";
   const engineOptions=(value)=>["codex","claude","antigravity","pi"].map(e=>`<option${e===value?" selected":""}>${e}</option>`).join("");
   function routeRow(from="codex",to="claude") { return `<div class="settings-route"><select aria-label="From engine">${engineOptions(from)}</select><span>→</span><select aria-label="To engine">${engineOptions(to)}</select><button type="button" class="qb" data-remove-route aria-label="Remove route">×</button></div>`; }
   function envOverrideHtml(it){
@@ -1990,11 +1977,12 @@
     if(!r.ok) throw new Error("Could not load Settings");
     if(!u.ok) throw new Error("Could not load usage ledger");
     settingsData=await r.json();
-    for(const [name,id] of Object.entries(settingsPanels)){
-      if(name==="Decisions"||name==="Plugins") continue;
-      const fields=settingsData.groups.filter(g=>g.name===name).flatMap(g=>g.items).map(settingField).join("");
+    const isFed=it=>String(it.key).startsWith("federation.");
+    for(const [name,id] of Object.entries(settingsGroups)){
+      const fields=settingsData.groups.filter(g=>g.name===name).flatMap(g=>g.items).filter(it=>!isFed(it)).map(settingField).join("");
       $(id).innerHTML=fields;
     }
+    drawFederation(settingsData.groups.flatMap(g=>g.items).filter(isFed));
     renderDecisionSettings();
     $("settings-runs").insertAdjacentHTML("afterbegin",`<p id="settings-local-count">${settingsData.local_running} active local runs on this PC</p><p class="who-note" id="settings-runs-note"></p>`);
     const syncRunsSummary=()=>{
@@ -2037,16 +2025,30 @@
       finally{ btn.disabled=false; }
     };
     $("settings-update").onclick=async()=>{try{const d=await post("/api/update-now",{},SLOW_WAIT);$("settings-status").textContent=d.why||d.state;if(d.state==="restarting")setTimeout(()=>location.reload(),3000);}catch(e){$("settings-status").textContent=e.message;}};
-    selectSettingsTab("Runs");
     return pol;
   }
-  setInterval(async()=>{if(!$("who").open)return;try{const r=await fetchWithin("/api/run-settings",{cache:"no-store"},5000);if(r.ok){const d=await r.json();$("settings-local-count").textContent=`${d.local_running} active local runs on this PC`;}}catch(_){}},5000);
-  function selectSettingsTab(name){ for(const [n,id] of Object.entries(settingsPanels)) $(id).hidden=n!==name;
+  setInterval(async()=>{if(!settingsOn())return;try{const r=await fetchWithin("/api/run-settings",{cache:"no-store"},5000);if(r.ok){const d=await r.json();const lc=$("settings-local-count"); if(lc) lc.textContent=`${d.local_running} active local runs on this PC`;}}catch(_){}},5000);
+  // federation tab: this board's role (a setting) and the boards it is federated with (the fleet, as loadFleet keeps it)
+  function drawFederation(items){
+    const box=$("settings-federation"); if(!box) return;
+    const nodes=Array.isArray(fleet.nodes)?fleet.nodes:[];
+    const list=nodes.length?nodes.map(n=>`<li class="fed-node"><b>${esc(n.board||"board")}</b> <span class="who-note">${n.self?"this board":"peer"} · ${n.healthy===false?"unreachable":"connected"}</span></li>`).join(""):`<li class="who-note">No federated boards. Federation is ${esc(fleet.role||"off")} on this board.</li>`;
+    box.innerHTML=`<article class="settings-card"><h3>Fleet federation</h3>`+items.map(settingField).join("")+`</article><article class="settings-card"><h3>Boards</h3><ul class="fed-list">${list}</ul></article>`;
+  }
+  function selectSettingsTab(name){ if(!settingsPanels[name]) name="general";
+    for(const [n,id] of Object.entries(settingsPanels)) $(id).hidden=n!==name;
     document.querySelectorAll("[data-settings-tab]").forEach(b=>{b.setAttribute("aria-selected",String(b.dataset.settingsTab===name)); b.tabIndex=b.dataset.settingsTab===name?0:-1;});
     $("settings-status").classList.remove("err");
-    if(name==="Decisions"&&whoPol) whoFoot();
-    else if(name==="Plugins"){ $("settings-status").textContent="Plugin changes apply immediately."; loadPlugins(); }
+    if(name==="general"&&whoPol) whoFoot();
+    else if(name==="plugins"){ $("settings-status").textContent="Plugin changes apply immediately."; loadPlugins(); }
+    else if(name==="appearance") $("settings-status").textContent="Appearance applies at once and is saved in this browser.";
     else $("settings-status").textContent="Changes apply to the next run.";
+  }
+  // entering the settings view loads the settings (never blocks the page: a failure is said in the status line)
+  async function settingsEnter(){
+    selectSettingsTab(document.querySelector('[data-settings-tab][aria-selected="true"]')?.dataset.settingsTab||"general");
+    try{ await whoOpen(); }
+    catch(err){ const st=$("settings-status"); st.textContent=err.message||String(err); st.classList.add("err"); }
   }
   document.querySelectorAll("[data-settings-tab]").forEach(b=>{
     b.addEventListener("click",()=>selectSettingsTab(b.dataset.settingsTab));
@@ -2205,14 +2207,14 @@
   }
   async function whoOpen(){ const dlg=$("who"), body=$("who-body"); if(!dlg||!body) return;
     whoPol=await settingsOpen(); whoAsk=null; whoLooked=null; whoNote={again:[]};
-    body.innerHTML=""; whoDraw(); if(!dlg.open) dlg.showModal(); body.scrollTop=0; }
+    body.innerHTML=""; whoDraw(); }
   // the line at the bottom always says whether what you see is saved: a request on its way, a change the server
   // refused, a number or a name typed and not entered yet, or everything saved (with the time of the last save)
   const whoState=(saving,note,typing)=>saving ? ["","saving…"] : note.err ? ["err","not saved: "+note.err] : typing ? ["err","not saved yet: press enter"]
     : note.at ? ["ok","saved ✓ "+hm(note.at)] : ["","saved · every change here saves at once"];
   function whoFoot(){ const f=$("who-foot"), body=$("who-body"); if(!f||!body) return;
     const [cls,line]=whoState(whoSaving,whoNote,!!body.querySelector("[data-dirty]")), again=whoSaving?"":whoAgain(whoNote.again);
-    if($("tab-decisions").getAttribute("aria-selected")==="true"){
+    if($("tab-general").getAttribute("aria-selected")==="true"){
       $("settings-status").textContent=line; $("settings-status").classList.toggle("err",cls==="err");
     }
     f.className="who-foot"; f.innerHTML=again?`<span class="who-again">${esc(again)}</span>`:""; }
@@ -2255,12 +2257,7 @@
   { const dlg=$("who"), body=$("who-body");
     if(dlg&&body){
       const cls=(p,id)=>whoAll(p).find(c=>c.id===id)||{};
-      const beside=e=>{ const r=dlg.getBoundingClientRect(); return e.target===dlg&&(e.clientX<r.left||e.clientX>r.right||e.clientY<r.top||e.clientY>r.bottom); };
-      let downBeside=false;
-      dlg.addEventListener("pointerdown",e=>{ downBeside=beside(e); });
-      dlg.addEventListener("close",()=>{ whoAsk=null; const b=$("menu-btn"); if(b) b.focus(); });
       dlg.addEventListener("click",e=>{
-        if(e.target.closest("#who-x")||(downBeside&&beside(e))){ dlg.close(); return; }   // ✕, or a click beside the panel
         const el=e.target.closest("button"), d=el&&el.dataset; if(!el||!body.contains(el)||!whoPol) return;
         whoNote.err=""; whoFoot();                       // an entry that was refused is said until the next thing you do here
         if(d.whoLook!=null) whoLook(el);
@@ -3819,7 +3816,7 @@ ${accs.length?`<div class="sc-scroll"><table class="cy-quota"><thead><tr><th>Acc
     const armTable=arms.length?`<div class="sc-scroll"><table class="cy-stages"><thead><tr><th>Arm</th><th>Compactions</th><th>Warm / Cold</th><th>Overhead</th><th>Token share</th></tr></thead><tbody>${arms.map(a=>{ const at=Number((a.overhead_tokens&&typeof a.overhead_tokens==="object"?a.overhead_tokens.total:a.overhead_tokens)||0); return `<tr><td>${esc(a.arm||"(default)")}</td><td>${esc(a.compactions||0)} (${esc(a.ok||0)} ok)</td><td>${esc(a.warm||0)} / ${esc(a.cold||0)}</td><td>${esc(ft(at))} · $${esc((Number(a.overhead_usd)||0).toFixed(2))}</td><td>${esc((100*(Number(a.compaction_token_share)||0)).toFixed(1))}%</td></tr>`; }).join("")}</tbody></table></div>`:"";
     return `<section class="sc-engines cy" data-cy="compaction">${head}<div class="usage-compaction-row"><span>${esc(tot.compactions||0)} compaction${tot.compactions===1?"":"s"} (${esc(tot.ok||0)} ok${tot.failed?", "+esc(tot.failed)+" failed":""})</span><span>warm ${esc(tot.warm||0)} / cold ${esc(tot.cold||0)}</span><span>overhead ${esc(ft(ovTok))} tokens ($${esc(ovUsd.toFixed(2))})</span><span>token share ${esc((100*share).toFixed(1))}%${outShare?` · output ${esc((100*outShare).toFixed(1))}%`:""}</span></div>${armTable}</section>`;
   }
-  function cyRender(){ const box=$("dash-cy"); if(box) box.innerHTML=cycleHtml(cyData,dashQ.cycStage||"endToEnd")+quotaHtml(qtData)+statsCompactionHtml(usData)+`<div id="dash-handover">${handoverCardHtml(handoverState)}</div>`; }
+  function cyRender(){ const box=$("dash-cy"); if(box) box.dataset.stab="latency"; if(box) box.innerHTML=cycleHtml(cyData,dashQ.cycStage||"endToEnd")+quotaHtml(qtData)+statsCompactionHtml(usData)+`<div id="dash-handover">${handoverCardHtml(handoverState)}</div>`; }
   async function cyLoad(){ const seq=++cySeq;
     const get=async u=>{ const r=await fetch(u,{cache:"no-store"}); const j=await r.json().catch(()=>({})); if(!r.ok) throw new Error(j.error||("HTTP "+r.status)); return j; };
     const [c,q,u]=await Promise.allSettled([get("/api/stats/cycle-times"),get("/api/quota"),get("/api/usage")]);
@@ -3908,8 +3905,23 @@ ${note}${d.scorecard?"</details>":""}
   // the page reloads itself when the board's files change (checkPage below): the stats stay open across it, with their
   // period, breakdown and filters (13 Dec: "until I clicked on it once again, it did nothing")
   const DASH_KEY="board-stats";
-  function dashKeep(){ try{ sessionStorage.setItem(DASH_KEY,JSON.stringify({on:dashOn,q:dashQ})); }catch(_){} }
+  function dashKeep(){ try{ sessionStorage.setItem(DASH_KEY,JSON.stringify({on:dashOn,q:dashQ,tab:dashTab})); }catch(_){} }
   function dashKept(){ try{ const k=JSON.parse(sessionStorage.getItem(DASH_KEY)||"null"); return k&&typeof k==="object"?k:null; }catch(_){ return null; } }
+  // the stats' own tabs (the shared .tabs skeleton in the toolbar): each stats section carries data-stab; the morning report
+  // is its own panel, drawn in place (no pop-up)
+  const DASH_TABS=["overview","performance","quality","latency","morning"];
+  let dashTab="overview";
+  const DASH_EVIDENCE_TAB={measures:"performance",tokens:"performance",delivery:"performance",leading:"quality",cycle:"latency"};
+  function dashTag(){ const box=$("dash-body"); if(!box) return;
+    for(const el of box.children){ if(el.id==="dash-cy") el.dataset.stab="latency"; else if(el.classList.contains("sc-runs")) el.dataset.stab="performance";
+      else if(el.classList.contains("sc")) for(const c of el.children) c.dataset.stab=DASH_EVIDENCE_TAB[c.dataset.evidence]||"overview"; } }
+  function dashTabSet(t){ if(!DASH_TABS.includes(t)) t="overview"; dashTab=t;
+    const s=$("dash"); if(s) s.dataset.tab=t;
+    document.querySelectorAll(".stats-tabs [data-stab-go]").forEach(b=>b.setAttribute("aria-selected",String(b.dataset.stabGo===t)));
+    const m=$("dash-morning"); if(m) m.hidden=t!=="morning";
+    const b=$("dash-body"); if(b) b.hidden=t==="morning";
+    dashKeep();
+    if(s&&dashOn) s.dispatchEvent(new CustomEvent("dash-tab",{detail:t})); }
   const DASH_REFRESH_MS=700, DASH_REFRESH_MAX=10;
   let dashRefreshes=0;
   async function dashLoad(refresh){ const box=$("dash-body"); if(!box) return; const seq=++dashSeq; dashKeep();
@@ -3924,7 +3936,7 @@ ${note}${d.scorecard?"</details>":""}
         setTimeout(()=>{if(seq===dashSeq&&dashOn) dashLoad();},700); return;
       }
       const focus=document.activeElement, key=["data-dash-period","data-dash-f","data-sc-baseline"].find(k=>focus.hasAttribute(k));
-      box.innerHTML=dashHtml(j,dashQ); cyRender();
+      box.innerHTML=dashHtml(j,dashQ); cyRender(); dashTag();
       if(key) Array.from(box.querySelectorAll("["+key+"]")).find(x=>x.getAttribute(key)===focus.getAttribute(key))?.focus({preventScroll:true});
       if(dashQ.open.runs||!j.scorecard) cmpLoad();
       if(refresh!==true) cyLoad();
@@ -3939,17 +3951,21 @@ ${note}${d.scorecard?"</details>":""}
     mainView=dashOn?"stats":(mainView==="stats"?"threads":mainView); syncView();
     dashKeep();
     // opened from far down the table, the page would stay scrolled into the stats' lower half: it starts at its top
-    if(dashOn){ const top=s.getBoundingClientRect().top; if(top<0||top>innerHeight*0.6) (document.querySelector(".toolbar")||s).scrollIntoView({block:"start"}); dashLoad(); } }
+    if(dashOn){ dashTabSet(dashTab); const top=s.getBoundingClientRect().top; if(top<0||top>innerHeight*0.6) (document.querySelector(".toolbar")||s).scrollIntoView({block:"start"}); dashLoad(); } }
   { const b=$("dash-open"), s=$("dash");
     // the stats button is one of the hairline bridge's views: its click goes through setMainView ("hairline bridge wiring")
     const kept=dashKept();
-    if(kept&&kept.on){ const q=kept.q||{};
+    if(kept&&kept.on){ const q=kept.q||{}; if(DASH_TABS.includes(kept.tab)) dashTab=kept.tab;
       dashQ.open=q.open||{}; dashQ.baseline=q.baseline||""; if(typeof q.cycStage==="string"&&q.cycStage in CY_STAGES) dashQ.cycStage=q.cycStage; dashQ.sort=q.sort&&Number.isInteger(q.sort.col)&&[-1,1].includes(q.sort.dir)?{col:q.sort.col,dir:q.sort.dir}:null;
       if(["day","week"].includes(q.period)) dashQ.period=q.period;
       if(DASH_DIMS.some(d=>d[0]===q.by)) dashQ.by=q.by;
       for(const [k] of DASH_DIMS) if(q.f&&typeof q.f[k]==="string") dashQ.f[k]=q.f[k];
       dashShow(true); }
     const tabs=document.querySelector(".toolbar .threads-tabs"); if(tabs) tabs.addEventListener("click",e=>{ if(dashOn&&e.target.closest(".tab")) dashShow(false); },true);
+    const stabs=document.querySelector(".toolbar .stats-tabs"); if(stabs){
+      stabs.addEventListener("click",e=>{ const t=e.target.closest("[data-stab-go]"); if(t) dashTabSet(t.dataset.stabGo); });
+      stabs.addEventListener("keydown",e=>{ if(e.key!=="ArrowRight"&&e.key!=="ArrowLeft") return; const i=DASH_TABS.indexOf(dashTab), n=DASH_TABS[(i+(e.key==="ArrowRight"?1:DASH_TABS.length-1))%DASH_TABS.length];
+        e.preventDefault(); dashTabSet(n); const b=stabs.querySelector(`[data-stab-go="${n}"]`); if(b) b.focus(); }); }
     if(s){ s.addEventListener("toggle",e=>{
         const id=e.target.dataset.evidence; if(!id||!e.target.isConnected) return;
         dashQ.open[id]=e.target.open; dashKeep(); if(id==="runs"&&e.target.open) cmpLoad();
@@ -3988,7 +4004,7 @@ ${note}${d.scorecard?"</details>":""}
       if(ctx||document.querySelector("dialog[open]")) return;
       const go={"1":"boards","2":"threads","3":"stats"}[e.key];
       if(go){ e.preventDefault(); setMainView(go); peek(); return; }
-      if(e.key===","){ const mb=$("menu-btn"); if(!mb) return; e.preventDefault(); mb.click(); mb.focus(); }
+      if(e.key===","){ const mb=$("menu-btn"); if(!mb) return; e.preventDefault(); setMainView(mainView==="settings"?"threads":"settings"); peek(); mb.focus(); }
     });
     let saved=""; try{ saved=localStorage.getItem(MAIN_VIEW_KEY)||""; }catch(_){}
     if(saved==="boards"&&!dashOn) setMainView("boards"); else syncView();
@@ -4002,14 +4018,17 @@ ${note}${d.scorecard?"</details>":""}
       open.onclick=async()=>{ say(NOTE,false); if(!dlg.open) dlg.showModal(); $("nb-name").focus();
         try{ const r=await fetch("/api/folders",{cache:"no-store"}); if(r.ok){ const info=await r.json(); list.innerHTML=folderOptions(info); if(!cwd.value) cwd.value=info.default||""; } }catch(_){} };
       $("nb-x").onclick=()=>dlg.close();
+      const backend=$("nb-backend"), syncBackend=()=>{ const box=backend.value==="sandbox"; $("nb-sandbox").hidden=!box; $("nb-size-l").hidden=box; };
+      backend.onchange=syncBackend; form.addEventListener("reset",()=>setTimeout(syncBackend));
       let making=false;
       form.onsubmit=async e=>{ e.preventDefault(); if(making) return;
         const f=Object.fromEntries(new FormData(form)), name=String(f.name||"").trim(); if(!name){ say("give the board a name",true); return; }
-        const where=String(f.cwd||"").trim(), peer=f.role==="peer", notes=String(f.notes||"").trim();
-        const text=`set up a new board named "${name}"${where?` in the folder ${where}`:""}, `+(peer?"joined to this board's fleet as a peer (federation).":"as a standalone board.")
-          +" use the board's own setup and federation docs, never put a key or token into a file in git, and ask me for anything you need."+(notes?`\n\nwhat it is for: ${notes}`:"");
+        const where=String(f.cwd||"").trim();
+        // the server checks the spec (board/provisioner.py) and writes the setup thread's first message from it
+        const provision={name,backend:f.backend,role:f.role,cwd:where,notes:String(f.notes||"").trim()};
+        if(f.backend==="sandbox") Object.assign(provision,{vcpu:f.vcpu,memory_gib:f.memory_gib,idle_stop_minutes:f.idle_stop_minutes}); else provision.size=f.size;
         making=true; go.disabled=true; say("creating…",false);
-        try{ const body={via:"typed",first_message:text,tags:"boards"}; if(where) body.cwd=where;
+        try{ const body={via:"typed",provision,tags:"boards"}; if(where) body.cwd=where;
           const j=await post("/api/threads/new",body,SLOW_WAIT); form.reset(); dlg.close();
           status(`board "${name}": setup thread ${j.thread||j.id||""} started`.trim(),false); }
         catch(err){ say(err.message,true); } finally{ making=false; go.disabled=false; } };
@@ -4033,7 +4052,7 @@ ${note}${d.scorecard?"</details>":""}
         sig=texts.map(sigOf).join("|"); }
       if(pageSig===null){ pageSig=sig; return; }
       if(sig===pageSig) return;
-      const busy=$("msg").value.trim()||$("q-edit")||ctx||selInConv()||($("who")||{}).open||($("nt")||{}).open;
+      const busy=$("msg").value.trim()||$("q-edit")||ctx||selInConv()||($("who")||{}).hidden===false||($("nt")||{}).open;
       if(busy||(typeof pendingAtt!=="undefined"&&Object.values(pendingAtt).some(list=>list.length))
           ||(typeof sending!=="undefined"&&sending)||(typeof optOnWay!=="undefined"&&optOnWay.size)) return;
       if(sel) history.replaceState(null,"","#"+sel);   // come back to the same thread
@@ -4043,7 +4062,7 @@ ${note}${d.scorecard?"</details>":""}
   // morning report (board/morning_report.py), two layers: the executive summary (KPI strip with the change against the
   // previous period, 5 to 7 feature bullets, incidents) and the drill-down (click a bullet for its PRs, a board for its threads,
   // models, tokens, cost and open decision points with quick actions: POST /api/morning-report/action)
-  { const dlg=$("morning-report-view"), open=$("morning-report-btn");
+  { const dlg=$("dash-morning"), dash=$("dash");
     let mrTag="", mrRep=null, mrBusy=false;
     const MR_LABEL={merge:"merge",retry:"retry",close:"close",snooze:"snooze"};
     const mrSay=(text,ok)=>{ const f=$("mr-foot"); f.textContent=text||""; f.className="who-foot"+(text?(ok?" ok":" err"):""); };
@@ -4122,9 +4141,9 @@ ${note}${d.scorecard?"</details>":""}
       }catch(e){ mrSay(String(e.message||e),false); }
       finally{ mrBusy=false; $("mr-refresh").disabled=false; }
     }
-    if(dlg&&open){
-      open.addEventListener("click",()=>{ if(!dlg.open) dlg.showModal(); mrLoad(false); });
-      $("mr-close").addEventListener("click",()=>dlg.close());
+    if(dlg&&dash){
+      dash.addEventListener("dash-tab",e=>{ if(e.detail==="morning") mrLoad(false); });
+      if(!dash.hidden&&dash.dataset.tab==="morning") mrLoad(false);
       $("mr-refresh").addEventListener("click",()=>mrLoad(true));
       dlg.addEventListener("click",async e=>{
         const tv=e.target.closest("[data-mr-toggle]");
