@@ -1153,6 +1153,23 @@ class FederationRuntime:
         except Exception as exc:
             print(f"federation changes hook: {type(exc).__name__}: {exc}", flush=True)
 
+    def _seed_initial_changes(self) -> None:
+        """A board that already has threads but never emitted a change gets them seeded once, so the master's first
+        mirror pull sees them instead of waiting for each thread to be touched."""
+        if not (self.cfg.emits_changes and self.reconcile_live_state):
+            return
+        try:
+            if self.repository.latest_change_seq() != 0:
+                return
+            with store.lock:
+                snap = json.loads(json.dumps(store.state, default=str)) if store.state.get("threads") else None
+            if snap is None:
+                snap = self.repository.read_state()
+            if isinstance(snap, dict) and snap.get("threads"):
+                self.repository.sync_changes_from_state(snap, None, self.cfg.board_id)
+        except Exception as exc:
+            print(f"federation initial changes: {type(exc).__name__}: {exc}", flush=True)
+
     def start(self) -> None:
         if not self.cfg.enabled:
             return
@@ -1160,6 +1177,7 @@ class FederationRuntime:
         if self.cfg.emits_changes:
             self._commit_hook = self._on_snapshot
             store.register_commit_hook(self._commit_hook)
+            self._seed_initial_changes()
         if self.cfg.serves_remote:
             from . import federation_http
             self._http_server = federation_http.start_server(
@@ -1286,21 +1304,79 @@ def _age_s(stamp: Any, now: datetime) -> float | None:
     return None if parsed is None else max(0.0, round((now - parsed).total_seconds(), 1))
 
 
+def _local_fleet_counts(rt: FederationRuntime) -> dict[str, Any]:
+    """This board's own non-ORCH threads, counted from its live store (falling back to the repository's live tables)."""
+    snap: dict[str, Any] | None = None
+    try:
+        snap = rt.repository.read_live_quota_snapshot()
+    except Exception:
+        snap = None
+    if not isinstance(snap, dict) or not isinstance(snap.get("threads"), dict):
+        with store.lock:
+            snap = {"threads": dict(store.state.get("threads") or {}), "messages": list(store.state.get("messages") or []),
+                    "permissions": list(store.state.get("permissions") or [])}
+    counts = {"threads": 0, "working": 0, "need": 0, "done": 0, "waiting_cards": 0, "spend_usd": 0.0}
+    live: set[str] = set()
+    for tid, t in (snap.get("threads") or {}).items():
+        if str(tid).upper() == "ORCH" or not isinstance(t, dict):
+            continue
+        live.add(str(tid))
+        counts["threads"] += 1
+        st = str(t.get("status") or "").lower()
+        if st == "done":
+            counts["done"] += 1
+        elif t.get("run") == "running" or st in ("working", "running"):
+            counts["working"] += 1
+        elif st in ("need", "needs", "open"):
+            counts["need"] += 1
+    for p in snap.get("permissions") or []:
+        if isinstance(p, dict) and str(p.get("thread") or "") in live and p.get("state") in ("pending", "waiting"):
+            counts["waiting_cards"] += 1
+    spend = 0.0
+    for m in snap.get("messages") or []:
+        if not isinstance(m, dict) or m.get("state") == "deleted" or str(m.get("thread") or "") not in live:
+            continue
+        for key in ("spend_usd", "cost_usd", "cost"):
+            val = m.get(key)
+            if isinstance(val, (int, float)) and not isinstance(val, bool) and val >= 0:
+                spend += float(val)
+                break
+    counts["spend_usd"] = round(spend, 6)
+    return counts
+
+
 def fleet_view(*, now: datetime | None = None) -> dict[str, Any]:
-    """What a master shows of its nodes, read from its own mirror only (no call to a node): each node with the age of
-    its last good mirror pull, and each node's threads tagged with the board they run on. Empty unless this board's
-    switch in Settings says master."""
+    """What a master shows of its nodes, read from its own mirror only (no call to a node): this board first (self), then
+    each node with the age of its last good mirror pull, and each node's threads tagged with the board they run on.
+    Empty unless this board's switch in Settings says master."""
     rt = active_runtime()
     if rt is None or not rt.cfg.runs_master:
         return {"role": rt.cfg.role if rt is not None else "off", "nodes": [], "threads": []}
     clock = now.astimezone(UTC) if now is not None else datetime.now(UTC)
+    local = _local_fleet_counts(rt)
+    try:
+        local_digest = rt.quota.latest_local_digest()
+    except Exception:
+        local_digest = None
+    me: dict[str, Any] = {"board": rt.cfg.board_id, "self": True, "role": rt.cfg.role, "carrier": "local",
+                          "healthy": True, "mirrored_at": _iso_utc(clock), "mirror_age_s": 0.0, "error": "",
+                          **local, "quota": local_digest}
+    summary = rt.mirror.fleet_summary()
+    per_board = {str(b.get("board_id")): b for b in summary.get("boards", [])}
+    digests = rt.quota.fleet_quota_digests()
     nodes: dict[str, dict[str, Any]] = {}
     for bid in sorted(rt.cfg.peers):
         health = rt.mirror.peer_health(bid)
         last_ok = str(health.get("last_ok_at") or "")
-        nodes[bid] = {"board": bid, "healthy": bool(health.get("healthy", True)) and bool(last_ok),
+        b = per_board.get(bid, {})
+        nodes[bid] = {"board": bid, "self": False, "carrier": rt.cfg.peers[bid].carrier,
+                      "healthy": bool(health.get("healthy", True)) and bool(last_ok),
                       "mirrored_at": last_ok, "mirror_age_s": _age_s(last_ok, clock),
-                      "error": str(health.get("last_error") or "")[:200]}
+                      "error": str(health.get("last_error") or "")[:200],
+                      "threads": int(b.get("threads") or 0), "working": int(b.get("working") or 0),
+                      "need": int(b.get("need") or 0), "done": int(b.get("done") or 0),
+                      "waiting_cards": int(b.get("waiting_cards") or 0),
+                      "spend_usd": float(b.get("spend_usd") or 0.0), "quota": digests.get(bid)}
     rows = []
     for r in rt.repository.list_remote_threads():
         node = nodes.get(r["board_id"])
@@ -1309,7 +1385,16 @@ def fleet_view(*, now: datetime | None = None) -> dict[str, Any]:
         rows.append({"board": r["board_id"], "thread": r["thread_id"], "title": r["title"], "status": r["status"],
                      "needs": r["needs"], "waiting_cards": r["waiting_cards"], "updated_at": r["updated_at"],
                      "mirrored_at": node["mirrored_at"], "mirror_age_s": node["mirror_age_s"]})
-    return {"role": rt.cfg.role, "board": rt.cfg.board_id, "nodes": list(nodes.values()), "threads": rows}
+    allnodes = [me, *nodes.values()]
+    healthy = sum(1 for n in allnodes if n["healthy"])
+
+    def _sum(key: str) -> Any:
+        return sum(n[key] for n in allnodes)
+    return {"role": rt.cfg.role, "board": rt.cfg.board_id, "nodes": allnodes, "threads": rows,
+            "summary": {"boards_total": len(allnodes), "boards_healthy": healthy,
+                        "boards_unreachable": len(allnodes) - healthy, "threads_total": _sum("threads"),
+                        "working_total": _sum("working"), "need_total": _sum("need"), "done_total": _sum("done"),
+                        "waiting_cards_total": _sum("waiting_cards"), "spend_usd_total": round(_sum("spend_usd"), 6)}}
 
 
 def place_on_node(node: str, title: str, text: str, *, engine: str = "") -> dict[str, Any]:
