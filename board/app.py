@@ -526,12 +526,43 @@ def main() -> None:
         keyhole.start_if_enabled()                          # only with "keyhole": {"enabled": true}
         from . import fleet_autoscale
         fleet_autoscale.start_if_enabled(config.DATA)       # only with "fleet": {"autoscale": true}
+        if not fleet_mode():
+            threading.Thread(target=record_startup_release, daemon=True, name="release-boundary").start()
     quiet.STARTED.set()
     if hasattr(signal, "SIGTERM") and threading.current_thread() is threading.main_thread():
         signal.signal(signal.SIGTERM, _terminate)
     threading.Thread(target=_run_startup_deferred, daemon=True, name="startup-deferred").start()
     sign_in()
     srv.serve_forever()
+
+
+def record_startup_release(data_dir: pathlib.Path | None = None) -> dict[str, Any] | None:
+    """A start on main at a commit newer than the last recorded release boundary is one ("startup-new-release"): the
+    metrics history (board/metrics_feedback.py) then has every release the board ran, also one pulled by hand. The
+    opt-in post-release evaluation follows. Off the main branch, or on a commit already recorded, nothing happens."""
+    from . import metrics_feedback
+    try:
+        folder = data_dir or config.DATA
+        rc, branch = selfupdate._git_safe("symbolic-ref", "--short", "-q", "HEAD")
+        commit = selfupdate.START or selfupdate._rev("HEAD")
+        if rc != 0 or branch != metrics_feedback.RELEASE_BRANCH or not commit:
+            return None
+        known = metrics_feedback.load_release_boundaries(folder)
+        if any(b.get("new_commit") == commit for b in known):
+            return None
+        last = str(known[-1]["new_commit"]) if known else ""
+        if last and selfupdate._git_safe("merge-base", "--is-ancestor", last, commit)[0] != 0:
+            return None                                     # an older commit (a rollback): no new release
+        _, subject = selfupdate._git_safe("log", "-1", "--format=%s", commit)
+        row = metrics_feedback.record_release_boundary(
+            folder, branch=branch, old_commit=last, new_commit=commit, event="startup-new-release",
+            subject=subject, pr_number=metrics_feedback.pr_number_of(subject))
+        if row is not None:
+            metrics_feedback.maybe_trigger_on_release(folder, boundary=row, repo_dir=selfupdate.REPO)
+        return row
+    except Exception as exc:
+        print(f"release boundary at startup: {type(exc).__name__}: {exc}", flush=True)
+        return None
 
 
 def fleet_mode() -> bool:

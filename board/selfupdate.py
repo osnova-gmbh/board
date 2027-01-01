@@ -751,6 +751,22 @@ def supervise() -> None:
         log({"event": "rollback-blocked", "old": START, "new": sha})
 
 
+def _record_boundary(old: str, new: str, event: str, ts: float, branch: str | None = None) -> None:
+    """A release that landed on main goes into the metrics history (board/metrics_feedback.py), and the opt-in
+    post-release evaluation starts in the background. Never lets a failure stop the update."""
+    try:
+        from . import metrics_feedback
+        branch = branch if branch is not None else target_branch()
+        rc, subject = _git_safe("log", "-1", "--format=%s", new, timeout=20)
+        row = metrics_feedback.record_release_boundary(
+            LOG.parent, branch=branch, old_commit=old, new_commit=new, event=event, ts=ts,
+            subject=subject if rc == 0 else "", pr_number=metrics_feedback.pr_number_of(subject) if rc == 0 else None)
+        if row is not None:
+            metrics_feedback.maybe_trigger_on_release(LOG.parent, boundary=row, repo_dir=REPO)
+    except Exception as exc:                          # the metrics history must never hold an update back
+        print("release boundary:", type(exc).__name__, exc, flush=True)
+
+
 def apply(head: str, target: str, restart: bool, now: float, force: bool) -> str:
     global START
     if rejected(target):
@@ -799,6 +815,7 @@ def apply(head: str, target: str, restart: bool, now: float, force: bool) -> str
         return "held"
     log({"event": "applied", "ts": now, "old": head, "new": new, "restart": restart, "by": "you" if force else "board",
          **({"note": "git reported an error, but the folder reached the new commit: " + out[:200]} if rc != 0 else {})})
+    _record_boundary(head, new, "applied", now, tracked)
     _s["target"], _s["logged"] = "", ""
     if not restart:
         START = new  # A vetted page-only release is compatible with the loaded Python.
@@ -886,6 +903,7 @@ def restart_now(old: str, new: str, now: float | None = None, why: str = "") -> 
     ROLLBACK_SHA = previous if previous and previous != new and not _git("merge-base", "--is-ancestor", previous, new)[0] else old
     log({"event": "restart", "ts": time.time() if now is None else now, "old": old, "new": new,
          **({"why": why} if why else {})})
+    _record_boundary(old, new, "restart", time.time() if now is None else now)
     _set("restarting")
     from . import runs
     threading.Timer(0.5, _restart, args=(new, runs.restart_board)).start()
