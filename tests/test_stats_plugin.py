@@ -8,8 +8,6 @@ import subprocess
 import sys
 import tempfile
 import textwrap
-import threading
-import time
 import unittest
 
 HERE = pathlib.Path(__file__).resolve().parent.parent
