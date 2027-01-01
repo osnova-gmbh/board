@@ -25,6 +25,7 @@ import inspect
 import json
 import os
 import re
+import threading
 import time
 import urllib.parse
 import urllib.error
@@ -70,9 +71,44 @@ ENGINE_OPTIONS: dict[str, str] = {
     "spawn": "a read-only probe must find a fact first",
 }
 ESCALATIONS = frozenset({"ask-user", "pause", "park"})
+# The structured facts the board computes before its own brakes run: the same eight fields go to every arm, so Jev and
+# Sonnet decide on identical evidence. A fact the board does not know is None, never guessed.
+FACT_KEYS = ("closing_lines_ok", "has_pr", "pr_state", "ci_green", "review_verdict", "last_run_exit_ok", "turn_count",
+             "owner_question_present")
+# One short rule per option: when it applies, read against the facts above.
+OPTION_RULES: dict[str, str] = {
+    "continue": "the agent can finish alone; needs closing_lines_ok or a named next step, no owner_question_present",
+    "review": "work is done but review_verdict is empty and a PR exists (has_pr) or the change is large",
+    "ask-user": "only when owner_question_present, or the step is the user's (money, credentials, live systems)",
+    "complete": "only when closing_lines_ok, no owner_question_present, and any PR is merged or ci_green",
+    "park": "waiting on something outside the thread: a PR open with ci_green not yet true, a queue, a person",
+    "pause": "no progress: a high turn_count with last_run_exit_ok false, or the same error again",
+    "spawn": "one read-only probe must find a missing fact first",
+}
 INSTRUCTIONS = ("A coding agent's run just ended. Choose the board's next step for this thread, exactly one, from the "
                 "criteria. Prefer continue when the agent can move the work alone; choose ask-user only for steps the "
                 "user must take or decide.")
+
+
+def _flag(v: Any) -> bool | None:
+    if isinstance(v, bool):
+        return v
+    text = str(v).strip().lower() if isinstance(v, (str, int)) else ""
+    return True if text in ("1", "true", "yes") else False if text in ("0", "false", "no") else None
+
+
+def pre_brake_facts(raw: Mapping[str, Any] | None) -> dict[str, Any]:
+    """The eight pre-brake facts with exact types (bool or None; ``pr_state`` and ``review_verdict`` text; ``turn_count``
+    a non-negative int or None), always all keys, in a fixed order. Pure: the same input gives the same dict."""
+    src: Mapping[str, Any] = raw if isinstance(raw, Mapping) else {}
+    turns = src.get("turn_count")
+    out: dict[str, Any] = {k: _flag(src.get(k)) for k in
+                           ("closing_lines_ok", "has_pr", "ci_green", "last_run_exit_ok", "owner_question_present")}
+    state, verdict = src.get("pr_state"), src.get("review_verdict")
+    out["pr_state"] = state.strip().upper()[:20] if isinstance(state, str) and state.strip() else None
+    out["review_verdict"] = verdict.strip().lower()[:40] if isinstance(verdict, str) else ("" if verdict is None else None)
+    out["turn_count"] = turns if isinstance(turns, int) and not isinstance(turns, bool) and turns >= 0 else None
+    return {k: out[k] for k in FACT_KEYS}
 
 
 def redact(text: str) -> str:
@@ -114,6 +150,7 @@ class DecisionRequest:
     options: Mapping[str, str] = dataclasses.field(default_factory=lambda: dict(ENGINE_OPTIONS))
     instructions: str = INSTRUCTIONS
     question_id: str = "next_step"
+    facts: Mapping[str, Any] | None = None
 
     def __post_init__(self) -> None:
         if not 2 <= len(self.options) <= MAX_OPTIONS:
@@ -122,8 +159,13 @@ class DecisionRequest:
     def state(self) -> Any:
         """The situation bounded for the wire: text is cut to MAX_SITUATION_CHARS, a mapping's string values too."""
         if isinstance(self.situation, Mapping):
-            return {str(k): (redact(v)[:MAX_SITUATION_CHARS] if isinstance(v, str) else v) for k, v in self.situation.items()}
-        return {"situation": redact(str(self.situation))[:MAX_SITUATION_CHARS]}
+            out = {str(k): (redact(v)[:MAX_SITUATION_CHARS] if isinstance(v, str) else v) for k, v in self.situation.items()}
+        else:
+            out = {"situation": redact(str(self.situation))[:MAX_SITUATION_CHARS]}
+        if self.facts is not None:      # the exact structured facts plus the rules of the offered options, for every arm
+            out["facts"] = pre_brake_facts(self.facts)
+            out["option_rules"] = {k: OPTION_RULES[k] for k in self.options if k in OPTION_RULES}
+        return out
 
 
 @dataclasses.dataclass
@@ -303,6 +345,7 @@ class CogitPluginProvider:
         if not callable(call):
             raise DecisionModelError("the cogit plugin has neither decide() nor predict()")
         self._call, self.name = call, name
+        self._lock = threading.Lock()       # guards the one-time configuration; decide() itself shares no mutable state
         self.usd_per_call, self.min_confidence = usd_per_call, min_confidence
         self.model = str(getattr(plugin, "model", "") or getattr(plugin, "name", "") or name)
 
@@ -329,9 +372,18 @@ class CogitPluginProvider:
         def get(obj: Any, key: str) -> Any:
             return obj.get(key) if isinstance(obj, Mapping) else getattr(obj, key, None)
 
+        def pick(obj: Any) -> Any:
+            """``choice``, else the cogit-decisions DecisionResult's ``selected_option`` (a non-empty string either way)."""
+            for key in ("choice", "selected_option"):
+                val = get(obj, key)
+                if isinstance(val, str) and val:
+                    return val
+            return None
+
         answers = get(raw, "answers")
         ans = get(answers, request.question_id) if answers is not None else raw
-        return finish(self.name, request, get(ans, "choice"), get(ans, "probabilities"), get(ans, "confidence"), started,
+        choice = pick(ans) or (pick(raw) if ans is not raw else None)
+        return finish(self.name, request, choice, get(ans, "probabilities"), get(ans, "confidence"), started,
                       usd=self.usd_per_call, model=self.model, min_confidence=self.min_confidence)
 
 
@@ -352,6 +404,24 @@ def discover_cogit(names: tuple[str, ...] = COGIT_NAMES, group: str = COGIT_GROU
     return None
 
 
+def configure_cogit(plugin: Any, cfg: Mapping[str, Any], environ: Mapping[str, str] | None = None) -> bool:
+    """Configure a cogit-decisions plugin from a ``TYPESAFE_API_KEY`` in the environment: true when it was configured.
+
+    Only the secret reference (``env://TYPESAFE_API_KEY``) is handed over, never the key's value. A plugin without
+    ``configure`` or a failing one stays as it is (its own decide() then fails closed)."""
+    env = os.environ if environ is None else environ
+    configure = getattr(plugin, "configure", None)
+    if not callable(configure) or not str(env.get("TYPESAFE_API_KEY", "")).strip():
+        return False
+    settings = {"secret_ref": str(cfg.get("secret_ref") or DEFAULT_SECRET_REF), "model": str(cfg.get("model") or JEV_MODEL),
+                "base_url": str(cfg.get("base_url") or JEV_BASE_URL), "consent": consent_given(cfg, env)}
+    try:
+        configure(settings)
+    except Exception:
+        return False
+    return True
+
+
 def settings_of(settings: Mapping[str, Any] | None = None) -> dict[str, Any]:
     """The ``decision_model`` block of board-settings.json (read fresh), or {}."""
     if settings is None:
@@ -366,7 +436,8 @@ def _num(v: Any, default: float | None) -> float | None:
 
 
 def build_provider(backend: str, cfg: Mapping[str, Any] | None = None, *, environ: Mapping[str, str] | None = None,
-                   resolver: Any = None, poster: Poster | None = None, plugin: Any = None) -> DecisionModelProvider:
+                   resolver: Any = None, poster: Poster | None = None, plugin: Any = None,
+                   configure: bool = False) -> DecisionModelProvider:
     """One provider by name, configured from a ``decision_model`` block. Raises DecisionModelError for an unknown one."""
     cfg = dict(cfg or {})
     min_conf = _num(cfg.get("min_confidence"), DEFAULT_MIN_CONFIDENCE) or DEFAULT_MIN_CONFIDENCE
@@ -381,6 +452,8 @@ def build_provider(backend: str, cfg: Mapping[str, Any] | None = None, *, enviro
         found = plugin if plugin is not None else discover_cogit()
         if found is None:
             raise DecisionModelError("no cogit.plugins decision package is installed")
+        if configure:
+            configure_cogit(found, cfg, environ)
         return CogitPluginProvider(found, usd_per_call=price, min_confidence=min_conf)
     raise DecisionModelError(f"unknown decision model backend: {backend!r}")
 
