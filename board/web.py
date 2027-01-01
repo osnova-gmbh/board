@@ -963,6 +963,18 @@ class H(BaseHTTPRequestHandler):
                             "via": "mobile:" + identity, "message": method})
         return True
 
+    def _routes(self, body: dict[str, Any] | None = None):
+        import sqlite3
+        from . import routes
+        try:
+            return self._json(200, routes.view(body))
+        except KeyError:
+            return self._json(404, {"error": "Route not found"})
+        except ValueError as exc:
+            return self._json(400, {"error": str(exc)})
+        except sqlite3.Error:
+            return self._json(503, {"error": "Routes unavailable. Try again."})
+
     def _agent_context(self):
         tokens = self.headers.get_all(AGENT_HEADER, [])
         if len(tokens) != 1 or not self._host_ok() or mobile_auth.presented(self.headers):
@@ -1389,6 +1401,8 @@ class H(BaseHTTPRequestHandler):
         elif url.path == "/api/session-attach":
             # Attach to a session that runs (or ran) without a window: the page's and mobile's only (never AGENT_READS)
             return self._session_attach_get(url)
+        elif url.path == "/api/plugins/routes":
+            return self._routes()
         elif url.path == "/api/plugins":
             from . import plugins
             pq = parse_qs(url.query)
@@ -2661,6 +2675,8 @@ class H(BaseHTTPRequestHandler):
             return self._processes_write(path_only, body)
         if getattr(self, "command", "POST") == "PATCH":
             return self._json(405, {"error": "PATCH is only for /api/processes/<id>"})
+        if self.path == "/api/plugins/routes":
+            return self._routes(body)
         if self.path == "/api/plugins/toggle":
             from . import plugins
             pid = body.get("id")

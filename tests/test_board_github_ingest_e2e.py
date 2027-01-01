@@ -1,5 +1,20 @@
 """Exercise the optional installed connector against a deterministic REST page."""
+import os
+import sys
+import tempfile
+from pathlib import Path
+
 import pytest
+
+# The ingress event box uses Board's process-wide store in addition to tmp_path.
+root = Path(tempfile.mkdtemp(prefix="board-github-ingress-"))
+os.environ["BOARD_DATA"] = str(root)
+os.environ["BOARD_SETTINGS"] = str(root / "board-settings.json")
+for name in list(sys.modules):
+    if name == "board" or name.startswith("board."):
+        del sys.modules[name]
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from board import events
 from scripts.verify_board_github_ingest_live import verify
