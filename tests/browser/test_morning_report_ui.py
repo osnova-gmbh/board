@@ -71,17 +71,16 @@ class MorningReportBrowser(RelayBoard):
                 page.on("console", lambda m: problems.append(m.text) if m.type == "error" else None)
                 page.on("pageerror", lambda e: problems.append(str(e)))
                 page.goto(self.origin)
-                # no morning report button on the main view: it opens from the settings menu at the bridge's foot
+                # no morning report button on the main view: it opens from the settings app (general tab)
                 expect(page.locator("#rows tr[data-t]").first).to_be_attached(timeout=20000)
-                self.assertEqual(page.locator(".toolbar #morning-report-btn, .toolbar .morning-report-btn, .workspace #morning-report-btn").count(), 0)
-                button = page.locator("#board-menu #morning-report-btn")
+                self.assertEqual(page.locator(".toolbar #morning-report-btn, .toolbar .morning-report-btn").count(), 0)
+                button = page.locator("#who #morning-report-btn")
                 expect(button).to_be_hidden()
                 page.locator("#menu-btn").click()
                 expect(button).to_be_visible()
                 with page.expect_response(lambda r: "/api/morning-report" in r.url) as got:
                     button.click()
                 assert got.value.ok, got.value.text()
-                expect(page.locator("#board-menu")).to_be_hidden()
                 card = page.locator("#morning-report-view")
                 expect(card).to_be_visible()
                 # layer 1: the KPI strip, the feature bullets, the incidents
@@ -175,7 +174,7 @@ class MorningReportBrowser(RelayBoard):
                 # the snooze is kept: a reload of the card still shows it
                 card.locator("#mr-close").click()
                 expect(card).to_be_hidden()
-                page.locator("#menu-btn").click()
+                expect(button).to_be_visible()   # the settings app stays open behind the card
                 with page.expect_response(lambda r: "/api/morning-report" in r.url):
                     button.click()
                 expect(card.locator('[data-mr-id="pr:acme/shop#7"] .mr-state')).to_contain_text("snoozed until")

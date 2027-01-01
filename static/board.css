@@ -622,6 +622,7 @@ tr.snoozed td:has(.snooze-menu){opacity:1;position:relative;z-index:30}
 .canvas-app-title{margin:0;font:700 20px/1.2 var(--brandf);letter-spacing:-.5px}
 .canvas-app-body{min-width:0}
 .canvas-panel[hidden]{display:none}
+.canvas-app-foot{position:sticky;bottom:0;z-index:5;background:var(--table)}
 body[data-main-view="settings"] :is(.threads-tabs,.boards-tabs,#finder,#new-thread,#new-board,#accept-done,#stop-confirm,#tab-note,#waiting-bar,.toolbar-actions .morning-report-btn,.table-container,.table-footer,#fleet-canvas,#boards-view,#dash){display:none!important}
 body[data-main-view="settings"] .toolbar{display:none}
 .fed-list{list-style:none;margin:0;padding:0}.fed-node{padding:6px 0;border-bottom:1px solid var(--row)}

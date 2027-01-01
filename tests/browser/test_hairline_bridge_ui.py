@@ -232,19 +232,22 @@ def test_hairline_bridge_desktop(tmp_path):
             page.locator("#thread-search").fill("")
             page.evaluate("document.activeElement.blur()")
 
-            # 3: stats; ",": the settings menu at the bottom of the bar
+            # 3: stats; ",": the settings app, opened by the bottom icon of the bar
             page.keyboard.press("3")
             expect(page.locator("#dash")).to_be_visible()
             expect(page.locator("#dash-open")).to_have_attribute("aria-pressed", "true")
             page.keyboard.press("2")
             expect(page.locator("#dash")).to_be_hidden()
             page.keyboard.press(",")
-            expect(page.locator("#board-menu")).to_be_visible()
-            expect(page.locator('[data-menu="settings"]')).to_be_visible()
-            menu = page.locator("#board-menu").bounding_box()
-            assert menu["x"] >= bb["x"] + bb["width"] - 1, menu
-            page.keyboard.press("Escape")
-            expect(page.locator("#board-menu")).to_be_hidden()
+            # settings is a canvas app in the workspace, not a dropdown: "," opens it, "," again goes back to the threads
+            expect(page.locator("#who")).to_be_visible()
+            expect(page.locator("#menu-btn")).to_have_attribute("aria-pressed", "true")
+            assert page.locator("#board-menu[role=menu], dialog[open]").count() == 0
+            workspace = page.locator(".workspace").bounding_box()
+            app = page.locator("#who").bounding_box()
+            assert app["x"] >= workspace["x"] - 1 and app["x"] + app["width"] <= workspace["x"] + workspace["width"] + 1, (app, workspace)
+            page.keyboard.press(",")
+            expect(page.locator("#who")).to_be_hidden()
             _no_overflow(page, 1440)
         finally:
             browser.close()
@@ -284,8 +287,8 @@ def test_hairline_bridge_phone_seam_strip(tmp_path):
             page.locator("#view-threads").tap()
             expect(page.locator(".table-container")).to_be_visible()
             page.locator("#menu-btn").tap()
-            expect(page.locator("#board-menu")).to_be_visible()
-            box = page.locator("#board-menu").bounding_box()
+            expect(page.locator("#who")).to_be_visible()
+            box = page.locator("#who").bounding_box()
             assert box["x"] >= 0 and box["x"] + box["width"] <= 390, box
             _no_overflow(page, 390)
         finally:
