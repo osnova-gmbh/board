@@ -46,6 +46,8 @@ FIELDS: dict[str, tuple[Any, bool, tuple[str, ...] | None, str]] = {
     "via": (str, False, None, "how the message came in"),
     "capability_profile": (str, False, capabilities.PROFILE_NAMES,
                            "agent capability profile (minimal, code, review, ops, web, comms)"),
+    "parent_orch_conversation_id": (str, False, None, "the orchestrator conversation that makes this thread"),
+    "parent_orch_turn_id": (str, False, None, "the turn of that conversation that makes it"),
 }
 REQUIRED = tuple(k for k, v in FIELDS.items() if v[1])
 
