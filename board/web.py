@@ -25,7 +25,7 @@ from . import local_worktree, session_attach
 from . import cloudend
 from . import federation_guard
 from . import cycle, measurements, scorecard, statscache, threadcontrol
-from . import agents, batches, brief, cleanup, cloud, config, decisions, discard, events, followups, grants, holds, intake, multi_orch, openwork, orch, orders, payload, peers, periods, relay, result_cards, runsettings, permissions, policy, probes, reviewgate, rounds, runs, scratch, selfupdate, startwhen, status, steer, stats, store, super_agent, tailnet, taint, textrules, threads, trunk_webhooks, usage, waits
+from . import agents, batches, brief, cleanup, cloud, config, conv_links, decisions, discard, events, followups, grants, holds, intake, multi_orch, openwork, orch, orders, payload, peers, periods, relay, result_cards, runsettings, permissions, policy, probes, reviewgate, rounds, runs, scratch, selfupdate, startwhen, status, steer, stats, store, super_agent, tailnet, taint, textrules, threads, trunk_webhooks, usage, waits
 from .engines.caps import ANTIGRAVITY, CLAUDE, CODEX, FIXTURE, PI
 
 SENDER_LIMIT = 64
@@ -168,6 +168,9 @@ AGENT_READS = {"/api/stats/period", "/api/stats/compare", "/api/stats/baselines"
                "/api/housekeeping"}
 # how the page says the user answered: a click on a button of the board, or words typed into the text box
 VIA = ("button", "typed")
+# read-only: one orchestrator conversation a thread links to (board/conv_links.py). The page, a signed relay and the board's
+# own agents may read it; no other page route is open to agents by this.
+CONTEXT_READ = "/api/context/conversation"
 AGENT_PATHS = {"/api/orch/view", "/api/send", "/api/threads/new", "/api/threads/rename", "/api/cards/answer", "/api/perm/ask", "/api/perm/peek",
                "/api/threads/hold", "/api/threads/release", "/api/policy/repo-rules", "/api/threads/start-when",
                "/api/threads/wait", "/api/threads/cloud", "/api/threads/engine", "/api/threads/batch", "/api/threads/review-limit",
@@ -638,6 +641,31 @@ class H(BaseHTTPRequestHandler):
                 principal = "thread:" + who
         return {"principal": principal, "from_agent": True}
 
+    def _conversation_context(self, url: Any, native: bool) -> None:
+        """GET /api/context/conversation/<id> (or ?id=<id>), &turn=, &limit=, &before=: see board/conv_links.py."""
+        from urllib.parse import parse_qs, unquote
+        if not native and not self._signed_in():
+            header = str(self.headers.get(relay.HEADER) or "")
+            if header:
+                refused = self._relay_refusal(header, b"", "GET")
+                if refused:
+                    return self._json(403, {"error": refused})
+            else:
+                who = self._agent()
+                if not who or who == peers.UNKNOWN:
+                    return self._json(401, {"error": "no board cookie: reload the board page"})
+        query = parse_qs(url.query)
+        conv = unquote(url.path[len(CONTEXT_READ) + 1:]) if url.path.startswith(CONTEXT_READ + "/") else ""
+        conv = conv or (query.get("id") or [""])[0]
+        try:
+            self._json(200, conv_links.fetch_conversation(
+                conv, turn_id=(query.get("turn") or [""])[0], limit=int((query.get("limit") or [conv_links.LIMIT_DEFAULT])[0]),
+                before=(query.get("before") or [""])[0]))
+        except LookupError as ex:
+            self._json(404, {"error": str(ex)})
+        except ValueError as ex:
+            self._json(400, {"error": str(ex)})
+
     def _agent(self) -> str | None:
         """The thread whose agent run made this request (see board/peers.py); "" for anyone else (the browser, the
         user's own programs); None when the operating system can't say: then the board does what it did before. Asked
@@ -708,7 +736,7 @@ class H(BaseHTTPRequestHandler):
                             + f" tried to {doing}")
         return False
 
-    def _relay_refusal(self, header: str, raw: bytes) -> str:
+    def _relay_refusal(self, header: str, raw: bytes, method: str = "POST") -> str:
         """Check a request that carries the user's relay signature. "" when it is good (then self._relayed names who
         relays); otherwise why it is refused. A signature from a caller an agent run started (or one the system can't
         look up) is refused before it is read: the key alone makes nobody the user."""
@@ -718,7 +746,7 @@ class H(BaseHTTPRequestHandler):
                                             "the orchestrator" if who == "ORCH" else "a caller the board can't look up")
                                 + " presented the user's relay signature at")
             return "the user's relay is for the user's own assistant session, not for an agent run the board started"
-        via, why = relay.verify(header, "POST", self.path, raw)
+        via, why = relay.verify(header, method, self.path, raw)
         if not via:
             store.log_decision({"thread": "BOARD", "decision": "relay-refused", "source": "board",
                                 "message": textrules.short(f"{why} {self.path.split('?', 1)[0]}", 160)})
@@ -859,6 +887,8 @@ class H(BaseHTTPRequestHandler):
                 return self._json(200, {"answered": True, "allow": False,
                                         "message": req.get("message") or "The board restarted; ask again."})
             return self._json(200, {"answered": False})
+        if url.path == CONTEXT_READ or url.path.startswith(CONTEXT_READ + "/"):
+            return self._conversation_context(url, native)
         open_read = url.path in AGENT_READS        # counts only: agents read these without the cookie
         if not native and not open_read and not self._signed_in():
             return self._json(401, {"error": "no board cookie: reload the board page"})
@@ -3347,8 +3377,14 @@ class H(BaseHTTPRequestHandler):
                 cwd = made_clone["cwd"]
             clone_fields: dict[str, Any] = {"scratch": {"path": made_clone["path"], "kind": "clone"}} if made_clone else {}
             try:
+                origin = conv_links.capture_parent_origin(caller or "", body, lane=lane)
+            except ValueError as ex:
+                if made_clone:
+                    scratch.discard(made_clone["path"])
+                return (400, {"error": str(ex)})
+            try:
                 tid = threads.new_thread(title, goal, cwd, first, body.get("where"),
-                                         own_folder=not cwd,
+                                         own_folder=not cwd, **origin,
                                          request=self._thread_request(scheduled=bool(conds)),
                                          **clone_fields,
                                          msg_flags=self._message_flags(body, caller), engine=engine, model=model,
@@ -3367,6 +3403,7 @@ class H(BaseHTTPRequestHandler):
                 return (409, self._dispatch_refused("BOARD", dependency_refusal, self._creator()))
             with store.lock:
                 placed.update(uuid=store.state["threads"][tid]["uuid"], displayId=tid)
+            placed.update(origin)
             for note in notes:              # each also goes on the thread's runs' ledger rows (usage.record_start)
                 store.log_decision({"thread": tid, "decision": "brief-field-ignored", "source": "board",
                                     "message": note})
