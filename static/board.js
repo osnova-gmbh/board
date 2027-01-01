@@ -3295,7 +3295,7 @@
 
   // text that is cut off (an ellipsis, a line clamp: thread rows, screen headers, queued messages, the skill list) shows in full on
   // hover, as the buttons do (13 Dec). only text that really is cut gets the tooltip; what the page wrote itself stays
-  const CUT=".scr-name,.scr-id,.scr-full>summary,.scr-earlier>summary,.clamp,.q-line,.look-t,.sk span,.row-name,.row-id,.panel-heading,.panel-thread,.scr-h,.scr-sub,.fc-tile-n,.fc-col-t,.fc-tile-h b,.fc-chip span";
+  const CUT=".scr-name,.scr-id,.scr-full>summary,.scr-earlier>summary,.clamp,.q-line,.look-t,.sk span,.row-name,.row-id,.panel-heading,.panel-thread,.scr-h,.scr-sub,.fc-tile-n,.fc-col-t,.fc-tile-h b,.fc-chip span,.board-card-h b,button.row-where,.pill.tag-pill,.mr-title";
   function cutTitle(e){ const el=e.target&&e.target.closest&&e.target.closest(CUT); if(!el) return;
     if(el.title&&!el.dataset.cutTitle) return;
     const cut=el.scrollWidth>el.clientWidth+1||el.scrollHeight>el.clientHeight+1;
@@ -3857,7 +3857,7 @@ ${note}${d.scorecard?"</details>":""}
     const say=(t,err)=>{ foot.textContent=t; foot.className=err?"err":""; };
     if(dlg&&form&&open){
       open.onclick=async()=>{ say(NOTE,false); if(!dlg.open) dlg.showModal(); $("nb-name").focus();
-        try{ const r=await fetch("/api/folders",{cache:"no-store"}); if(r.ok){ const info=await r.json(); list.innerHTML=folderOptions(info); } }catch(_){} };
+        try{ const r=await fetch("/api/folders",{cache:"no-store"}); if(r.ok){ const info=await r.json(); list.innerHTML=folderOptions(info); if(!cwd.value) cwd.value=info.default||""; } }catch(_){} };
       $("nb-x").onclick=()=>dlg.close();
       let making=false;
       form.onsubmit=async e=>{ e.preventDefault(); if(making) return;

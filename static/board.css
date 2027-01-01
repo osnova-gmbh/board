@@ -1117,8 +1117,7 @@ html.dark{--fc-paper:#181a18;--fc-surface:#faf9f50d;--fc-ink:#faf9f5;--fc-line:#
   .toolbar>.board-menu{flex:none;align-self:start}
 }
 
-/* project tags: pills on the rows, the filter bar above the list, the panel's inline editor */
-button.row-where{appearance:none;background:none;border:0;border-bottom:1px dotted var(--line);border-radius:0;padding:0;cursor:pointer;max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+/* project tags: pills on the rows; the tags filter popover in the action bar; the panel's inline editor */ button.row-where{appearance:none;background:none;border:0;border-bottom:1px dotted var(--line);border-radius:0;padding:0;cursor:pointer;max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 button.row-where:hover,button.row-where[aria-pressed="true"]{color:var(--green);border-bottom-color:var(--green)}
 .pill.tag-pill{display:inline-flex;align-items:center;gap:5px;max-width:100%;margin-top:0;color:var(--muted);background:var(--field);border-color:var(--line);cursor:pointer;text-transform:none;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 button.pill.tag-pill:hover{color:var(--green);border-color:var(--green)}
@@ -1186,7 +1185,7 @@ a.mr-ref:hover{text-decoration:underline}
 .bridge-views,.bridge-settings{display:flex;flex-direction:column;align-items:center;gap:12px;position:relative}
 .bridge-btn{position:relative;display:grid;place-items:center;width:30px;height:30px;padding:0;border-radius:7px;color:var(--ink);background:none}
 .bridge-btn svg{width:17px;height:17px;fill:none;stroke:currentColor;stroke-width:1.7;stroke-linecap:round;stroke-linejoin:round;opacity:0;transition:opacity .18s ease}
-.bridge-btn:hover{background:var(--btn-hover)}
+@media (hover:hover){.bridge-btn:hover{background:var(--btn-hover)}}
 .bridge-btn:focus-visible{outline:2px solid #91ad89;outline-offset:1px}
 .bridge:hover .bridge-btn svg,.bridge:has(:focus-visible) .bridge-btn svg,.bridge:has([aria-expanded="true"]) .bridge-btn svg,.bridge.bridge-peek .bridge-btn svg{opacity:1}
 /* the active view: a small forest-green dot beside the icon, shown at rest as well (it is not an icon) */
