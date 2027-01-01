@@ -10,6 +10,12 @@ Categories: ``merged`` (merged within the window, no retry history), ``retried_m
 repairs, ejections, or a reopen), ``not_merged`` (open and needing action: green_ready, ci_red, conflicts,
 waiting_review, draft) and ``stale`` (open PRs or open idle threads untouched for ``pr_stale_hours``).
 
+Two layers. Layer 1 (``executive``): a KPI strip over the whole fleet (running boards, threads launched and completed,
+decisions per thread, threads per day, tokens, USD) with the change against the previous period of the same length,
+5 to 7 plain-English highlights of what shipped, and the incidents (failing checks, conflicts, escalations, boards that
+did not answer) or an explicit "none". Layer 2 (``executive.boards`` and each highlight's ``refs``): per board the
+threads, models, tokens and cost, and the open decision points that carry the fail-closed quick actions.
+
 Persistence: ``<DATA>/plugins/morning-pr-report/data.json`` (atomic replace) holds the latest report, the local date of
 the last scheduled report, snooze markers and the action history. Quick actions (merge, retry, close, snooze) log to
 the decision log and answer ``{"ok", "action", "item_id", "result"}``."""
@@ -20,6 +26,7 @@ import copy
 import json
 import os
 import pathlib
+import re
 import shutil
 import sqlite3
 import subprocess
@@ -378,6 +385,7 @@ def classify_items(threads_map: Mapping[str, Mapping[str, Any]], gh_prs: Mapping
                 "queued": key in receipts}
         if rec:
             base["attempts"] = int(rec.get("attempts") or 0)
+            base["escalated"], base["ejected"] = bool(rec.get("escalated")), bool(rec.get("ejected"))
         state = str(p.get("state") or "OPEN").upper()
         if state == "MERGED":
             merged_at = _ts(p.get("mergedAt"))
@@ -426,6 +434,248 @@ def classify_items(threads_map: Mapping[str, Mapping[str, Any]], gh_prs: Mapping
     return items
 
 
+# ---- layer 1 and 2: the executive view -------------------------------------------------------------------------------
+
+MAX_HIGHLIGHTS, MIN_HIGHLIGHTS = 7, 5
+_KPI_ORDER = (
+    # key, label, direction (+1 more is better, -1 less is better, 0 neither)
+    ("boards", "running boards", 0), ("launched", "threads launched", 1), ("completed", "threads completed", 1),
+    ("decisionsPerThread", "owner decisions / thread", -1), ("threadsPerDay", "threads / day", 1),
+    ("tokens", "total tokens", 0), ("costUsd", "total cost (USD)", 0),
+)
+_PREFIX = re.compile(r"^\s*(?:\[[^\]]*\]\s*)?(?:\w+)(?:\([^)]*\))?!?:\s*")
+_SUFFIX = re.compile(r"\s*\(#\d+\)\s*$")
+_BUGFIX = re.compile(r"^\s*(?:\w+/)?(?:fix|hotfix|bugfix|revert)\b", re.I)
+
+
+def fleet_metrics(now: float, window_h: float, collectors: list[Any] | None = None) -> dict[str, Any]:
+    """The fleet's numbers for the window and for the one before it (the first collector is this board). Never raises:
+    an unreadable ledger gives ``{"error": ...}`` and the report says so instead of showing zeros as facts."""
+    try:
+        from . import metrics_feedback
+        cols = collectors if collectors is not None else metrics_feedback.peer_collectors()
+        lo = now - window_h * 3600.0
+        cur = metrics_feedback.aggregate_federated_metrics(cols, lo, now)
+        prior = metrics_feedback.aggregate_federated_metrics(cols, lo - window_h * 3600.0, lo)
+        local = metrics_feedback._clean_id(getattr(cols[0], "board_id", "local")) if cols else ""
+    except Exception as exc:
+        return {"error": type(exc).__name__}
+    return {"cur": cur, "prior": prior, "local": local}
+
+
+def _kpi_values(span: Mapping[str, Any]) -> dict[str, float | None]:
+    c, k = span.get("counts") or {}, span.get("kpis") or {}
+    return {"boards": float(span.get("reachable") or 0), "launched": float(c.get("work_threads") or 0),
+            "completed": float(c.get("completed_threads") or 0), "decisionsPerThread": k.get("decisionsPerThread"),
+            "threadsPerDay": k.get("threadsPerDay"), "tokens": float(c.get("work_tokens") or 0),
+            "costUsd": round(float(c.get("spend_usd") or 0.0), 2)}
+
+
+def _delta(cur: float | None, prior: float | None, way: int) -> dict[str, Any]:
+    if cur is None or prior is None:
+        return {"delta": None, "pct": None, "dir": "flat", "verdict": "new" if prior is None and cur is not None else "none"}
+    d = float(cur) - float(prior)
+    pct = round(100.0 * d / abs(prior), 1) if prior else (0.0 if not d else None)
+    if d == 0 or (pct is not None and abs(pct) < 2.0):
+        return {"delta": round(d, 4), "pct": pct, "dir": "flat", "verdict": "flat"}
+    up = d > 0
+    verdict = "neutral" if not way else ("better" if up == (way > 0) else "worse")
+    return {"delta": round(d, 4), "pct": pct, "dir": "up" if up else "down", "verdict": verdict}
+
+
+def _fmt_tokens(v: float | None) -> str:
+    if v is None:
+        return "n/a"
+    for div, unit in ((1e9, "B"), (1e6, "M"), (1e3, "k")):
+        if abs(v) >= div:
+            return f"{v / div:.1f}{unit}"
+    return str(int(v))
+
+
+def _fmt_kpi(key: str, v: float | None) -> str:
+    if v is None:
+        return "n/a"
+    if key == "tokens":
+        return _fmt_tokens(v)
+    if key == "costUsd":
+        return f"${v:,.2f}"
+    return f"{v:g}" if key in ("decisionsPerThread", "threadsPerDay") else str(int(v))
+
+
+def kpi_strip(fleet: Mapping[str, Any]) -> list[dict[str, Any]]:
+    """The seven KPI tiles with their change against the previous period (an empty list when the numbers are missing)."""
+    if not fleet.get("cur"):
+        return []
+    cur, prior = _kpi_values(fleet["cur"]), _kpi_values(fleet.get("prior") or {})
+    counts = (fleet["cur"].get("counts") or {})
+    sub = {"launched": f"{int(counts.get('runs') or 0)} runs", "completed": "closed by the owner's accept",
+           "decisionsPerThread": f"{int(counts.get('work_decisions') or 0)} decisions in total",
+           "boards": f"{len(fleet['cur'].get('unreachable') or [])} unreachable" if fleet["cur"].get("unreachable") else "all answered"}
+    out = []
+    for key, label, way in _KPI_ORDER:
+        d = _delta(cur[key], prior.get(key) if fleet.get("prior") else None, way)
+        out.append({"key": key, "label": label, "value": cur[key], "display": _fmt_kpi(key, cur[key]), "prior": prior.get(key),
+                    "priorDisplay": _fmt_kpi(key, prior.get(key)), "sub": sub.get(key, ""), **d})
+    return out
+
+
+def plain_title(title: str) -> str:
+    """A pull request title as a plain sentence: no conventional-commit prefix, no (#123) tail, capitalised, short."""
+    t = _SUFFIX.sub("", _PREFIX.sub("", str(title or ""), count=1)).strip().rstrip(".")
+    if not t:
+        return "Untitled change"
+    t = t[0].upper() + t[1:]
+    if len(t) > 90:
+        t = t[:88].rsplit(" ", 1)[0].rstrip(",;:-") + "…"
+    return t
+
+
+def _area(group: str) -> str:
+    return group.replace("-", " ").replace("_", " ").strip().capitalize() or "General"
+
+
+def _completed_without_pr(threads_map: Mapping[str, Mapping[str, Any]], items: list[dict[str, Any]], now: float,
+                          window_h: float) -> list[dict[str, Any]]:
+    """Work threads that finished inside the window without a pull request of their own (research, ops, docs)."""
+    owned = {i.get("thread") for i in items if i.get("kind") == "pr" and i.get("thread")}
+    out = []
+    for tid, t in threads_map.items():
+        if t.get("status") != "done" or tid in owned or isinstance(t.get("pr"), dict):
+            continue
+        at = _ts(t.get("updated"))
+        if at and 0 <= now - at <= window_h * 3600.0:
+            item_tags = tags.thread_tags(dict(t))
+            out.append({"id": f"thread:{tid}", "ref": tid, "title": t.get("title") or tid, "thread": tid, "url": "",
+                        "group": _group(item_tags, str(t.get("whereShort") or "")), "kind": "thread"})
+    return out
+
+
+def highlights(items: list[dict[str, Any]], extra: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """5 to 7 plain-English bullets of what shipped, grouped by project tag (else repository): a group is one bullet;
+    when there are fewer than 5 groups the biggest ones split into their own changes, and when there are more than 7 the
+    smallest fold into a last "also" bullet. Fewer than 5 changes make fewer bullets: nothing is made up."""
+    shipped = [i for i in items if i.get("category") in ("merged", "retried_merged")] + list(extra)
+    features = [i for i in shipped if not _BUGFIX.match(str(i.get("title") or "")) and not str(i.get("title") or "").lower().startswith(("chore", "docs", "test", "ci"))]
+    fixes = [i for i in shipped if i not in features]
+    groups: dict[str, list[dict[str, Any]]] = {}
+    for i in features or shipped:
+        groups.setdefault(str(i.get("group") or "general"), []).append(i)
+    if features and fixes:                       # fixes ride with the area they fixed, or make an "also" bullet below
+        for i in fixes:
+            if str(i.get("group") or "general") in groups:
+                groups[str(i.get("group") or "general")].append(i)
+    fixed_only = [i for i in fixes if str(i.get("group") or "general") not in groups] if features else []
+    chunks: list[tuple[str, list[dict[str, Any]]]] = sorted(groups.items(), key=lambda kv: (-len(kv[1]), kv[0]))
+    while len(chunks) < MIN_HIGHLIGHTS:
+        big = max(range(len(chunks)), key=lambda n: len(chunks[n][1]), default=-1) if chunks else -1
+        if big < 0 or len(chunks[big][1]) < 2:
+            break
+        name, rows = chunks.pop(big)
+        chunks.extend((name, [r]) for r in rows)
+    chunks.sort(key=lambda kv: (-len(kv[1]), kv[0]))
+    if fixed_only:
+        chunks.append(("fixes", fixed_only))
+    if len(chunks) > MAX_HIGHLIGHTS:
+        rest = chunks[MAX_HIGHLIGHTS - 1:]
+        chunks = chunks[:MAX_HIGHLIGHTS - 1] + [("also", [r for _, rows in rest for r in rows])]
+    out = []
+    for n, (name, rows) in enumerate(chunks, 1):
+        titles = [plain_title(r.get("title") or "") for r in rows]
+        more = len(rows) - 2
+        said = "; ".join(titles[:2]) + (f" and {more} more" if more > 0 else "")
+        area = {"also": "Also shipped", "fixes": "Fixes and upkeep"}.get(name) or _area(name)
+        out.append({"id": f"h{n}", "area": area, "count": len(rows), "text": f"{area}: {said}.",
+                    "refs": [{"id": r["id"], "ref": r.get("ref") or "", "title": r.get("title") or "", "url": r.get("url") or "",
+                              "thread": r.get("thread") or "", "kind": r.get("kind") or "pr"} for r in rows]})
+    return out
+
+
+def incidents(items: list[dict[str, Any]], fleet: Mapping[str, Any]) -> list[dict[str, Any]]:
+    """Failing checks, conflicts, escalations and ejections, boards that did not answer, engine failovers."""
+    out: list[dict[str, Any]] = []
+    for i in items:
+        if i.get("category") not in ("not_merged", "stale") or i.get("kind") != "pr":
+            continue
+        why = kind = ""
+        if i.get("escalated"):
+            kind, why = "escalation", "escalated after repair attempts"
+        elif i.get("prStatus") == "ci_red" or i.get("status") == "ci_red":
+            kind, why = "ci", "checks are failing"
+        elif i.get("prStatus") == "conflicts" or i.get("status") == "conflicts":
+            kind, why = "blocker", "blocked by a merge conflict"
+        elif i.get("ejected"):
+            kind, why = "blocker", "ejected from the merge queue"
+        if kind:
+            out.append({"id": f"inc:{i['id']}", "kind": kind, "severity": "high" if kind in ("ci", "escalation") else "medium",
+                        "text": f"{i['ref']} {plain_title(i.get('title') or '')}: {why}", "item": i["id"], "url": i.get("url") or ""})
+    cur = fleet.get("cur") or {}
+    for u in cur.get("unreachable") or []:
+        out.append({"id": f"inc:board:{u.get('board_id')}", "kind": "board", "severity": "high",
+                    "text": f"Board {u.get('board_id')} did not answer: its numbers are missing", "item": "", "url": ""})
+    fo = int((cur.get("counts") or {}).get("failovers") or 0)
+    if fo:
+        out.append({"id": "inc:failovers", "kind": "engine", "severity": "medium", "item": "", "url": "",
+                    "text": f"{fo} engine failover{'s' if fo != 1 else ''} in this period"})
+    if fleet.get("error"):
+        out.append({"id": "inc:metrics", "kind": "report", "severity": "medium", "item": "", "url": "",
+                    "text": "The fleet numbers could not be read; the KPI strip is empty"})
+    out.sort(key=lambda x: (x["severity"] != "high", x["id"]))
+    return out[:12]
+
+
+def board_rows(items: list[dict[str, Any]], fleet: Mapping[str, Any]) -> list[dict[str, Any]]:
+    """Layer 2, per board: threads run, models used, tokens, USD and (for this board) the open decision points."""
+    cur = fleet.get("cur") or {}
+    local = str((fleet.get("local") or ""))
+    open_ids = [i["id"] for i in items if i.get("category") in ("not_merged", "stale")]
+    rows = []
+    for b in cur.get("boards") or []:
+        c = b.get("counts") or {}
+        is_local = bool(local) and b.get("board_id") == local
+        rows.append({"id": b["board_id"], "local": is_local, "threads": int(c.get("work_threads") or 0),
+                     "completed": int(c.get("completed_threads") or 0), "runs": int(c.get("runs") or 0),
+                     "decisions": int(c.get("work_decisions") or 0), "tokens": int(c.get("work_tokens") or 0),
+                     "costUsd": round(float(c.get("spend_usd") or 0.0), 2), "models": b.get("models") or [],
+                     "itemIds": open_ids if is_local else [],
+                     "note": "" if is_local else "open pull requests are handled on that board"})
+    for u in cur.get("unreachable") or []:
+        rows.append({"id": u.get("board_id") or "peer", "local": False, "threads": 0, "completed": 0, "runs": 0, "decisions": 0,
+                     "tokens": 0, "costUsd": 0.0, "models": [], "itemIds": [], "unreachable": True,
+                     "note": "did not answer"})
+    rows.sort(key=lambda r: (not r["local"], -r["costUsd"], r["id"]))
+    return rows
+
+
+def build_executive(items: list[dict[str, Any]], fleet: Mapping[str, Any], extra_done: list[dict[str, Any]],
+                    window_h: float) -> dict[str, Any]:
+    inc = incidents(items, fleet)
+    return {"windowHours": window_h, "kpis": kpi_strip(fleet), "highlights": highlights(items, extra_done),
+            "incidents": inc, "incidentsClean": not inc, "boards": board_rows(items, fleet),
+            "metricsError": str(fleet.get("error") or "")}
+
+
+def executive_digest(ex: Any) -> str:
+    """The executive layer as markdown: the KPI line, the highlight bullets, the incidents."""
+    if not isinstance(ex, Mapping):
+        return ""
+    lines = ["\n## Executive summary\n"]
+    kpis = ex.get("kpis") or []
+    if kpis:
+        def tile(k: Mapping[str, Any]) -> str:
+            pct = k.get("pct")
+            arrow = {"up": "▲", "down": "▼"}.get(str(k.get("dir")), "•")
+            move = f" {arrow}{abs(pct):g}%" if isinstance(pct, (int, float)) and k.get("dir") in ("up", "down") else ""
+            return f"{k['label']} **{k['display']}**{move}"
+        lines.append(" · ".join(tile(k) for k in kpis) + "\n")
+    for h in ex.get("highlights") or []:
+        lines.append(f"- {h['text']}\n")
+    inc = ex.get("incidents") or []
+    lines.append("\n**Bugs and incidents:** " + ("none\n" if not inc else "\n"))
+    for x in inc:
+        lines.append(f"- {x['text']}\n")
+    return "".join(lines)
+
+
 # ---- the report ------------------------------------------------------------------------------------------------------
 
 def is_decision(item: Mapping[str, Any]) -> bool:
@@ -455,9 +705,10 @@ def digest(report: Mapping[str, Any]) -> str:
             f"**{c.get('stale', 0)}** stale · **{c.get('decision_points', 0)}** decision point(s)"
             + (f" · tag `{report['tag']}`" if report.get("tag") else "") + "\n")
     items = report.get("items") or []
+    parts_exec = executive_digest(report.get("executive"))
     titles = {"not_merged": "Decision points: not merged", "stale": "Decision points: stale work",
               "retried_merged": "Retried & merged", "merged": "Merged"}
-    parts = [head]
+    parts = [head, parts_exec]
     for cat in ("not_merged", "stale", "retried_merged", "merged"):
         rows = [i for i in items if i["category"] == cat]
         if not rows:
@@ -473,7 +724,8 @@ def digest(report: Mapping[str, Any]) -> str:
 
 
 def generate(*, repos: Iterable[str] | None = None, window_hours: float | None = None, include_github: bool | None = None,
-             now: float | None = None, persist: bool = True, scheduled: bool = False) -> dict[str, Any]:
+             now: float | None = None, persist: bool = True, scheduled: bool = False,
+             collectors: list[Any] | None = None) -> dict[str, Any]:
     """Collect, classify and (by default) persist a fresh report. Never raises for an unreachable GitHub."""
     now = time.time() if now is None else now
     window = _num(window_hours, window_hours_default(), 1, 24 * 31) if window_hours is not None else window_hours_default()
@@ -495,6 +747,7 @@ def generate(*, repos: Iterable[str] | None = None, window_hours: float | None =
                     gh_errors[repo] = err
                 else:
                     gh_prs[repo] = rows
+    fleet = fleet_metrics(now, window, collectors)          # reads files and asks peers: outside every lock
     with _lock:
         data = load_data()
         snoozes = {k: float(v) for k, v in (data.get("snoozes") or {}).items()
@@ -513,6 +766,7 @@ def generate(*, repos: Iterable[str] | None = None, window_hours: float | None =
                   "sources": {"threads": len(threads_map), "recovery": len(recovery), "receipts": len(receipts),
                               "repos": repo_list, "github": {"used": bool(use_gh and gh_prs), "errors": gh_errors}},
                   "allItems": items, **{k: v for k, v in summary.items() if k != "items"}, "items": summary["items"]}
+        report["executive"] = build_executive(items, fleet, _completed_without_pr(threads_map, items, now, window), window)
         report["digest"] = digest(report)
         if persist:
             data["latest"] = report
