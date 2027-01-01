@@ -38,6 +38,7 @@ LAYOUT_VERSION = 1
 SUBDIRS = ("data", "context", "profiles", "threads")
 CONTEXT_FILES = ("index.md", "master-profile.md")
 DATE_INDEX = "by-date.json"
+PREPARE = False                              # server.py: True before importing config, so config runs prepare()
 _SKIP = frozenset({"board.lock", LEGACY_NOTE})               # never copied: the lock is per folder, the note is ours
 _SQLITE_SIDECARS = ("-wal", "-shm", "-journal")              # folded into the copy by the SQLite backup API
 

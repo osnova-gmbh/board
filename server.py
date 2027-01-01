@@ -15,15 +15,15 @@ if str(HERE) not in sys.path:                    # `python -I` doesn't put this 
     sys.path.insert(0, str(HERE))
 
 if __name__ == "__main__":
-    # First run: a checkout's legacy data/ is copied into the per-user AppData folder (board/appdata.py), before any
-    # module reads config.DATA. Child processes (hooks, the bridge, restarts) inherit the folder through BOARD_DATA.
-    import os
+    # First run: config (after reading the checkout's .env) copies a legacy data/ into the per-user AppData folder
+    # (board/appdata.py) before any module reads config.DATA.
     from board import appdata
-    _layout = appdata.prepare(HERE)
-    if _layout.hybrid:
-        os.environ.setdefault("BOARD_DATA", str(_layout.data))
+    appdata.PREPARE = True
 
-from board import app  # noqa: E402
+from board import app, config  # noqa: E402
 
 if __name__ == "__main__":
+    import os
+    if config.LAYOUT.hybrid:      # hooks, the bridge, restarts and scripts the board starts find the same folders
+        os.environ.setdefault("BOARD_DATA", str(config.DATA))
     app.main()

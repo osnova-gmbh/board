@@ -7,11 +7,14 @@ import json
 import os
 import pathlib
 import shutil
+import socket
 import sqlite3
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
+import urllib.request
 
 HERE = pathlib.Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(HERE))
@@ -70,8 +73,8 @@ class AppDataTest(unittest.TestCase):
         self.db = sqlite3.connect(str(self.legacy / "board.db"))
         self.db.execute("PRAGMA journal_mode=WAL")
         self.db.execute("PRAGMA wal_autocheckpoint=0")
-        self.db.execute("CREATE TABLE threads (id TEXT PRIMARY KEY, title TEXT)")
-        self.db.executemany("INSERT INTO threads VALUES (?, ?)", [("t1", "first"), ("t2", "second")])
+        self.db.execute("CREATE TABLE migration_probe (id TEXT PRIMARY KEY, title TEXT)")
+        self.db.executemany("INSERT INTO migration_probe VALUES (?, ?)", [("t1", "first"), ("t2", "second")])
         self.db.commit()                                  # committed, but only in board.db-wal (no checkpoint)
         self.addCleanup(self.db.close)
 
@@ -166,7 +169,7 @@ class FirstRun(AppDataTest):
         self.assertFalse((self.root / "data" / "board.db-wal").exists())    # folded into the copy
         copy = sqlite3.connect(str(self.root / "data" / "board.db"))
         try:
-            self.assertEqual(copy.execute("SELECT id, title FROM threads ORDER BY id").fetchall(),
+            self.assertEqual(copy.execute("SELECT id, title FROM migration_probe ORDER BY id").fetchall(),
                              [("t1", "first"), ("t2", "second")])
         finally:
             copy.close()
@@ -263,6 +266,94 @@ class ConfigInAFreshProcess(AppDataTest):
             "print(json.dumps({'decision': v.action}))",
             BOARD_DATA=str(self.root / "data"), BOARD_POLICY="balanced")
         self.assertEqual(got["decision"], "refuse")
+
+
+def free_port() -> int:
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1", 0))
+        return int(sock.getsockname()[1])
+
+
+def board_checkout(dst: pathlib.Path) -> pathlib.Path:
+    """A real copy of the board's code, so server.py runs with dst as its checkout (dst/data, dst/.env)."""
+    dst.mkdir(parents=True, exist_ok=True)
+    for src in HERE.iterdir():
+        if src.is_file() and src.suffix in (".py", ".json", ".md") and src.name not in (
+                "board-settings.json", "policy.json", "authority.md"):
+            shutil.copy2(src, dst / src.name)
+    for folder in ("board", "static", "prompts"):
+        shutil.copytree(HERE / folder, dst / folder, ignore=shutil.ignore_patterns("__pycache__", "*.pyc"))
+    (dst / "deploy" / "vps").mkdir(parents=True)
+    for src in (HERE / "deploy" / "vps").glob("*.py"):
+        shutil.copy2(src, dst / "deploy" / "vps" / src.name)
+    return dst
+
+
+class ServerStart(AppDataTest):
+    """server.py itself, started the way the user starts it, in a copied checkout with a fake home folder."""
+
+    def start(self, checkout: pathlib.Path, port: int) -> subprocess.Popen:
+        home = self.tmp / "home"
+        home.mkdir(exist_ok=True)
+        env = child_env(HOME=str(home), USERPROFILE=str(home), APPDATA=str(home / "AppData" / "Roaming"),
+                        BOARD_PORT=str(port), BOARD_NO_BROWSER="1", BOARD_SELF_UPDATE="0", BOARD_CLEANUP="0",
+                        BOARD_SETTINGS=str(self.tmp / "settings.json"))
+        env.pop("BOARD_DOTENV")                           # the checkout's .env is read, as on a real start
+        log = open(self.tmp / f"server-{port}.log", "wb")
+        self.addCleanup(log.close)
+        proc = subprocess.Popen([sys.executable, "-I", "server.py"], cwd=str(checkout), env=env, stdout=log, stderr=log)
+        self.addCleanup(self.stop, proc)
+        deadline = time.monotonic() + 60
+        while time.monotonic() < deadline:
+            if proc.poll() is not None:
+                break
+            try:
+                with urllib.request.urlopen(f"http://127.0.0.1:{port}/api/health", timeout=2) as r:
+                    if r.status == 200:
+                        return proc
+            except OSError:
+                time.sleep(0.2)
+        raise AssertionError((self.tmp / f"server-{port}.log").read_text(errors="replace"))
+
+    @staticmethod
+    def stop(proc: subprocess.Popen) -> None:
+        if proc.poll() is None:
+            proc.terminate()
+            try:
+                proc.wait(timeout=15)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+                proc.wait(timeout=15)
+
+    def home_root(self) -> pathlib.Path:
+        home = self.tmp / "home"
+        return home / "AppData" / "Roaming" / "board" if sys.platform == "win32" else home / ".board"
+
+    def test_first_start_copies_legacy_data_and_runs_from_the_appdata_folder(self):
+        self.repo = board_checkout(self.tmp / "checkout")
+        self.legacy = self.repo / "data"
+        self.make_legacy()
+        self.db.close()
+        root = self.home_root()
+        proc = self.start(self.repo, free_port())
+        self.assertTrue(appdata.is_hybrid_root(root))
+        self.assertTrue(appdata.legacy_locked(root / "data"))             # the running board holds the new folder
+        self.assertFalse(appdata.legacy_locked(self.legacy))
+        self.assertEqual((root / "context" / "index.md").read_text(encoding="utf-8"), "# private index\n")
+        self.assertTrue((self.legacy / appdata.LEGACY_NOTE).is_file())
+        self.assertTrue((self.legacy / "usage.jsonl").is_file())          # kept
+        self.stop(proc)
+        proc = self.start(self.repo, free_port())                         # a second start: same folder, no new copy
+        self.assertTrue(appdata.legacy_locked(root / "data"))
+        self.assertEqual(appdata.read_marker(root)["files"], len(appdata._plan(self.legacy)))
+
+    def test_board_data_in_the_checkout_env_wins_over_the_appdata_folder(self):
+        self.repo = board_checkout(self.tmp / "checkout")
+        data = self.tmp / "staging-data"
+        (self.repo / ".env").write_text(f"BOARD_DATA={data}\n", encoding="utf-8")
+        self.start(self.repo, free_port())
+        self.assertTrue(appdata.legacy_locked(data))
+        self.assertFalse(self.home_root().exists())
 
 
 class ThreadIndex(AppDataTest):

@@ -219,7 +219,10 @@ _EXPLICIT_DATA = (os.environ.get("BOARD_DATA") or "").strip()
 # The folders the board writes to (board/appdata.py, docs/appdata-layout.md): BOARD_DATA when set (tests point it at a
 # throwaway folder; VPS services name theirs), else the per-user AppData root (~/.board, %APPDATA%\board) once
 # server.py's appdata.prepare() has copied a checkout's legacy data/ there.
-LAYOUT = appdata.resolve(_FOLDER, packaged_data=_default_data_dir() if IS_PACKAGED_INSTALL and not _EXPLICIT_DATA else None)
+# Only the server's own start (server.py sets appdata.PREPARE) copies and creates folders; every other import just reads.
+# This runs after load_dotenv above, so a BOARD_DATA written only in the checkout's .env (Staging's) still wins.
+LAYOUT = (appdata.prepare if appdata.PREPARE else appdata.resolve)(
+    _FOLDER, packaged_data=_default_data_dir() if IS_PACKAGED_INSTALL and not _EXPLICIT_DATA else None)
 DATA = LAYOUT.data
 CONTEXT_DIR = LAYOUT.context      # index.md, master-profile.md (board/context_layer.py)
 PROFILES_DIR = LAYOUT.profiles    # capability profiles and custom presets
