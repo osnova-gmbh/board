@@ -2294,13 +2294,13 @@ class H(BaseHTTPRequestHandler):
         m = _PROCESS_RE.match(path)
         try:
             if path == "/api/processes":
-                if self.command != "POST":
+                if getattr(self, "command", "POST") != "POST":
                     return self._json(405, {"error": "POST /api/processes"})
                 return self._json(201, {"ok": True, "process": processes.create(body)})
             if m is None:
                 return self._json(404, {"error": "unknown process"})
             pid, sub = m.group(1), m.group(2)
-            if self.command == "PATCH":
+            if getattr(self, "command", "POST") == "PATCH":
                 return self._json(200, {"ok": True, "process": processes.update(pid, body)})
             if sub == "run":
                 return self._json(200, {"ok": True, "run": processes.run(pid, "manual"), "process": processes.get(pid)})
@@ -2554,7 +2554,7 @@ class H(BaseHTTPRequestHandler):
             return self._json(200, report)
         if path_only == "/api/processes" or _PROCESS_RE.match(path_only):
             return self._processes_write(path_only, body)
-        if self.command == "PATCH":
+        if getattr(self, "command", "POST") == "PATCH":
             return self._json(405, {"error": "PATCH is only for /api/processes/<id>"})
         if self.path == "/api/plugins/toggle":
             from . import plugins
