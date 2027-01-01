@@ -37,20 +37,25 @@ def run_python(code: str, data: pathlib.Path, **env: str) -> subprocess.Complete
 
 # ---------------------------------------------------------------------------------------------- the package and shims
 
-def test_old_names_are_the_moved_modules_themselves():
-    import board.db
-    import board.orders
-    import board.senders
-    import board.thread_ids
-    import board.threads
-    from board import store
-    assert board.db is store.db is sys.modules["board.store.db"]
-    assert board.threads is sys.modules["board.store.threads"]
-    assert board.orders is store.orders is sys.modules["board.store.orders"]
-    assert board.senders is store.senders is sys.modules["board.store.senders"]
-    assert board.thread_ids is sys.modules["board.store.ids"]
-    from board.db import SqliteBoardStore
-    assert SqliteBoardStore is store.db.SqliteBoardStore
+def test_old_names_are_the_moved_modules_themselves(tmp_path):
+    # In a fresh interpreter: the suite's conftest swaps board.* in sys.modules per test file.
+    code = (
+        "import importlib, sys\n"
+        "import board.db, board.threads, board.orders, board.senders, board.thread_ids\n"
+        "from board import store\n"
+        "for old, moved in (('db', 'db'), ('threads', 'threads'), ('orders', 'orders'), ('senders', 'senders'),\n"
+        "                   ('thread_ids', 'ids')):\n"
+        "    assert sys.modules['board.' + old] is sys.modules['board.store.' + moved], old\n"
+        "    assert importlib.import_module('board.' + old) is getattr(store, moved), old\n"
+        "assert board.db is store.db and board.threads is store.threads and board.thread_ids is store.ids\n"
+        "from board.db import SqliteBoardStore\n"
+        "from board.store.db import SqliteBoardStore as moved\n"
+        "assert SqliteBoardStore is moved and moved.__module__ == 'board.store.db'\n"
+        "print('ok')\n"
+    )
+    res = run_python(code, tmp_path)
+    assert res.returncode == 0, res.stderr
+    assert res.stdout.strip().endswith("ok")
 
 
 def test_a_patch_through_the_old_name_reaches_the_code_in_board_store():
@@ -95,6 +100,22 @@ def test_importing_the_persistence_modules_reads_nothing(tmp_path):
         "store.state\n"                                  # the first read loads it
         "assert type(s) is types.ModuleType and isinstance(store.state, dict)\n"
         "assert (pathlib.Path(os.environ['BOARD_DATA']) / 'board.db').exists()\n"
+        "print('ok')\n"
+    )
+    res = run_python(code, tmp_path)
+    assert res.returncode == 0, res.stderr
+    assert res.stdout.strip().endswith("ok")
+
+
+def test_from_board_import_store_loads_the_state_at_that_line_as_always(tmp_path):
+    code = (
+        "import sys, types\n"
+        "import board.db\n"                              # a light import first: the package exists, unloaded
+        "assert type(sys.modules['board.store']) is not types.ModuleType\n"
+        "from board import store\n"                      # the board's own way in: loaded here, start-up clean-ups run
+        "assert type(store) is types.ModuleType and 'state' in vars(store) and 'lock' in vars(store)\n"
+        "import board\n"
+        "assert board.store is store\n"
         "print('ok')\n"
     )
     res = run_python(code, tmp_path)

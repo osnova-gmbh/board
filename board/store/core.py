@@ -2,8 +2,8 @@
 and pushing it to the page (server-sent events), and the decisions log. Every module changes store.state in place."""
 # This file is the body of the board.store module itself (board/store/__init__.py runs it in that module's namespace on
 # first use): `from board import store; store.state`. Imported under a name of its own it would be a second state.
-if __name__ != "board.store":
-    raise ImportError("board/store/core.py is the body of board.store: import board.store, not board.store.core")
+if __name__ != __package__:
+    raise ImportError(f"board/store/core.py is the body of {__package__}: import {__package__}, not {__name__}")
 import atexit
 import copy
 import calendar

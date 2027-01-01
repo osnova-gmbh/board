@@ -10,9 +10,11 @@
 The old flat names (board/db.py, board/threads.py, board/orders.py, board/senders.py, board/thread_ids.py) stay as
 shims that are the same module objects, so no caller changes.
 
-Lazy: importing this package, or a module of it (board.store.db from a daemon or a script), reads nothing from disk.
-The state is loaded (core.py runs, in this module's own namespace) the first time an attribute of board.store is read,
-written or deleted; from then on this is a plain module again and every access is an ordinary dict lookup.
+When the state loads: `from board import store` (or `from . import store`, `board.store.x`) loads it at that line, as
+it always did (board/__init__.py). Importing a module of this package (`from .store import db`, `from board.store.db
+import X`, `import board.store.backend`: the shims, a daemon, a script) reads nothing from disk; a reference to this
+package obtained that way loads the state on its first attribute read, write or delete. Loading runs core.py in this
+module's own namespace, once; from then on this is a plain module again and every access is an ordinary dict lookup.
 """
 import sys as _sys
 import threading as _threading
