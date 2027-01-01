@@ -41,6 +41,8 @@ def _load(module: _types.ModuleType) -> None:
             import os
             core = os.path.join(os.path.dirname(__file__), "core.py")
             code = importlib.machinery.SourceFileLoader(__name__ + ".core", core).get_code(__name__ + ".core")  # its .pyc
+            if code is None:
+                raise ImportError(f"no code in {core}", name=__name__)
             exec(code, module.__dict__)   # noqa: S102  (the package's own source, as an import would run it)
             module.__class__ = _types.ModuleType
         finally:

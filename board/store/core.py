@@ -29,7 +29,7 @@ from ..engines.caps import ANTIGRAVITY, CLAUDE, CODEX, FIXTURE, PI
 from .db import (BoardStore, FinishedMessageConflict, MESSAGE_VIEW_FIELDS, SnapshotRows, SqliteBoardStore,
                  canonical, message_content, message_finished, verify_parity)
 
-lock = threading.RLock()
+lock: threading.RLock = threading.RLock()
 listeners: list[queue.Queue[str]] = page_payload.feed.listeners   # the open pages' queues (board/payload.py)
 procs: dict[str, Any] = {}   # thread id -> Popen
 
