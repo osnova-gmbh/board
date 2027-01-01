@@ -240,6 +240,50 @@ class FederatedPlacement(unittest.TestCase):
         self.assertEqual(plan["nodes"][0]["target"], "local")
 
 
+class ExperimentAdapterPayloads(unittest.TestCase):
+    """board/experiments/adapters.py builds /api/dag/dispatch payloads and reads the reply: both ends line up."""
+
+    def _spec(self):
+        from board.experiments.spec import spec_from_dict
+        return spec_from_dict({
+            "id": "E-401", "title": "DAG payload round trip", "hypothesis": "the board takes the adapter's payload",
+            "design": "bundle", "bundle_factors": ["model", "effort"],
+            "arms": {"small": {"engine": "fixture-agent", "model": "fixture-small/turns:1", "effort": "low", "size": "small"},
+                     "big": {"engine": "fixture-agent", "model": "fixture-large/turns:1", "effort": "high", "size": "small"}},
+            "workload": {"task_count": 3, "repeats": 1}, "primary": "pass rate", "rule": "confirm if big wins",
+            "budget": {"usd": 0.0, "window_share": 0.0, "gh_calls": 0, "boards": 2, "hours": 1.0}, "case_study": True})
+
+    def test_adapter_payload_dispatches_and_its_reply_reader_finds_every_thread(self):
+        from board.experiments.adapters import HttpDagAdapter, build_dag_payload
+        spec = self._spec()
+        tasks = [{"id": "t1", "prompt": "one"}, {"id": "t2", "prompt": "two"},
+                 {"id": "t3", "prompt": "three", "depends_on": ["t1"]}]
+        payload = build_dag_payload(spec, "big", spec.arms["big"], tasks)
+        be = RecordingBackend()
+        reply = dag_dispatch.dispatch_dag(payload, backend=be, actor="orchestrator")
+        self.assertEqual(reply["topic"], "E-401 big")                      # topic defaults from experiment and arm
+        self.assertEqual([w["nodes"] for w in reply["waves"]], [["big:t1", "big:t2"], ["big:t3"]])
+        self.assertEqual(be.local[2], ("big:t3", [{"thread": "L1", "is": "goal_reached"}]))
+        self.assertEqual({n["id"]: n["thread"] for n in reply["nodes"]}, reply["node_to_thread"])
+        self.assertEqual([n["task_id"] for n in reply["nodes"]], ["t1", "t2", "t3"])
+        nodes = HttpDagAdapter("", name="board-1")._nodes_from_dag_reply(payload, reply)
+        self.assertEqual({k: v["thread"] for k, v in nodes.items()}, {"big:t1": "L1", "big:t2": "L2", "big:t3": "L3"})
+        self.assertEqual({v["board"] for v in nodes.values()}, {"board-1"})
+
+    def test_top_level_target_board_is_every_nodes_default_board(self):
+        from board.experiments.adapters import build_dag_payload
+        spec = self._spec()
+        payload = build_dag_payload(spec, "small", spec.arms["small"], [{"id": "a", "prompt": "x"}, {"id": "b", "prompt": "y"}],
+                                    target_board="board-2")
+        be = RecordingBackend()
+        reply = dag_dispatch.dispatch_dag(payload, backend=be, actor="orchestrator")
+        self.assertEqual(be.remote, [("small:a", "board-2"), ("small:b", "board-2")])
+        self.assertEqual({n["board"] for n in reply["nodes"]}, {"board-2"})
+        self.assertEqual([n["thread"] for n in reply["nodes"]], ["R-small:a", "R-small:b"])
+        with self.assertRaises(DagError):                                   # where is cloud or local only
+            validate_and_plan({"topic": "w", "nodes": [_node("a", where="moon")]})
+
+
 class Routes(unittest.TestCase):
     def test_dag_routes_are_open_to_agents_and_the_relay_in_both_lists(self):
         from board import policy

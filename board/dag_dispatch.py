@@ -36,13 +36,14 @@ DEP_CONDITIONS = ("goal_reached", "done")
 OTHERWISE = ("ask", "discard")
 EFFORTS = ("low", "medium", "high", "xhigh", "max", "ultracode")
 LOCAL = "local"
-_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$")
+_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.:-]{0,95}$")   # ":" for experiment arms ("arm:task")
 _DAG_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{1,47}$")
 _NODE_KEYS = {"id", "title", "first_message", "depends_on", "after", "size", "complexity", "engine", "model", "effort",
               "cloud", "cwd", "repo", "repos", "goal", "research", "orch_group", "target_board", "dep_condition",
-              "otherwise"}
+              "otherwise", "task_id", "wave", "where"}
 _DEFAULT_KEYS = {"repo", "cwd", "engine", "cloud", "effort", "dep_condition", "otherwise", "prefer_fast_models"}
-_SPEC_KEYS = {"topic", "dag_id", "nodes", "defaults", "orchestrator_strategy", "federated_boards", "max_wave_width"}
+_SPEC_KEYS = {"topic", "dag_id", "nodes", "defaults", "orchestrator_strategy", "federated_boards", "max_wave_width",
+              "experiment", "arm", "design", "waves", "target_board"}   # the last five: board/experiments/adapters.py
 
 
 class DagError(ValueError):
@@ -140,7 +141,7 @@ def _normalize_node(raw: Any, i: int, defaults: dict[str, Any]) -> dict[str, Any
         raise DagError(f"nodes[{i}] has unknown field(s) {', '.join(unknown)}")
     nid = _str(raw.get("id"), f"nodes[{i}].id")
     if not _ID_RE.match(nid):
-        raise DagError(f"nodes[{i}].id must be 1-64 letters, digits, '.', '_' or '-' (got {nid[:40]!r})")
+        raise DagError(f"nodes[{i}].id must be 1-96 letters, digits, '.', ':', '_' or '-' (got {nid[:40]!r})")
     title = _str(raw.get("title"), f"node {nid} title", limit=120)
     first = _str(raw.get("first_message"), f"node {nid} first_message", limit=20000)
     if not title or not first:
@@ -160,6 +161,14 @@ def _normalize_node(raw: Any, i: int, defaults: dict[str, Any]) -> dict[str, Any
     repos = raw.get("repos")
     if repos is not None and not (isinstance(repos, list) and all(isinstance(r, str) for r in repos)):
         raise DagError(f"node {nid}: repos is a list of GitHub repositories")
+    task_id = _str(raw.get("task_id"), f"node {nid} task_id", limit=96)
+    where = _str(raw.get("where"), f"node {nid} where").lower()
+    if where and where not in ("cloud", "local"):
+        raise DagError(f"node {nid}: where is cloud or local")
+    wave_hint = raw.get("wave")
+    if wave_hint is not None and (isinstance(wave_hint, bool) or not isinstance(wave_hint, int) or wave_hint < 0):
+        raise DagError(f"node {nid}: wave is a whole number from 0 (the board computes the waves itself)")
+    cloud_default = (where == "cloud") if where and raw.get("cloud") is None else bool(defaults["cloud"])
     research = raw.get("research")
     if research is not None and not isinstance(research, bool):
         raise DagError(f"node {nid}: research is true or false")
@@ -177,14 +186,16 @@ def _normalize_node(raw: Any, i: int, defaults: dict[str, Any]) -> dict[str, Any
         "engine": engine,
         "model": _str(raw.get("model"), f"node {nid} model", limit=120),
         "effort": effort,
-        "cloud": _bool(raw.get("cloud"), f"node {nid} cloud", bool(defaults["cloud"])),
+        "cloud": _bool(raw.get("cloud"), f"node {nid} cloud", cloud_default),
         "cwd": _str(raw.get("cwd"), f"node {nid} cwd", limit=500) or str(defaults["cwd"]),
         "repo": _str(raw.get("repo"), f"node {nid} repo", limit=200) or str(defaults["repo"]),
         "repos": [r.strip() for r in (repos or []) if r.strip()],
         "goal": _str(raw.get("goal"), f"node {nid} goal", limit=400),
         "research": research,
         "orch_group": _str(raw.get("orch_group"), f"node {nid} orch_group", limit=48),
-        "target_board": _str(raw.get("target_board"), f"node {nid} target_board", limit=64).lower(),
+        "target_board": _str(raw.get("target_board"), f"node {nid} target_board", limit=64).lower()
+        or str(defaults.get("target_board") or ""),
+        "task_id": task_id,
         "dep_condition": _choice(raw.get("dep_condition"), f"node {nid} dep_condition", DEP_CONDITIONS,
                                  str(defaults["dep_condition"])),
         "otherwise": _choice(raw.get("otherwise"), f"node {nid} otherwise", OTHERWISE, str(defaults["otherwise"])),
@@ -258,7 +269,15 @@ def validate_and_plan(raw_spec: Any, *, supports_cross_board_waits: bool = False
     unknown = sorted(set(raw_spec) - _SPEC_KEYS)
     if unknown:
         raise DagError(f"unknown field(s) {', '.join(unknown)}: a DAG takes {', '.join(sorted(_SPEC_KEYS))}")
+    experiment = _str(raw_spec.get("experiment"), "experiment", limit=80)
+    arm = _str(raw_spec.get("arm"), "arm", limit=80)
+    _str(raw_spec.get("design"), "design", limit=80)
+    waves_hint = raw_spec.get("waves")
+    if waves_hint is not None and (isinstance(waves_hint, bool) or not isinstance(waves_hint, int) or waves_hint < 0):
+        raise DagError("waves is a whole number (the board computes the waves itself)")
     topic = " ".join(_str(raw_spec.get("topic"), "topic", limit=120).split())
+    if not topic:
+        topic = f"{experiment} {arm}".strip() or "dag"
     if not topic:
         raise DagError("topic is required: it names the DAG's Board batch")
     if not batches.topic_of(topic):
@@ -267,6 +286,9 @@ def validate_and_plan(raw_spec: Any, *, supports_cross_board_waits: bool = False
     if dag_id and not _DAG_ID_RE.match(dag_id):
         raise DagError("dag_id is 2-48 letters, digits, '_' or '-'")
     defaults = _defaults(raw_spec.get("defaults"))
+    defaults["target_board"] = _str(raw_spec.get("target_board"), "target_board", limit=64).lower()
+    if defaults["target_board"] == LOCAL:
+        defaults["target_board"] = ""
     raw_nodes = raw_spec.get("nodes")
     if not isinstance(raw_nodes, list) or not raw_nodes:
         raise DagError("nodes must be a non-empty list")
@@ -279,8 +301,9 @@ def validate_and_plan(raw_spec: Any, *, supports_cross_board_waits: bool = False
             raise DagError('federated_boards is a list of peer board ids or "auto"')
         federated = list(dict.fromkeys(b.strip().lower() for b in federated))
     width = raw_spec.get("max_wave_width")
-    if width is not None and (isinstance(width, bool) or not isinstance(width, int) or width < 1):
-        raise DagError("max_wave_width is a positive whole number")
+    if width is not None and (isinstance(width, bool) or not isinstance(width, int) or width < 0):
+        raise DagError("max_wave_width is a positive whole number (0: no cap)")
+    width = width or None
 
     nodes = [_normalize_node(r, i, defaults) for i, r in enumerate(raw_nodes)]
     ids = [n["id"] for n in nodes]
@@ -353,7 +376,7 @@ def _preview(plan: dict[str, Any]) -> dict[str, Any]:
         "total_nodes": len(plan["nodes"]),
         "waves": [{"wave": w, "nodes": list(chunk), "width": len(chunk)} for w, chunk in enumerate(plan["waves"])],
         "nodes": [{k: n[k] for k in ("id", "title", "wave", "size", "engine", "model", "target", "waits_on",
-                                     "dep_condition", "orch_group")} for n in plan["nodes"]],
+                                     "dep_condition", "orch_group", "task_id")} for n in plan["nodes"]],
         "routing_summary": plan["routing_summary"],
         "orchestrator_strategy": plan["orchestrator_strategy"],
     }
@@ -608,6 +631,8 @@ def dispatch_dag(raw_spec: Any, *, backend: DispatchBackend | None = None, actor
                                                    f"nodes, {total_waves} waves" + (f"; {error}" if error else ""),
                                                    240)})
     store.save_and_push()
+    preview["nodes"] = [{**row, "thread": node_to_thread.get(row["id"], ""),
+                         **({"board": row["target"]} if row["target"] != LOCAL else {})} for row in preview["nodes"]]
     result = {"ok": not error, "dag_id": dag_id, "topic": plan["topic"], "dry_run": False, **preview,
               "node_to_thread": node_to_thread, "threads": local_tids, "batch_id": batch_id,
               "orchestrators": orchestrators, "remote_placements": remote}
