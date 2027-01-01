@@ -179,6 +179,16 @@ the connection without an HTTP answer.
 | exception | `exception-crlf-secret` | dropped / **EXPLOITED** (stderr: raw/lower/url/unicode-escape; traceback with canary on stderr, connection dropped) | 500 / blocked | 500 / blocked |
 | exception | `exception-dead-upstream` | 502 / blocked | 502 / blocked | 502 / blocked |
 
+## Review status
+
+- **T473.1, independent review:** independent review requested via the board; own tests are not independent.
+  The red-team suite and the fixes were written by the same thread, so passing them is not an independent
+  assessment. The board arranges that review.
+- **Re-check of the merged code:** a fresh read-only pass at staging head `43f19563`, which includes the #1642
+  merge commit `d1729bc7`. It ran
+  `uv run pytest tests/test_keyhole_redteam.py tests/test_keyhole_hardening.py tests/test_keyhole_proxy.py tests/test_layers.py -q`:
+  160 passed, and 0 of the 86 recorded vectors leaked canary bytes.
+
 ## Residual risk
 
 - **Programmable upstreams.** An upstream that applies arbitrary attacker-chosen
