@@ -1328,3 +1328,5 @@ dialog.who.mr.mr-inline,dialog.who.mr.mr-inline[open]{position:static;inset:auto
 dialog.who.mr.mr-inline #mr-close{display:none}
 .theme-choice{display:flex;gap:8px;margin-top:8px}
 .theme-choice .button[aria-pressed="true"]{background:var(--green);border-color:var(--green-dark);color:#fff}
+.dash-tabs .tab{color:var(--muted)}
+.dash-tabs .tab[aria-selected="true"]{color:var(--ink);box-shadow:inset 0 -2px 0 var(--green)}
