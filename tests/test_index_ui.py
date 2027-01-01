@@ -135,6 +135,12 @@ class CleanTopBar(unittest.TestCase):
         self.assertIn('post("/api/stop-all"', PAGE)
         self.assertIn('post("/api/start-waiting"', PAGE)
 
+    def test_no_canvas_switcher_or_rail_header_clutter(self):
+        for term in ("canvas-switch", "data-canvas=", 'id="attachkey"', 'id="cardskey"', 'id="enginekey"'):
+            self.assertNotIn(term, HTML)
+        for term in ('id="panel-thread"', 'id="supermode-pill"', 'id="orchdrawer-key"', 'id="panel-orch-drawer"'):
+            self.assertIn(term, HTML)
+
     def test_no_recovery_chrome(self):
         for path in (ROOT / "static").rglob("*"):
             if path.is_file():

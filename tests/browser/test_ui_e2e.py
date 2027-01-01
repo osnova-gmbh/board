@@ -2827,8 +2827,8 @@ def test_late_send_receipt_preserves_streamed_message(tmp_path, width):
 
 
 def test_panel_engine_switch_control(tmp_path):
-    """Visible thread-panel engine-switch control (#enginekey) switches idle work threads via POST /api/threads/engine,
-    disables cleanly for ORCH/running/probe threads, preserves clean focus outlines, and renders cleanly in light/dark/mobile."""
+    """The left-rail header carries no engine, session / attach or cards buttons (light, dark, screens, mobile); the engine
+    still switches an idle work thread through the row context menu and POST /api/threads/engine, and focus outlines stay clean."""
     fake_agy = tmp_path / "fake-agy.py"
     fake_agy.write_text("#!/usr/bin/env python3\nimport sys\nsys.exit(0)\n", encoding="utf-8")
     fake_agy.chmod(0o755)
@@ -2889,81 +2889,84 @@ def test_panel_engine_switch_control(tmp_path):
         page.add_init_script("localStorage.setItem('board.view', 'chat')")
         page.goto("/#T10")
 
-        ek = page.locator("#enginekey")
+        gone = ("#enginekey", "#attachkey", "#cardskey", "#panel-attach-drawer", "#panel-cards-drawer")
+
+        def assert_rail_clean() -> None:
+            for sel in gone:
+                assert page.locator(sel).count() == 0, sel
+
         expect(page.locator("#panel-meta")).to_be_visible()
-        expect(ek).to_be_visible()
-        expect(ek).to_be_enabled()
-        expect(ek).to_contain_text("claude")
-        capture(page, [], "panel-engine-switch-chat-light.png", "engine switch idle")
+        expect(page.locator("#panel-thread")).to_have_text("T10")
+        assert_rail_clean()
+        capture(page, [], "panel-engine-switch-chat-light.png", "rail without engine button")
 
-        # Open menu via visible #enginekey button.
-        ek.click()
-        menu = page.locator('.ctx[role="menu"]')
-        expect(menu).to_be_visible()
-        expect(ek).to_have_attribute("aria-expanded", "true")
-        expect(menu.locator('[data-engine-switch="antigravity"]')).to_be_visible()
-        expect(menu.locator('[data-engine-switch="codex"]')).to_be_visible()
-        expect(menu.locator('[data-engine-switch="pi"]')).to_be_visible()
-        expect(menu.locator('[data-engine-switch="claude"]')).to_have_count(0)
-        capture(page, [], "panel-engine-switch-menu-open.png", "engine switch menu")
-
-        # Switch T10 from claude -> antigravity and verify live HTTP + UI update.
-        with page.expect_response("**/api/threads/engine") as resp:
-            menu.locator('[data-engine-switch="antigravity"]').click()
-        assert resp.value.status == 200
-        expect(ek).to_contain_text("antigravity")
-        expect(ek).to_have_attribute("aria-expanded", "false")
+        # Right-click the idle row: the context menu still switches T10 from claude to antigravity.
         page.locator('.tab[data-f="all"]').click()
+        expect(page.locator('#rows tr[data-t="T10"] .row-engine').first).to_contain_text("claude")
+        page.once("dialog", lambda d: d.accept())
+        page.locator('#rows tr[data-t="T10"] .row-name').click(button="right")
+        menu = page.locator(".ctx")
+        expect(menu.locator('[data-engine="antigravity"]')).to_be_visible()
+        expect(menu.locator('[data-engine="claude"]')).to_have_count(0)
+        with page.expect_response("**/api/threads/engine") as resp:
+            menu.locator('[data-engine="antigravity"]').click()
+        assert resp.value.status == 200
         expect(page.locator('#rows tr[data-t="T10"] .row-engine').first).to_contain_text("antigravity")
         assert page.request.get("/api/state").json()["threads"]["T10"]["engine"] == "antigravity"
+        assert_rail_clean()
+
+        # The backend endpoint itself still switches the thread, back and forth.
+        def post_engine(engine: str) -> int:
+            return page.evaluate(
+                """async (engine) => (await fetch('/api/threads/engine', {method: 'POST',
+                    headers: {'Content-Type': 'application/json'},
+                    body: JSON.stringify({thread: 'T10', engine})})).status""",
+                engine,
+            )
+
+        assert post_engine("claude") == 200
+        assert page.request.get("/api/state").json()["threads"]["T10"]["engine"] == "claude"
+        assert post_engine("antigravity") == 200
+        expect(page.locator('#rows tr[data-t="T10"] .row-engine').first).to_contain_text("antigravity")
 
         # Conversation focus keeps clean outline=none.
         page.locator("#conv").focus()
         assert page.locator("#conv").evaluate("el => getComputedStyle(el).outlineStyle") == "none"
 
-        # ORCH shows antigravity and stays disabled (configured in Settings).
+        # ORCH, probe and a running thread: still no engine, attach or cards buttons.
         page.locator('#rows tr[data-t="ORCH"] .row-name').click()
-        expect(ek).to_be_visible()
-        expect(ek).to_contain_text("antigravity")
-        expect(ek).to_be_disabled()
-
-        # Probe shows antigravity and stays disabled.
+        expect(page.locator("#panel-thread")).to_have_text("ORCH")
+        assert_rail_clean()
         page.locator('#rows tr[data-t="T12"] .row-name').click()
-        expect(ek).to_be_visible()
-        expect(ek).to_contain_text("antigravity")
-        expect(ek).to_be_disabled()
-
-        # Start a real running turn on T11 and verify #enginekey disables while running.
+        expect(page.locator("#panel-thread")).to_have_text("T12")
+        assert_rail_clean()
         page.locator('#rows tr[data-t="T11"] .row-name').click()
-        expect(ek).to_be_enabled()
         page.locator("#msg").fill("Run slow task")
         page.locator("#orb").click()
-        expect(ek).to_be_disabled(timeout=10000)
+        expect(page.locator('#rows tr[data-t="T11"]')).to_be_visible()
+        assert_rail_clean()
 
-        # Dark theme check on idle T10 with open menu.
+        # Dark theme.
         page.locator('#rows tr[data-t="T10"] .row-name').click()
-        expect(ek).to_be_enabled()
         page.locator("#theme-toggle").click()
         expect(page.locator("html")).to_have_class(re.compile(r"\bdark\b"))
-        ek.click()
-        expect(page.locator('.ctx[role="menu"]')).to_be_visible()
-        capture(page, [], "panel-engine-switch-dark.png", "engine switch dark")
-        page.keyboard.press("Escape")
-        expect(page.locator('.ctx[role="menu"]')).to_have_count(0)
+        assert_rail_clean()
+        capture(page, [], "panel-engine-switch-dark.png", "rail dark")
 
-        # Screens view keeps #scr-feed focus outline clean and #enginekey visible without overflow.
+        # Screens view keeps #scr-feed focus outline clean.
         page.locator("#theme-toggle").click()
         page.locator("#panel-view").click()
         expect(page.locator("#scr-feed")).to_be_visible()
         page.locator("#scr-feed").focus()
         assert page.locator("#scr-feed").evaluate("el => getComputedStyle(el).outlineStyle") == "none"
+        assert_rail_clean()
 
-        # Mobile viewport (390px): #enginekey fits inside viewport width without horizontal overflow.
+        # Mobile viewport (390px): no horizontal overflow.
         page.set_viewport_size({"width": 390, "height": 844})
         page.wait_for_timeout(120)
-        box = ek.bounding_box()
-        assert box is not None and box["x"] >= 0 and box["x"] + box["width"] <= 390, box
-        capture(page, [], "panel-engine-switch-mobile.png", "engine switch mobile")
+        assert_rail_clean()
+        assert page.evaluate("document.documentElement.scrollWidth <= window.innerWidth")
+        capture(page, [], "panel-engine-switch-mobile.png", "rail mobile")
         browser.close()
 
 

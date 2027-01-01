@@ -1,8 +1,8 @@
 """Real-server Playwright verification for additive Phase B UI surfaces and visual defect fixes:
 - Settings -> Plugins tab (list, toggle, reload, graceful install 404)
 - Limits & Safety + Stats compaction telemetry (GET /api/usage) & Supervisor Handover status/check
-- Thread detail Session / Attach drawer (live/resumable status, scheme-validated link, Copy CLI resume)
-- Orchestrator Super mode pill, Scoped Orchestrators + Retire, per-thread redacted Result Cards + Settle
+- Left-rail header has no session / attach, cards or engine buttons; their backend endpoints still answer 200
+- Orchestrator Super mode pill, Scoped Orchestrators + Retire
 - Mobile 390x844 Quota table readability inside .sc-scroll with 0px page overflow
 - Long thread title composer placeholder truncation without bottom-border clipping
 - Welcome / done cards rendered with inline editorial SVGs and zero raw Unicode emoji glyphs
@@ -169,6 +169,38 @@ def _context_opts(url: str, width: int, height: int) -> dict:
     return opts
 
 
+DECLUTTERED = ("#attachkey", "#cardskey", "#enginekey", "#panel-attach-drawer", "#panel-cards-drawer")
+
+
+def _assert_rail_decluttered(page) -> None:
+    for sel in DECLUTTERED:
+        assert page.locator(sel).count() == 0, sel
+
+
+def _api(page, method: str, path: str, body: dict | None = None) -> dict:
+    return page.evaluate(
+        """async ([method, path, body]) => {
+            const r = await fetch(path, {method, headers: {'Content-Type': 'application/json'},
+              body: body ? JSON.stringify(body) : undefined});
+            return {status: r.status, body: await r.json()};
+        }""",
+        [method, path, body],
+    )
+
+
+def _assert_attach_and_cards_apis(page, card_id: str, *, settle: bool) -> None:
+    attach = _api(page, "GET", "/api/session-attach?thread=T42")
+    assert attach["status"] == 200, attach
+    assert attach["body"]["session_id"] == CLAUDE_SID, attach
+    cards = _api(page, "GET", "/api/threads/T42/cards")
+    assert cards["status"] == 200, cards
+    assert card_id in {c["card_id"] for c in cards["body"]["cards"]}, cards
+    if settle:
+        res = _api(page, "POST", f"/api/cards/{card_id}/settle", {"action_id": "settle", "status": "settled", "note": ""})
+        assert res["status"] == 200, res
+        assert res["body"]["card"]["settlement"]["action_id"] == "settle", res
+
+
 def test_additive_ui_surfaces_live_desktop_and_mobile(tmp_path):
     """Exercise all 5 additive surfaces and 3 defect fixes at 1440x900 and 390x844 with 0 console/page errors and 0px overflow."""
     OUT.mkdir(parents=True, exist_ok=True)
@@ -205,43 +237,11 @@ def test_additive_ui_surfaces_live_desktop_and_mobile(tmp_path):
         )
         assert clip_check["sh"] <= clip_check["ch"] + 2, clip_check
 
-        # Surface 3: Session / Attach chip & drawer (live GET /api/session-attach?thread=T42).
-        attach_btn = page.locator("#attachkey")
-        expect(attach_btn).to_be_visible()
-        with page.expect_response(lambda r: "/api/session-attach" in r.url and r.ok):
-            attach_btn.click()
-        attach_drawer = page.locator("#panel-attach-drawer")
-        expect(attach_drawer).to_be_visible()
-        expect(attach_drawer).to_contain_text("resumable")
-        expect(attach_drawer.locator("#attach-cli-cmd")).to_contain_text(f"claude --resume {CLAUDE_SID}")
-        desktop_link = attach_drawer.locator("a.panel-drawer-link")
-        expect(desktop_link).to_have_attribute("href", f"claude://resume?session={CLAUDE_SID}")
-        expect(attach_drawer.locator("[data-copy-cli]")).to_be_visible()
-        page.screenshot(path=OUT / "phase-b-attach-desktop-1440.png", animations="disabled")
-
-        # Surface 4c: per-thread redacted Result Cards + Settle (live GET/POST).
-        cards_btn = page.locator("#cardskey")
-        with page.expect_response(lambda r: "/api/threads/T42/cards" in r.url and r.ok):
-            cards_btn.click()
-        cards_drawer = page.locator("#panel-cards-drawer")
-        expect(cards_drawer).to_be_visible()
-        expect(cards_drawer).to_contain_text("Release verification")
-        # XSS escaped, safe https:// link rendered, unsafe javascript: link NOT rendered as anchor.
+        # The session / attach and cards buttons and drawers are gone from the rail; their endpoints still answer.
+        _assert_rail_decluttered(page)
+        _assert_attach_and_cards_apis(page, "rc-t42-xss-check", settle=True)
         assert page.evaluate("window.__xss || 0") == 0
-        assert cards_drawer.locator('a[href^="https://example.com/report"]').count() == 1
-        assert cards_drawer.locator('a[href^="javascript:"]').count() == 0
-        # Card action button clearly states "Mark settled as:" and generic Settle logs action_id="settle".
-        act_btn = cards_drawer.locator('[data-settle-card="rc-t42-xss-check"][data-settle-action="approve_release"]')
-        expect(act_btn).to_have_text("Mark settled as: Approve")
-        generic_settle = cards_drawer.locator('[data-settle-card="rc-t42-xss-check"][data-settle-action="settle"]')
-        expect(generic_settle).to_have_text("Settle")
-        expect(cards_drawer.locator('[data-settle-card="rc-t42-xss-check"][data-settle-action="dismiss"]')).to_have_text("Dismiss")
-        page.screenshot(path=OUT / "phase-b-cards-desktop-1440.png", animations="disabled")
-        with page.expect_response(lambda r: "/api/cards/rc-t42-xss-check/settle" in r.url and r.ok) as settle_resp:
-            generic_settle.click()
-        settled_payload = settle_resp.value.json()
-        assert settled_payload["card"]["settlement"]["action_id"] == "settle", settled_payload
-        expect(cards_drawer).to_contain_text("settled (settle)")
+        page.screenshot(path=OUT / "phase-b-rail-desktop-1440.png", animations="disabled")
 
         # Check done screen (T43) also has no emoji tofu boxes.
         page.locator('.tab[data-f="done"]').click()
@@ -269,6 +269,7 @@ def test_additive_ui_surfaces_live_desktop_and_mobile(tmp_path):
         page.locator('#rows tr[data-t="ORCH"]').click()
         super_pill = page.locator("#supermode-pill")
         expect(super_pill).to_be_visible()
+        _assert_rail_decluttered(page)
         expect(super_pill).to_have_text("super: shadow")
         # Dismissing confirmation before shadow -> active keeps Super in shadow mode.
         dismissed_dialogs: list[str] = []
@@ -372,20 +373,16 @@ def test_additive_ui_surfaces_live_desktop_and_mobile(tmp_path):
         # Mobile composer placeholder truncation + welcome card screenshot.
         mpage.screenshot(path=OUT / "phase-b-mobile-welcome-390.png", animations="disabled")
 
-        # Mobile Result Cards drawer screenshot (open card showing Settle, Mark settled as: Approve, Dismiss).
-        with mpage.expect_response(lambda r: "/api/threads/T42/cards" in r.url and r.ok):
-            mpage.locator("#cardskey").click()
-        m_cards = mpage.locator("#panel-cards-drawer")
-        expect(m_cards).to_be_visible()
-        expect(m_cards.locator('[data-settle-card="rc-t42-mobile-check"][data-settle-action="settle"]')).to_have_text("Settle")
-        expect(m_cards.locator('[data-settle-card="rc-t42-mobile-check"][data-settle-action="approve_mobile"]')).to_have_text("Mark settled as: Approve")
-        expect(m_cards.locator('[data-settle-card="rc-t42-mobile-check"][data-settle-action="dismiss"]')).to_have_text("Dismiss")
+        # Mobile rail has no session / attach, cards or engine buttons; the cards endpoint still answers.
+        _assert_rail_decluttered(mpage)
+        _assert_attach_and_cards_apis(mpage, "rc-t42-mobile-check", settle=False)
         assert mpage.evaluate("document.documentElement.scrollWidth <= 390")
-        mpage.screenshot(path=OUT / "phase-b-cards-mobile-390.png", animations="disabled")
+        mpage.screenshot(path=OUT / "phase-b-rail-mobile-390.png", animations="disabled")
 
         # Mobile Orchestrator drawer feed screenshot.
         mpage.goto("/#ORCH")
         expect(mpage.locator("#orchdrawer-key")).to_be_visible(timeout=20000)
+        _assert_rail_decluttered(mpage)
         with mpage.expect_response(lambda r: "/api/orchestrators" in r.url and r.ok):
             mpage.locator("#orchdrawer-key").click()
         m_orch = mpage.locator("#panel-orch-drawer")
@@ -536,36 +533,18 @@ def test_rolling_endpoints_and_xss_scheme_rejection(tmp_path):
             ),
         )
 
-        # Intercept /api/session-attach to test rejecting an unsafe javascript: desktop_uri.
-        page.route(
-            "**/api/session-attach*",
-            lambda route: route.fulfill(
-                status=200,
-                content_type="application/json",
-                body=json.dumps({
-                    "engine": "claude",
-                    "session_id": CLAUDE_SID,
-                    "live": True,
-                    "send": "steer",
-                    "pid": 12345,
-                    "resume": {
-                        "desktop_app": "Untrusted App",
-                        "desktop_uri": "javascript:window.__xss=3",
-                        "cli": ["claude", "--resume", CLAUDE_SID],
-                        "live": "after_exit",
-                    },
-                }),
-            ),
-        )
-
         page.goto("/#T42")
         expect(page.locator("#panel-meta")).to_be_visible(timeout=20000)
 
-        # Verify unsafe javascript: scheme in desktop_uri is strictly rejected.
-        page.locator("#attachkey").click()
-        attach_drawer = page.locator("#panel-attach-drawer")
-        expect(attach_drawer).to_contain_text("live · steer")
-        assert attach_drawer.locator("a.panel-drawer-link").count() == 0
+        # The attach drawer is gone from both the work thread and the orchestrator; the endpoint still answers.
+        _assert_rail_decluttered(page)
+        attach = _api(page, "GET", "/api/session-attach?thread=T42")
+        assert attach["status"] == 200 and attach["body"]["session_id"] == CLAUDE_SID, attach
+        page.goto("/#ORCH")
+        expect(page.locator("#orchdrawer-key")).to_be_visible(timeout=20000)
+        _assert_rail_decluttered(page)
+        page.goto("/#T42")
+        expect(page.locator("#panel-meta")).to_be_visible(timeout=20000)
 
         # Open Settings -> Limits & Safety: verify compaction telemetry & handover status/check.
         page.locator("#menu-btn").click()
