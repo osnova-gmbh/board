@@ -25,6 +25,7 @@ from . import config, drivers, federation_guard, store
 from .db import SqliteBoardStore, parse_strict_utc, utc_stamp
 from .federation_crypto import BOARD_ID_RE, DEFAULT_ROLE, FederationKeyStore
 from .federation_transport import CompositeTransport, PeerTarget, RemoteTransport, TransportError
+from .plugins_builtin.fleet_plugin import FEDERATION_MODES, federation_mode_of
 
 BOARD_SUMMARY_THREAD = "__BOARD__"
 MAX_SYNC_PAGES = 50
@@ -163,19 +164,9 @@ class FederationConfig:
         return self.enabled and self.role in ("master", "hybrid")
 
 
-MODES = ("off", "master", "node")
-
-
-def mode_of(raw: Any) -> str:
-    """This board's place in a fleet as the Settings sheet shows it: "off", "master" (the main board) or "node"."""
-    cfg = raw if isinstance(raw, dict) else {}
-    mode = str(cfg.get("mode") or "").strip().lower()
-    if mode in MODES:
-        return mode
-    if not cfg.get("enabled"):
-        return "off"
-    role = str(cfg.get("role") or "node").strip().lower()
-    return "master" if role == "hybrid" else role if role in MODES else "off"
+# The Settings sheet's view of federation lives with the fleet plugin, so reading settings loads no federation code.
+MODES = FEDERATION_MODES
+mode_of = federation_mode_of
 
 
 def load_config(
