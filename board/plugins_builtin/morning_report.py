@@ -31,7 +31,8 @@ class MorningReportPlugin(BasePlugin):
 
     def status(self, ctx: PluginContext) -> dict[str, Any]:
         data = morning_report.load_data()
-        rep = data.get("latest") if isinstance(data.get("latest"), dict) else {}
+        raw = data.get("latest")
+        rep: dict[str, Any] = raw if isinstance(raw, dict) else {}
         return {"ok": True, "hour": morning_report.report_hour(), "lastReportDate": data.get("last_report_date") or "",
                 "generatedAt": rep.get("generatedAt") or "", "counts": rep.get("counts") or {}}
 

@@ -326,6 +326,7 @@ def classify_items(threads_map: Mapping[str, Mapping[str, Any]], gh_prs: Mapping
     snoozes = snoozes or {}
     window_s, stale_s = window_hours * 3600.0, stale_after_hours * 3600.0
     prs: dict[tuple[str, int], dict[str, Any]] = {}
+    t: Mapping[str, Any] | None
     for tid, t in threads_map.items():                 # the board's own bindings first
         pr = t.get("pr")
         if isinstance(pr, dict) and pr.get("repo") and int(pr.get("number") or pr.get("pr") or 0) > 0:
@@ -416,8 +417,8 @@ def classify_items(threads_map: Mapping[str, Mapping[str, Any]], gh_prs: Mapping
 
     for item in items:
         until = float(snoozes.get(item["id"]) or 0.0)
-        t = threads_map.get(item["thread"]) if item["thread"] else None
-        until = max(until, _ts((t or {}).get("snoozeUntil")))
+        owner = threads_map.get(item["thread"]) if item["thread"] else None
+        until = max(until, _ts((owner or {}).get("snoozeUntil")))
         if until > now:
             item["snoozedUntil"] = _iso(until)
     order = {c: i for i, c in enumerate(CATEGORIES)}
@@ -500,7 +501,8 @@ def generate(*, repos: Iterable[str] | None = None, window_hours: float | None =
                    if isinstance(v, (int, float)) and not isinstance(v, bool) and float(v) > now}
         items = classify_items(threads_map, gh_prs, recovery=recovery, receipts=receipts, snoozes=snoozes, now=now,
                                window_hours=window, stale_after_hours=stale_hours())
-        history = data.get("actions") if isinstance(data.get("actions"), dict) else {}
+        raw_history = data.get("actions")
+        history: dict[str, Any] = raw_history if isinstance(raw_history, dict) else {}
         for item in items:
             done = history.get(item["id"])
             if isinstance(done, dict) and now - _ts(done.get("at")) < window * 3600.0:
