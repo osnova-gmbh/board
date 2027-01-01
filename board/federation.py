@@ -10,13 +10,14 @@ never loaded inline from agent-readable ``board-settings.json``.
 from __future__ import annotations
 
 from concurrent.futures import Future, ThreadPoolExecutor
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
 import ipaddress
 import json
 import os
 import pathlib
 import re
+import sqlite3
 import threading
 import time
 from typing import Any
@@ -26,7 +27,7 @@ import uuid
 from . import config, drivers, federation_guard, store, tailnet
 from .db import IdempotencyConflict, SqliteBoardStore, parse_strict_utc, utc_stamp
 from .federation_crypto import BOARD_ID_RE, DEFAULT_ROLE, FederationKeyStore
-from .federation_transport import CompositeTransport, PeerTarget, RemoteTransport, TransportError
+from .federation_transport import CompositeTransport, MasterLease, PeerTarget, RemoteTransport, TransportError
 
 BOARD_SUMMARY_THREAD = "__BOARD__"
 MAX_SYNC_PAGES = 50
@@ -149,6 +150,8 @@ class FederationConfig:
     max_backoff_s: float = 60.0
     default_ttl_s: float = 3600.0
     peers: dict[str, PeerTarget] = field(default_factory=dict)
+    candidate_id: str = ""
+    lease: MasterLease | None = None
     trusted_keys: tuple[dict[str, Any], ...] = ()
     quota_digest: QuotaDigestConfig = field(default_factory=QuotaDigestConfig)
 
@@ -287,6 +290,28 @@ def load_config(
             quota_budget_usd=max(0.0, float(item.get("quota_budget_usd") or 0.0)),
         )
 
+    lease = MasterLease(str(cfg["lease_db"])) if cfg.get("lease_db") else None
+    candidate = str(cfg.get("candidate_id") or board_id)
+    urls = cfg.get("master_urls", [])
+    if urls:
+        if not lease or not isinstance(urls, list):
+            raise ValueError("master_urls requires a list and lease_db")
+        routes = tuple((entry["id"], entry["url"]) for entry in urls)
+        if len(dict(routes)) != len(routes) or any(not name or not url for name, url in routes):
+            raise ValueError("invalid master routes")
+        if "master" not in peers_map:
+            raise ValueError("master_urls requires a master peer")
+        else:
+            peers_map["master"] = replace(peers_map["master"], master_urls=routes, lease=lease)
+    if lease:
+        for pid, peer in peers_map.items():
+            if peer.carrier != "direct":
+                raise ValueError("HA requires direct federation")
+            if role in ("master", "hybrid"):
+                if peer.key_id != candidate:
+                    raise ValueError("candidate key_id must match candidate_id")
+                peers_map[pid] = replace(peer, candidate=candidate, lease=lease)
+
     raw_keys = cfg.get("trusted_keys")
     trusted_keys_list: list[dict[str, Any]] = []
     if isinstance(raw_keys, list):
@@ -320,6 +345,8 @@ def load_config(
 
     return FederationConfig(
         enabled=True,
+        lease=lease,
+        candidate_id=candidate,
         role=role,
         board_id=board_id,
         remote_host=remote_host,
@@ -505,6 +532,14 @@ class OutboxWorker:
                 receipt = {"error": "signed direct peer required"}
                 self.repository.complete_outbox(delivery_id, "rejected", receipt, increment_attempt=True, now=now_iso)
                 return {"delivery_id": delivery_id, "target_board": target_board, "outcome": "rejected", "receipt": receipt}
+            if peer.lease and peer.candidate:
+                try:
+                    owner, epoch = peer.lease.current()
+                except sqlite3.Error:
+                    owner = ""
+                if owner != peer.candidate:
+                    return {"delivery_id": delivery_id, "target_board": target_board, "outcome": "standby"}
+                peer = replace(peer, epoch=epoch)
             result = self.transport.deliver(peer, head)
             if result.status in ("acked", "conflict", "expired", "rejected"):
                 self.repository.complete_outbox(delivery_id, result.status, result.receipt, increment_attempt=True, now=now_iso)
@@ -1227,6 +1262,7 @@ class FederationRuntime:
                 board_id=self.cfg.board_id,
                 repository=self.repository,
                 key_store=self.keys,
+                lease=self.cfg.lease,
                 quota_manager=self.quota if self.cfg.quota_digest.enabled else None,
                 node_private_key_b64=self.cfg.node_private_key_b64,
                 gateway_auth_token=self.cfg.gateway_auth_token,
@@ -1268,10 +1304,12 @@ class FederationRuntime:
         try:
             while not self._stop.is_set():
                 try:
-                    self.outbox.dispatch_ready(pool, inflight)
+                    lease = self.cfg.lease
+                    if not lease or lease.current(self.cfg.candidate_id)[0] == self.cfg.candidate_id:
+                        self.outbox.dispatch_ready(pool, inflight)
                 except Exception as exc:
                     print(f"federation outbox loop: {type(exc).__name__}: {exc}", flush=True)
-                self._stop.wait(self.cfg.outbox_interval_s)
+                self._stop.wait(min(1.0, self.cfg.outbox_interval_s) if self.cfg.lease else self.cfg.outbox_interval_s)
         finally:
             pool.shutdown(wait=False, cancel_futures=True)
 
