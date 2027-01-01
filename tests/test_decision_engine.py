@@ -25,6 +25,7 @@ from board import (agents, brakes, config, decider, decisions, events, limits, o
                    shapes, store, summaries, textrules, threads, useronly, web)
 BOARD = [importlib.import_module("board." + f.stem) for f in sorted((HERE / "board").glob("*.py"))
          if f.stem != "__init__"]           # every module of the board (this file's fresh copies)
+BOARD.append(importlib.import_module("board.store"))   # the shared state: the package board/store/ (its body: core.py)
 assert config.DATA == TMP, "tests must never touch the real data folder"
 # usage-limit tests here wait for the reset: continuity stays off whatever the folder's board-settings.json says
 # (on the live board it is on, and a run at the limit would move to the next engine instead; tests/test_continuity.py)
