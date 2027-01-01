@@ -315,8 +315,12 @@ def _ro_db(folder: pathlib.Path) -> sqlite3.Connection | None:
     path = folder / "board.db"
     if not path.is_file():
         return None
+    # mode=ro still makes the -wal and -shm side files of a WAL database when they are missing. They are there while
+    # the board has the database open (a writer may be at work: read through them); without them nobody writes, and
+    # the file is read as immutable, so nothing at all appears beside it.
+    live = path.with_name(path.name + "-wal").exists()
     try:
-        con = sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True, timeout=5)
+        con = sqlite3.connect(path.resolve().as_uri() + ("?mode=ro" if live else "?mode=ro&immutable=1"), uri=True, timeout=5)
         con.execute("SELECT 1 FROM sqlite_master LIMIT 1")
         return con
     except sqlite3.Error:
@@ -634,7 +638,7 @@ _NUMERIC_COUNTS = ("work_threads", "work_decisions", "all_decisions", "first_pas
 
 
 def _clean_id(value: Any) -> str:
-    return textrules.short(re.sub(r"[^\w.:@-]+", "-", fence.clean(str(value or ""), "")).strip("-") or "peer", 64)
+    return textrules.short(re.sub(r"[^\w.:@-]+", "-", fence.clean(str(value or ""), fence.new_marker())).strip("-") or "peer", 64)
 
 
 def _sum_counts(parts: list[Row], lo: float, hi: float) -> Row:
@@ -672,7 +676,7 @@ def aggregate_federated_metrics(collectors: list[PeerMetricsCollector] | None = 
             if not isinstance(counts, dict):
                 raise RuntimeError("no counts")
         except Exception as exc:
-            unreachable.append({"board_id": bid, "error": textrules.short(fence.clean(f"{type(exc).__name__}: {exc}", ""), 200)})
+            unreachable.append({"board_id": bid, "error": textrules.short(fence.clean(f"{type(exc).__name__}: {exc}", fence.new_marker()), 200)})
             continue
         parts.append(counts)
         k = derive(counts)
@@ -841,7 +845,8 @@ def _drivers(cur: dict[str, Row], prior: dict[str, Row], tr: Traces) -> Row:
                      "failed_runs": dict(cur[tid]["failed_runs"]), "red_checks": cur[tid]["red_checks"][:5]}
                     for tid in sorted(quality_threads, key=lambda x: (-(cur[x]["must_fix"] + sum(cur[x]["failed_runs"].values())
                                                                         + len(cur[x]["red_checks"])), x))[:TOP_N * 2]],
-        "patterns": sorted(patterns.values(), key=lambda p: (-p["count"], p["pattern"], p["repo"]))[:TOP_N * 2],
+        "patterns": sorted(({**p, "threads": sorted(p["threads"])} for p in patterns.values()),
+                           key=lambda p: (-p["count"], p["pattern"], p["repo"]))[:TOP_N * 2],
     }
     return {"decision_drivers": decision_drivers, "cost_and_turn_drivers": cost, "quality_and_rework_drivers": quality_drivers}
 
@@ -1029,10 +1034,12 @@ def _recommendations(deltas: Row, drivers: Row, shift: Row, causes: list[Row]) -
 
 def select_periods(data_dir: Any = None, *, repo_dir: Any = None, boundary_index: int | None = None,
                    now: float | None = None) -> tuple[float, float, float, float, list[Row]]:
-    """(prior_lo, prior_hi, cur_lo, cur_hi, the three points) from consecutive release points b[k-2], b[k-1], b[k]. With
-    two points the current period runs to now. Reads only (the history is merged without writing)."""
-    bounds = sync_release_boundaries_from_history(data_dir, repo_dir=repo_dir, write=False)
-    points = release_points(bounds)
+    """(prior_lo, prior_hi, cur_lo, cur_hi, the three points) from consecutive release points b[k-2], b[k-1], b[k]: the
+    recorded boundaries (the releases the board ran), else those merged with main's history. With two points the
+    current period runs to now. Reads only (the history is merged without writing)."""
+    points = release_points(load_release_boundaries(data_dir))
+    if len(points) < 3:              # too few releases recorded yet: main's history fills in (read-only)
+        points = release_points(sync_release_boundaries_from_history(data_dir, repo_dir=repo_dir, write=False))
     if len(points) == 2:
         points = [*points, {"commit": "", "ts": float(now if now is not None else time.time()), "event": "now"}]
     if len(points) < 3:
