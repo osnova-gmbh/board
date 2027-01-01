@@ -96,3 +96,45 @@ def test_no_entry_ceiling_and_1000_msgs_per_second_across_threads(tmp_path: Path
     assert sum(results) == len(dup)
     with ThreadPoolExecutor(workers) as pool:
         assert not any(pool.map(lambda m: cache.claim("k.00000001", m), ids))
+
+
+def test_http_server_rejects_replayed_request_after_restart(tmp_path: Path) -> None:
+    """The server wires ReplayCache to its repository: a signed request replayed into a restarted server is refused."""
+    import http.client
+
+    from board import federation_http
+    from board.federation_crypto import HEADER, FederationKeyStore, generate_keypair, sign_request
+
+    kid, priv, pub = generate_keypair(issuer="master")
+    store = _store(tmp_path)
+    FederationKeyStore(store).register(kid, "master", pub, role="master")
+
+    def start() -> federation_http.RemoteFederationServer:
+        return federation_http.start_server(
+            "127.0.0.1", 0, board_id="vps-replay", repository=store,
+            key_store=FederationKeyStore(store), enforce_start_time=False,
+        )
+
+    def health(srv: federation_http.RemoteFederationServer, header: str) -> int:
+        conn = http.client.HTTPConnection("127.0.0.1", srv.server_address[1], timeout=5)
+        try:
+            conn.request("GET", "/remote/v1/health", headers={HEADER: header})
+            return conn.getresponse().status
+        finally:
+            conn.close()
+
+    header = sign_request(priv, kid, "vps-replay", "GET", "/remote/v1/health", b"")
+    first = start()
+    try:
+        assert health(first, header) == 200
+        assert health(first, header) == 401
+    finally:
+        first.shutdown()
+        first.server_close()
+    second = start()  # a fresh server object with an empty in-process state
+    try:
+        assert health(second, header) == 401, "replay must stay refused after a restart"
+        assert health(second, sign_request(priv, kid, "vps-replay", "GET", "/remote/v1/health", b"")) == 200
+    finally:
+        second.shutdown()
+        second.server_close()

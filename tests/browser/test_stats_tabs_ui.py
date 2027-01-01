@@ -69,6 +69,11 @@ def test_stats_own_tabs_and_inline_morning_report(tmp_path, width, height):
         assert page.locator("dialog[open]").count() == 0
         assert page.evaluate("document.documentElement.scrollWidth") <= width
 
+        expect(page).to_have_url(url.rstrip("/") + "/#plugin/stats/morning-report")
+        page.evaluate("location.hash = 'plugin/stats/quality'")
+        expect(page.locator("#dash")).to_have_attribute("data-tab", "quality")
+        page.go_back()
+        expect(page.locator("#dash-morning")).to_be_visible()
         page.reload()
         expect(page.locator(".stats-tabs").get_by_role("tab", name="morning report")).to_have_attribute("aria-selected", "true")
         expect(page.locator("#dash-morning")).to_be_visible()
@@ -77,5 +82,13 @@ def test_stats_own_tabs_and_inline_morning_report(tmp_path, width, height):
         page.locator("#view-threads").click()
         expect(page.locator(".threads-tabs")).to_be_visible()
         expect(page.locator(".stats-tabs")).to_be_hidden()
+        # A fresh session must open the report without saved stats state or a click.
+        direct = browser.new_page(base_url=url, viewport={"width": width, "height": height})
+        with direct.expect_response(lambda r: "/api/morning-report?" in r.url) as report:
+            direct.goto("/#plugin/stats/morning-report")
+        assert report.value.ok
+        expect(direct.locator(".stats-tabs [aria-selected=true]")).to_have_text("morning report")
+        expect(direct.locator("#mr-kpis [data-kpi]")).to_have_count(7)
+        expect(direct.locator("dialog[open], #morning-report-btn, dialog.mr")).to_have_count(0)
         browser.close()
     assert problems == []
