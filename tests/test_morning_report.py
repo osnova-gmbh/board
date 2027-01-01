@@ -4,6 +4,7 @@ retried & merged, not merged and stale; project tags and the ?tag= slice; the on
 built-in plugin; and the live HTTP routes with their auth."""
 from __future__ import annotations
 
+import contextlib
 import http.client
 import json
 import os
@@ -82,7 +83,7 @@ class ReportBase(unittest.TestCase):
             store.state["threads"].update(seed_threads())
         SqliteBoardStore.track_pr(config.DATA, "acme/shop", 2, "T2", "fix-2", "staging")
         SqliteBoardStore.track_pr(config.DATA, "acme/shop", 5, "T5", "old-5", "staging")
-        with sqlite3.connect(config.DATA / "pr-recovery.sqlite3") as db:
+        with contextlib.closing(sqlite3.connect(config.DATA / "pr-recovery.sqlite3")) as db, db:
             db.execute("UPDATE prs SET attempts=2, ejected='abc', due=999999999999 WHERE pr=2")
             db.execute("UPDATE prs SET due=999999999999 WHERE pr=5")
 
@@ -238,12 +239,12 @@ class Actions(ReportBase):
             store.state["threads"]["T5"]["hold"] = {"by": "user", "why": "test hold"}
         dry = morning_report.execute_action("pr:acme/shop#5", "retry", params={"dry_run": True})
         self.assertTrue(dry["result"]["recoveryTrigger"])
-        with sqlite3.connect(config.DATA / "pr-recovery.sqlite3") as db:
+        with contextlib.closing(sqlite3.connect(config.DATA / "pr-recovery.sqlite3")) as db, db:
             self.assertGreater(db.execute("SELECT due FROM prs WHERE pr=5").fetchone()[0], 0)
         res = morning_report.execute_action("pr:acme/shop#5", "retry")
         self.assertTrue(res["ok"])
         self.assertFalse(res["result"]["queued"], "a user's hold keeps the board's nudge out")
-        with sqlite3.connect(config.DATA / "pr-recovery.sqlite3") as db:
+        with contextlib.closing(sqlite3.connect(config.DATA / "pr-recovery.sqlite3")) as db, db:
             self.assertEqual(db.execute("SELECT due FROM prs WHERE pr=5").fetchone()[0], 0, "recovery rechecks it now")
         self.assertTrue(morning_report.load_data()["actions"]["pr:acme/shop#5"]["done"])
 
