@@ -20,6 +20,8 @@ Environment=PYTHONUNBUFFERED=1
 # machine policy only (docs/subscription-cloud.md)
 Environment=BOARD_CODEX_CLOUD=@BOARD_HOME@/.npm-global/bin/codex
 Environment=PATH=@BOARD_HOME@/.local/bin:@BOARD_HOME@/.npm-global/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+# server.py is the stable launcher (one line that runs board/core/server.py): it exists at every revision, so a
+# self-update's rollback to an older commit still starts with this unit unchanged.
 ExecStart=@BOARD_HOME@/board/.venv/bin/python -I server.py
 # The board restarts itself by starting a fresh process and ending its own; it names the fresh one as the service's
 # main process first (board/systemd.py).

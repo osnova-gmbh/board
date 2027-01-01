@@ -2,7 +2,7 @@
 
 Claude, Codex, Antigravity and Pi follow these rules.
 
-- Start at `server.py`. Keep new modules flat in `board/` unless told. Browser assets: `static/`; prompts: `prompts/`.
+- Start at `server.py` (it runs `board/core/server.py`). Keep new modules flat in `board/` unless told; `board/core/` holds app, cli, config, payload, quiet, server and web. Browser assets: `static/`; prompts: `prompts/`.
 - Keep UI minimal. Exercise Playwright in `tests/browser/` (scale checks and `capture(...)` in `tests/browser/test_ui_e2e.py`) and inspect rendered screenshots when touching UI; never rely on DOM checks alone.
 - Test real behavior (live HTTP, disk, real processes, Playwright, concurrency/steering); confirm with observed evidence. Name tests by domain, never ticket IDs (`test_t...`), isolate `BOARD_DATA`, avoid mocks.
 - Release `store.lock` before subprocess or network I/O. Use `["git", *config.GIT_SAFE, ...]` for Git. Keep reviews read-only. Sanitize untrusted input with `board/fence.py`.

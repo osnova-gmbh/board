@@ -196,8 +196,9 @@ before "accept as done" i decide by myself which independent review runs (`board
 
 | path | what |
 |---|---|
-| `server.py` | starts me |
+| `server.py` | starts me: one line that runs `board/core/server.py`, kept at this path for every unit, script and running board that names it |
 | `board/` | the server: state, runs, decisions, HTTP |
+| `board/core/` | the entry point and surface: `server.py`, `app.py` (startup), `web.py` (the HTTP API), `payload.py` (what the page gets), `cli.py` (the `board` command), `config.py` and `quiet.py`; `board/app.py`, `board/web.py` and the others of the old names are the same modules through a one-line alias |
 | `static/` | the page (`static/index.html` and its script, style and icons) |
 | `board/runners/` | glue for the agent CLIs, started as programs of their own (`python -I`): the runs you can steer while they work (`steer_runner.py`, `codex_runner.py`), the cloud runs (`cloud_runner.py`, `codex_cloud_runner.py`, `antigravity_cloud_runner.py`, `cloud_helper.py`) and the zero-cost stand-in agent (`fixture_agent.py`) |
 | `board/gates/` | the command check and the permission cards every agent tool call passes (`policy_hook.py`, `pi_gate.py`, `pi_gate.ts`, `perm_mcp.py`), run from my runtime copy |
