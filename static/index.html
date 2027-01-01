@@ -87,6 +87,7 @@
     <section class="fleet-canvas" id="fleet-canvas" hidden aria-label="fleet canvas"></section>
     <!-- stats: threads per day, their size, the decisions that reached the user, in place of the table (static/board.js, "stats") -->
     <section class="dash" id="dash" hidden aria-label="stats"><div class="dash-body" id="dash-body" aria-live="polite"></div></section>
+    <div class="canvas-head" id="canvas-head"><button type="button" class="view-switch morning-report-btn" id="morning-report-btn" aria-haspopup="dialog" aria-controls="morning-report-view" title="morning report: what merged, what needs a decision, what went stale">morning report</button></div>
     <div class="filter-bar" id="filter-bar" role="group" aria-label="filter threads by project tag or repository" hidden></div>
     <div class="table-container">
       <table>
@@ -129,6 +130,14 @@
   <div class="settings-footer"><span id="settings-status" role="status">Changes apply to the next run.</span><button class="button" id="settings-save">Save settings</button></div>
 </dialog>
 
+<dialog class="who marked mr" id="morning-report-view" aria-labelledby="mr-h">
+  <div class="who-head"><strong id="mr-h">morning report</strong><span class="mr-head-acts"><button type="button" class="button mr-refresh" id="mr-refresh" title="make a fresh report now">refresh</button><button type="button" class="qb" id="mr-close" aria-label="close" title="close">×</button></span></div>
+  <p class="who-sum" id="mr-sum">loading the report…</p>
+  <div class="mr-kpis" id="mr-kpis" role="group" aria-label="report counts"></div>
+  <div class="filter-bar mr-tags" id="mr-tags" role="group" aria-label="filter the report by project tag" hidden></div>
+  <div class="who-body mr-body" id="mr-body" aria-live="polite"></div>
+  <div class="who-foot" id="mr-foot"></div>
+</dialog>
 <dialog class="who marked nt" id="nt" aria-labelledby="nt-h">
   <div class="who-head"><strong id="nt-h">new thread</strong><button class="qb" id="nt-x" aria-label="close" title="close">✕</button></div>
   <form class="nt-form" id="nt-form">
