@@ -81,7 +81,7 @@ class MorningReportBrowser(RelayBoard):
                 tabs = page.locator(".stats-tabs")
                 expect(tabs).to_be_visible()
                 expect(page.locator(".threads-tabs")).to_be_hidden()
-                self.assertEqual(tabs.locator(".tab").all_inner_texts(), ["overview", "performance", "quality", "latency", "morning report"])
+                self.assertEqual(tabs.locator(".tab").all_inner_texts(), ["overview", "performance", "quality", "latency", "morning report", "processes"])
                 for label in ("needs you", "working", "paused", "done"):
                     expect(page.locator(".toolbar").get_by_role("tab", name=label)).to_have_count(0)
                 expect(tabs.get_by_role("tab", name="overview")).to_have_attribute("aria-selected", "true")

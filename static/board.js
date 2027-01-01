@@ -1281,12 +1281,13 @@
   const MAIN_VIEW_KEY="board.mainView";
   function syncView(){
     document.body.dataset.mainView=mainView;
-    if(location.hash.startsWith("#app/")&&!location.hash.startsWith("#app/"+mainView)) history.replaceState(null,"",sel?"#"+sel:location.pathname+location.search);
     document.querySelectorAll("#bridge [data-view-go]").forEach(b=>b.setAttribute("aria-pressed",String(b.dataset.viewGo===mainView)));
     if(mainView==="boards") renderBoards();
   }
   function setMainView(v){
     if(!["boards","threads","stats"].includes(v)) v="threads";
+    // leaving the app an app link named drops the link from the address (openDeepLink sets it again when it opens one)
+    if(location.hash.startsWith("#app/")&&!location.hash.startsWith("#app/"+v+"/")&&location.hash!=="#app/"+v) history.replaceState(null,"",sel?"#"+sel:location.pathname+location.search);
     mainView=v;
     try{ localStorage.setItem(MAIN_VIEW_KEY,v==="stats"?"threads":v); }catch(_){}   // the stats keep their own memory (dashKeep)
     if(typeof dashShow==="function"&&(v==="stats")!==!!dashOn){ dashShow(v==="stats"); return; }   // dashShow syncs the view

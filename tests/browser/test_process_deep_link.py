@@ -65,3 +65,35 @@ def test_view_report_button_opens_the_stats_morning_report_tab_in_place(tmp_path
         expect(page.locator("#dash-morning")).to_be_visible()
         expect(page.locator('.stats-tabs [data-stab-go="morning"]')).to_have_attribute("aria-selected", "true")
         browser.close()
+
+
+def test_processes_tab_shows_each_route_with_its_stations_runs_and_kpis(tmp_path):
+    OUT.mkdir(parents=True, exist_ok=True)
+    build(tmp_path)
+    with server(tmp_path, overrides={"BOARD_MORNING_GH": "0"}) as (url, _), sync_playwright() as pw:
+        browser = pw.chromium.launch(executable_path=os.getenv("BOARD_CHROMIUM"))
+        page = browser.new_page(viewport={"width": 1440, "height": 900})
+        page.goto(url + "/#app/stats/processes")
+        expect(page.locator('.stats-tabs [data-stab-go="processes"]')).to_have_attribute("aria-selected", "true")
+        route = page.locator('#dash-processes [data-route="R-morning-report"]')
+        expect(route).to_be_visible(timeout=15000)
+        assert route.locator(".pr-st").all_inner_texts()[0].startswith("1. refresh")
+        assert [x.get_attribute("data-station") for x in route.locator(".pr-st").all()] == \
+            ["refresh", "summarize", "dispatch", "deliver"]
+        expect(route.locator(".who-note")).to_have_text("no runs yet.")
+
+        route.locator("[data-pr-run]").click()                       # run now, from the route's own card
+        expect(route.locator('tr[data-run="1"]')).to_be_visible(timeout=15000)
+        expect(route.locator('.pr-st[data-station="refresh"]')).to_have_class("pr-st s-ok")
+        expect(route.locator('.pr-st[data-station="deliver"]')).to_have_class("pr-st s-waiting")
+        expect(route.locator('[data-kpi="runs"] b')).to_have_text("1")
+        expect(route.locator('[data-kpi="success"] b')).to_have_text("100%")
+        tid = page.request.get(url + "/api/processes/morning-report").json()["process"]["thread"]
+        expect(route.locator(f'a[data-goto="{tid}"]')).to_be_visible()
+        assert page.evaluate("document.querySelectorAll('dialog[open]').length") == 0
+        capture(page, [], "processes-tab.png", "stats canvas, processes tab")
+
+        # the route's own deep link goes to the morning report tab, in place
+        route.locator('a[href="#app/stats/morning-report"]').click()
+        expect(page.locator("#dash-morning")).to_be_visible()
+        browser.close()

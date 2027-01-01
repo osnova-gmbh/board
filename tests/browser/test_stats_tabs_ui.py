@@ -19,7 +19,7 @@ sys.path.insert(0, str(HERE.parents[1] / "tests" / "fixtures"))
 from test_stats_trend_tiles import open_stats, seed
 from test_ui_e2e import OUT, server
 
-TABS = ["overview", "performance", "quality", "latency", "morning report"]
+TABS = ["overview", "performance", "quality", "latency", "morning report", "processes"]
 OWN = {"overview": ["decisionsTrend"], "performance": ["measures", "tokens", "delivery"], "quality": ["leading"],
        "latency": ["cycle"]}
 
