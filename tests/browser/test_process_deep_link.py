@@ -37,7 +37,7 @@ def test_view_report_button_opens_the_stats_morning_report_tab_in_place(tmp_path
         button.click()
         expect(page.locator("#dash")).to_be_visible()
         expect(page.locator('.stats-tabs [data-stab-go="morning"]')).to_have_attribute("aria-selected", "true")
-        assert page.evaluate("location.hash") == "#app/stats/morning-report"
+        assert page.evaluate("location.hash") == "#plugin/stats/morning-report"   # the stats' own address
         expect(page.locator("#dash-morning")).to_be_visible()
         expect(page.locator("#mr-sum")).not_to_have_text("loading the report…", timeout=15000)
         assert page.evaluate("document.querySelectorAll('dialog[open]').length") == 0, "no pop-up"
@@ -53,10 +53,10 @@ def test_view_report_button_opens_the_stats_morning_report_tab_in_place(tmp_path
 
         # another stats tab follows in the address; leaving the stats app drops the app link
         page.locator('.stats-tabs [data-stab-go="latency"]').click()
-        assert page.evaluate("location.hash") == "#app/stats/latency"
+        assert page.evaluate("location.hash") == "#plugin/stats/latency"
         page.locator("#dash-open").click()
         expect(page.locator("#dash")).to_be_hidden()
-        assert not page.evaluate("location.hash").startswith("#app/")
+        assert not page.evaluate("location.hash").startswith(("#app/", "#plugin/stats/"))
 
         # the next run lands on the same thread, back under needs you; the address alone opens the tab too
         assert _run(page, url)["thread"] == tid

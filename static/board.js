@@ -3922,9 +3922,9 @@ ${note}${d.scorecard?"</details>":""}
       else if(el.classList.contains("sc")) for(const c of el.children) c.dataset.stab=DASH_EVIDENCE_TAB[c.dataset.evidence]||"overview"; } }
   const statsPrefix="#plugin/stats/";
   function statsRoute(){
-    const hash=location.hash;
-    if(!hash.startsWith(statsPrefix)) return "";
-    const slug=hash.slice(statsPrefix.length);
+    const hash=location.hash, pre=[statsPrefix,"#app/stats/"].find(x=>hash.startsWith(x));   // #app/stats/<tab>: a deep link's alias
+    if(!pre) return "";
+    const slug=hash.slice(pre.length);
     if(slug==="morning-report") return "morning";
     return DASH_TABS.includes(slug)?slug:"";
   }
@@ -3943,7 +3943,6 @@ ${note}${d.scorecard?"</details>":""}
     const m=$("dash-morning"); if(m) m.hidden=t!=="morning";
     const pp=$("dash-processes"); if(pp) pp.hidden=t!=="processes";
     const b=$("dash-body"); if(b) b.hidden=t==="morning"||t==="processes";
-    if(dashOn&&location.hash.startsWith("#app/stats")) history.replaceState(null,"","#app/stats/"+(t==="morning"?"morning-report":t));
     dashKeep();
     if(s&&dashOn) s.dispatchEvent(new CustomEvent("dash-tab",{detail:t})); }
   const DASH_REFRESH_MS=700, DASH_REFRESH_MAX=10;
@@ -4069,8 +4068,8 @@ ${note}${d.scorecard?"</details>":""}
     const app=m[1], tab=(APP_TAB_ALIAS[app]||{})[m[2]]||m[2]||"";
     if(!["boards","threads","stats","settings"].includes(app)){ status("this board has no app "+app,true); return false; }
     setMainView(app);
-    if(app==="stats") dashTabSet(tab||"overview");
-    else if(app==="threads"&&tab){ const t=document.querySelector(`.toolbar .threads-tabs .tab[data-f="${CSS.escape(tab)}"]`); if(t) t.click(); }
+    if(app==="stats"){ dashTabSet(tab||"overview"); return true; }       // the stats keep their own address: #plugin/stats/<tab>
+    if(app==="threads"&&tab){ const t=document.querySelector(`.toolbar .threads-tabs .tab[data-f="${CSS.escape(tab)}"]`); if(t) t.click(); }
     history.replaceState(null,"",href); return true; }
   // ---- processes (board/processes.py): every recurring route as a first-class card, its permanent route id, its
   // ordered stations with the last run's status and timings, its KPI feedback, its runs and its live adaptations.
@@ -4100,6 +4099,7 @@ ${note}${d.scorecard?"</details>":""}
     catch(e){ box.innerHTML=`<div class="empty"><strong>couldn't load the processes</strong><p>${esc(e.message||String(e))}</p></div>`; } }
   { const d=$("dash"), box=$("dash-processes");
     if(d) d.addEventListener("dash-tab",e=>{ if(e.detail==="processes") prLoad(); });
+    if(dashOn&&dashTab==="processes") prLoad();      // opened before this listener existed (a fresh page on the tab)
     if(box) box.addEventListener("click",async e=>{ const b=e.target.closest("[data-pr-run]"); if(!b) return; b.disabled=true;
       try{ await post("/api/processes/"+encodeURIComponent(b.dataset.prRun)+"/run",{},SLOW_WAIT); }catch(err){ status(err.message,true); }
       await prLoad(); }); }
