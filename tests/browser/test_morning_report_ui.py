@@ -1,4 +1,4 @@
-"""The two-layer morning report in the shipped page over a real server. Layer 1, scannable at once: the seven-tile KPI
+"""The two-layer morning report, a tab of the stats canvas, over a real server. Layer 1, scannable at once: the seven-tile KPI
 strip with its change against the previous period, the plain-English feature bullets, the incidents. Layer 2, on click:
 a bullet opens its pull requests, a board opens its threads, models, tokens, cost and the open decision points with live
 quick actions (snooze and retry here); tag pills slice the decision points. Desktop (1440x900) and phone (390x844); no
@@ -59,7 +59,7 @@ class MorningReportBrowser(RelayBoard):
 
     def no_overflow(self, page):
         assert page.evaluate("document.documentElement.scrollWidth <= innerWidth"), "page scrolls sideways"
-        for selector in ("#morning-report-view", "#mr-body", "#mr-kpis", "#mr-tags", ".mr-board-d"):
+        for selector in ("#dash-morning", "#mr-body", "#mr-kpis", "#mr-tags", ".mr-board-d"):
             assert page.locator(selector).evaluate("el=>el.hidden||el.scrollWidth<=el.clientWidth+1"), selector
 
     def exercise(self, width, height):
@@ -70,20 +70,15 @@ class MorningReportBrowser(RelayBoard):
                 page = browser.new_page(viewport={"width": width, "height": height})
                 page.on("console", lambda m: problems.append(m.text) if m.type == "error" else None)
                 page.on("pageerror", lambda e: problems.append(str(e)))
-                page.goto(self.origin)
-                # no morning report button on the main view: it opens from the settings menu at the bridge's foot
-                expect(page.locator("#rows tr[data-t]").first).to_be_attached(timeout=20000)
-                self.assertEqual(page.locator(".toolbar #morning-report-btn, .toolbar .morning-report-btn, .workspace #morning-report-btn").count(), 0)
-                button = page.locator("#board-menu #morning-report-btn")
-                expect(button).to_be_hidden()
-                page.locator("#menu-btn").click()
-                expect(button).to_be_visible()
                 with page.expect_response(lambda r: "/api/morning-report" in r.url) as got:
-                    button.click()
+                    page.goto(self.origin + "/#plugin/stats/morning-report")
+                expect(page.locator(".stats-tabs [aria-selected=true]")).to_have_text("morning report")
+                expect(page.locator("#morning-report-btn, dialog.mr, dialog[open]")).to_have_count(0)
+                tabs = page.locator(".stats-tabs")
                 assert got.value.ok, got.value.text()
-                expect(page.locator("#board-menu")).to_be_hidden()
-                card = page.locator("#morning-report-view")
+                card = page.locator("#dash-morning")
                 expect(card).to_be_visible()
+                expect(page.locator("#dash-body")).to_be_hidden()
                 # layer 1: the KPI strip, the feature bullets, the incidents
                 kpis = card.locator("#mr-kpis")
                 keys = kpis.locator("[data-kpi]").evaluate_all("els=>els.map(e=>e.dataset.kpi)")
@@ -172,12 +167,11 @@ class MorningReportBrowser(RelayBoard):
                 if SHOTS:
                     page.screenshot(path=f"{SHOTS}/morning-acted-{width}.png")
 
-                # the snooze is kept: a reload of the card still shows it
-                card.locator("#mr-close").click()
+                # the snooze is kept: leaving the tab and coming back still shows it
+                tabs.get_by_role("tab", name="overview").click()
                 expect(card).to_be_hidden()
-                page.locator("#menu-btn").click()
                 with page.expect_response(lambda r: "/api/morning-report" in r.url):
-                    button.click()
+                    tabs.get_by_role("tab", name="morning report").click()
                 expect(card.locator('[data-mr-id="pr:acme/shop#7"] .mr-state')).to_contain_text("snoozed until")
                 self.command(op="flush")
                 self.assertTrue(self.snapshot()["threads"]["T7"].get("snoozeUntil"))
