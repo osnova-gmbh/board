@@ -501,6 +501,10 @@ class OutboxWorker:
                 self.repository.complete_outbox(delivery_id, "rejected", receipt, increment_attempt=True, now=now_iso)
                 return {"delivery_id": delivery_id, "target_board": target_board, "outcome": "rejected", "receipt": receipt}
 
+            if head["request_id"].startswith("fleet:") and not _signed_direct(peer):
+                receipt = {"error": "signed direct peer required"}
+                self.repository.complete_outbox(delivery_id, "rejected", receipt, increment_attempt=True, now=now_iso)
+                return {"delivery_id": delivery_id, "target_board": target_board, "outcome": "rejected", "receipt": receipt}
             result = self.transport.deliver(peer, head)
             if result.status in ("acked", "conflict", "expired", "rejected"):
                 self.repository.complete_outbox(delivery_id, result.status, result.receipt, increment_attempt=True, now=now_iso)
@@ -1057,6 +1061,10 @@ def reconcile_live_mutation(mutation: dict[str, Any]) -> None:
         return
     if mutation.get("op") == "thread.cancel":
         from . import threadcontrol
+        with store.lock:
+            current = store.state["threads"].get(tid) or {}
+            if not current.get("cloud") or current.get("createdByFederation") != mutation["principal"]:
+                raise PlacementError("thread is no longer controlled by this peer")
         threadcontrol.stop_one(tid, "cancelled by placing board", mutation["principal"], force=True)
         store.save_and_push()
         return
@@ -1401,6 +1409,7 @@ def fleet_view(*, now: datetime | None = None) -> dict[str, Any]:
             continue                                  # a board no longer configured, or a node's own orchestrator
         rows.append({"board": r["board_id"], "thread": r["thread_id"], "title": r["title"], "status": r["status"],
                      "run": r["summary"].get("run", "idle"), "pr": r["summary"].get("pr"),
+                     "queued": bool(r["summary"].get("queued")),
                      "stopped": bool(r["summary"].get("stopped")), "rev": r["rev"],
                      "needs": r["needs"], "waiting_cards": r["waiting_cards"], "updated_at": r["updated_at"],
                      "mirrored_at": node["mirrored_at"], "mirror_age_s": node["mirror_age_s"]})
@@ -1507,25 +1516,15 @@ def queue_remote(op: str, request_id: str, node: str, tid: str, payload: dict[st
         if node in ("", "auto") and op == "thread.dispatch":
             node = previous
             if not node:
-                load = {k: 0 for k in peers}
-                for row in rt.repository.list_remote_threads():
-                    bid = row["board_id"]
-                    if bid in peers and row["thread_id"] != "ORCH" and (
-                        row["status"] in ("working", "running", "open") or row["summary"].get("run") == "running"
-                    ):
-                        load[bid] += 1
-                for item in rt.repository.list_outbox(outcomes=("pending", "retry")):
-                    bid = item["target_board"]
-                    if bid in peers and item["envelope"]["op"] == "thread.dispatch":
-                        load[bid] += 1
-                eligible = {k: v for k, v in peers.items() if load[k] < v.max_inflight_threads
+                load = rt.repository.federation_load()
+                eligible = {k: v for k, v in peers.items() if load.get(k, 0) < v.max_inflight_threads
                             and rt.mirror.peer_health(k).get("last_ok_at")}
                 decision = rt.quota.select_dispatch_target(eligible, mirror=rt.mirror)
                 candidates = [c for c in decision["candidates"] if c["eligible"]]
                 if not candidates:
                     raise PlacementError("no healthy peer with capacity")
                 node = min(candidates, key=lambda c: (c["throttle_state"] != "green", c["quota_pressure"],
-                           max(c["active_runs"], load[c["board_id"]]), c["board_id"]))["board_id"]
+                           max(c["active_runs"], load.get(c["board_id"], 0)), c["board_id"]))["board_id"]
         if node not in peers:
             raise PlacementError("a configured signed direct tailnet peer is required")
         try:
