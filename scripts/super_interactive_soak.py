@@ -202,8 +202,8 @@ def check_conversation(chat: dict[str, Any], sent: list[str]) -> dict[str, Any]:
     tail = user_texts[-len(sent):] if sent else []
     if tail != sent:
         problems.append(f"order: sent {sent!r}, board kept {tail!r}")
-    seqs = [(m.get("meta") or {}).get("seq") for m in msgs if m.get("role") == "user"]
-    seqs = [s for s in seqs if isinstance(s, int)]
+    raw_seqs = [(m.get("meta") or {}).get("seq") for m in msgs if m.get("role") == "user"]
+    seqs: list[int] = [s for s in raw_seqs if isinstance(s, int)]
     if seqs != sorted(seqs):
         problems.append("sequence numbers are out of order")
     server_ms = [float((m.get("meta") or {}).get("ms") or 0) for m in msgs if m.get("role") == "super"]
