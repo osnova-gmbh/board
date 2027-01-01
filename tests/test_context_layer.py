@@ -19,10 +19,10 @@ sys.path.insert(0, str(HERE))
 sys.path.insert(0, str(HERE / "tests"))
 for _name in [n for n in sys.modules if n == "board" or n.startswith("board.")]:
     del sys.modules[_name]           # a fresh board for this file, on its own BOARD_DATA
-from board import config, context_layer, prompts  # noqa: E402
+from board import config, context_layer, policy, prompts
 assert config.DATA == TMP, "tests must never touch the real data folder"
 
-from http_board import HTTPBoard  # noqa: E402
+from http_board import HTTPBoard
 
 SECRET_LINE = "PRIVATE-MARKER-4711 lives only in the index"
 INDEX = f"""# My index
@@ -128,6 +128,12 @@ class PromptLine(unittest.TestCase):
         self.assertNotIn(SECRET_LINE, text)
         self.assertNotIn("acme/app", text)
         self.assertEqual(context_layer.prompt_line("ORCH", {}), "")
+
+
+class ShellLookup(unittest.TestCase):
+    def test_an_agents_curl_to_the_index_is_its_own_business(self):
+        for route in ("context/index?section=local-and-remote-repositories", "context/index", "capabilities"):
+            self.assertEqual(policy.board_own(f"curl -s http://127.0.0.1:{config.PORT}/api/{route}"), [], route)
 
 
 class ContextRoute(HTTPBoard):

@@ -18,12 +18,12 @@ sys.path.insert(0, str(HERE))
 sys.path.insert(0, str(HERE / "tests"))
 for _name in [n for n in sys.modules if n == "board" or n.startswith("board.")]:
     del sys.modules[_name]           # a fresh board for this file, on its own BOARD_DATA
-from board import agents, brief, capabilities, config, engines  # noqa: E402
-from board.engines import pi  # noqa: E402
+from board import agents, brief, capabilities, config, engines
+from board.engines import pi
 assert config.DATA == TMP, "tests must never touch the real data folder"
 
-from fixtures.continuity.stand_in import FAKE, make_python_cli  # noqa: E402
-from http_board import HTTPBoard, scratch_dir  # noqa: E402
+from fixtures.continuity.stand_in import FAKE, make_python_cli
+from http_board import HTTPBoard, scratch_dir
 
 CATALOG = {"mcp_servers": {"mail": {"command": "mail-mcp", "args": ["--stdio"], "env": {"MAIL_MODE": "read"}},
                            "browser": {"command": "browser-mcp", "args": [], "env": {}},
