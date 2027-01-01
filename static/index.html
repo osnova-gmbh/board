@@ -50,7 +50,6 @@
       <button type="button" class="bridge-btn" id="menu-btn" aria-haspopup="menu" aria-expanded="false" aria-label="board settings" data-tip="settings · ," aria-keyshortcuts=","><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M12 2.8v2.6M12 18.6v2.6M2.8 12h2.6M18.6 12h2.6M5.5 5.5l1.8 1.8M16.7 16.7l1.8 1.8M5.5 18.5l1.8-1.8M16.7 7.3l1.8-1.8"/></svg><i class="bridge-dot" aria-hidden="true"></i></button>
       <div role="menu" id="board-menu" hidden>
         <button role="menuitem" data-menu="settings" aria-haspopup="dialog">Settings</button>
-        <button role="menuitem" data-menu="morning" id="morning-report-btn" aria-haspopup="dialog" aria-controls="morning-report-view" title="morning report: what merged, what needs a decision, what went stale">morning report</button>
         <button role="menuitem" data-menu="restart" title="Restart the local Board server process on the current code without pulling">restart board (same code)</button>
         <button role="menuitem" data-menu="update" id="menu-update" hidden title="Fetch origin/main, run canary health check, fast-forward, and restart if needed">update &amp; restart (pull main)</button>
         <button role="menuitem" data-menu="stop-all">stop all agents</button>
@@ -85,7 +84,7 @@
     <div class="notice" id="notice" hidden></div>
     <div class="toolbar">
       <div class="tabs boards-tabs" role="tablist" aria-label="boards">
-        <button class="tab" role="tab" data-bf="all" aria-selected="true">boards<span class="n" id="n-boards">1</span></button>
+        <button class="tab" role="tab" data-bf="all" aria-selected="true">all boards<span class="n" id="n-boards">1</span></button>
       </div>
       <div class="tabs threads-tabs" role="tablist" aria-label="filter threads">
         <button class="tab" role="tab" data-f="need" aria-selected="true">needs you<span class="n" id="n-need">0</span></button>
@@ -94,6 +93,13 @@
         <button class="tab" role="tab" data-f="waiting" aria-selected="false">waiting<span class="n" id="n-waiting">0</span></button>
         <button class="tab" role="tab" data-f="done" aria-selected="false">done<span class="n" id="n-done">0</span></button>
         <button class="tab" role="tab" data-f="all" aria-selected="false">all<span class="n" id="n-all">0</span></button>
+      </div>
+      <div class="tabs stats-tabs" role="tablist" aria-label="stats">
+        <button class="tab" role="tab" id="stab-overview" data-stab-go="overview" aria-selected="true">overview</button>
+        <button class="tab" role="tab" id="stab-performance" data-stab-go="performance" aria-selected="false">performance</button>
+        <button class="tab" role="tab" id="stab-quality" data-stab-go="quality" aria-selected="false">quality</button>
+        <button class="tab" role="tab" id="stab-latency" data-stab-go="latency" aria-selected="false">latency</button>
+        <button class="tab" role="tab" id="stab-morning" data-stab-go="morning" aria-selected="false">morning report</button>
       </div>
       <div class="toolbar-actions" id="toolbar-actions">
         <span class="confirm-inline" id="stop-confirm" hidden><span id="stop-confirm-msg"></span><button type="button" class="confirm-stop" id="stop-confirm-go">confirm stop</button><button type="button" class="confirm-cancel" id="stop-confirm-no">cancel</button></span>
@@ -122,7 +128,20 @@
     <!-- fleet canvas: Option A tiles and collapsible orchestrator columns (static/board.js, "fleet canvas") -->
     <section class="fleet-canvas" id="fleet-canvas" hidden aria-label="fleet canvas"></section>
     <!-- stats: threads per day, their size, the decisions that reached the user, in place of the table (static/board.js, "stats") -->
-    <section class="dash" id="dash" hidden aria-label="stats"><div class="dash-body" id="dash-body" aria-live="polite"></div></section>
+    <section class="dash" id="dash" data-tab="overview" hidden aria-label="stats"><div class="dash-body" id="dash-body" aria-live="polite" role="tabpanel"></div>
+      <!-- the morning report tab: the two-layer executive report in place (static/board.js, "morning report") -->
+      <div class="dash-morning mr" id="dash-morning" role="tabpanel" aria-labelledby="stab-morning" hidden>
+        <div class="mr-head"><p class="who-sum" id="mr-sum">loading the report…</p><button type="button" class="button mr-refresh" id="mr-refresh" title="make a fresh report now">refresh</button></div>
+        <div class="mr-kpis" id="mr-kpis" role="group" aria-label="fleet summary numbers against the previous period"></div>
+        <div class="mr-body" id="mr-body" aria-live="polite">
+          <section class="mr-sec" data-mr-sec="features"><h3 class="who-h">what shipped <span class="n" id="mr-feats-n">0</span></h3><ul class="mr-feats" id="mr-feats"></ul></section>
+          <section class="mr-sec" data-mr-sec="incidents"><h3 class="who-h">bugs and incidents</h3><ul class="mr-incs" id="mr-inc"></ul></section>
+          <div class="mr-tags" id="mr-tags" role="group" aria-label="filter the report by project tag" hidden></div>
+          <section class="mr-sec" data-mr-sec="boards"><h3 class="who-h">boards <span class="mr-hint">click a board for its threads, models, cost and open decisions</span></h3><ul class="mr-boards" id="mr-boards"></ul></section>
+          <p class="who-note" id="mr-pr-line"></p>
+        </div>
+        <div class="who-foot" id="mr-foot"></div>
+      </div></section>
     <!-- boards: this board and its federated boards, left to right (static/board.js, "boards view") -->
     <section class="boards-view" id="boards-view" aria-label="boards"><div class="boards-row" id="boards-row"></div></section>
     <div class="table-container">
@@ -166,19 +185,6 @@
   <div class="settings-footer"><span id="settings-status" role="status">Changes apply to the next run.</span><button class="button" id="settings-save">Save settings</button></div>
 </dialog>
 
-<dialog class="who marked mr" id="morning-report-view" aria-labelledby="mr-h">
-  <div class="who-head"><strong id="mr-h">morning report</strong><span class="mr-head-acts"><button type="button" class="button mr-refresh" id="mr-refresh" title="make a fresh report now">refresh</button><button type="button" class="qb" id="mr-close" aria-label="close" title="close">×</button></span></div>
-  <p class="who-sum" id="mr-sum">loading the report…</p>
-  <div class="mr-kpis" id="mr-kpis" role="group" aria-label="fleet summary numbers against the previous period"></div>
-  <div class="who-body mr-body" id="mr-body" aria-live="polite">
-    <section class="mr-sec" data-mr-sec="features"><h3 class="who-h">what shipped <span class="n" id="mr-feats-n">0</span></h3><ul class="mr-feats" id="mr-feats"></ul></section>
-    <section class="mr-sec" data-mr-sec="incidents"><h3 class="who-h">bugs and incidents</h3><ul class="mr-incs" id="mr-inc"></ul></section>
-    <div class="filter-bar mr-tags" id="mr-tags" role="group" aria-label="filter the report by project tag" hidden></div>
-    <section class="mr-sec" data-mr-sec="boards"><h3 class="who-h">boards <span class="mr-hint">click a board for its threads, models, cost and open decisions</span></h3><ul class="mr-boards" id="mr-boards"></ul></section>
-    <p class="who-note" id="mr-pr-line"></p>
-  </div>
-  <div class="who-foot" id="mr-foot"></div>
-</dialog>
 <dialog class="who marked nt" id="nt" aria-labelledby="nt-h">
   <div class="who-head"><strong id="nt-h">new thread</strong><button class="qb" id="nt-x" aria-label="close" title="close">✕</button></div>
   <form class="nt-form" id="nt-form">
@@ -198,6 +204,13 @@
     <label>name<input name="name" id="nb-name" required maxlength="40" autocomplete="off" spellcheck="false" placeholder="e.g. research"></label>
     <label>folder<input name="cwd" id="nb-cwd" list="nb-folders" autocomplete="off" spellcheck="false" placeholder="where the new board lives"></label>
     <datalist id="nb-folders"></datalist>
+    <label>runs on<select name="backend" id="nb-backend"><option value="vps">a VPS: a board that stays up</option><option value="sandbox">a sandbox: a burst board (preview)</option></select></label>
+    <label id="nb-size-l">size<select name="size" id="nb-size"><option value="small">small · 2 vCPU, 4 GB</option><option value="medium">medium · 4 vCPU, 8 GB</option><option value="large">large · 8 vCPU, 16 GB</option></select></label>
+    <div class="nb-sandbox" id="nb-sandbox" hidden>
+      <label>vCPU<input type="number" name="vcpu" id="nb-vcpu" min="1" max="4" value="2" inputmode="numeric"></label>
+      <label>memory (GiB)<input type="number" name="memory_gib" id="nb-mem" min="1" max="8" value="4" inputmode="numeric"></label>
+      <label>stops when idle (min)<input type="number" name="idle_stop_minutes" id="nb-idle" min="0" max="240" value="5" inputmode="numeric"></label>
+    </div>
     <label>joins<select name="role" id="nb-role"><option value="standalone">nothing: a standalone board</option><option value="peer">this board's fleet, as a peer</option></select></label>
     <label>notes<textarea name="notes" id="nb-notes" rows="3" placeholder="optional: what it is for"></textarea></label>
     <div class="nt-foot"><span id="nb-foot" role="status">a setup thread creates it and asks you for anything it needs.</span><button type="submit" class="view-switch" id="nb-go">create board</button></div>

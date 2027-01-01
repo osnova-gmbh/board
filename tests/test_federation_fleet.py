@@ -7,6 +7,7 @@ signed federation listener only. Nothing is stubbed between the two.
 """
 from __future__ import annotations
 
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 from datetime import UTC, datetime, timedelta
 from http.client import HTTPConnection, HTTPException
@@ -62,13 +63,17 @@ def _listening(port: int) -> bool:
         return False
 
 
-def _start_node(data: Path, master_kid: str, master_pub: str, node_priv: str):
+def _start_node(data: Path, master_kid: str, master_pub: str, node_priv: str, node=NODE):
     """A whole board in its own process, switched to "node" in its settings file, its signing key in runtime/."""
     data.mkdir(parents=True)
+    if node == "node-b":
+        pr = {"repo": "example/project", "number": 12, "state": "MERGED", "notes": "internal"}
+        _node_db(data).write_state({"threads": {"T9": {"id": "T9", "status": "done", "pr": pr}},
+                                    "messages": [], "permissions": []})
     port, fed_port = _free_port(), _free_port()
     (data / "settings.json").write_text(json.dumps({
         "ci_watch": False, "settle_routine": False,
-        "federation": {"mode": "node", "board_id": NODE, "remote_port": fed_port,
+        "federation": {"mode": "node", "board_id": node, "remote_port": fed_port,
                        "trusted_keys": [{"key_id": master_kid, "issuer_board": "main", "public_key_b64": master_pub,
                                          "role": "master"}]},
     }), encoding="utf-8")
@@ -102,7 +107,7 @@ def _node_db(data: Path) -> SqliteBoardStore:
 
 
 @pytest.fixture()
-def fleet(tmp_path, monkeypatch):
+def fleet(tmp_path, monkeypatch, request):
     master = tmp_path / "master"
     master.mkdir()
     monkeypatch.setattr(config, "DATA", master)
@@ -112,27 +117,34 @@ def fleet(tmp_path, monkeypatch):
     monkeypatch.setattr(store, "background", False)
     store.board_store().write_state(store.state)
     mk, mpriv, mpub = generate_keypair(issuer="main")
-    _, node_priv, node_pub = generate_keypair(issuer=NODE)
-    node_data = tmp_path / "node"
-    proc, log, fed_port = _start_node(node_data, mk, mpub, node_priv)
-    # the master's settings name its node but leave the switch off, as on every board until its owner turns it on
-    (master / "settings.json").write_text(json.dumps({"federation": {
-        "board_id": "main", "outbox_interval_s": 0.2, "poll_interval_s": 0.3, "base_backoff_s": 0.2,
-        "peers": {NODE: {"url": f"http://127.0.0.1:{fed_port}", "key_id": mk, "peer_public_key_b64": node_pub,
-                         "timeout_s": 3}},
-    }}), encoding="utf-8")
-    federation.save_runtime_credentials({"peers": {NODE: {"private_key_b64": mpriv}}})
+    nodes = getattr(request, "param", [NODE])
+    running = []
+    peers = {}
     post = real_post.poster(web)
     try:
-        yield post, node_data
+        for node in nodes:
+            _, node_priv, node_pub = generate_keypair(issuer=node)
+            data = tmp_path / node
+            proc, log, port = _start_node(data, mk, mpub, node_priv, node)
+            running.append((proc, log, data))
+            peers[node] = {"url": f"http://127.0.0.1:{port}", "key_id": mk,
+                           "peer_public_key_b64": node_pub, "timeout_s": 3}
+        (master / "settings.json").write_text(json.dumps({"federation": {
+            "board_id": "main", "outbox_interval_s": 0.2, "poll_interval_s": 0.3, "base_backoff_s": 0.2,
+            "peers": peers,
+        }}), encoding="utf-8")
+        federation.save_runtime_credentials({"peers": {n: {"private_key_b64": mpriv} for n in nodes}})
+        yield post, tmp_path / NODE
     finally:
         federation.stop_active()
         post.stop()
-        proc.terminate()
-        proc.wait(timeout=10)
-        log.close()
-        text = (node_data / "stderr.log").read_text(errors="replace")
-        assert "Traceback" not in text, text
+        for proc, log, _data in running:
+            proc.terminate()
+            proc.wait(timeout=10)
+            log.close()
+        for _, _, data in running:
+            text = (data / "stderr.log").read_text(errors="replace")
+            assert "Traceback" not in text, text
 
 
 def _switch(post, mode):
@@ -347,3 +359,56 @@ def test_role_rejects_bad_port_without_replacing_master(fleet):
     assert post(path, {"role": "peer"})[0] == 400
     assert federation.active_runtime() is rt
     assert federation.load_config().runs_master
+
+@pytest.mark.parametrize("fleet", [[NODE, "node-b"]], indirect=True)
+def test_signed_dispatch_retry_load_steer_and_cancel(fleet, tmp_path):
+    post, first = fleet
+    _switch(post, "master")
+    assert _wait(lambda: _fleet_view(post)["summary"]["boards_healthy"] == 3)
+    seeded = next(r for r in _fleet_view(post)["threads"] if r["board"] == "node-b" and r["thread"] == "T9")
+    assert seeded["pr"] == {"repo": "example/project", "number": 12, "state": "MERGED"}
+    path = "/api/federation/dispatch"
+    task = {"request_id": "work-1", "text": "check the build"}
+    assert post(path, task, agent="T5")[0] == 403
+    assert post(path, {"text": "missing id"})[0] == 400
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        replies = list(pool.map(lambda _: post(path, task), range(4)))
+    assert all(code == 202 for code, _ in replies), replies
+    assert len({r["delivery_id"] for _, r in replies}) == 1
+    placed = replies[0][1]
+    tid = placed["thread"]
+    assert placed["board"] == NODE
+    assert post(path, dict(task, text="different"))[0] == 409
+    peer = f"/api/federation/peers/{NODE}/threads"
+
+    def mirrored():
+        return next((r for r in post.request(peer)[1]["threads"] if r["thread"] == tid), None)
+
+    assert _wait(mirrored)["status"] == "open"
+    # Re-send over signed HTTP as if the first response was lost after commit.
+    rt = federation.active_runtime()
+    item = rt.repository.get_outbox_item(placed["delivery_id"])
+    replay = rt.transport.deliver(rt.cfg.peers[NODE], item)
+    assert replay.status == "acked" and replay.replayed
+    assert post(path, task)[1]["delivery_id"] == placed["delivery_id"]
+    assert post(path, dict(task, peer="node-b"))[0] == 409
+    other = post(path, dict(task, request_id="work-2"))[1]
+    assert other["board"] == "node-b"
+    assert _wait(lambda: other["thread"] in _node_db(tmp_path / "node-b").read_state()["threads"])
+    assert tid not in _node_db(tmp_path / "node-b").read_state()["threads"]
+    control = f"{peer}/{tid}"
+    for _ in range(2):
+        assert post(control + "/steer", {"request_id": "follow", "text": "also check lint"})[0] == 202
+
+    def messages():
+        return [m for m in _node_db(first).read_state()["messages"] if m["thread"] == tid]
+
+    assert _wait(lambda: len(messages()) == 2)
+    assert [m["text"] for m in messages()] == ["check the build", "also check lint"]
+    assert all(m["untrusted_remote"] and m["state"] == "queued" for m in messages())
+    assert post(control + "/cancel", {"request_id": "stop"})[0] == 202
+    assert _wait(lambda: mirrored()["stopped"])
+    row = next(r for r in _fleet_view(post)["threads"] if r["thread"] == tid)
+    assert row["status"] == "need" and row["stopped"]
+    assert _node_db(first).read_state()["threads"][tid]["hold"]["stop"]
+    assert not any(m["state"] == "queued" for m in messages())
