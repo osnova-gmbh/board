@@ -730,7 +730,8 @@ tr.snoozed td:has(.snooze-menu){opacity:1;position:relative;z-index:30}
   .toolbar-actions #accept-done.accept-button{order:3;margin-left:auto;min-height:36px;padding:0 12px;font-size:12px}
   .toolbar-actions #stop-confirm{order:3;margin-left:auto;min-height:36px}
   .toolbar-actions:has(#stop-confirm:not([hidden])) #new-thread,
-  .toolbar-actions:has(#stop-confirm:not([hidden])) #finder{display:none}
+  .toolbar-actions:has(#stop-confirm:not([hidden])) #finder,
+  .toolbar-actions:has(#stop-confirm:not([hidden])) .morning-report-btn{display:none}
   .toolbar-actions #stop-confirm:not([hidden]){width:100%;justify-content:space-between;margin-left:0}
   td:nth-child(5) .number{white-space:normal;overflow-wrap:anywhere;font-size:10px}
 }
