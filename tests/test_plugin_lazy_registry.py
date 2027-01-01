@@ -225,6 +225,27 @@ class LazyStandIn(unittest.TestCase):
                                 ("plugin.toggled", "counted")])
 
 
+class SysModulesSwap(unittest.TestCase):
+    def test_cli_and_routes_survive_a_sys_modules_swap_of_the_host(self) -> None:
+        """A harness or reload that drops board.plugins.host from sys.modules leaves the package attribute pointing at
+        the old host; the CLI and the routes resolve the host through sys.modules, so the host they use and the
+        modules it imports lazily (the built-in manifests, the stand-ins) are always of one generation."""
+        data = pathlib.Path(tempfile.mkdtemp(prefix="board-lazy-swap-"))
+        res = _fresh_python(
+            "import json, sys\n"
+            "from board.plugins import cli, routes\n"
+            "from board.plugins import host as old\n"
+            "drop = ('board.plugins.host', 'board.plugins.builtin.manifests', 'board.plugins.registry', 'board.plugins.builtin')\n"
+            "for k in drop: sys.modules.pop(k, None)\n"
+            "names = sorted(cli.providers())\n"
+            "for k in drop: sys.modules.pop(k, None)\n"
+            "code, body = routes.ROUTER.dispatch(routes.ROUTER.match('GET', '/api/plugins'), routes.RouteRequest('GET', '/api/plugins'))\n"
+            "print(json.dumps({'names': names, 'code': code, 'ids': [p['id'] for p in body['plugins']]}))",
+            data)
+        self.assertEqual(res["names"], ["api", "board", "morning-pr-report", "storage-manager"])
+        self.assertEqual((res["code"], res["ids"]), (200, ["morning-pr-report", "storage-manager"]))
+
+
 class CompatibilityShims(unittest.TestCase):
     def test_old_module_names_are_the_same_module_objects(self) -> None:
         import board.cogit_plugins as old_cogit

@@ -20,6 +20,7 @@ is also the plugin's first use (the registry imports it then). Plugin routes ans
 """
 from __future__ import annotations
 
+import importlib
 import threading
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, field
@@ -150,7 +151,9 @@ ROUTER = Router()
 # ---- the plugin host's own endpoints (paths, bodies, status codes and messages exactly as before) ----------------------
 
 def _plugins() -> Any:
-    from . import host
+    # Through sys.modules (not the package attribute, which can be stale after sys.modules was swapped), so the host
+    # and the modules it imports lazily are always one generation.
+    host = importlib.import_module(f"{__package__}.host")
     host.ensure_builtins_registered()
     return host
 
@@ -286,8 +289,7 @@ def _get_routes(req: RouteRequest) -> RouteResult:
 
 
 def _get_bus(req: RouteRequest) -> RouteResult:
-    from . import event_bus
-    bus = event_bus._BUS
+    bus = importlib.import_module(f"{__package__}.event_bus")._BUS
     return 200, {"bus": bus.stats() if bus is not None else None}
 
 

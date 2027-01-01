@@ -24,6 +24,7 @@ Humans get readable output; the Supervisor and scripts pass ``--json`` (one JSON
 from __future__ import annotations
 
 import argparse
+import importlib
 import json
 import os
 import sys
@@ -142,8 +143,9 @@ class Provider:
 
 
 def _host() -> Any:
-    from . import host
-    return host
+    # sys.modules, not the package attribute: ``from . import host`` can hand back a stale host module after something
+    # swapped sys.modules (a test harness, a reload), while the host's own lazy imports resolve through sys.modules.
+    return importlib.import_module(f"{__package__}.host")
 
 
 def _registry() -> Any:
