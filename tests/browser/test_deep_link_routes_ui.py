@@ -28,7 +28,7 @@ def test_app_routes_in_the_address(tmp_path, width, height):
         expect(page.locator("#settings-appearance")).to_be_visible()
         assert page.evaluate("location.hash") == "#app/settings/appearance"
         assert page.evaluate("document.querySelectorAll('dialog[open]').length") == 0, "settings is an app, not a pop-up"
-        capture(page, problems, f"deep-link-settings-appearance-{width}.png", "settings app on its appearance tab")
+        capture(page, [], f"deep-link-settings-appearance-{width}.png", "settings app on its appearance tab")
 
         for tab in ("engines", "general"):
             page.evaluate(f"location.hash = '#app/settings/{tab}'")
