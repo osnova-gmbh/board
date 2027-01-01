@@ -26,7 +26,8 @@ from . import cloudend
 from . import federation_guard
 from . import cycle, measurements, scorecard, statscache, threadcontrol
 from . import agents, batches, brief, cleanup, cloud, config, conv_links, decisions, discard, events, followups, grants, holds, intake, multi_orch, openwork, orch, orders, payload, peers, periods, relay, result_cards, runsettings, permissions, policy, probes, reviewgate, rounds, runs, scratch, selfupdate, startwhen, status, steer, stats, store, super_agent, tags, tailnet, taint, textrules, threads, trunk_webhooks, usage, waits
-from .engines.caps import ANTIGRAVITY, CLAUDE, CODEX, FIXTURE, PI
+from . import engines
+from .engines.caps import ANTIGRAVITY, CLAUDE, CODEX, PI
 
 SENDER_LIMIT = 64
 GLOBAL_LIMIT = 512
@@ -1265,9 +1266,7 @@ class H(BaseHTTPRequestHandler):
             # the new-thread form's choice: the board's default engine, which engines this PC can run, and the models
             # Codex offers this account (only those work: any other ends its run at once)
             offered = config.codex_catalog()
-            listed = list(agents.ENGINES)
-            if agents.fixture_enabled():
-                listed.append(FIXTURE)
+            listed = agents.work_engines()
             engine_rows: list[dict[str, Any]] = [{"name": name, "missing": agents.engine_missing(name)} for name in listed]
             for row in engine_rows:
                 if row["name"] == CODEX and offered:
@@ -1974,8 +1973,8 @@ class H(BaseHTTPRequestHandler):
         first = str(body.get("first_message") or "").strip()
         title = (" ".join(str(body.get("title") or "").split()) or threads.title_from(first)) if first else ""
         engine = str(body.get("engine") or "").strip().lower()
-        if engine and engine not in (CLAUDE, CODEX, ANTIGRAVITY):
-            return self._json(400, {"error": "engine is claude, codex or antigravity: a placed thread runs in the cloud"})
+        if engine and engine not in engines.names(cloud=True):
+            return self._json(400, {"error": "a placed thread runs in the cloud, choose " + ", ".join(engines.names(cloud=True))})
         try:
             placed = federation.place_on_node(str(body.get("board") or ""), title, first, engine=engine)
         except federation.PlacementError as exc:
@@ -2707,7 +2706,7 @@ class H(BaseHTTPRequestHandler):
                                                  "ask the user, or the orchestrator, to switch it"})
             tid = str(body.get("thread") or "")
             if not body.get("engine"):
-                return self._json(400, {"error": "engine is needed: claude, codex, pi or antigravity"})
+                return self._json(400, {"error": "engine is needed: " + ", ".join(agents.work_engines())})
             engine, model, why = agents.pick_engine(body.get("engine"), body.get("model"))
             if why:
                 return self._json(400, {"error": why})
@@ -3527,7 +3526,7 @@ class H(BaseHTTPRequestHandler):
                 pick = str(body.get("cloud_model") or "") or None
                 if not (isinstance(extra, list) and all(isinstance(x, str) and cloud.github_url(x) for x in extra)):
                     return (400, {"error": "repos is a list of GitHub repositories"})
-                if engine not in (CLAUDE, CODEX, ANTIGRAVITY):
+                if engine not in engines.names(cloud=True):
                     return (400, {"error": cloud.needs_this_pc(cwd, engine, repo_url)})
                 if not (cwd or repo_url or extra):
                     return (400, {"error": "a cloud thread needs a GitHub repository: give repo (or repos), or cloud false "
@@ -3535,7 +3534,7 @@ class H(BaseHTTPRequestHandler):
                 if repo_url:
                     extra = [repo_url, *[x for x in extra if cloud.github_url(x) != repo_url]]
                 if pick and ((engine == CLAUDE and not cloud.spelled(pick)) or
-                             (engine in (CODEX, ANTIGRAVITY) and not re.fullmatch(r"[A-Za-z0-9._:/-]{1,120}", pick))):
+                             (engine != CLAUDE and not re.fullmatch(r"[A-Za-z0-9._:/-]{1,120}", pick))):
                     return (400, {"error": "cloud_model must name a model of the selected engine"})
                 cenv, cskills = body.get("cloud_env"), body.get("skills")
                 # which cloud environment and skills a session gets is the user's or the orchestrator's choice, as

@@ -362,6 +362,9 @@ class Claude:
         return [config.CLAUDE, "-p", "--model", model, "--effort", agents.claude_effort(effort), "--output-format", "json",
                 "--tools", "", "--no-session-persistence", "--strict-mcp-config", "--max-turns", "1"]
 
+    def plan_compact(self, tid: str, t: dict[str, Any], run_id: str, prompt: str) -> RunPlan:
+        return RunPlan(self.compact_args(tid, t, prompt))
+
     def compact_args(self, tid: str, t: dict[str, Any], prompt: str) -> list[str]:
         """Claude's own compaction of the thread's conversation, with the board's prompt as the slash command's argument."""
         return [config.CLAUDE, "-p", "/compact " + prompt, "--resume", t["ccid"],
