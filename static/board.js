@@ -1902,7 +1902,7 @@
         +(p.lastError?`<p class="plugin-err">${esc(p.lastError)}</p>`:"")
         +`</div>`;
     }).join("") : `<p class="who-note">${pluginsState.busy?"Loading plugins…":pluginsState.err?"":"No plugins registered."}</p>`;
-    box.innerHTML=`<article class="settings-card"><div class="handover-head"><h3>Installed plugins</h3><div class="handover-acts"><span class="panel-drawer-pill">${esc(sum.total||0)} total · ${esc(sum.enabled||0)} enabled · ${esc(sum.running||0)} running</span><button type="button" class="button" id="plugins-reload" data-plugin-reload${pluginsState.busy?" disabled":""}>Reload plugins</button></div></div>`
+    box.innerHTML=`<article class="settings-card"><div class="handover-head"><h3>Installed plugins</h3><a href="#plugin/routes">Routes</a><div class="handover-acts"><span class="panel-drawer-pill">${esc(sum.total||0)} total · ${esc(sum.enabled||0)} enabled · ${esc(sum.running||0)} running</span><button type="button" class="button" id="plugins-reload" data-plugin-reload${pluginsState.busy?" disabled":""}>Reload plugins</button></div></div>`
       +(pluginsState.err?`<p class="plugin-err" role="alert">${esc(pluginsState.err)}</p>`:"")
       +(pluginsState.status?`<p class="who-note" id="plugins-status" role="status">${esc(pluginsState.status)}</p>`:`<p class="who-note" id="plugins-status" role="status">Toggle built-in or discovered plugins. External plugins stay disabled until enabled here.</p>`)
       +`<div class="plugin-list">${rows}</div></article>`
@@ -2629,6 +2629,113 @@
   }
   function goHash(){ if(location.hash.startsWith("#app/")){ openDeepLink(location.hash); return; } const h=hashThread(); if(h&&(S.threads[h]||(/^(?:T\d+|[a-f0-9-]{36})$/i.test(h)&&S.tabCounts))){ selectThread(h); revealPhonePanel(); } }
   window.addEventListener("hashchange",goHash);
+  // Plugin canvases share hash navigation and the native modal focus boundary.
+  const canvases = new Map();
+  const canvas = document.createElement("dialog");
+  canvas.className = "plugin-canvas";
+  canvas.innerHTML = '<header><h2></h2><button class="button">Close</button></header><section></section>';
+  document.body.append(canvas);
+  canvas.querySelector("button").onclick = ()=>canvas.close();
+  canvas.onclose = ()=>{ if(location.hash.startsWith("#plugin/")) location.hash=""; };
+  function openCanvas(){
+    const [,plugin,id=""] = location.hash.split("/");
+    if(!location.hash.startsWith("#plugin/") || !canvases.has(plugin)){
+      if(canvas.open) canvas.close();
+      return;
+    }
+    const app = canvases.get(plugin);
+    canvas.querySelector("h2").textContent = app.name;
+    if(!canvas.open) canvas.showModal();
+    app.render(id);
+  }
+
+  const pane = canvas.querySelector("section");
+  const endpoint = "/api/plugins/routes";
+  let revision = 0;
+  let saving = false;
+  let snapshot = "";
+  let dirty = false;
+  pane.oninput = ()=>{ dirty = true; };
+  async function renderRoutes(id, action=null, refresh=false){
+    const request = ++revision;
+    if(action) saving = true;
+    try{
+      const data = action ? await post(endpoint,action) : await fetchWithin(endpoint,{cache:"no-store"},POST_WAIT).then(async response=>{
+        if(!response.ok) throw new Error("Cannot load routes");
+        return response.json();
+      });
+      if(request!==revision || !canvas.open) return;
+      const routes = data.routes;
+      const next = JSON.stringify([id,routes]);
+      if(refresh && (dirty || snapshot===next || pane.contains(document.activeElement))) return;
+      dirty = false;
+      snapshot = next;
+      const route = id ? routes.find(item=>item.id===id) : routes[0];
+      const links = routes.map(item=>`<a href="#plugin/routes/${encodeURIComponent(item.id)}"
+        aria-current="${item===route}">${esc(item.name)}<br><code>${esc(item.id)}</code> · ${item.paused?"Paused":"Active"}</a>`).join("");
+      const create = `<details ${routes.length?"":"open"}><summary>New route</summary>
+        <form data-action="create"><input required name="name" aria-label="Route name" placeholder="Route name" maxlength="120">
+        <textarea required name="stations" aria-label="Stations" placeholder="One station per line"></textarea>
+        <button class="button">Create route</button></form></details>`;
+      pane.innerHTML = `<nav aria-label="Routes">${links}${create}</nav><article></article>`;
+      const detail = pane.querySelector("article");
+      if(!route){
+        detail.textContent = id?"Route not found":"Create a route to start your first run.";
+        return;
+      }
+      const latest = route.runs[0];
+      const running = latest && !latest.finished;
+      const stations = route.stations.map((station,index)=>{
+        let state = "Waiting";
+        if(index<latest?.completed) state="Done";
+        if(index===latest?.completed) state=route.paused?"Paused":"Current";
+        return `<li data-state="${state}">${esc(station)} · ${state}</li>`;
+      });
+      const history = route.runs.map(run=>`<p>${esc(new Date(run.started*1000).toLocaleString())} ·
+        ${run.finished?"Complete":route.paused?"Paused":"Running"} · ${run.completed}/${route.stations.length}
+        <br><code>${esc(run.id)}</code><br>${esc(run.feedback)}</p>`);
+      detail.innerHTML = `<h3>${esc(route.name)}</h3><code>${esc(route.id)}</code>
+        <ol>${stations.join("")}</ol>
+        <button class="button" data-action="${route.paused?"resume":"pause"}">${route.paused?"Resume":"Pause"}</button>
+        <button class="button" data-action="${running?"advance":"trigger"}" ${route.paused?"disabled":""}>${running?"Complete station":"Trigger"}</button>
+        <form data-action="adapt"><label>Feedback for next run<textarea required maxlength="2000" name="feedback">${esc(route.feedback)}</textarea></label>
+        <button class="button">Adapt next run</button></form>
+        <h3>Run history</h3>${history.join("")||"No runs yet"}`;
+      pane.onclick = event=>{
+        const actionName = event.target.closest("button")?.dataset.action;
+        if(actionName && !saving) renderRoutes(route.id,{action:actionName,id:route.id,run:latest?.id,station:latest?.completed});
+      };
+    }catch(error){
+      if(request!==revision) return;
+      let alert = pane.querySelector('[role="alert"]');
+      if(!alert){
+        alert = document.createElement("p");
+        alert.role = "alert";
+        pane.prepend(alert);
+      }
+      alert.textContent = error.message;
+    }finally{
+      if(action) saving = false;
+    }
+  }
+  pane.onsubmit = event=>{
+    event.preventDefault();
+    if(saving) return;
+    const form = event.target;
+    const fields = Object.fromEntries(new FormData(form));
+    if(fields.stations) fields.stations = fields.stations.split("\n").filter(line=>line.trim());
+    const id = location.hash.split("/")[2] || pane.querySelector('[aria-current=true]')?.hash.split("/")[2];
+    renderRoutes(id,{action:form.dataset.action,id,...fields});
+  };
+  canvases.set("routes",{name:"Routes",render:renderRoutes});
+  window.addEventListener("hashchange",openCanvas);
+  openCanvas();
+  setInterval(()=>{
+    if(canvas.open && !document.hidden && !saving && !pane.contains(document.activeElement)
+      && !pane.querySelector("details[open]") && !dirty){
+      renderRoutes(location.hash.split("/")[2]||"",null,true);
+    }
+  },5000);
 
   document.addEventListener("click",e=>{ const g=e.target.closest("[data-goto]"); if(!g) return; e.preventDefault(); if(S.threads[g.dataset.goto]){ selectThread(g.dataset.goto); } });
   document.addEventListener("click",async e=>{
@@ -3902,7 +4009,24 @@ ${note}${d.scorecard?"</details>":""}
   function dashTag(){ const box=$("dash-body"); if(!box) return;
     for(const el of box.children){ if(el.id==="dash-cy") el.dataset.stab="latency"; else if(el.classList.contains("sc-runs")) el.dataset.stab="performance";
       else if(el.classList.contains("sc")) for(const c of el.children) c.dataset.stab=DASH_EVIDENCE_TAB[c.dataset.evidence]||"overview"; } }
+  const statsPrefix="#plugin/stats/";
+  function statsRoute(){
+    const hash=location.hash;
+    if(!hash.startsWith(statsPrefix)) return "";
+    const slug=hash.slice(statsPrefix.length);
+    if(slug==="morning-report") return "morning";
+    return DASH_TABS.includes(slug)?slug:"";
+  }
+  function followStatsRoute(){
+    const tab=statsRoute();
+    if(tab){
+      dashTab=tab;
+      if(dashOn) dashTabSet(tab);
+      else dashShow(true);
+    }else if(dashOn) dashShow(false);
+  }
   function dashTabSet(t){ if(!DASH_TABS.includes(t)) t="overview"; dashTab=t;
+    if(dashOn) history.replaceState(null,"",statsPrefix+(t==="morning"?"morning-report":t));
     const s=$("dash"); if(s) s.dataset.tab=t;
     document.querySelectorAll(".stats-tabs [data-stab-go]").forEach(b=>b.setAttribute("aria-selected",String(b.dataset.stabGo===t)));
     const m=$("dash-morning"); if(m) m.hidden=t!=="morning";
@@ -3935,6 +4059,7 @@ ${note}${d.scorecard?"</details>":""}
     catch(e){ if(seq===dashSeq) box.innerHTML=`<div class="empty"><strong>couldn't load the numbers</strong><p>${esc(e.message||String(e))}</p></div>`; }
     finally{ if(seq===dashSeq) box.removeAttribute("aria-busy"); } }
   function dashShow(on){ dashOn=!!on; const s=$("dash"), b=$("dash-open"); if(!s) return;
+    if(!dashOn&&statsRoute()) history.replaceState(null,"",location.pathname+location.search);
     s.hidden=!dashOn; document.body.classList.toggle("in-dash",dashOn);
     mainView=dashOn?"stats":(mainView==="stats"?"threads":mainView); syncView();
     dashKeep();
@@ -3948,7 +4073,9 @@ ${note}${d.scorecard?"</details>":""}
       if(["day","week"].includes(q.period)) dashQ.period=q.period;
       if(DASH_DIMS.some(d=>d[0]===q.by)) dashQ.by=q.by;
       for(const [k] of DASH_DIMS) if(q.f&&typeof q.f[k]==="string") dashQ.f[k]=q.f[k];
-      dashShow(true); }
+    }
+    window.addEventListener("hashchange",followStatsRoute);
+    if(statsRoute()||kept?.on){ dashTab=statsRoute()||dashTab; dashShow(true); }
     const tabs=document.querySelector(".toolbar .threads-tabs"); if(tabs) tabs.addEventListener("click",e=>{ if(dashOn&&e.target.closest(".tab")) dashShow(false); },true);
     const stabs=document.querySelector(".toolbar .stats-tabs"); if(stabs){
       stabs.addEventListener("click",e=>{ const t=e.target.closest("[data-stab-go]"); if(t) dashTabSet(t.dataset.stabGo); });

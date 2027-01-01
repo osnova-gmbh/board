@@ -2135,6 +2135,43 @@ else:
     assert diagnostic.startswith(expected) if expected else diagnostic == ""
 
 
+def test_master_lease_takeover_routes_and_fences_signed_commands(tmp_path):
+    from board.federation_transport import MasterLease
+
+    now = [100.0]
+    lease = MasterLease(str(tmp_path / "fleet.db"), lambda: now[0])
+    first, secret, public = generate_keypair(issuer="master")
+    second, other_secret, other_public = generate_keypair(issuer="master")
+    node, listener, _, url = _start_vps_node(tmp_path, "node", first, public)
+    _backup, standby, _, alternate = _start_vps_node(tmp_path / "alternate", "node", first, public)
+    try:
+        listener.lease = lease
+        FederationKeyStore(node).register(second, "master", other_public, role="master")
+        direct = DirectHttpsTransport()
+        peer = PeerTarget(board_id="node", key_id=first, private_key_b64=secret,
+                          lease=lease, master_urls=((first, url), (second, alternate)))
+        node.put_thread("T-ha", {"id": "T-ha", "title": "initial", "status": "open"}, 0)
+        assert lease.current(first) == (first, 1)
+        assert lease.current(second) == (first, 1)
+        assert direct.pull_changes(peer, 0).board_id == "node"
+        primary = PeerTarget(board_id="node", url=url, key_id=first, private_key_b64=secret)
+        cmd = {"op": "thread.update", "thread_id": "T-ha", "request_id": "old",
+               "expected_rev": 1, "payload": {"title": "old"}, "leader_epoch": 1}
+        path = "/remote/v1/commands"
+        listener.shutdown()
+        now[0] += 6
+        assert lease.current(second) == (second, 2)
+        assert lease.current(first) == (second, 2)
+        assert direct.pull_changes(peer, 0).board_id == "node"
+        threading.Thread(target=listener.serve_forever, daemon=True).start()
+        assert direct._signed_request(primary, "POST", path, cmd)[0] == 503
+        successor = PeerTarget(board_id="node", url=url, key_id=second, private_key_b64=other_secret,
+                               lease=lease, candidate=second, epoch=2)
+        assert direct._signed_request(successor, "POST", path, dict(cmd, request_id="new"))[0] == 200
+    finally:
+        listener.shutdown()
+        standby.shutdown()
+
 def test_cloud_health_shares_refresh_and_expires_after_completion(monkeypatch):
     from concurrent.futures import ThreadPoolExecutor
     from threading import Event, current_thread
