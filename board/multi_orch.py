@@ -15,13 +15,18 @@ import time
 import uuid
 from typing import Any, Literal
 
-from . import batches, conv_links, events, store, textrules
+from . import batches, capabilities, config, conv_links, events, store, textrules
+from . import tags as tagrules
 
 BASE_ID = "base"
 BASE_THREAD = "ORCH"
 ROLES = ("base", "batch")
 STATUSES = ("active", "draining", "retired")
-MAX_ACTIVE_SCOPED = 32
+MAX_ACTIVE_SCOPED = 64
+MAX_ACTIVE_CEILING = 1000           # board-settings.json "max_active_orchestrators" may raise the cap up to this
+CAPABILITY_PROFILES = capabilities.PROFILE_NAMES
+_ENGINE_RE = re.compile(r"^[a-z0-9][a-z0-9._-]{0,31}$")
+_MODEL_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:/@-]{0,79}$")
 MAX_SCOPE_THREADS = 100
 MAX_PENDING_EVENTS = 200
 MAX_RETIRED_KEPT = 50
@@ -42,6 +47,54 @@ class ScopeConflictError(ValueError):
 
 class OrchestratorCapError(RuntimeError):
     """Raised when active scoped orchestrators exceed MAX_ACTIVE_SCOPED."""
+
+
+def active_cap() -> int:
+    """How many scoped orchestrators may be active at once: MAX_ACTIVE_SCOPED, or board-settings.json's
+    "max_active_orchestrators" when that is higher (never below MAX_ACTIVE_SCOPED, never above MAX_ACTIVE_CEILING)."""
+    raw = config.setting("max_active_orchestrators", None)
+    try:
+        wanted = int(raw) if raw is not None and not isinstance(raw, bool) else 0
+    except (TypeError, ValueError):
+        wanted = 0
+    return max(MAX_ACTIVE_SCOPED, min(wanted, MAX_ACTIVE_CEILING))
+
+
+def active_scoped_count() -> int:
+    with store.lock:
+        return sum(1 for oid, r in _registry().items()
+                   if oid != BASE_ID and isinstance(r, dict) and r.get("status") in ("active", "draining"))
+
+
+def normalize_capability_profile(raw: Any) -> str:
+    """"" (none) or one of board/capabilities.py's profiles; ValueError otherwise."""
+    if raw is None:
+        return ""
+    if isinstance(raw, str) and not raw.strip():
+        return ""
+    return capabilities.normalize_profile(raw)        # board/capabilities.py: ValueError for an unknown profile
+
+
+def _clean_engine(raw: Any) -> str:
+    if raw is None:
+        return ""
+    if not isinstance(raw, str):
+        raise ValueError("engine must be a string")
+    clean = raw.strip().lower()
+    if clean and not _ENGINE_RE.match(clean):
+        raise ValueError("engine must be a short lowercase name such as claude or codex")
+    return clean
+
+
+def _clean_model(raw: Any) -> str:
+    if raw is None:
+        return ""
+    if not isinstance(raw, str):
+        raise ValueError("model must be a string")
+    clean = raw.strip()
+    if clean and not _MODEL_RE.match(clean):
+        raise ValueError("model must be a short model name")
+    return clean
 
 
 def _registry() -> dict[str, dict[str, Any]]:
@@ -123,6 +176,11 @@ def _view_locked(rec: dict[str, Any]) -> dict[str, Any]:
         "active": max(0, len(owned) - finished_count),
     }
     out["pending_event_count"] = pending_count
+    out["cloud"] = bool(out.get("cloud"))
+    out["where"] = "cloud" if out["cloud"] else "local"
+    for key in ("engine", "model", "capability_profile"):
+        out[key] = str(out.get(key) or "")
+    out["tags"] = [str(x) for x in (out.get("tags") or []) if isinstance(x, str)]
     return out
 
 
@@ -187,11 +245,27 @@ def spawn_scoped(
     orch_id: str = "",
     actor: str = "user",
     require_existing: bool = True,
+    cloud: bool = False,
+    engine: str = "",
+    model: str = "",
+    tags: list[str] | None = None,
+    capability_profile: str = "",
+    allow_empty_scope: bool = False,
 ) -> dict[str, Any]:
-    """Spawn a dedicated scoped orchestrator (`role='batch'`) for a batch of threads."""
+    """Spawn a dedicated scoped orchestrator (`role='batch'`) for a batch of threads. With allow_empty_scope the scope
+    may be empty: a ready pool orchestrator Super keeps at hand (it never auto-retires, having no threads to finish).
+    cloud/engine/model/tags/capability_profile describe where and how it runs; they are recorded on the record."""
     ensure_base()
-    if not isinstance(scope_thread_ids, list) or not scope_thread_ids:
+    if scope_thread_ids is None and allow_empty_scope:
+        scope_thread_ids = []
+    if not isinstance(scope_thread_ids, list) or (not scope_thread_ids and not allow_empty_scope):
         raise ValueError("scope_thread_ids must be a non-empty list of thread ids")
+    if not isinstance(cloud, bool):
+        raise ValueError("cloud must be true or false")
+    clean_engine = _clean_engine(engine)
+    clean_model = _clean_model(model)
+    clean_tags = tagrules.normalize_tags(tags)
+    profile = normalize_capability_profile(capability_profile)
     cleaned_ids: list[str] = []
     seen: set[str] = set()
     for raw in scope_thread_ids:
@@ -223,8 +297,9 @@ def spawn_scoped(
             1 for oid, r in reg.items()
             if oid != BASE_ID and isinstance(r, dict) and r.get("status") in ("active", "draining")
         )
-        if active_scoped >= MAX_ACTIVE_SCOPED:
-            raise OrchestratorCapError(f"at most {MAX_ACTIVE_SCOPED} active scoped orchestrators allowed")
+        cap = active_cap()
+        if active_scoped >= cap:
+            raise OrchestratorCapError(f"at most {cap} active scoped orchestrators allowed")
 
         if require_existing:
             missing = [tid for tid in cleaned_ids if tid not in store.state["threads"]]
@@ -245,7 +320,8 @@ def spawn_scoped(
 
         clean_summary = textrules.short(" ".join(str(summary or "").split()), 240)
         if not clean_summary:
-            clean_summary = f"Scoped batch orchestrator for {len(cleaned_ids)} thread(s)"
+            clean_summary = (f"Scoped batch orchestrator for {len(cleaned_ids)} thread(s)" if cleaned_ids
+                             else f"Ready pool orchestrator ({'cloud' if cloud else 'local'})")
 
         rec: dict[str, Any] = {
             "orch_id": oid,
@@ -261,6 +337,12 @@ def spawn_scoped(
             "pending_events": [],
             "decisions_routed": 0,
             "created_by": actor,
+            "cloud": cloud,
+            "where": "cloud" if cloud else "local",
+            "engine": clean_engine,
+            "model": clean_model,
+            "tags": clean_tags,
+            "capability_profile": profile,
         }
         reg[oid] = rec
         for tid in cleaned_ids:
@@ -276,6 +358,7 @@ def spawn_scoped(
         "orch_id": view["orch_id"],
         "scope_thread_ids": cleaned_ids,
         "batch_id": view["batch_id"],
+        "where": view["where"],
         "message": view["summary"],
     })
     conv_links.record_orch_turn(view["orch_id"], view["summary"], principal=actor, meta={"kind": "spawn"})   # saves
