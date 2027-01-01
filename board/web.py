@@ -165,7 +165,8 @@ UNNAMED = "-"         # a message to a thread whose sender the board can't name 
 # the board's own GitHub call counts and limits (board/ghcalls.py); non-sensitive server health (/api/health); and the
 # housekeeping's jobs, their last runs and actions (board/housekeeping.py: names, counts and reasons, no thread text).
 AGENT_READS = {"/api/stats/period", "/api/stats/compare", "/api/stats/baselines", "/api/github", "/api/health",
-               "/api/housekeeping", "/api/dag/status"}
+               "/api/housekeeping", "/api/metrics/feedback/boundaries", "/api/metrics/feedback/report",
+               "/api/metrics/feedback/federated", "/api/dag/status"}
 # how the page says the user answered: a click on a button of the board, or words typed into the text box
 VIA = ("button", "typed")
 # read-only: one orchestrator conversation a thread links to (board/conv_links.py). The page, a signed relay and the board's
@@ -175,7 +176,8 @@ AGENT_PATHS = {"/api/orch/view", "/api/send", "/api/threads/new", "/api/threads/
                "/api/threads/hold", "/api/threads/release", "/api/policy/repo-rules", "/api/threads/start-when",
                "/api/threads/wait", "/api/threads/cloud", "/api/threads/engine", "/api/threads/batch", "/api/threads/review-limit",
                "/api/threads/discard", "/api/stats/baseline", "/api/threads/follow-ups", "/api/threads/covered", "/api/control",
-               "/api/orchestrators/spawn", "/api/threads/tags", "/api/dag/plan", "/api/dag/dispatch"}
+               "/api/orchestrators/spawn", "/api/threads/tags",
+               "/api/metrics/feedback/evaluate", "/api/dag/plan", "/api/dag/dispatch"}
 _THREAD_CARDS_RE = re.compile(r"^/api/threads/([^/]+)/cards$")
 _THREAD_TAGS_RE = re.compile(r"^/api/threads/([^/]+)/tags$")
 _CARD_SETTLE_RE = re.compile(r"^/api/cards/([^/]+)/settle$")
@@ -206,6 +208,7 @@ RELAY_ACTIONS = frozenset({
     "/api/super/mode",                                 # switch Super supervisor mode (shadow/active)
     "/api/supervisor/handover/check",                  # evaluate supervisor handover readiness
     "/api/supervisor/handover/trigger",                # trigger supervisor handover and acquire lock
+    "/api/metrics/feedback/evaluate",                  # run the post-release metrics evaluation
 })
 
 
@@ -728,6 +731,57 @@ class H(BaseHTTPRequestHandler):
         store.save_and_push()
         return self._json(200, {"ok": True, "batch": bid, "topic": b.get("topic", ""), "threads": ms})
 
+    def _metrics_feedback_get(self, path: str, pq: dict[str, list[str]]) -> None:
+        """The metrics feedback loop's reads (board/metrics_feedback.py): release boundaries, the latest (or a fresh,
+        read-only) release evaluation, and the federated fleet metrics. Counts, thread ids and titles, never what a
+        thread said."""
+        from . import metrics_feedback
+        first = lambda k: (pq.get(k) or [""])[0].strip()
+        try:
+            if path == "/api/metrics/feedback/boundaries":
+                rows = metrics_feedback.sync_release_boundaries_from_history(config.DATA, repo_dir=config.HERE, write=False) \
+                    if first("history") in ("1", "true") else metrics_feedback.load_release_boundaries(config.DATA)
+                return self._json(200, {"boundaries": rows, "points": metrics_feedback.release_points(rows)})
+            if path == "/api/metrics/feedback/report":
+                if first("fresh") not in ("1", "true"):
+                    got = metrics_feedback.latest_report(config.DATA)
+                    if got is not None:
+                        return self._json(200, got)
+                window = [first(k) for k in ("from", "mid", "to")]
+                if all(window):
+                    lo, mid, hi = (periods.parse_time(v, 0) for v in window)
+                    report = metrics_feedback.analyze_release_period(
+                        config.DATA, repo_dir=config.HERE, prior_lo=lo, prior_hi=mid, cur_lo=mid, cur_hi=hi)
+                else:
+                    index = int(first("boundary_index")) if first("boundary_index") else None
+                    report = metrics_feedback.analyze_release_period(config.DATA, repo_dir=config.HERE, boundary_index=index)
+                return self._json(200, report)
+            lo, hi = periods.span({k: v for k, v in pq.items() if k in ("from", "to", "days")})
+            return self._json(200, metrics_feedback.aggregate_federated_metrics(None, lo, hi))
+        except ValueError as e:
+            return self._json(400, {"error": str(e)[:200]})
+        except Exception as e:
+            return self._json(500, {"error": f"metrics feedback failed: {type(e).__name__}"})
+
+    def _metrics_feedback_evaluate(self, body: dict[str, Any]) -> None:
+        from . import metrics_feedback
+        mode = str(body.get("mode") or "deterministic")
+        try:
+            window = None
+            if all(body.get(k) not in (None, "") for k in ("from", "mid", "to")):
+                lo, mid, hi = (periods.parse_time(str(body[k]), 0) for k in ("from", "mid", "to"))
+                window = (lo, mid, mid, hi)
+            index = int(body["boundary_index"]) if body.get("boundary_index") not in (None, "") else None
+            report = metrics_feedback.trigger_post_release_eval(
+                config.DATA, repo_dir=config.HERE, mode=mode, persist=body.get("persist", True) is not False,
+                boundary_index=index, window=window)
+        except (ValueError, TypeError) as e:
+            return self._json(400, {"error": str(e)[:200]})
+        return self._json(200, {"ok": True, "id": report["id"], "path": report.get("path", ""),
+                                "super_new": report.get("super_new"), "eval_thread": report.get("eval_thread", ""),
+                                "root_causes": report["root_causes"], "recommendations": report["recommendations"],
+                                "kpis": report["kpis"]})
+
     def _may_orchestrate(self, doing: str) -> bool:
         """The one guard of every route that is the user's or the orchestrator's: the page's session, or the
         orchestrator's own run. Everyone else is refused and logged: another thread's agent, a process no agent run
@@ -1088,6 +1142,8 @@ class H(BaseHTTPRequestHandler):
             except Exception as e:
                 return self._json(500, {"error": f"couldn't count the runs: {type(e).__name__}"})
             self._json(200, out)
+        elif url.path.startswith("/api/metrics/feedback/") and url.path in AGENT_READS:
+            return self._metrics_feedback_get(url.path, parse_qs(url.query))
         elif url.path in ("/api/stats/period", "/api/stats/compare", "/api/stats/baselines"):
             # comparing periods (board/periods.py), the same numbers the stats page shows, as JSON for agents too:
             # /api/stats/period?from=2026-12-06&to=2026-12-13 (or ?days=7), /api/stats/compare?...&baseline=<id>,
@@ -2182,6 +2238,10 @@ class H(BaseHTTPRequestHandler):
                 from . import steps                  # here: steps needs the engine, which needs this module
                 steps.decide_async(str(body["id"]))
             return self._json(200, {"ok": True})
+        if self.path == "/api/metrics/feedback/evaluate":
+            if not self._may_orchestrate("run the metrics evaluation at"):
+                return self._json(403, {"error": "only the orchestrator and the user run the metrics evaluation"})
+            return self._metrics_feedback_evaluate(body)
         if self.path == "/api/stats/baseline":
             if not self._may_orchestrate("record a baseline at"):
                 return self._json(403, {"error": "only the orchestrator and the user record baselines"})

@@ -363,6 +363,23 @@ class DirectHttpsTransport:
         return digest if isinstance(digest, dict) else data
 
 
+    def fetch_metrics(self, target: PeerTarget, lo: float, hi: float) -> dict[str, Any]:
+        """The peer's metric counts of [lo, hi) (/remote/v1/metrics), for the master's federated aggregation."""
+        status, data = self._signed_request(target, "GET", f"/remote/v1/metrics?from={int(lo)}&to={int(hi)}")
+        if status != 200:
+            raise TransportError(
+                str(data.get("error") or f"metrics fetch failed ({status})"),
+                http_status=status,
+                retryable=status >= 500 or status in (408, 429),
+            )
+        if str(data.get("board_id") or "") != target.board_id:
+            raise TransportError("metrics response board_id mismatch", http_status=status, retryable=False)
+        ok_sig, sig_err = _verify_peer_response_signature(target, data)
+        if not ok_sig:
+            raise TransportError(f"metrics response receipt invalid: {sig_err}", http_status=status, retryable=False)
+        return data
+
+
 class CogitGatewayTransport:
     """Adapter for the cogit.core Go Messaging Gateway (packages/agent-messaging).
 
@@ -663,3 +680,10 @@ class CompositeTransport:
 
     def fetch_quota_digest(self, target: PeerTarget) -> dict[str, Any] | None:
         return self._carrier_for(target).fetch_quota_digest(target)
+
+    def fetch_metrics(self, target: PeerTarget, lo: float, hi: float) -> dict[str, Any]:
+        fetch = getattr(self._carrier_for(target), "fetch_metrics", None)
+        if fetch is None:
+            raise TransportError(f"carrier {target.carrier} can't read metrics", retryable=False)
+        result: dict[str, Any] = fetch(target, lo, hi)
+        return result
