@@ -35,6 +35,9 @@ LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost", "::1", "0.0.0.0", "[::1]"}
 RELAY_HEADER = "X-Board-Relay"
 DAG_PATH = "/api/dag/dispatch"
 NEW_THREAD_PATH = "/api/threads/new"
+START_WHEN_PATH = "/api/threads/start-when"
+FALLBACK_HOLD_S = 86400           # the threads/new fallback holds its first wave this long at most (until its commit)
+FALLBACK_MAX_CONDS = 10           # a thread waits on at most this many (board/startwhen.py MAX_CONDS)
 _BUSY_MESSAGE_STATES = frozenset({"queued", "running", "steering", "intake", "pending"})
 _FINAL_MESSAGE_STATES = frozenset({"answered", "failed"})
 _ARM_KEYS = ("engine", "model", "effort", "size", "cloud")
@@ -169,8 +172,22 @@ def build_dag_payload(
                 node[key] = arm_cfg[key]
         node["cloud"] = bool(arm_cfg.get("cloud", False))
         node["where"] = "cloud" if node["cloud"] else "local"
-        if "cwd" in task:
+        # where the node works: the task's own folder wins, else its repository, else the arm's; a cloud node needs a
+        # repository (board/dag_dispatch.py refuses one without), so the task's repo must reach the node
+        if task.get("cwd"):
             node["cwd"] = str(task["cwd"])
+            node.pop("repo", None)
+        else:
+            repo = task.get("repo") or arm_cfg.get("repo")
+            if repo:
+                if not isinstance(repo, str):
+                    raise AdapterError(f"task {tid!r}: repo is a GitHub repository (owner/name)")
+                node["repo"] = repo.strip()
+        repos = task.get("repos") if task.get("repos") is not None else arm_cfg.get("repos")
+        if repos is not None:
+            if not (isinstance(repos, list) and all(isinstance(r, str) for r in repos)):
+                raise AdapterError(f"task {tid!r}: repos is a list of GitHub repositories")
+            node["repos"] = [r.strip() for r in repos if r.strip()]
         nodes.append(node)
     nodes.sort(key=lambda n: (n["wave"], ids.index(n["task_id"])))
     payload: dict[str, Any] = {
@@ -395,36 +412,72 @@ class HttpDagAdapter:
         return out
 
     def _dispatch_by_waves(self, dag_payload: dict[str, Any]) -> dict[str, dict[str, Any]]:
-        """Fallback for a board without /api/dag/dispatch: /api/threads/new per node, wave by wave in topological
-        order. A depends_on edge becomes a start_when wait on the parent thread (goal reached); a wave with no edges
-        into it waits for the previous wave's runs to end, which is how max_wave_width staggers load."""
+        """Fallback for a board without /api/dag/dispatch: /api/threads/new per node in topological order, all or
+        nothing. Every node is made waiting: a depends_on edge becomes a start_when wait on the parent thread (goal
+        reached); a wave with no edges into it waits for the previous wave's threads to answer (their runs ended:
+        the max_wave_width stagger, on at most FALLBACK_MAX_CONDS of them); the first wave waits on a time
+        FALLBACK_HOLD_S ahead, so nothing runs while the DAG is being made. Once every node is made the first wave
+        is started (the commit). When a node can't be made, every node made so far is discarded (rollback) and the
+        AdapterError says which; nothing of the DAG has run."""
         nodes = list(dag_payload.get("nodes") or [])
         out: dict[str, dict[str, Any]] = {}
+        made: list[str] = []
+        first_wave: list[str] = []
         waves = sorted({int(n.get("wave", 0)) for n in nodes})
+        hold = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() + FALLBACK_HOLD_S))
         prev_threads: list[str] = []
-        for w in waves:
-            wave_nodes = [n for n in nodes if int(n.get("wave", 0)) == w]
-            if prev_threads and not any(n.get("depends_on") for n in wave_nodes):
-                self._wait_idle(prev_threads, timeout_s=float(dag_payload.get("wave_timeout_s", 600.0)))
-            created: list[str] = []
-            for node in wave_nodes:
-                body: dict[str, Any] = {
-                    k: node[k] for k in ("title", "goal", "first_message", "cwd", "where", *_ARM_KEYS) if k in node
-                }
-                conds = [{"thread": out[d]["thread"], "is": "goal_reached"} for d in node.get("depends_on") or []]
-                if conds:
-                    body["start_when"] = conds
-                status, data = self.request("POST", NEW_THREAD_PATH, body)
-                if status >= 400 or not isinstance(data, dict) or not data.get("thread"):
-                    raise AdapterError(f"HTTP {status} from {NEW_THREAD_PATH}: {_remote_text(json.dumps(data))}")
-                tid = str(data["thread"])
-                out[node["id"]] = {
-                    "thread": tid, "task_id": node["task_id"], "board": self.name, "board_url": "",
-                    "engine": node.get("engine", ""),
-                }
-                created.append(tid)
-            prev_threads = created
+        try:
+            for w in waves:
+                wave_nodes = [n for n in nodes if int(n.get("wave", 0)) == w]
+                created: list[str] = []
+                for node in wave_nodes:
+                    body: dict[str, Any] = {
+                        k: node[k] for k in ("title", "goal", "first_message", "cwd", "repo", "repos", "where", *_ARM_KEYS)
+                        if k in node
+                    }
+                    conds = [{"thread": out[d]["thread"], "is": "goal_reached"} for d in node.get("depends_on") or []]
+                    if not conds and prev_threads:
+                        conds = [{"thread": t, "is": "answered"} for t in prev_threads[:FALLBACK_MAX_CONDS]]
+                    held = not conds
+                    body["start_when"] = conds or [{"at": hold}]
+                    status, data = self.request("POST", NEW_THREAD_PATH, body)
+                    if status >= 400 or not isinstance(data, dict) or not data.get("thread"):
+                        raise AdapterError(f"HTTP {status} from {NEW_THREAD_PATH}: {_remote_text(json.dumps(data))}")
+                    tid = str(data["thread"])
+                    made.append(tid)
+                    if held:
+                        first_wave.append(tid)
+                    out[node["id"]] = {
+                        "thread": tid, "task_id": node["task_id"], "board": self.name, "board_url": "",
+                        "engine": node.get("engine", ""),
+                    }
+                    created.append(tid)
+                prev_threads = created
+        except AdapterError as exc:
+            kept = self._rollback_threads(made)
+            raise AdapterError(f"{exc}; rolled back {len(made) - len(kept)} of {len(made)} thread(s) made"
+                               + (f", could not discard {', '.join(kept)}" if kept else "")) from None
+        not_started = []
+        for tid in first_wave:                      # the commit: the first wave starts, the rest follows by itself
+            status, _data = self.request("POST", START_WHEN_PATH, {"thread": tid, "action": "start"})
+            if status >= 400:
+                not_started.append(tid)
+        if not_started:                             # held until FALLBACK_HOLD_S passes: say so rather than hide it
+            raise AdapterError(f"made every node but could not start {', '.join(not_started)}: they start by "
+                               f"themselves at {hold}, or start them on the board")
         return out
+
+    def _rollback_threads(self, tids: list[str]) -> list[str]:
+        """Discard waiting threads the fallback made; the ones that could not be discarded."""
+        kept = []
+        for tid in tids:
+            try:
+                status, _data = self.request("POST", START_WHEN_PATH, {"thread": tid, "action": "discard"})
+            except AdapterError:
+                status = 599
+            if status >= 400:
+                kept.append(tid)
+        return kept
 
     def _state(self, url: str = "") -> dict[str, Any]:
         status, data = self.request("GET", "/api/state?lazy=1", url=url)

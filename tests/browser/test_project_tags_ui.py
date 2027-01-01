@@ -1,5 +1,6 @@
 """Project tags in the shipped page over a real server: clickable tag pills and repository badges filter the list,
-the filter bar composes with the tabs, a thread's tags change inline in its panel, and the new-thread form takes tags.
+the tags filter (a popover opened from its trigger inline in the action bar, never a row under the tabs) and the
+search box compose with the tabs, a thread's tags change inline in its panel, and the new-thread form takes tags.
 Desktop (1440x900) and phone (390x844); no console or page errors and no sideways overflow."""
 import os
 import sys
@@ -34,6 +35,14 @@ class ProjectTagsBrowser(RelayBoard):
         for selector in (".table-container", "#filter-bar"):
             assert page.locator(selector).evaluate("el=>el.hidden||el.scrollWidth<=el.clientWidth+1"), selector
 
+    def open_bar(self, page):
+        """The tags filter opens from its trigger in the action bar; a click elsewhere closes it again."""
+        bar = page.locator("#filter-bar")
+        if bar.is_hidden():
+            page.locator("#filter-open").click()
+        expect(bar).to_be_visible()
+        return bar
+
     def exercise(self, width, height):
         problems = []
         folder = tempfile.mkdtemp(prefix="board-tags-cwd-")
@@ -47,7 +56,14 @@ class ProjectTagsBrowser(RelayBoard):
                 page.locator('[data-f="all"]').click()
                 expect(page.locator('#rows tr[data-t="T5"]')).to_be_visible()
                 bar = page.locator("#filter-bar")
-                expect(bar).to_be_visible()
+                # no row of filter pills under the status tabs: the filter rests closed and opens as a floating popover
+                expect(bar).to_be_hidden()
+                table_top = page.locator(".table-container").bounding_box()["y"]
+                expect(page.locator("#filter-open")).to_be_visible()
+                assert page.locator("#filter-open").evaluate("el=>!!el.closest('.toolbar-actions')")
+                self.open_bar(page)
+                assert bar.evaluate("el=>getComputedStyle(el).position") == "absolute"
+                assert abs(page.locator(".table-container").bounding_box()["y"] - table_top) <= 1, "the filter pushed the list down"
                 self.assertEqual(self.shown(page), ["T5", "T6", "T7", "T8"])
                 expect(bar.locator('[data-tag-filter="web"] .n')).to_have_text("2")
                 self.no_overflow(page)
@@ -57,12 +73,26 @@ class ProjectTagsBrowser(RelayBoard):
                 other = "T7" if picked != "T7" else "T6"
                 page.locator(f'#rows tr[data-t="{other}"] .tag-pill').first.click()
                 assert page.locator("#panel-thread").inner_text() == picked
-                page.locator("#filter-bar [data-filter-clear]").click()
+                self.open_bar(page).locator("[data-filter-clear]").click()
+                self.assertEqual(self.shown(page), ["T5", "T6", "T7", "T8"])
+
+                # the search box sits inline in the action bar: every word must match; escape clears it
+                search = page.locator("#thread-search")
+                assert search.evaluate("el=>!!el.closest('.toolbar-actions')")
+                search.fill("t7")
+                self.assertEqual(self.shown(page), ["T7"])
+                search.fill("work beta")
+                self.assertEqual(self.shown(page), ["T6", "T8"])
+                search.fill("nothing-matches-this")
+                self.assertEqual(self.shown(page), [])
+                search.press("Escape")
+                expect(search).to_have_value("")
                 self.assertEqual(self.shown(page), ["T5", "T6", "T7", "T8"])
 
                 # a tag pill in the bar filters; the same pill on a row switches to that tag; a second click clears it
-                bar.locator('[data-tag-filter="web"]').click()
+                self.open_bar(page).locator('[data-tag-filter="web"]').click()
                 self.assertEqual(self.shown(page), ["T5", "T6"])
+                expect(page.locator("#filter-n")).to_have_text("1")
                 page.locator('#rows tr[data-t="T5"] [data-tag-filter="launch"]').click()
                 self.assertEqual(self.shown(page), ["T5"])
                 page.locator('#rows tr[data-t="T5"] [data-tag-filter="launch"]').click()
@@ -71,7 +101,7 @@ class ProjectTagsBrowser(RelayBoard):
                 # the folder badge filters the same way, shows a chip, and composes with the status tabs
                 page.locator('#rows tr[data-t="T7"] .row-where').click()
                 self.assertEqual(self.shown(page), ["T5", "T7"])
-                expect(bar.locator(".repo-chip")).to_contain_text("alpha-repo")
+                expect(self.open_bar(page).locator(".repo-chip")).to_contain_text("alpha-repo")
                 bar.locator('[data-tag-filter="api"]').click()
                 self.assertEqual(self.shown(page), ["T7"])
                 page.locator('[data-f="working"]').click()
@@ -79,6 +109,7 @@ class ProjectTagsBrowser(RelayBoard):
                 page.locator('[data-f="all"]').click()
                 if SHOTS:
                     page.screenshot(path=f"{SHOTS}/filter-{width}.png")
+                self.open_bar(page)
                 self.no_overflow(page)
                 bar.locator("[data-filter-clear]").click()
                 self.assertEqual(self.shown(page), ["T5", "T6", "T7", "T8"])
@@ -115,11 +146,11 @@ class ProjectTagsBrowser(RelayBoard):
                     page.locator("#nt-go").click()
                 assert made.value.ok, made.value.text()
                 self.assertEqual(made.value.json()["tags"], ["form-tag", "launch"])
-                expect(bar.locator('[data-tag-filter="form-tag"]')).to_be_visible()
+                expect(self.open_bar(page).locator('[data-tag-filter="form-tag"]')).to_be_visible()
                 bar.locator('[data-tag-filter="launch"] .n').wait_for()
                 expect(bar.locator('[data-tag-filter="launch"] .n')).to_have_text("2")
                 page.locator('[data-f="all"]').click()
-                bar.locator('[data-tag-filter="form-tag"]').click()
+                self.open_bar(page).locator('[data-tag-filter="form-tag"]').click()
                 self.assertEqual(len(self.shown(page)), 1)
                 if SHOTS:
                     page.screenshot(path=f"{SHOTS}/new-{width}.png")

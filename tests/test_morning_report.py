@@ -1,14 +1,17 @@
 """The morning PR management report (board/morning_report.py) on an isolated data folder: classification into merged,
 retried & merged, not merged and stale; project tags and the ?tag= slice; the once-a-day schedule kept in
 <DATA>/plugins/morning-pr-report/data.json; the four quick actions (merge, retry, close, snooze) with dry runs; the
-built-in plugin; and the live HTTP routes with their auth."""
+built-in plugin; the live HTTP routes with their auth; and the executive layers (KPI strip with its previous-period
+change, 5 to 7 highlights, incidents, the per-board drill-down) over a real usage ledger and decision log."""
 from __future__ import annotations
 
 import contextlib
+import gc
 import http.client
 import json
 import os
 import pathlib
+import shutil
 import sqlite3
 import sys
 import tempfile
@@ -145,6 +148,143 @@ class Classification(ReportBase):
             os.environ["PATH"] = old
         self.assertEqual(rep["sources"]["github"]["errors"], {"*": "gh is not installed"})
         self.assertEqual(rep["counts"]["merged"], 1)
+
+
+def stamp(hours_ago: float) -> float:
+    return NOW - hours_ago * 3600
+
+
+def write_ledger(rows: list[dict[str, Any]], decisions: list[dict[str, Any]]) -> None:
+    """A real usage ledger and decision log in the isolated data folder (the files the fleet numbers are read from)."""
+    (config.DATA / "usage.jsonl").write_text("".join(json.dumps(r) + "\n" for r in rows), encoding="utf-8")
+    (config.DATA / "decisions.jsonl").write_text("".join(json.dumps(d) + "\n" for d in decisions), encoding="utf-8")
+
+
+def run_row(run: str, tid: str, hours_ago: float, model: str, tokens: int, usd: float) -> dict[str, Any]:
+    return {"ev": "start", "run": run, "thread": tid, "at": stamp(hours_ago), "engine": "claude", "model": model, "kind": "work",
+            "end": stamp(hours_ago - 0.1), "tokens": tokens, "use": {model: {"in": tokens - 100, "out": 100, "cw": 0, "cr": 0, "usd": usd}}}
+
+
+class Executive(ReportBase):
+    def setUp(self) -> None:
+        super().setUp()
+        rows = [run_row("r1", "T1", 3, "opus", 2000, 2.0), run_row("r2", "T2", 5, "sonnet", 1000, 0.5),
+                run_row("r3", "T3", 2, "opus", 3000, 3.0),
+                run_row("p1", "T1", 30, "opus", 1000, 1.0)]            # the period before the window
+        done = [{"at": iso(2), "thread": "T1", "decision": "complete", "source": "engine"},
+                {"at": iso(4), "thread": "T2", "decision": "complete", "source": "engine"}]
+        write_ledger(rows, done)
+
+    def test_kpi_strip_has_the_seven_numbers_with_a_change_against_the_previous_period(self) -> None:
+        ex = self.report()["executive"]
+        kpis = {k["key"]: k for k in ex["kpis"]}
+        self.assertEqual(list(kpis), ["boards", "launched", "completed", "decisionsPerThread", "threadsPerDay", "tokens", "costUsd"])
+        self.assertEqual((kpis["boards"]["value"], kpis["launched"]["value"], kpis["completed"]["value"]), (1, 3, 2))
+        self.assertEqual(kpis["tokens"]["value"], 6000 - 100 * 3 + 300)          # new input + output of the three runs
+        self.assertEqual(kpis["costUsd"]["value"], 5.5)
+        self.assertEqual(kpis["costUsd"]["display"], "$5.50")
+        self.assertEqual((kpis["launched"]["prior"], kpis["launched"]["dir"], kpis["launched"]["verdict"]), (1, "up", "better"))
+        self.assertEqual(kpis["costUsd"]["prior"], 1.0)
+        self.assertEqual((kpis["costUsd"]["dir"], kpis["costUsd"]["verdict"]), ("up", "neutral"))
+        self.assertIsNotNone(kpis["decisionsPerThread"]["value"])
+        self.assertIsNotNone(kpis["threadsPerDay"]["value"])
+
+    def test_boards_drill_down_threads_models_tokens_cost_and_open_items(self) -> None:
+        ex = self.report()["executive"]
+        self.assertEqual(len(ex["boards"]), 1)
+        b = ex["boards"][0]
+        self.assertTrue(b["local"])
+        self.assertEqual((b["threads"], b["completed"], b["runs"], b["costUsd"]), (3, 2, 3, 5.5))
+        self.assertEqual([(m["model"], m["runs"]) for m in b["models"]], [("opus", 2), ("sonnet", 1)])
+        self.assertEqual(sorted(b["itemIds"]), ["pr:acme/shop#3", "pr:acme/shop#4", "pr:acme/shop#5", "thread:T6"])
+
+    def test_highlights_are_five_to_seven_plain_bullets_with_their_prs(self) -> None:
+        with store.lock:
+            for n, (tag, title) in enumerate([("web", "feat(web): add the checkout page (#11)"), ("api", "feat: add a rate limiter"),
+                                               ("ops", "fix(ops): restart the worker after a crash"), ("docs", "feat(docs): explain the setup"),
+                                               ("mobile", "feat(mobile): offline mode"), ("search", "feat: faster search"),
+                                               ("infra", "feat: autoscale the fleet"), ("ux", "feat: dark theme")], start=20):
+                store.state["threads"][f"T{n}"] = {"id": f"T{n}", "goal": "g", "status": "done", "run": "idle", "driver": "board",
+                                                   "cwd": str(TMP), "title": title, "tags": [tag], "updated": iso(1),
+                                                   "pr": {"repo": "acme/shop", "number": n, "state": "MERGED", "mergedAt": iso(1),
+                                                          "url": f"https://github.com/acme/shop/pull/{n}"}}
+        hs = self.report()["executive"]["highlights"]
+        self.assertTrue(5 <= len(hs) <= 7, [h["text"] for h in hs])
+        text = " ".join(h["text"] for h in hs)
+        self.assertNotIn("feat(", text)
+        self.assertNotIn("(#11)", text)
+        self.assertIn("Add the checkout page", text)
+        self.assertEqual(hs[-1]["area"], "Also shipped", "more than seven areas fold into a last bullet")
+        self.assertTrue(all(h["refs"] and h["refs"][0]["ref"].startswith("acme/shop#") for h in hs))
+
+    def test_few_changes_make_few_bullets_and_a_big_group_splits_up_to_five(self) -> None:
+        hs = self.report()["executive"]["highlights"]          # T1 (web) and T2 (api) merged in the window
+        self.assertEqual(len(hs), 2, "nothing is made up to reach five")
+        with store.lock:
+            for n in range(30, 36):
+                store.state["threads"][f"T{n}"] = {"id": f"T{n}", "goal": "g", "status": "done", "run": "idle", "driver": "board",
+                                                   "cwd": str(TMP), "title": f"feat: change number {n}", "tags": ["web"], "updated": iso(1),
+                                                   "pr": {"repo": "acme/shop", "number": n, "state": "MERGED", "mergedAt": iso(1)}}
+        hs = self.report()["executive"]["highlights"]
+        self.assertEqual(len(hs), 5, [h["text"] for h in hs])
+        self.assertEqual(sum(h["count"] for h in hs), 8)
+
+    def test_incidents_list_failing_checks_and_stale_blockers_or_say_none(self) -> None:
+        inc = self.report()["executive"]["incidents"]
+        kinds = {i["item"]: i["kind"] for i in inc}
+        self.assertEqual(kinds["pr:acme/shop#4"], "ci")
+        self.assertEqual(kinds["pr:acme/shop#5"], "ci")
+        self.assertNotIn("pr:acme/shop#3", kinds, "a green PR is not an incident")
+        with store.lock:
+            for tid in ("T4", "T5", "T6"):
+                store.state["threads"][tid]["status"] = "done"
+                store.state["threads"][tid].pop("pr", None)
+        SqliteBoardStore.track_pr(config.DATA, "acme/shop", 2, "T2", "fix-2", "staging")
+        clean = self.report()["executive"]
+        self.assertEqual([i for i in clean["incidents"] if i["kind"] == "ci"], [])
+        self.assertIn("Executive summary", self.report()["digest"])
+
+    def test_escalated_pr_is_an_incident_and_an_unreadable_ledger_is_said_not_zeroed(self) -> None:
+        with contextlib.closing(sqlite3.connect(config.DATA / "pr-recovery.sqlite3")) as db, db:
+            db.execute("UPDATE prs SET escalated='1' WHERE pr=5")
+        ex = self.report()["executive"]
+        self.assertEqual(next(i for i in ex["incidents"] if i["item"] == "pr:acme/shop#5")["kind"], "escalation")
+
+        class Broken:
+            board_id = "local"
+
+            def collect(self, lo: float, hi: float) -> dict[str, Any]:
+                raise RuntimeError("no ledger")
+        down = morning_report.generate(include_github=False, now=NOW, collectors=[Broken()])["executive"]
+        self.assertEqual(down["boards"][0]["unreachable"], True)
+        self.assertTrue(any(i["kind"] == "board" for i in down["incidents"]))
+        self.assertEqual(down["kpis"][0]["value"], 0, "no board answered")
+
+    def test_peer_boards_appear_as_rows_without_open_items(self) -> None:
+        from board import metrics_feedback
+
+        class Peer:
+            board_id = "peer-one"
+
+            def collect(self, lo: float, hi: float) -> dict[str, Any]:
+                counts = {"work_threads": 4, "completed_threads": 3, "work_tokens": 5000, "spend_usd": 2.0, "runs": 6,
+                          "work_decisions": 2, "models": {"haiku": {"runs": 6, "tokens": 5000, "spend_usd": 2.0, "threads": 4}}}
+                return {"board_id": "peer-one", "counts": counts}
+        cols = [metrics_feedback.LocalMetricsCollector(config.DATA, "main-board"), Peer()]
+        ex = morning_report.generate(include_github=False, now=NOW, collectors=cols)["executive"]
+        by = {b["id"]: b for b in ex["boards"]}
+        self.assertEqual(ex["kpis"][0]["value"], 2)
+        self.assertTrue(by["main-board"]["local"] and by["main-board"]["itemIds"])
+        self.assertEqual((by["peer-one"]["threads"], by["peer-one"]["costUsd"], by["peer-one"]["itemIds"]), (4, 2.0, []))
+        self.assertEqual(by["peer-one"]["models"][0]["model"], "haiku")
+        kpis = {k["key"]: k for k in ex["kpis"]}
+        self.assertEqual((kpis["launched"]["value"], kpis["costUsd"]["value"]), (7, 7.5))
+
+    def test_view_and_routes_carry_the_executive_layer(self) -> None:
+        rep = self.report()
+        sliced = morning_report.view(rep, tag="web")
+        self.assertEqual(sliced["executive"], rep["executive"], "the fleet layer does not change with a tag slice")
+        self.assertIn("Bugs and incidents", sliced["digest"])
 
 
 class Schedule(ReportBase):
@@ -362,6 +502,11 @@ class Http(ReportBase):
         item = next(i for i in after["items"] if i["id"] == "thread:T6")
         self.assertTrue(item["snoozedUntil"])
         self.assertEqual(after["counts"]["decision_points"], 3)
+
+
+def tearDownModule() -> None:
+    gc.collect()                    # an open SQLite handle would keep the folder locked on Windows
+    shutil.rmtree(TMP, ignore_errors=True)
 
 
 if __name__ == "__main__":

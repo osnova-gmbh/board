@@ -51,6 +51,7 @@
     });
   })();
   let S={threads:{},messages:[],permissions:[]}, threads=[], filter="need", tagFilter="", repoFilter="", sel=null, connected=false, dataAt=null, sending=false;
+  let mainView="threads";   // the workspace view the hairline bridge picks: boards, threads or stats (setMainView)
   let fleet={role:"off",nodes:[],threads:[]};   // a master board's nodes and their threads (fleetRows, loadFleet)
   const loadedTabs=typeof Set!=="undefined"?new Set():{has:()=>false,add:()=>{},delete:()=>{},clear:()=>{}};
   const hydrating=typeof Set!=="undefined"?new Set():{has:()=>false,add:()=>{},delete:()=>{},clear:()=>{}};
@@ -560,7 +561,8 @@
     syncPrimaryAction();
     syncWaitingBar();
     renderFilterBar();
-    document.querySelectorAll(".toolbar .tab").forEach(b=>b.setAttribute("aria-selected",String(b.dataset.f===filter)));
+    document.querySelectorAll(".toolbar .threads-tabs .tab").forEach(b=>b.setAttribute("aria-selected",String(b.dataset.f===filter)));
+    renderBoards();
     const tn=$("tab-note"); if(tn){ tn.textContent=TAB_NOTE[filter]||""; tn.hidden=!TAB_NOTE[filter]; }
     // snoozed threads stay in their tab but sink to the bottom, dimmed, and don't count as "needs you"
     const shown=visibleThreads();
@@ -569,7 +571,7 @@
       $("rows").innerHTML='<tr><td colspan="5"><div class="empty"><strong>loading…</strong><p>reading archived threads from the store.</p></div></td></tr>'; $("rows")._h=null; return;
     }
     const remote=fleetRows();
-    if(!shown.length&&!remote){ $("rows").innerHTML=`<tr><td colspan="5"><div class="empty"><strong>nothing here</strong><p>${tagFilter||repoFilter?"no thread matches this filter in this tab.":"no thread is in this state right now."}</p></div></td></tr>`; $("rows")._h=null; return; }
+    if(!shown.length&&!remote){ $("rows").innerHTML=`<tr><td colspan="5"><div class="empty"><strong>nothing here</strong><p>${tagFilter||repoFilter||searchQ.trim()?"no thread matches this search or filter in this tab.":"no thread is in this state right now."}</p></div></td></tr>`; $("rows")._h=null; return; }
     const html=groupRows(shown).map(t=>{
       if(t.head) return batchHead(t.head);
       const perms=waitingPerms(t.id);
@@ -853,14 +855,24 @@
   // project tags (board/tags.py): pills on each row, the filter bar above the list, and the panel's inline editor. A filter
   // is a tag or a repository (the row's folder badge); it composes with the status tabs
   const tagsOf=t=>Array.isArray(t&&t.tags)?t.tags.filter(x=>typeof x==="string"&&x):[];
-  const projectMatch=t=>(!tagFilter||tagsOf(t).includes(tagFilter))&&(!repoFilter||t.whereShort===repoFilter);
+  // the search box in the action bar: every word must appear in the thread's id, title, goal, tags or repository
+  let searchQ="", filterOpen=false;
+  const searchHay=t=>[t.id,t.displayId,displayTitle(t),t.title,t.goal,t.whereShort,...tagsOf(t)].filter(Boolean).join(" ").toLowerCase();
+  const searchMatch=t=>{ const q=searchQ.trim().toLowerCase(); if(!q) return true; const h=searchHay(t); return q.split(/\s+/).every(w=>h.includes(w)); };
+  const projectMatch=t=>(!tagFilter||tagsOf(t).includes(tagFilter))&&(!repoFilter||t.whereShort===repoFilter)&&searchMatch(t);
   const tagPills=t=>tagsOf(t).map(x=>`<button type="button" class="pill tag-pill" data-tag-filter="${esc(x)}" aria-pressed="${tagFilter===x}" title="project tag: click to show only ${esc(x)}">${esc(x)}</button>`).join("");
   function renderFilterBar(){
     const bar=$("filter-bar"); if(!bar) return;
     const counts=new Map(); threads.filter(t=>!isOrch(t)).forEach(t=>tagsOf(t).forEach(x=>counts.set(x,(counts.get(x)||0)+1)));
     if(tagFilter&&!counts.has(tagFilter)) counts.set(tagFilter,0);
     const on=!!(tagFilter||repoFilter);
-    bar.hidden=!counts.size&&!on;
+    // the tags and repository filter opens from its trigger in the action bar, as a small popover: never a row of its own
+    const trig=$("filter-open"), badge=$("filter-n");
+    if(trig){ trig.setAttribute("aria-pressed",String(on)); trig.setAttribute("aria-expanded",String(filterOpen)); trig.disabled=!counts.size&&!on;
+      trig.title=on?`filtered by ${[tagFilter,repoFilter&&"repo "+repoFilter].filter(Boolean).join(" and ")}: click to change`:counts.size?"filter by project tag or repository":"no project tags yet"; }
+    if(badge){ const n=(tagFilter?1:0)+(repoFilter?1:0); badge.textContent=n?String(n):""; badge.hidden=!n; }
+    if(filterOpen&&!counts.size&&!on) filterOpen=false;
+    bar.hidden=!filterOpen;
     const html=[...counts].sort((a,b)=>b[1]-a[1]||(a[0]<b[0]?-1:1)).map(([x,n])=>`<button type="button" class="pill tag-pill" data-tag-filter="${esc(x)}" aria-pressed="${tagFilter===x}" title="show only threads tagged ${esc(x)}">${esc(x)}<span class="n">${n}</span></button>`).join("")
       +(repoFilter?`<button type="button" class="pill tag-pill repo-chip" data-repo-filter="${esc(repoFilter)}" aria-pressed="true" title="showing only ${esc(repoFilter)}: click to stop">repo: ${esc(repoFilter)} ×</button>`:"")
       +(on?`<button type="button" class="act panel-chip" data-filter-clear title="show every thread of the tab again">clear filter</button>`:"");
@@ -999,6 +1011,7 @@
     }
     // the primary Super channel: the same chat and text box, talking to Super instead of ORCH
     if(typeof superChannelOn==="function"&&superChannelOn(t)){
+      showNote("");   // ORCH's "waiting for your permission" is not Super's line
       swapDraft("SUPER"); ta.placeholder="write to Super"; const cb=$("composer"); if(cb) cb.classList.remove("to-thread");
       ta.disabled=false; orb.disabled=sending;
       if(view!=="screens") renderSuperChannel(sw);
@@ -1261,6 +1274,47 @@
   // the list never moves under the mouse: while the pointer is over it, rows keep their order (new threads go to the
   // bottom); it re-sorts by activity once the pointer leaves (reported on 4 Dec: the list moved under the pointer)
   let listOrder=[], listHover=false;
+  // ---- hairline bridge (owner-approved Option A): the 40px middle bar between the panel and the workspace picks the
+  // workspace's view: boards, threads (the list) or stats; settings sits at its bottom. its icons rest invisible and
+  // appear on hover or keyboard focus; the active view keeps a small green dot
+  const MAIN_VIEW_KEY="board.mainView";
+  function syncView(){
+    document.body.dataset.mainView=mainView;
+    document.querySelectorAll("#bridge [data-view-go]").forEach(b=>b.setAttribute("aria-pressed",String(b.dataset.viewGo===mainView)));
+    if(mainView==="boards") renderBoards();
+  }
+  function setMainView(v){
+    if(!["boards","threads","stats"].includes(v)) v="threads";
+    mainView=v;
+    try{ localStorage.setItem(MAIN_VIEW_KEY,v==="stats"?"threads":v); }catch(_){}   // the stats keep their own memory (dashKeep)
+    if(typeof dashShow==="function"&&(v==="stats")!==!!dashOn){ dashShow(v==="stats"); return; }   // dashShow syncs the view
+    syncView();
+  }
+  // ---- boards view: this board and the boards federated with it, as cards left to right (one card when it stands alone).
+  // threads never appear here; they stay in the threads view
+  function boardsList(){
+    const fed=typeof fleet==="object"&&fleet&&(fleet.role==="master"||fleet.role==="hybrid")&&Array.isArray(fleet.nodes)&&fleet.nodes.length>0;
+    const local=threads.filter(t=>!isOrch(t)), me=fed?fleet.nodes.find(n=>n.self):null;
+    const count=k=>local.filter(t=>tabOf(t)===k).length;
+    const mine={board:String((me&&me.board)||(fleet&&fleet.board)||"this board"),self:true,healthy:connected,role:fed?String(fleet.role):"standalone",
+      threads:local.length,working:count("working"),need:count("need")};
+    return [mine,...(fed?fleet.nodes.filter(n=>!n.self):[])];
+  }
+  function boardCard(n){
+    const tone=n.healthy?"ok":"err", role=n.self?`this board · ${n.role}`:"federated peer";
+    const meta=n.self?(connected?"live":"offline"):[ageText(n.mirror_age_s),n.carrier,!n.healthy&&n.error?String(n.error).slice(0,60):""].filter(Boolean).join(" · ");
+    return `<article class="board-card" data-board="${esc(n.board)}" data-self="${n.self?"1":"0"}" data-tone="${tone}">`
+      +`<header class="board-card-h">${fcDot(tone)}<b>${esc(n.board)}</b><span class="board-role">${esc(role)}</span></header>`
+      +`<dl class="board-nums"><div><dt>threads</dt><dd>${esc(n.threads||0)}</dd></div><div><dt>working</dt><dd>${esc(n.working||0)}</dd></div><div><dt>needs you</dt><dd>${esc(n.need||0)}</dd></div></dl>`
+      +`<p class="board-meta">${esc(meta)}</p>`
+      +(n.self?`<button type="button" class="act board-open" data-view-go="threads">open threads</button>`:"")+`</article>`;
+  }
+  function renderBoards(){
+    const list=boardsList(), n=$("n-boards"); if(n) n.textContent=String(list.length);
+    const row=$("boards-row"); if(!row||mainView!=="boards") return;
+    const html=list.map(boardCard).join("");
+    if(row._h!==html){ row.innerHTML=html; row._h=html; }
+  }
   // ---- fleet canvas (owner-approved Option A+B hybrid): the left panel stays the fixed Supervisor anchor; right of it the
   // canvas shows the list (the table, unchanged), fractal tiles (A: root 4x on the left, 2x active/alert, 1x quiet leaves to
   // the right), vertical orchestrator chat columns that collapse sideways into slim rails, or both (split). a tile, a
@@ -1674,7 +1728,7 @@
     const shut=()=>{ menu.hidden=true; btn.setAttribute("aria-expanded","false"); note.hidden=true; };
     const say=t=>{ note.textContent=t; note.hidden=false; };
     btn.addEventListener("click",e=>{ e.stopPropagation(); const open=menu.hidden; shut(); if(open){ menu.hidden=false; btn.setAttribute("aria-expanded","true"); } });
-    document.addEventListener("click",e=>{ if(!menu.hidden&&!e.target.closest(".board-menu")) shut(); });
+    document.addEventListener("click",e=>{ if(!menu.hidden&&!e.target.closest(".bridge-settings")) shut(); });
     document.addEventListener("keydown",e=>{ if(e.key==="Escape"&&!menu.hidden){ shut(); btn.focus(); } });
     menu.addEventListener("click",async e=>{ const it=e.target.closest("[data-menu]"); if(!it) return; e.stopPropagation();
       if(it.dataset.menu==="settings"){
@@ -2521,7 +2575,7 @@
   // or a user's in-progress swipe during a background state refresh.
   function revealPhoneTab(){
     if(!matchMedia("(max-width:820px)").matches) return;
-    const tab=document.querySelector('.toolbar .tab[aria-selected="true"]');
+    const tab=document.querySelector('.toolbar .threads-tabs .tab[aria-selected="true"]');
     if(!tab) return;
     const strip=tab.parentElement, box=strip.getBoundingClientRect(), r=tab.getBoundingClientRect();
     if(r.left<box.left) strip.scrollLeft-=Math.ceil(box.left-r.left);
@@ -2675,7 +2729,8 @@
   // orchestrator instead" link (8 Dec, the user: not needed; pick the orchestrator on the right). no "sent to ..."
   // line after a send either (9 Dec, the user: not wanted)
   const toLabel=t=>{ if(!t) return ""; if(isOrch(t)) return "to the orchestrator"; const s=String(t.title||"").replace(/\s+/g," ").trim(); return "to "+t.id+(s?" · "+(s.length>40?s.slice(0,39).trimEnd()+"…":s):""); };
-  const toPlace=t=>!t ? "pick a thread on the right" : t.driver!=="board"&&!isOrch(t) ? "not run from the board yet" : "write "+toLabel(t);
+  // in the Super channel the box writes to Super: a state update (render) must not put the orchestrator's name back
+  const toPlace=t=>!t ? "pick a thread on the right" : typeof superChannelOn==="function"&&superChannelOn(t) ? "write to Super" : t.driver!=="board"&&!isOrch(t) ? "not run from the board yet" : "write "+toLabel(t);
   function renderTo(t){ const box=$("composer"); if(box) box.classList.toggle("to-thread",!!t&&!isOrch(t));
     const ta=$("msg"); if(ta&&ta.placeholder!==toPlace(t)) ta.placeholder=toPlace(t); }
   // ---- drafts, one per thread (8 Dec: words typed for one thread stayed in the box on every other thread and read
@@ -2735,19 +2790,27 @@
     if(!force&&key===convDrawn&&conv.childElementCount) return;
     convDrawn=key; conv.innerHTML=html; conv.scrollTop=conv.scrollHeight;
   }
+  // Messages written while Super is still answering queue up here and go out one by one, in the order typed:
+  // the box clears at once, so the user keeps typing short follow-ups without waiting or losing any.
+  const superQueue=[];
   async function sendSuper(text,fromBox){
     text=(text||"").trim();
     if(!text){ status("type a message for Super first",true); return; }
-    if(sending){ status("still sending your last message: a moment.",true); return; }
-    const typed=fromBox?$("msg").value:null;
-    sending=true; $("orb").dataset.state="sending"; status("sending to Super…");
+    if(fromBox){ const ta=$("msg"); if(ta.value.trim()===text){ ta.value=""; delete drafts.SUPER; saveDrafts(); } }
+    if(sending){ superQueue.push(text); status("queued ("+superQueue.length+"): Super answers in order."); return; }
+    sending=true;
     try{
-      const j=await post("/api/super/chat",{text},20000);
-      if(j&&j.chat){ superChat=j.chat; superChatAt=Date.now(); if(j.chat.mode==="shadow"||j.chat.mode==="active"){ superMode=j.chat.mode; updateSuperPill(); } }
-      const ta=$("msg"); if(fromBox&&ta.value===typed){ ta.value=""; delete drafts.SUPER; saveDrafts(); }
+      for(let next=text; next!==undefined; next=superQueue.shift()){
+        $("orb").dataset.state="sending"; status("sending to Super…"+(superQueue.length?" ("+superQueue.length+" queued)":""));
+        try{
+          const j=await post("/api/super/chat",{text:next},20000);
+          if(j&&j.chat){ superChat=j.chat; superChatAt=Date.now(); if(j.chat.mode==="shadow"||j.chat.mode==="active"){ superMode=j.chat.mode; updateSuperPill(); } }
+          convDrawn=""; renderPanel();
+        }catch(e){ status(e.message||String(e),true); superQueue.length=0; $("orb").dataset.state="idle"; return; }
+      }
       $("orb").dataset.state="sent"; status("Super answered.");
       setTimeout(()=>{ $("orb").dataset.state="idle"; },1500);
-    }catch(e){ $("orb").dataset.state="idle"; status(e.message||String(e),true); }
+    }
     finally{ sending=false; convDrawn=""; renderPanel(); }
   }
   async function spawnFromDrawer(btn){
@@ -3242,7 +3305,7 @@
 
   // text that is cut off (an ellipsis, a line clamp: thread rows, screen headers, queued messages, the skill list) shows in full on
   // hover, as the buttons do (13 Dec). only text that really is cut gets the tooltip; what the page wrote itself stays
-  const CUT=".scr-name,.scr-id,.scr-full>summary,.scr-earlier>summary,.clamp,.q-line,.look-t,.sk span,.row-name,.row-id,.panel-heading,.panel-thread,.scr-h,.scr-sub,.fc-tile-n,.fc-col-t,.fc-tile-h b,.fc-chip span,button.row-where,.pill.tag-pill,.mr-title";
+  const CUT=".scr-name,.scr-id,.scr-full>summary,.scr-earlier>summary,.clamp,.q-line,.look-t,.sk span,.row-name,.row-id,.panel-heading,.panel-thread,.scr-h,.scr-sub,.fc-tile-n,.fc-col-t,.fc-tile-h b,.fc-chip span,.board-card-h b,button.row-where,.pill.tag-pill,.mr-title";
   function cutTitle(e){ const el=e.target&&e.target.closest&&e.target.closest(CUT); if(!el) return;
     if(el.title&&!el.dataset.cutTitle) return;
     const cut=el.scrollWidth>el.clientWidth+1||el.scrollHeight>el.clientHeight+1;
@@ -3742,12 +3805,12 @@ ${note}${d.scorecard?"</details>":""}
     finally{ if(seq===dashSeq) box.removeAttribute("aria-busy"); } }
   function dashShow(on){ dashOn=!!on; const s=$("dash"), b=$("dash-open"); if(!s) return;
     s.hidden=!dashOn; document.body.classList.toggle("in-dash",dashOn);
-    if(b){ b.setAttribute("aria-pressed",String(dashOn)); b.textContent=dashOn?"table":"stats"; b.title=dashOn?"back to the table of all threads":"stats: threads per day, their size, and the decisions that reached you"; }
+    mainView=dashOn?"stats":(mainView==="stats"?"threads":mainView); syncView();
     dashKeep();
     // opened from far down the table, the page would stay scrolled into the stats' lower half: it starts at its top
-    if(dashOn){ const top=s.getBoundingClientRect().top; if(top<0||top>innerHeight*0.6) (($("dash-open")||{}).closest?.(".tabs")||s).scrollIntoView({block:"start"}); dashLoad(); } }
+    if(dashOn){ const top=s.getBoundingClientRect().top; if(top<0||top>innerHeight*0.6) (document.querySelector(".toolbar")||s).scrollIntoView({block:"start"}); dashLoad(); } }
   { const b=$("dash-open"), s=$("dash");
-    if(b) b.addEventListener("click",()=>dashShow(!dashOn));
+    // the stats button is one of the hairline bridge's views: its click goes through setMainView ("hairline bridge wiring")
     const kept=dashKept();
     if(kept&&kept.on){ const q=kept.q||{};
       dashQ.open=q.open||{}; dashQ.baseline=q.baseline||""; if(typeof q.cycStage==="string"&&q.cycStage in CY_STAGES) dashQ.cycStage=q.cycStage; dashQ.sort=q.sort&&Number.isInteger(q.sort.col)&&[-1,1].includes(q.sort.dir)?{col:q.sort.col,dir:q.sort.dir}:null;
@@ -3755,7 +3818,7 @@ ${note}${d.scorecard?"</details>":""}
       if(DASH_DIMS.some(d=>d[0]===q.by)) dashQ.by=q.by;
       for(const [k] of DASH_DIMS) if(q.f&&typeof q.f[k]==="string") dashQ.f[k]=q.f[k];
       dashShow(true); }
-    const tabs=document.querySelector(".toolbar .tabs"); if(tabs) tabs.addEventListener("click",e=>{ if(dashOn&&e.target.closest(".tab")) dashShow(false); },true);
+    const tabs=document.querySelector(".toolbar .threads-tabs"); if(tabs) tabs.addEventListener("click",e=>{ if(dashOn&&e.target.closest(".tab")) dashShow(false); },true);
     if(s){ s.addEventListener("toggle",e=>{
         const id=e.target.dataset.evidence; if(!id||!e.target.isConnected) return;
         dashQ.open[id]=e.target.open; dashKeep(); if(id==="runs"&&e.target.open) cmpLoad();
@@ -3768,6 +3831,58 @@ ${note}${d.scorecard?"</details>":""}
         if(e.target.matches("[data-cy-stage]")){ dashQ.cycStage=e.target.value in CY_STAGES?e.target.value:"endToEnd"; dashKeep(); cyRender(); return; }
         const by=e.target.closest("[data-dash-by]"); if(by){ dashQ.by=by.value; dashLoad(); return; }
         const f=e.target.closest("[data-dash-f]"); if(f){ dashQ.f[f.dataset.dashF]=f.value; dashLoad(); } }); } }
+  // ---- hairline bridge wiring: clicks, the search box, the tags popover, keyboard (tab, up/down, 1/2/3 and ",")
+  { const bridge=$("bridge");
+    // a second click on the active boards or stats button goes back to the threads, as the old stats / table button did
+    document.addEventListener("click",e=>{ const g=e.target.closest("[data-view-go]"); if(!g) return; e.preventDefault();
+      const v=g.dataset.viewGo; setMainView(g.closest("#bridge")&&v===mainView&&v!=="threads"?"threads":v); });
+    // a status tab clicked from the boards view opens the threads view on that tab
+    const tt=document.querySelector(".toolbar .threads-tabs"); if(tt) tt.addEventListener("click",e=>{ if(mainView==="boards"&&e.target.closest(".tab")) setMainView("threads"); },true);
+    const q=$("thread-search");
+    if(q){ q.addEventListener("input",()=>{ searchQ=q.value; render(); });
+      q.addEventListener("keydown",e=>{ if(e.key==="Escape"&&q.value){ e.preventDefault(); e.stopPropagation(); q.value=""; searchQ=""; render(); } }); }
+    const fo=$("filter-open");
+    if(fo) fo.addEventListener("click",e=>{ e.stopPropagation(); filterOpen=!filterOpen; renderFilterBar(); });
+    document.addEventListener("click",e=>{ if(filterOpen&&!e.target.closest("#finder")){ filterOpen=false; renderFilterBar(); } });
+    document.addEventListener("keydown",e=>{ if(e.key==="Escape"&&filterOpen){ filterOpen=false; renderFilterBar(); if(fo) fo.focus(); } });
+    // a shortcut shows the bar for a moment, with the chosen view's tooltip
+    let peekT=0;
+    const peek=()=>{ if(!bridge) return; bridge.classList.add("bridge-peek"); clearTimeout(peekT); peekT=setTimeout(()=>bridge.classList.remove("bridge-peek"),1400); };
+    document.addEventListener("keydown",e=>{
+      if(e.defaultPrevented||e.altKey||e.ctrlKey||e.metaKey||e.isComposing) return;
+      if(bridge&&bridge.contains(e.target)&&(e.key==="ArrowDown"||e.key==="ArrowUp")&&e.target.matches(".bridge-btn")){
+        const btns=[...bridge.querySelectorAll(".bridge-btn")], i=btns.indexOf(e.target);
+        e.preventDefault(); btns[(i+(e.key==="ArrowDown"?1:btns.length-1))%btns.length].focus(); return; }
+      if(e.repeat||isTypingTarget(e.target)||isTypingTarget(document.activeElement)) return;
+      if(ctx||document.querySelector("dialog[open]")) return;
+      const go={"1":"boards","2":"threads","3":"stats"}[e.key];
+      if(go){ e.preventDefault(); setMainView(go); peek(); return; }
+      if(e.key===","){ const mb=$("menu-btn"); if(!mb) return; e.preventDefault(); mb.click(); mb.focus(); }
+    });
+    let saved=""; try{ saved=localStorage.getItem(MAIN_VIEW_KEY)||""; }catch(_){}
+    if(saved==="boards"&&!dashOn) setMainView("boards"); else syncView();
+  }
+  // the new-board form: a setup thread creates the board (standalone, or a peer of this board's fleet) and asks for anything
+  // it needs, such as keys, in its own chat
+  { const dlg=$("nb"), form=$("nb-form"), foot=$("nb-foot"), go=$("nb-go"), open=$("new-board"), cwd=$("nb-cwd"), list=$("nb-folders");
+    const NOTE="a setup thread creates it and asks you for anything it needs.";
+    const say=(t,err)=>{ foot.textContent=t; foot.className=err?"err":""; };
+    if(dlg&&form&&open){
+      open.onclick=async()=>{ say(NOTE,false); if(!dlg.open) dlg.showModal(); $("nb-name").focus();
+        try{ const r=await fetch("/api/folders",{cache:"no-store"}); if(r.ok){ const info=await r.json(); list.innerHTML=folderOptions(info); if(!cwd.value) cwd.value=info.default||""; } }catch(_){} };
+      $("nb-x").onclick=()=>dlg.close();
+      let making=false;
+      form.onsubmit=async e=>{ e.preventDefault(); if(making) return;
+        const f=Object.fromEntries(new FormData(form)), name=String(f.name||"").trim(); if(!name){ say("give the board a name",true); return; }
+        const where=String(f.cwd||"").trim(), peer=f.role==="peer", notes=String(f.notes||"").trim();
+        const text=`set up a new board named "${name}"${where?` in the folder ${where}`:""}, `+(peer?"joined to this board's fleet as a peer (federation).":"as a standalone board.")
+          +" use the board's own setup and federation docs, never put a key or token into a file in git, and ask me for anything you need."+(notes?`\n\nwhat it is for: ${notes}`:"");
+        making=true; go.disabled=true; say("creating…",false);
+        try{ const body={via:"typed",first_message:text,tags:"boards"}; if(where) body.cwd=where;
+          const j=await post("/api/threads/new",body,SLOW_WAIT); form.reset(); dlg.close();
+          status(`board "${name}": setup thread ${j.thread||j.id||""} started`.trim(),false); }
+        catch(err){ say(err.message,true); } finally{ making=false; go.disabled=false; } };
+    } }
   // the board page reloads itself when static/index.html, board.js or board.css changes, so an open tab never runs old code.
   // it waits while you're typing, editing a waiting message, selecting text, using the right-click menu or the "who decides" panel.
   let pageSig=null, noPageSig=false;
@@ -3794,11 +3909,11 @@ ${note}${d.scorecard?"</details>":""}
       location.reload();
     }catch(e){} finally{ checkPageBusy=false; }
   }
-  // morning report: the daily PR management card (board/morning_report.py): counts, project-tag slices, decision points
-  // with quick actions (POST /api/morning-report/action), then what merged after retries and what merged cleanly
+  // morning report (board/morning_report.py), two layers: the executive summary (KPI strip with the change against the
+  // previous period, 5 to 7 feature bullets, incidents) and the drill-down (click a bullet for its PRs, a board for its threads,
+  // models, tokens, cost and open decision points with quick actions: POST /api/morning-report/action)
   { const dlg=$("morning-report-view"), open=$("morning-report-btn");
     let mrTag="", mrRep=null, mrBusy=false;
-    const MR_KPI=[["merged","merged"],["retried_merged","retried & merged"],["not_merged","not merged"],["stale","stale work"]];
     const MR_LABEL={merge:"merge",retry:"retry",close:"close",snooze:"snooze"};
     const mrSay=(text,ok)=>{ const f=$("mr-foot"); f.textContent=text||""; f.className="who-foot"+(text?(ok?" ok":" err"):""); };
     function mrRow(i,decide){
@@ -3812,22 +3927,58 @@ ${note}${d.scorecard?"</details>":""}
         +`<div class="mr-meta"><span class="mr-status s-${esc(i.status)}">${esc(String(i.status).replace("_"," "))}</span><span class="mr-reason">${esc(i.reason||"")}</span>${tagsHtml}</div>`
         +(acts||settled?`<div class="mr-acts">${acts}${settled}</div>`:"")+`</li>`;
     }
+    const mrOpen=new Set();
+    const mrTok=v=>{ v=+v||0; for(const [d,u] of [[1e9,"B"],[1e6,"M"],[1e3,"k"]]) if(Math.abs(v)>=d) return (v/d).toFixed(1)+u; return String(Math.round(v)); };
+    const mrUsd=v=>"$"+(+v||0).toLocaleString("en-US",{minimumFractionDigits:2,maximumFractionDigits:2});
+    function mrKpi(k,win){
+      const arrow=k.dir==="up"?"▲":k.dir==="down"?"▼":"•";
+      const move=k.verdict==="new"?"new":k.dir==="flat"?"flat":`${arrow} ${k.pct==null?"":Math.abs(k.pct)+"%"}`.trim();
+      return `<div class="mr-kpi" data-kpi="${esc(k.key)}"><span class="mr-kpi-l">${esc(k.label)}</span><b>${esc(k.display)}</b>`
+        +`<span class="mr-delta v-${esc(k.verdict)}" title="previous ${win} h: ${esc(k.priorDisplay)}">${esc(move)} <i>vs ${esc(k.priorDisplay)}</i></span>`
+        +(k.sub?`<span class="mr-kpi-s">${esc(k.sub)}</span>`:"")+`</div>`;
+    }
+    function mrFeat(h){
+      const id="feat:"+h.id, open=mrOpen.has(id);
+      const refs=(h.refs||[]).map(r=>{
+        const link=r.url?`<a class="mr-ref" href="${esc(r.url)}" target="_blank" rel="noopener noreferrer">${esc(r.ref)}</a>`:`<span class="mr-ref">${esc(r.ref)}</span>`;
+        return `<li>${link}<span class="mr-title">${esc(r.title)}</span>${r.thread&&r.kind==="pr"?`<span class="mr-thread">thread ${esc(r.thread)}</span>`:""}</li>`;
+      }).join("");
+      return `<li class="mr-feat" data-mr-feat="${esc(h.id)}"><button type="button" class="mr-feat-btn" data-mr-toggle="${esc(id)}" aria-expanded="${open}"><span class="mr-caret" aria-hidden="true"></span><span class="mr-feat-t">${esc(h.text).replace(/\b(DAG|UI|API|PR|VPS|P2P)s?\b/g,m=>`<span class="acr">${m}</span>`)}</span><span class="n">${h.count}</span></button>`
+        +`<ul class="mr-refs" ${open?"":"hidden"}>${refs}</ul></li>`;
+    }
+    function mrBoard(b,byId){
+      const id="board:"+b.id, open=mrOpen.has(id);
+      const rows=(b.itemIds||[]).map(x=>byId[x]).filter(Boolean);
+      const models=(b.models||[]).length?b.models.map(m=>`<span class="pill mr-model" title="${m.runs} runs · ${m.threads} threads">${esc(m.model)} · ${mrTok(m.tokens)} · ${mrUsd(m.spend_usd)}</span>`).join(""):`<span class="who-note">${b.unreachable?"no answer":"no model data"}</span>`;
+      const body=`<dl class="mr-facts"><div><dt>threads run</dt><dd data-f="threads">${b.threads}</dd></div><div><dt>completed</dt><dd>${b.completed}</dd></div>`
+        +`<div><dt>owner decisions</dt><dd>${b.decisions}</dd></div><div><dt>tokens</dt><dd data-f="tokens">${mrTok(b.tokens)}</dd></div><div><dt>cost</dt><dd data-f="cost">${mrUsd(b.costUsd)}</dd></div></dl>`
+        +`<div class="mr-models"><span class="mr-sub">models used</span>${models}</div>`
+        +(b.note?`<p class="who-note">${esc(b.note)}</p>`:"")
+        +(b.local||rows.length?`<div class="mr-sub">open pull requests and decision points <span class="n">${rows.length}</span></div>`
+          +(rows.length?`<ul class="mr-list">${rows.map(i=>mrRow(i,true)).join("")}</ul>`:`<p class="who-note">nothing open needs a decision.</p>`):"");
+      return `<li class="mr-board" data-mr-board="${esc(b.id)}"><button type="button" class="mr-board-btn" data-mr-toggle="${esc(id)}" aria-expanded="${open}"><span class="mr-caret" aria-hidden="true"></span>`
+        +`<span class="mr-board-n">${esc(b.id)}${b.local?" <i>(this board)</i>":""}</span><span class="mr-board-s">${b.threads} threads · ${mrTok(b.tokens)} tokens · ${mrUsd(b.costUsd)}</span></button>`
+        +`<div class="mr-board-d" ${open?"":"hidden"}>${body}</div></li>`;
+    }
     function mrDraw(){
       const r=mrRep; if(!r) return;
-      const c=r.counts||{};
-      $("mr-sum").textContent=`${r.date||""} · last ${Math.round(r.windowHours||24)} h · ${c.decision_points||0} decision point${c.decision_points===1?"":"s"}`+(mrTag?` · tag ${mrTag}`:"")+(r.generatedAt?` · made ${String(r.generatedAt).slice(11,16)} utc`:"");
-      $("mr-kpis").innerHTML=MR_KPI.map(([k,l])=>`<div class="mr-kpi" data-kpi="${k}"><b>${c[k]||0}</b><span>${l}</span></div>`).join("");
+      const c=r.counts||{}, ex=r.executive||{}, win=Math.round(r.windowHours||24);
+      $("mr-sum").textContent=`${r.date||""} · last ${win} h vs the ${win} h before · ${c.decision_points||0} decision point${c.decision_points===1?"":"s"}`+(mrTag?` · tag ${mrTag}`:"")+(r.generatedAt?` · made ${String(r.generatedAt).slice(11,16)} utc`:"");
+      $("mr-kpis").innerHTML=(ex.kpis||[]).length?ex.kpis.map(k=>mrKpi(k,win)).join(""):`<p class="who-note">${esc(ex.metricsError?"the fleet numbers could not be read.":"no fleet numbers yet.")}</p>`;
+      const feats=ex.highlights||[];
+      $("mr-feats").innerHTML=feats.length?feats.map(mrFeat).join(""):`<li class="who-note">nothing shipped in this window.</li>`;
+      $("mr-feats-n").textContent=String(feats.length);
+      const inc=ex.incidents||[];
+      $("mr-inc").innerHTML=inc.length?inc.map(x=>`<li class="mr-inc s-${esc(x.severity)}" data-mr-inc="${esc(x.kind)}"><span class="mr-status s-${x.severity==="high"?"ci_red":"stale"}">${esc(x.kind)}</span>${x.url?`<a class="mr-title" href="${esc(x.url)}" target="_blank" rel="noopener noreferrer">${esc(x.text)}</a>`:`<span class="mr-title">${esc(x.text)}</span>`}</li>`).join("")
+        :`<li class="mr-inc none" data-mr-inc="none"><span class="mr-status s-merged">clean</span><span class="mr-title">none: no failing checks, conflicts, escalations or missing boards.</span></li>`;
       const bar=$("mr-tags"), tl=r.tags||[];
       bar.hidden=!tl.length;
       bar.innerHTML=tl.map(x=>`<button type="button" class="pill tag-pill" data-mr-tag="${esc(x.tag)}" aria-pressed="${mrTag===x.tag}">${esc(x.tag)}<span class="n">${x.count}</span></button>`).join("")
         +(mrTag?`<button type="button" class="pill tag-pill" data-mr-tag="" title="show every tag">all ×</button>`:"");
-      const items=r.items||[], of=cat=>items.filter(i=>i.category===cat);
-      const sec=(key,title,list,decide,empty)=>`<section class="mr-sec" data-mr-sec="${key}"><h3 class="who-h">${title} <span class="n">${list.length}</span></h3>`
-        +(list.length?`<ul class="mr-list">${list.map(i=>mrRow(i,decide)).join("")}</ul>`:`<p class="who-note">${empty}</p>`)+`</section>`;
-      $("mr-body").innerHTML=sec("not_merged","decision points · not merged",of("not_merged"),true,"nothing open needs a decision.")
-        +sec("stale","decision points · stale work",of("stale"),true,"no stale work.")
-        +sec("retried_merged","retried &amp; merged",of("retried_merged"),false,"nothing merged after retries.")
-        +sec("merged","merged",of("merged"),false,"nothing merged in this window.");
+      const byId={}; for(const i of (r.items||[])) byId[i.id]=i;
+      const boards=ex.boards||[];
+      $("mr-boards").innerHTML=boards.length?boards.map(b=>mrBoard(b,byId)).join(""):`<li class="who-note">no board answered.</li>`;
+      $("mr-pr-line").textContent=`pull requests: ${c.merged||0} merged · ${c.retried_merged||0} merged after retries · ${c.not_merged||0} open · ${c.stale||0} stale`;
     }
     async function mrLoad(refresh){
       if(mrBusy) return; mrBusy=true; $("mr-refresh").disabled=true;
@@ -3845,10 +3996,15 @@ ${note}${d.scorecard?"</details>":""}
       $("mr-close").addEventListener("click",()=>dlg.close());
       $("mr-refresh").addEventListener("click",()=>mrLoad(true));
       dlg.addEventListener("click",async e=>{
+        const tv=e.target.closest("[data-mr-toggle]");
+        if(tv){ const id=tv.dataset.mrToggle, on=!mrOpen.has(id); if(on) mrOpen.add(id); else mrOpen.delete(id);
+          tv.setAttribute("aria-expanded",String(on)); const box=tv.nextElementSibling; if(box) box.hidden=!on; return; }
         const tg=e.target.closest("[data-mr-tag]");
         if(tg){ const x=tg.dataset.mrTag; mrTag=(x&&mrTag!==x)?x:""; mrLoad(false); return; }
         const b=e.target.closest("[data-mr-act]"); if(!b) return;
         const li=b.closest(".mr-item"), act=b.dataset.mrAct, id=b.dataset.mrItem;
+        const known=((mrRep.items||[]).find(i=>i.id===id)||{}).actions||[];
+        if(!MR_LABEL[act]||!known.includes(act)){ mrSay("that action is not offered for this item.",false); return; }   // fail closed
         li.querySelectorAll("[data-mr-act]").forEach(x=>{ x.disabled=true; });
         b.classList.add("pending"); b.textContent=act+"…";
         try{

@@ -1,7 +1,9 @@
-"""The morning report card in the shipped page over a real server: the button beside the view switch opens the
-management card with its four counts, tag pills that slice the report, the decision points first with live quick
-actions (snooze and retry here), then retried & merged and merged. Desktop (1440x900) and phone (390x844); no console or
-page errors and no sideways overflow. BOARD_MORNING_SHOTS=<folder> keeps screenshots."""
+"""The two-layer morning report in the shipped page over a real server. Layer 1, scannable at once: the seven-tile KPI
+strip with its change against the previous period, the plain-English feature bullets, the incidents. Layer 2, on click:
+a bullet opens its pull requests, a board opens its threads, models, tokens, cost and the open decision points with live
+quick actions (snooze and retry here); tag pills slice the decision points. Desktop (1440x900) and phone (390x844); no
+console or page errors and no sideways overflow. BOARD_MORNING_SHOTS=<folder> keeps screenshots."""
+import json
 import os
 import sys
 import time
@@ -28,9 +30,18 @@ GREEN = [{"name": "ci", "status": "COMPLETED", "conclusion": "SUCCESS"}]
 RED = [{"name": "ci", "status": "COMPLETED", "conclusion": "FAILURE"}]
 
 
+def run_row(run, tid, hours_ago, model, tokens, usd):
+    at = time.time() - hours_ago * 3600
+    return {"ev": "start", "run": run, "thread": tid, "at": at, "end": at + 300, "engine": "claude", "model": model, "kind": "work",
+            "tokens": tokens, "use": {model: {"in": tokens - 100, "out": 100, "cw": 0, "cr": 0, "usd": usd}}}
+
+
 class MorningReportBrowser(RelayBoard):
     def prepare_seed(self, seed):
         super().prepare_seed(seed)
+        rows = [run_row("r1", "T6", 3, "opus", 2000, 2.0), run_row("r2", "T7", 4, "sonnet", 1000, 0.5),
+                run_row("r3", "T8", 2, "opus", 3000, 3.0), run_row("r0", "T8", 30, "opus", 1000, 1.0)]
+        (self.data / "usage.jsonl").write_text("".join(json.dumps(r) + "\n" for r in rows), encoding="utf-8")
         rows = {
             "T5": ("forgotten work thread", ["ops"], None, 50, "need"),
             "T6": ("green and ready", ["web", "launch"], pr(6, "OPEN", statusCheckRollup=GREEN, mergeable="MERGEABLE"), 1, "need"),
@@ -48,7 +59,7 @@ class MorningReportBrowser(RelayBoard):
 
     def no_overflow(self, page):
         assert page.evaluate("document.documentElement.scrollWidth <= innerWidth"), "page scrolls sideways"
-        for selector in ("#morning-report-view", "#mr-body", "#mr-kpis", "#mr-tags"):
+        for selector in ("#morning-report-view", "#mr-body", "#mr-kpis", "#mr-tags", ".mr-board-d"):
             assert page.locator(selector).evaluate("el=>el.hidden||el.scrollWidth<=el.clientWidth+1"), selector
 
     def exercise(self, width, height):
@@ -60,43 +71,82 @@ class MorningReportBrowser(RelayBoard):
                 page.on("console", lambda m: problems.append(m.text) if m.type == "error" else None)
                 page.on("pageerror", lambda e: problems.append(str(e)))
                 page.goto(self.origin)
-                button = page.locator(".canvas-head #morning-report-btn")
+                button = page.locator(".toolbar #morning-report-btn")
                 expect(button).to_be_visible()
+                # the button rides inside the toolbar: no row of its own under the status tabs
+                inside = page.evaluate("""()=>{const t=document.querySelector('.toolbar').getBoundingClientRect(),
+                    b=document.getElementById('morning-report-btn').getBoundingClientRect();
+                    return b.top>=t.top-1&&b.bottom<=t.bottom+1}""")
+                assert inside, "morning report button sits outside the toolbar"
                 with page.expect_response(lambda r: "/api/morning-report" in r.url) as got:
                     button.click()
                 assert got.value.ok, got.value.text()
                 card = page.locator("#morning-report-view")
                 expect(card).to_be_visible()
+                # layer 1: the KPI strip, the feature bullets, the incidents
                 kpis = card.locator("#mr-kpis")
-                expect(kpis.locator('[data-kpi="merged"] b')).to_have_text("1")
-                expect(kpis.locator('[data-kpi="retried_merged"] b')).to_have_text("1")
-                expect(kpis.locator('[data-kpi="not_merged"] b')).to_have_text("2")
-                expect(kpis.locator('[data-kpi="stale"] b')).to_have_text("1")
-                for sec in ("not_merged", "stale", "retried_merged", "merged"):
-                    expect(card.locator(f'[data-mr-sec="{sec}"]')).to_be_visible()
-                names = card.locator("[data-mr-sec]").evaluate_all("els=>els.map(e=>e.dataset.mrSec)")
-                self.assertEqual(names, ["not_merged", "stale", "retried_merged", "merged"], "decision points come first")
+                keys = kpis.locator("[data-kpi]").evaluate_all("els=>els.map(e=>e.dataset.kpi)")
+                self.assertEqual(keys, ["boards", "launched", "completed", "decisionsPerThread", "threadsPerDay", "tokens", "costUsd"])
+                expect(kpis.locator('[data-kpi="boards"] b')).to_have_text("1")
+                expect(kpis.locator('[data-kpi="launched"] b')).to_have_text("3")
+                expect(kpis.locator('[data-kpi="tokens"] b')).to_have_text("6.0k")
+                expect(kpis.locator('[data-kpi="costUsd"] b')).to_have_text("$5.50")
+                expect(kpis.locator('[data-kpi="launched"] .mr-delta')).to_contain_text("vs 1")
+                expect(kpis.locator('[data-kpi="costUsd"] .mr-delta')).to_contain_text("vs $1.00")
+                for k in keys:
+                    expect(kpis.locator(f'[data-kpi="{k}"] .mr-delta')).to_be_visible()
+                feats = card.locator("[data-mr-feat]")
+                assert 1 <= feats.count() <= 7
+                clean = feats.filter(has_text="Clean merge")
+                expect(clean).to_be_visible()
+                expect(clean.locator(".mr-refs")).to_be_hidden()
+                inc = card.locator("[data-mr-inc]")
+                expect(inc.filter(has_text="checks are failing")).to_have_count(1)
+                expect(card.locator('[data-mr-inc="none"]')).to_have_count(0)
+                self.no_overflow(page)
+                assert card.locator("#mr-tags").evaluate("el=>el.scrollHeight<=el.clientHeight+1"), "tag rows are sliced"
+                if SHOTS:
+                    page.screenshot(path=f"{SHOTS}/morning-summary-{width}.png")
+
+                # layer 2: a feature bullet opens its pull requests
+                clean.locator(".mr-feat-btn").click()
+                expect(clean.locator(".mr-feat-btn")).to_have_attribute("aria-expanded", "true")
+                link = clean.locator('.mr-refs a[href="https://github.com/acme/shop/pull/8"]')
+                expect(link).to_be_visible()
+                expect(clean.locator(".mr-refs")).to_contain_text("thread T8")
+                clean.locator(".mr-feat-btn").click()
+                expect(clean.locator(".mr-refs")).to_be_hidden()
+
+                # a board opens its breakdown with the decision points and their quick actions
+                board = card.locator(".mr-board").first
+                expect(board.locator(".mr-board-d")).to_be_hidden()
+                board.locator(".mr-board-btn").click()
+                detail = board.locator(".mr-board-d")
+                expect(detail).to_be_visible()
+                expect(detail.locator('[data-f="threads"]')).to_have_text("3")
+                expect(detail.locator('[data-f="tokens"]')).to_have_text("6.0k")
+                expect(detail.locator('[data-f="cost"]')).to_have_text("$5.50")
+                expect(detail.locator(".mr-model")).to_have_count(2)
+                expect(detail.locator(".mr-model").first).to_contain_text("opus")
                 green = card.locator('[data-mr-id="pr:acme/shop#6"]')
                 expect(green.locator('[data-mr-act="merge"]')).to_be_visible()
-                expect(card.locator('[data-mr-id="pr:acme/shop#9"]')).to_contain_text("thread reopened")
+                expect(card.locator("[data-mr-act]").filter(has_text="merge")).to_have_count(1)
+                expect(card.locator("#mr-pr-line")).to_contain_text("1 merged · 1 merged after retries · 2 open · 1 stale")
                 self.no_overflow(page)
                 if SHOTS:
                     page.screenshot(path=f"{SHOTS}/morning-{width}.png")
 
-                # tag pills slice the report, a second click shows every tag again
+                # tag pills slice the decision points, a second click shows every tag again
                 bar = card.locator("#mr-tags")
                 expect(bar.locator('[data-mr-tag="api"] .n')).to_have_text("2")
                 with page.expect_response(lambda r: "tag=api" in r.url):
                     bar.locator('[data-mr-tag="api"]').click()
                 expect(bar.locator('[data-mr-tag="api"]')).to_have_attribute("aria-pressed", "true")
-                expect(card.locator(".mr-item")).to_have_count(2)
-                expect(kpis.locator('[data-kpi="merged"] b')).to_have_text("0")
-                expect(kpis.locator('[data-kpi="retried_merged"] b')).to_have_text("1")
-                if SHOTS:
-                    page.screenshot(path=f"{SHOTS}/morning-api-{width}.png")
+                expect(card.locator(".mr-item")).to_have_count(1)
+                expect(detail).to_be_visible()
                 with page.expect_response(lambda r: "/api/morning-report" in r.url and "tag=" not in r.url):
                     bar.locator('[data-mr-tag="api"]').click()
-                expect(card.locator(".mr-item")).to_have_count(5)
+                expect(card.locator(".mr-item")).to_have_count(3)
 
                 # snooze: settles on the row and the decision point drops off
                 red = card.locator('[data-mr-id="pr:acme/shop#7"]')

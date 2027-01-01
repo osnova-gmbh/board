@@ -44,10 +44,34 @@
     </div>
   </aside>
 
+  <!-- the hairline bridge: the middle bar between the panel and the workspace (static/board.js, "hairline bridge").
+       its icons rest invisible and appear on hover or keyboard focus; the active view keeps a small green dot -->
+  <nav class="bridge" id="bridge" aria-label="views">
+    <div class="bridge-views" role="toolbar" aria-orientation="vertical" aria-label="views">
+      <button type="button" class="bridge-btn" id="view-boards" data-view-go="boards" aria-pressed="false" aria-label="boards" data-tip="boards · 1" aria-keyshortcuts="1"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3.5" y="4.5" width="7" height="6.5" rx="1.4"/><rect x="13.5" y="4.5" width="7" height="6.5" rx="1.4"/><rect x="3.5" y="13" width="7" height="6.5" rx="1.4"/><rect x="13.5" y="13" width="7" height="6.5" rx="1.4"/></svg><i class="bridge-dot" aria-hidden="true"></i></button>
+      <button type="button" class="bridge-btn" id="view-threads" data-view-go="threads" aria-pressed="true" aria-label="threads" data-tip="threads · 2" aria-keyshortcuts="2"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8.5 6.5h12M8.5 12h12M8.5 17.5h12"/><circle cx="4.5" cy="6.5" r="1.1"/><circle cx="4.5" cy="12" r="1.1"/><circle cx="4.5" cy="17.5" r="1.1"/></svg><i class="bridge-dot" aria-hidden="true"></i></button>
+      <button type="button" class="bridge-btn dash-open" id="dash-open" data-view-go="stats" aria-pressed="false" aria-label="stats" data-tip="stats · 3" aria-keyshortcuts="3"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 20h16M6.5 20v-6M11 20V9M15.5 20v-8.5M20 20V5"/></svg><i class="bridge-dot" aria-hidden="true"></i></button>
+    </div>
+    <div class="bridge-settings">
+      <button type="button" class="bridge-btn" id="menu-btn" aria-haspopup="menu" aria-expanded="false" aria-label="board settings" data-tip="settings · ," aria-keyshortcuts=","><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M12 2.8v2.6M12 18.6v2.6M2.8 12h2.6M18.6 12h2.6M5.5 5.5l1.8 1.8M16.7 16.7l1.8 1.8M5.5 18.5l1.8-1.8M16.7 7.3l1.8-1.8"/></svg><i class="bridge-dot" aria-hidden="true"></i></button>
+      <div role="menu" id="board-menu" hidden>
+        <button role="menuitem" data-menu="settings" aria-haspopup="dialog">Settings</button>
+        <button role="menuitem" data-menu="restart" title="Restart the local Board server process on the current code without pulling">restart board (same code)</button>
+        <button role="menuitem" data-menu="update" id="menu-update" hidden title="Fetch origin/main, run canary health check, fast-forward, and restart if needed">update &amp; restart (pull main)</button>
+        <button role="menuitem" data-menu="stop-all">stop all agents</button>
+        <div class="menu-note" id="menu-note" hidden></div>
+        <div class="menu-ver" id="menu-ver" hidden></div>
+      </div>
+    </div>
+  </nav>
+
   <main class="workspace">
     <div class="notice" id="notice" hidden></div>
     <div class="toolbar">
-      <div class="tabs" role="tablist" aria-label="filter threads">
+      <div class="tabs boards-tabs" role="tablist" aria-label="boards">
+        <button class="tab" role="tab" data-bf="all" aria-selected="true">boards<span class="n" id="n-boards">1</span></button>
+      </div>
+      <div class="tabs threads-tabs" role="tablist" aria-label="filter threads">
         <button class="tab" role="tab" data-f="need" aria-selected="true">needs you<span class="n" id="n-need">0</span></button>
         <button class="tab" role="tab" data-f="working" aria-selected="false">working<span class="n" id="n-working">0</span></button>
         <button class="tab" role="tab" data-f="paused" aria-selected="false">paused<span class="n" id="n-paused">0</span></button>
@@ -58,8 +82,14 @@
       <div class="toolbar-actions" id="toolbar-actions">
         <span class="confirm-inline" id="stop-confirm" hidden><span id="stop-confirm-msg"></span><button type="button" class="confirm-stop" id="stop-confirm-go">confirm stop</button><button type="button" class="confirm-cancel" id="stop-confirm-no">cancel</button></span>
         <button type="button" class="accept-button" id="accept-done" title="Close threads marked complete" disabled>accept</button>
-        <button type="button" class="view-switch dash-open" id="dash-open" aria-pressed="false" title="stats: threads per day, their size, and the decisions that reached you">stats</button>
+        <div class="finder" id="finder" role="search" aria-label="search and filter threads">
+          <label class="finder-search"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="10.5" cy="10.5" r="5.5"/><path d="M15 15l4.5 4.5"/></svg><span class="fc-sr">search threads</span><input type="search" id="thread-search" placeholder="search" autocomplete="off" spellcheck="false"></label>
+          <button type="button" class="finder-tags" id="filter-open" aria-haspopup="true" aria-expanded="false" aria-controls="filter-bar" title="filter by project tag or repository">tags<span class="n" id="filter-n" hidden></span></button>
+          <div class="filter-bar" id="filter-bar" role="group" aria-label="filter threads by project tag or repository" hidden></div>
+        </div>
         <button type="button" class="new-thread" id="new-thread" aria-haspopup="dialog" title="start a thread yourself: write what it should do">new thread</button>
+        <button type="button" class="view-switch morning-report-btn" id="morning-report-btn" aria-haspopup="dialog" aria-controls="morning-report-view" title="morning report: what merged, what needs a decision, what went stale">morning report</button>
+        <button type="button" class="new-thread new-board" id="new-board" aria-haspopup="dialog" title="create a new board">new board</button>
       </div>
       <div class="board-menu">
         <span class="upd-note" id="upd-note" hidden></span>
@@ -67,15 +97,6 @@
           <svg class="theme-moon" viewBox="0 0 24 24" aria-hidden="true"><path d="M20.985 12.486a9 9 0 1 1-9.473-9.472c.405-.022.617.44.402.784a6.25 6.25 0 0 0 8.268 8.268c.344-.215.806-.004.803.42"/></svg>
           <svg class="theme-sun" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M2 12h2m16 0h2M4.93 4.93l1.42 1.42m11.3 11.3 1.42 1.42M4.93 19.07l1.42-1.42m11.3-11.3 1.42-1.42"/></svg>
         </button>
-        <button id="menu-btn" aria-haspopup="menu" aria-expanded="false" title="board settings" aria-label="board settings">⚙</button>
-        <div role="menu" id="board-menu" hidden>
-          <button role="menuitem" data-menu="settings" aria-haspopup="dialog">Settings</button>
-          <button role="menuitem" data-menu="restart" title="Restart the local Board server process on the current code without pulling">restart board (same code)</button>
-          <button role="menuitem" data-menu="update" id="menu-update" hidden title="Fetch origin/main, run canary health check, fast-forward, and restart if needed">update &amp; restart (pull main)</button>
-          <button role="menuitem" data-menu="stop-all">stop all agents</button>
-          <div class="menu-note" id="menu-note" hidden></div>
-          <div class="menu-ver" id="menu-ver" hidden></div>
-        </div>
       </div>
     </div>
     <p class="tab-note" id="tab-note" hidden></p>
@@ -87,8 +108,8 @@
     <section class="fleet-canvas" id="fleet-canvas" hidden aria-label="fleet canvas"></section>
     <!-- stats: threads per day, their size, the decisions that reached the user, in place of the table (static/board.js, "stats") -->
     <section class="dash" id="dash" hidden aria-label="stats"><div class="dash-body" id="dash-body" aria-live="polite"></div></section>
-    <div class="canvas-head" id="canvas-head"><button type="button" class="view-switch morning-report-btn" id="morning-report-btn" aria-haspopup="dialog" aria-controls="morning-report-view" title="morning report: what merged, what needs a decision, what went stale">morning report</button></div>
-    <div class="filter-bar" id="filter-bar" role="group" aria-label="filter threads by project tag or repository" hidden></div>
+    <!-- boards: this board and its federated boards, left to right (static/board.js, "boards view") -->
+    <section class="boards-view" id="boards-view" aria-label="boards"><div class="boards-row" id="boards-row"></div></section>
     <div class="table-container">
       <table>
         <thead><tr><th>thread</th><th><span class="goal-heading">goal · where it stands<button id="group-batches" type="button" aria-pressed="false" aria-label="Group multi-thread batches" title="Group multi-thread batches"><svg viewBox="0 0 20 20" aria-hidden="true"><rect x="3" y="3" width="14" height="14" rx="2"/><path d="M6 7h8M6 10h8M6 13h8"/></svg></button></span></th><th>next</th><th>action</th><th>updated</th></tr></thead>
@@ -133,9 +154,14 @@
 <dialog class="who marked mr" id="morning-report-view" aria-labelledby="mr-h">
   <div class="who-head"><strong id="mr-h">morning report</strong><span class="mr-head-acts"><button type="button" class="button mr-refresh" id="mr-refresh" title="make a fresh report now">refresh</button><button type="button" class="qb" id="mr-close" aria-label="close" title="close">×</button></span></div>
   <p class="who-sum" id="mr-sum">loading the report…</p>
-  <div class="mr-kpis" id="mr-kpis" role="group" aria-label="report counts"></div>
-  <div class="filter-bar mr-tags" id="mr-tags" role="group" aria-label="filter the report by project tag" hidden></div>
-  <div class="who-body mr-body" id="mr-body" aria-live="polite"></div>
+  <div class="mr-kpis" id="mr-kpis" role="group" aria-label="fleet summary numbers against the previous period"></div>
+  <div class="who-body mr-body" id="mr-body" aria-live="polite">
+    <section class="mr-sec" data-mr-sec="features"><h3 class="who-h">what shipped <span class="n" id="mr-feats-n">0</span></h3><ul class="mr-feats" id="mr-feats"></ul></section>
+    <section class="mr-sec" data-mr-sec="incidents"><h3 class="who-h">bugs and incidents</h3><ul class="mr-incs" id="mr-inc"></ul></section>
+    <div class="filter-bar mr-tags" id="mr-tags" role="group" aria-label="filter the report by project tag" hidden></div>
+    <section class="mr-sec" data-mr-sec="boards"><h3 class="who-h">boards <span class="mr-hint">click a board for its threads, models, cost and open decisions</span></h3><ul class="mr-boards" id="mr-boards"></ul></section>
+    <p class="who-note" id="mr-pr-line"></p>
+  </div>
   <div class="who-foot" id="mr-foot"></div>
 </dialog>
 <dialog class="who marked nt" id="nt" aria-labelledby="nt-h">
@@ -148,6 +174,18 @@
     <label>other repositories in the cloud (owner/name, comma-separated)<input name="repos" id="nt-repos" autocomplete="off" spellcheck="false" placeholder="optional"></label>
     <label>project tags (comma-separated)<input name="tags" id="nt-tags" autocomplete="off" spellcheck="false" placeholder="optional, e.g. launch, q1"></label>
     <div class="nt-foot"><span id="nt-foot" role="status"></span><button type="submit" class="view-switch" id="nt-go">start</button></div>
+  </form>
+</dialog>
+
+<dialog class="who marked nt nb" id="nb" aria-labelledby="nb-h">
+  <div class="who-head"><strong id="nb-h">new board</strong><button class="qb" id="nb-x" aria-label="close" title="close">✕</button></div>
+  <form class="nt-form" id="nb-form">
+    <label>name<input name="name" id="nb-name" required maxlength="40" autocomplete="off" spellcheck="false" placeholder="e.g. research"></label>
+    <label>folder<input name="cwd" id="nb-cwd" list="nb-folders" autocomplete="off" spellcheck="false" placeholder="where the new board lives"></label>
+    <datalist id="nb-folders"></datalist>
+    <label>joins<select name="role" id="nb-role"><option value="standalone">nothing: a standalone board</option><option value="peer">this board's fleet, as a peer</option></select></label>
+    <label>notes<textarea name="notes" id="nb-notes" rows="3" placeholder="optional: what it is for"></textarea></label>
+    <div class="nt-foot"><span id="nb-foot" role="status">a setup thread creates it and asks you for anything it needs.</span><button type="submit" class="view-switch" id="nb-go">create board</button></div>
   </form>
 </dialog>
 

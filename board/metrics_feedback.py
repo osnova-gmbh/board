@@ -512,13 +512,25 @@ def span_counts(tr: Traces, lo: float, hi: float) -> Row:
     first_run: dict[str, float] = {}
     for r in work_runs:
         first_run.setdefault(str(r["thread"]), r["at"])
+    completed = {str(d.get("thread")) for d in decisions if d.get("decision") == "complete" and str(d.get("thread")) in work}
+    models: dict[str, Row] = {}
+    for r in runs:
+        m = models.setdefault(textrules.short(str(r.get("model") or "unknown"), 60), {"runs": 0, "tokens": 0, "spend_usd": 0.0, "threads": set()})
+        m["runs"] += 1
+        m["tokens"] += _run_tokens(r)[0]
+        m["spend_usd"] += _run_spend(r)
+        if _is_work(str(r.get("thread") or ""), r.get("kind")):
+            m["threads"].add(str(r["thread"]))
     cycles = sorted(d["_at"] - first_run[str(d["thread"])] for d in decisions
                     if d.get("decision") == "complete" and str(d.get("thread")) in first_run
                     and d["_at"] >= first_run[str(d["thread"])])
     agent_hours = sum(max(0.0, min(float(_num(r.get("end")) or r["at"]), hi) - r["at"]) for r in runs) / 3600
     return {
         "from": lo, "to": hi, "days": round(max((hi - lo) / 86400, 1e-9), 4),
-        "work_threads": len(work), "work_decisions": len(work_events), "decisions_by": dict(by_reason),
+        "work_threads": len(work), "completed_threads": len(completed), "work_decisions": len(work_events),
+        "decisions_by": dict(by_reason),
+        "models": {k: {"runs": v["runs"], "tokens": v["tokens"], "spend_usd": round(v["spend_usd"], 6), "threads": len(v["threads"])}
+                   for k, v in sorted(models.items(), key=lambda kv: -kv[1]["tokens"])[:20]},
         "all_decisions": len(events),
         "first_pass_green_num": int(fpg.get("numerator") or 0), "first_pass_green_den": int(fpg.get("denominator") or 0),
         "clean_pr_spend_usd": round(float(cost.get("numerator") or 0.0), 6), "clean_merged_prs": int(cost.get("denominator") or 0),
@@ -619,7 +631,7 @@ def peer_collectors(runtime: Any = None) -> list[PeerMetricsCollector]:
     return out
 
 
-_NUMERIC_COUNTS = ("work_threads", "work_decisions", "all_decisions", "first_pass_green_num", "first_pass_green_den",
+_NUMERIC_COUNTS = ("work_threads", "completed_threads", "work_decisions", "all_decisions", "first_pass_green_num", "first_pass_green_den",
                    "clean_pr_spend_usd", "clean_merged_prs", "work_turns", "turn_threads", "work_tokens", "token_threads",
                    "cache_write_tokens", "spend_usd", "work_spend_usd", "spend_threads", "runs", "agent_hours",
                    "review_results", "review_must", "rework_threads", "failovers", "cycle_count")
@@ -627,6 +639,17 @@ _NUMERIC_COUNTS = ("work_threads", "work_decisions", "all_decisions", "first_pas
 
 def _clean_id(value: Any) -> str:
     return textrules.short(re.sub(r"[^\w.:@-]+", "-", fence.clean(str(value or ""), fence.new_marker())).strip("-") or "peer", 64)
+
+
+def _clean_models(raw: Any) -> list[Row]:
+    """A board's per-model counts as a short list, busiest first (a peer's names are untrusted: cleaned and capped)."""
+    out: list[Row] = []
+    if isinstance(raw, dict):
+        for name, v in raw.items():
+            if isinstance(v, dict):
+                out.append({"model": _clean_id(name), "runs": int(_num(v.get("runs")) or 0), "tokens": int(_num(v.get("tokens")) or 0),
+                            "spend_usd": round(float(_num(v.get("spend_usd")) or 0.0), 4), "threads": int(_num(v.get("threads")) or 0)})
+    return sorted(out, key=lambda m: -m["tokens"])[:20]
 
 
 def _sum_counts(parts: list[Row], lo: float, hi: float) -> Row:
@@ -669,6 +692,7 @@ def aggregate_federated_metrics(collectors: list[PeerMetricsCollector] | None = 
         parts.append(counts)
         k = derive(counts)
         boards.append({"board_id": bid, "counts": {x: counts.get(x) for x in _NUMERIC_COUNTS if x in counts},
+                       "models": _clean_models(counts.get("models")),
                        "decider": counts.get("decider") or {}, "kpis": k,
                        "medianCycleSeconds": k["medianCycleSeconds"], "cycleCount": int(counts.get("cycle_count") or 0)})
     fleet = _sum_counts(parts, lo, hi)

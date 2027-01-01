@@ -4,6 +4,7 @@ import pathlib
 import sqlite3
 import sys
 import tempfile
+import threading
 import unittest
 
 TMP = pathlib.Path(tempfile.mkdtemp(prefix="board-super-agent-"))
@@ -13,7 +14,7 @@ sys.path.insert(0, str(HERE))
 for _name in [n for n in sys.modules if n == "board" or n.startswith("board.")]:
     del sys.modules[_name]
 
-from board import config, db, fleet, multi_orch, result_cards, store, super_agent, threads, web
+from board import config, db, fleet, multi_orch, result_cards, store, super_agent, super_playbook, threads, web
 
 assert config.DATA == TMP, "tests must never touch the real data folder"
 
@@ -519,3 +520,117 @@ class TestSuperPrimaryChannel(unittest.TestCase):
         for key in ("critical_alerts", "needs_you_triage", "orchestrators_summary"):
             self.assertIn(key, chat)
         self.assertLessEqual(len(super_agent.get_chat(limit=1000)["messages"]), super_agent.MAX_CHAT_TURNS)
+
+    # -- 6. the playbook in the chat: delegation, sketch-first, waves, cleanup, receipts, crisp replies
+    def test_chat_follows_the_playbook(self):
+        store.procs["ORCH"] = object()                # ORCH is mid-run: routed work queues behind it, nothing starts
+        try:
+            out = super_agent.post_chat("implement a retry queue for flaky cloud starts")
+            self.assertEqual(out["intent"], "route")
+            self.assertIn("/#ORCH", out["reply"])
+            out = super_agent.post_chat("steer: keep it behind a setting")
+            self.assertEqual(out["intent"], "steer")
+            out = super_agent.post_chat("restyle the Super header on mobile")
+            self.assertEqual(out["intent"], "sketch-gate")
+            self.assertIn("three options", out["reply"])
+            out = super_agent.post_chat("restyle the Super header: go with option 2")
+            self.assertEqual(out["intent"], "route")
+        finally:
+            store.procs.pop("ORCH", None)
+        with store.lock:
+            orch_texts = [m["text"] for m in store.state["messages"] if m.get("thread") == "ORCH"]
+        self.assertTrue(any("retry queue" in t and t.startswith("From the user, via Super") for t in orch_texts))
+        self.assertTrue(any(t.startswith("Steer from the user") and "behind a setting" in t for t in orch_texts))
+        self.assertFalse(any("header on mobile" in t for t in orch_texts), "no UI edit before a sketch is picked")
+        self.assertTrue(any("option 2" in t for t in orch_texts))
+
+        out = super_agent.post_chat("wave: T1 board/a.py board/b.py; T2 board/c.py; T3 board/a.py")
+        self.assertEqual(out["intent"], "wave")
+        self.assertIn("2 wave(s), zero file conflicts: wave 1: T1, T2 · wave 2: T3", out["reply"])
+
+        out = super_agent.post_chat("cleanup")
+        self.assertEqual(out["intent"], "cleanup")
+        self.assertIn("Nothing to clean up", out["reply"])
+        self._needs_you_board()
+        out = super_agent.post_chat("clean up please")
+        self.assertEqual(out["intent"], "cleanup")
+        self.assertIn("settled 2 routine item(s)", out["reply"])
+        self.assertIn("/#T10", out["reply"])
+        self.assertIn("Receipt: cleanup", out["reply"])
+        out = super_agent.post_chat("rules")
+        self.assertIn("sketch-first", out["reply"])
+        for m in super_agent.get_chat(limit=200)["messages"]:
+            if m["role"] == "super":
+                self.assertLessEqual(len(m["text"]), super_playbook.MAX_REPLY_CHARS)
+
+    # -- 7. rapid messages are answered strictly in order, one reply each
+    def test_concurrent_messages_are_answered_in_arrival_order(self):
+        texts = [f"status {i}" for i in range(12)]
+        results: list[dict] = []
+        lock = threading.Lock()
+        start = threading.Barrier(len(texts))
+
+        def send(text):
+            start.wait()
+            res = super_agent.post_chat(text)
+            with lock:
+                results.append(res)
+
+        workers = [threading.Thread(target=send, args=(t,)) for t in texts]
+        for w in workers:
+            w.start()
+        for w in workers:
+            w.join(60)
+        self.assertEqual(len(results), len(texts))
+        msgs = super_agent.get_chat(limit=200)["messages"]
+        self.assertEqual([m["role"] for m in msgs], ["user", "super"] * len(texts))
+        seqs = []
+        for user, reply in zip(msgs[::2], msgs[1::2], strict=True):
+            self.assertEqual(reply["meta"]["reply_to"], user["id"])
+            self.assertEqual(reply["meta"]["seq"], user["meta"]["seq"])
+            seqs.append(user["meta"]["seq"])
+        self.assertEqual(seqs, sorted(seqs))
+        self.assertEqual(sorted(m["text"] for m in msgs[::2]), sorted(texts))
+        self.assertTrue(any(r["queued_ms"] > 0 for r in results))
+
+    # -- 8. forks: their own branch, isolated from the main channel and each other (real HTTP)
+    def test_forks_are_isolated_branches(self):
+        _post("/api/super/chat", {"text": "status"})
+        code, out = _post("/api/super/chat", {"text": "round"})
+        self.assertEqual(code, 200, out)
+        self.assertEqual(out["intent"], "round")
+        first_reply = out["chat"]["messages"][1]["id"]
+        code, fa = _post("/api/super/chat/fork", {"label": "plan a"})
+        self.assertEqual(code, 200, fa)
+        self.assertEqual(fa["fork"]["turns"], 4)
+        code, fb = _post("/api/super/chat/fork", {"from_turn": first_reply, "label": "plan b"})
+        self.assertEqual(code, 200, fb)
+        self.assertEqual(fb["fork"]["turns"], 2)
+        a, b = fa["fork"]["id"], fb["fork"]["id"]
+
+        code, out = _post("/api/super/chat", {"text": "only in fork a", "fork": a})
+        self.assertEqual(code, 200, out)
+        self.assertEqual(out["chat"]["fork"], a)
+        code, out = _post("/api/super/chat", {"text": "go active", "fork": b})
+        self.assertEqual(out["intent"], "fork-plan")
+        self.assertEqual(super_agent.get_mode(), "shadow", "a fork never changes the board")
+
+        main = super_agent.get_chat(limit=200)
+        fork_a = super_agent.get_chat(limit=200, fork=a)
+        fork_b = super_agent.get_chat(limit=200, fork=b)
+        self.assertEqual(len(main["messages"]), 4)
+        self.assertNotIn("only in fork a", " ".join(m["text"] for m in main["messages"]))
+        self.assertNotIn("only in fork a", " ".join(m["text"] for m in fork_b["messages"]))
+        self.assertEqual(len(fork_a["messages"]), 6)
+        self.assertEqual(len(fork_b["messages"]), 4)
+        self.assertEqual({f["id"] for f in main["forks"]}, {a, b})
+
+        code, _ = _post("/api/super/chat", {"text": "hi", "fork": "fk_missing"})
+        self.assertEqual(code, 404)
+        code, _ = _post("/api/super/chat/fork", {"from_turn": "sc_missing"})
+        self.assertEqual(code, 404)
+        code, _, _ = _post.request("/api/super/chat?fork=fk_missing")
+        self.assertEqual(code, 404)
+        code, out = _post("/api/super/chat/fork", {"drop": a})
+        self.assertEqual(code, 200, out)
+        self.assertEqual([f["id"] for f in super_agent.get_chat()["forks"]], [b])
