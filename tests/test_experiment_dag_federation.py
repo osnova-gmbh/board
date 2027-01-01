@@ -280,7 +280,7 @@ class LiveFederationTests(unittest.TestCase):
     def thread_ids(self, arm: str) -> set[str]:
         return set(self.adapter(arm)._state())
 
-    def test_federated_arms_on_two_boards_via_threads_new_fallback_harvest_real_metrics(self) -> None:
+    def test_federated_arms_on_two_boards_via_dag_dispatch_harvest_real_metrics(self) -> None:
         spec = spec_from_dict(bundle_raw())
         tasks = [{"id": "t1", "title": "first", "prompt": "Do the first step."},
                  {"id": "t2", "title": "second", "prompt": "Do the second step.", "depends_on": ["t1"]}]
@@ -289,7 +289,8 @@ class LiveFederationTests(unittest.TestCase):
         res = run_dag_experiment(spec, tasks, adapter=fed, ledger_path=self.ledger, exp_dir=self.tmp / "exp", timeout_s=120)
         self.assertNotEqual(res.verdict, "invalid", res.reason)
         nums = res.numbers
-        self.assertEqual(nums["routes"], {"small": "threads/new", "big": "threads/new"})
+        # the board has /api/dag/dispatch (board/dag_dispatch.py): each arm goes there natively, no per-wave fallback
+        self.assertEqual(nums["routes"], {"small": "dag/dispatch", "big": "dag/dispatch"})
         for arm, board in (("small", "b1"), ("big", "b2")):
             new = self.thread_ids(board) - before[board]
             self.assertEqual(set(nums["threads"][arm].values()), new, f"{arm} threads live on {board} only")
