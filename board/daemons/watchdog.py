@@ -25,7 +25,7 @@ import time
 from typing import Any
 import uuid
 
-from board.db import SqliteBoardStore
+from board.db import SqliteBoardStore, message_finished
 from . import leases
 from .detached import inspect_process, read_process_start_ns, spawn_detached, tail_log_chunk, terminate_detached
 from .leases import LeaseConflictKind, RunLease, clock_ms
@@ -450,13 +450,14 @@ def active_watchdog_thread_ids(repo: Any) -> set[str]:
     return {tid for tid, lease in view.latest.items() if lease.state == "running" and lease.run_id not in view.dead}
 
 
-def _run_message(messages: list[Any], tid: str, run_id: str) -> dict[str, Any] | None:
-    tagged = next((m for m in reversed(messages) if isinstance(m, dict) and m.get("thread") == tid
-                   and m.get("watchdogRun") == run_id), None)
-    if tagged is not None:
-        return tagged
+def _tagged_message(messages: list[Any], tid: str, run_id: str) -> dict[str, Any] | None:
     return next((m for m in reversed(messages) if isinstance(m, dict) and m.get("thread") == tid
-                 and m.get("state") not in ("deleted", "queued")), None)
+                 and m.get("watchdogRun") == run_id), None)
+
+
+def _latest_message(messages: list[Any], tid: str) -> dict[str, Any] | None:
+    return next((m for m in reversed(messages) if isinstance(m, dict) and m.get("thread") == tid
+                 and m.get("state") != "deleted"), None)
 
 
 def _summary(lease: RunLease, snap: dict[str, Any]) -> str:
@@ -490,12 +491,29 @@ def apply_run_lease_view(view: RunLeaseView | None, state: dict[str, Any], cut_o
                 target.pop(key)
                 changed = True
 
+    def append(tid: str, lease: RunLease, **values: Any) -> None:
+        nonlocal changed
+        messages.append({"id": f"wd-{lease.run_id}", "thread": tid, "from": "board",
+                         "text": f"board-watchdog run {lease.run_id}", "at": _now_stamp(),
+                         "watchdogRun": lease.run_id, **values})
+        changed = True
+
     for tid, lease in view.latest.items():
         t = threads.get(tid)
         if not isinstance(t, dict):
             continue
-        m = _run_message(messages, tid, lease.run_id)
-        cut_off = bool(m and cut_off_answer and m.get("answer") == cut_off_answer)
+        tagged = _tagged_message(messages, tid, lease.run_id)
+        latest = None if tagged is not None else _latest_message(messages, tid)
+        # a persisted finished message is immutable (board.db.FinishedMessageConflict): never touch one
+        m: dict[str, Any] | None = tagged
+        if m is None and latest is not None and not message_finished(latest) \
+                and latest.get("state") in ("running", "intake", "queued", "stopped"):
+            m = latest
+        if m is not None and message_finished(m):
+            m = None
+        run_msg_id = f"wd-{lease.run_id}"
+        known = tagged is not None or any(isinstance(x, dict) and x.get("id") == run_msg_id for x in messages)
+
         if lease.state == "running":
             managed.add(tid)
             if lease.run_id not in view.dead:
@@ -504,15 +522,16 @@ def apply_run_lease_view(view: RunLeaseView | None, state: dict[str, Any], cut_o
             put(t, run="running", status="working", pid=lease.agent_pid, agentStartNs=lease.agent_start_ns,
                 log=lease.log_path, runId=lease.run_id, watchdogId=lease.watchdog_id)
             drop(t, "pidStarted", "cutOff")
-            if m is not None and (m.get("state") in ("running", "intake", "queued") or cut_off
-                                  or m.get("watchdogRun") == lease.run_id):
-                if cut_off:
+            if m is not None:
+                if cut_off_answer and m.get("answer") == cut_off_answer:
                     drop(m, "answer", "answeredAt")
                 put(m, state="running", watchdogRun=lease.run_id)
+            elif not known and messages is raw_messages:
+                append(tid, lease, state="running")
             continue
         if lease.state not in TERMINAL:
             continue
-        mine = t.get("runId") == lease.run_id or bool(m and m.get("watchdogRun") == lease.run_id)
+        mine = t.get("runId") == lease.run_id or tagged is not None
         if not mine:
             continue
         managed.add(tid)
@@ -521,14 +540,15 @@ def apply_run_lease_view(view: RunLeaseView | None, state: dict[str, Any], cut_o
             if t.get("status") == "working":
                 put(t, status="need")
             drop(t, "pid", "agentStartNs", "watchdogId")
-        if t.get("cutOff") and (m is None or t.get("cutOff") == m.get("id")):
-            drop(t, "cutOff")
-        if m is not None and (m.get("state") in ("running", "intake") or cut_off):
-            final = {"completed": "answered", "failed": "failed", "cancelled": "stopped"}[lease.state]
-            put(m, state=final, answer=_summary(lease, view.snapshots.get(lease.run_id, {})),
-                answeredAt=m.get("answeredAt") if not cut_off and m.get("answeredAt") else _now_stamp(),
+        drop(t, "cutOff")
+        final = {"completed": "answered", "failed": "failed", "cancelled": "stopped"}[lease.state]
+        summary = _summary(lease, view.snapshots.get(lease.run_id, {}))
+        if m is not None:
+            put(m, state=final, answer=summary, answeredAt=m.get("answeredAt") or _now_stamp(),
                 watchdogRun=lease.run_id, lastEventSeq=lease.last_event_seq)
             drop(m, "live")
+        elif not known and t.get("runId") == lease.run_id and messages is raw_messages:
+            append(tid, lease, state=final, answer=summary, answeredAt=_now_stamp(), lastEventSeq=lease.last_event_seq)
     return RunLeaseSync(frozenset(managed), frozenset(active), changed)
 
 
