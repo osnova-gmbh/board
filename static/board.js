@@ -3812,7 +3812,24 @@ ${note}${d.scorecard?"</details>":""}
   function dashTag(){ const box=$("dash-body"); if(!box) return;
     for(const el of box.children){ if(el.id==="dash-cy") el.dataset.stab="latency"; else if(el.classList.contains("sc-runs")) el.dataset.stab="performance";
       else if(el.classList.contains("sc")) for(const c of el.children) c.dataset.stab=DASH_EVIDENCE_TAB[c.dataset.evidence]||"overview"; } }
+  const statsPrefix="#plugin/stats/";
+  function statsRoute(){
+    const hash=location.hash;
+    if(!hash.startsWith(statsPrefix)) return "";
+    const slug=hash.slice(statsPrefix.length);
+    if(slug==="morning-report") return "morning";
+    return DASH_TABS.includes(slug)?slug:"";
+  }
+  function followStatsRoute(){
+    const tab=statsRoute();
+    if(tab){
+      dashTab=tab;
+      if(dashOn) dashTabSet(tab);
+      else dashShow(true);
+    }else if(dashOn) dashShow(false);
+  }
   function dashTabSet(t){ if(!DASH_TABS.includes(t)) t="overview"; dashTab=t;
+    if(dashOn) history.replaceState(null,"",statsPrefix+(t==="morning"?"morning-report":t));
     const s=$("dash"); if(s) s.dataset.tab=t;
     document.querySelectorAll(".stats-tabs [data-stab-go]").forEach(b=>b.setAttribute("aria-selected",String(b.dataset.stabGo===t)));
     const m=$("dash-morning"); if(m) m.hidden=t!=="morning";
@@ -3845,6 +3862,7 @@ ${note}${d.scorecard?"</details>":""}
     catch(e){ if(seq===dashSeq) box.innerHTML=`<div class="empty"><strong>couldn't load the numbers</strong><p>${esc(e.message||String(e))}</p></div>`; }
     finally{ if(seq===dashSeq) box.removeAttribute("aria-busy"); } }
   function dashShow(on){ dashOn=!!on; const s=$("dash"), b=$("dash-open"); if(!s) return;
+    if(!dashOn&&statsRoute()) history.replaceState(null,"",location.pathname+location.search);
     s.hidden=!dashOn; document.body.classList.toggle("in-dash",dashOn);
     mainView=dashOn?"stats":(mainView==="stats"?"threads":mainView); syncView();
     dashKeep();
@@ -3858,7 +3876,9 @@ ${note}${d.scorecard?"</details>":""}
       if(["day","week"].includes(q.period)) dashQ.period=q.period;
       if(DASH_DIMS.some(d=>d[0]===q.by)) dashQ.by=q.by;
       for(const [k] of DASH_DIMS) if(q.f&&typeof q.f[k]==="string") dashQ.f[k]=q.f[k];
-      dashShow(true); }
+    }
+    window.addEventListener("hashchange",followStatsRoute);
+    if(statsRoute()||kept?.on){ dashTab=statsRoute()||dashTab; dashShow(true); }
     const tabs=document.querySelector(".toolbar .threads-tabs"); if(tabs) tabs.addEventListener("click",e=>{ if(dashOn&&e.target.closest(".tab")) dashShow(false); },true);
     const stabs=document.querySelector(".toolbar .stats-tabs"); if(stabs){
       stabs.addEventListener("click",e=>{ const t=e.target.closest("[data-stab-go]"); if(t) dashTabSet(t.dataset.stabGo); });
