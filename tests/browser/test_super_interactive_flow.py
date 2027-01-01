@@ -3,6 +3,7 @@
 with a steering note in the middle, then forks. Checked from the board's own record and the page:
 - every message gets exactly one reply, in the order sent, and the conversation goes on normally after the burst;
 - a fork keeps its own messages: nothing leaks into the main channel (API and page) or a sibling fork;
+- the composer keeps saying "write to Super" while messages are in flight, on the phone too;
 - reply and fork latencies are measured (p50/p95) and stay within generous bounds;
 - each viewport leaves a .webm video and burst screenshots for a vision critique; 0 console/page errors, 0px overflow.
 Output goes to BOARD_SUPER_SOAK_OUT (a folder) when set, else to the e2e output folder.
@@ -52,6 +53,10 @@ def test_simulated_human_chats_with_super_queue_steer_fork_and_video(tmp_path):
     for v in report["viewports"]:
         assert v["errors"] == [], v["errors"]
         assert v["overflow_px"] == 0, v
+        # the composer keeps naming Super while messages are in flight (a board update used to put ORCH's name back)
+        held = v["composer_placeholders"]
+        assert len(held) >= len(soak.SLOW_MESSAGES) + 5 + 2, held
+        assert set(held) == {soak.SUPER_PLACEHOLDER}, held
         conv = v["conversation"]
         assert conv["ok"], conv["problems"]
         assert conv["turns"] >= 2 * (len(soak.SLOW_MESSAGES) + 4 + 1 + 1), conv

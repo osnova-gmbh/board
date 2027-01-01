@@ -2728,7 +2728,8 @@
   // orchestrator instead" link (8 Dec, the user: not needed; pick the orchestrator on the right). no "sent to ..."
   // line after a send either (9 Dec, the user: not wanted)
   const toLabel=t=>{ if(!t) return ""; if(isOrch(t)) return "to the orchestrator"; const s=String(t.title||"").replace(/\s+/g," ").trim(); return "to "+t.id+(s?" · "+(s.length>40?s.slice(0,39).trimEnd()+"…":s):""); };
-  const toPlace=t=>!t ? "pick a thread on the right" : t.driver!=="board"&&!isOrch(t) ? "not run from the board yet" : "write "+toLabel(t);
+  // in the Super channel the box writes to Super: a state update (render) must not put the orchestrator's name back
+  const toPlace=t=>!t ? "pick a thread on the right" : typeof superChannelOn==="function"&&superChannelOn(t) ? "write to Super" : t.driver!=="board"&&!isOrch(t) ? "not run from the board yet" : "write "+toLabel(t);
   function renderTo(t){ const box=$("composer"); if(box) box.classList.toggle("to-thread",!!t&&!isOrch(t));
     const ta=$("msg"); if(ta&&ta.placeholder!==toPlace(t)) ta.placeholder=toPlace(t); }
   // ---- drafts, one per thread (8 Dec: words typed for one thread stayed in the box on every other thread and read
