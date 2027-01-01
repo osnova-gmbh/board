@@ -693,7 +693,7 @@ def _path_matches_patterns(path: str, patterns: list[str]) -> bool:
     for pat in patterns:
         if pat == "*" or pat == "/*":
             return True
-        if fnmatch.fnmatch(norm, pat):
+        if fnmatch.fnmatchcase(norm, pat):  # never case-folded (fnmatch.fnmatch folds case on Windows)
             return True
         if pat.endswith("/*") and (norm == pat[:-2] or norm.startswith(pat[:-1])):
             return True
