@@ -1323,3 +1323,7 @@ body:not([data-main-view="boards"]) :is(.boards-tabs,#boards-view,#new-board){di
   .frame.rchat-open{grid-template-columns:none}
   .rchat{position:static;height:calc(100dvh - 56px - var(--foot-h,150px));min-height:220px;margin-right:0;padding:14px 14px 8px}
 }
+/* new board: the sandbox's preview settings sit in one row under "runs on" */
+.nb-sandbox{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px}
+.nb-sandbox[hidden],#nb-size-l[hidden]{display:none}
+@media (max-width:520px){.nb-sandbox{grid-template-columns:1fr}}

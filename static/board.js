@@ -3913,14 +3913,17 @@ ${note}${d.scorecard?"</details>":""}
       open.onclick=async()=>{ say(NOTE,false); if(!dlg.open) dlg.showModal(); $("nb-name").focus();
         try{ const r=await fetch("/api/folders",{cache:"no-store"}); if(r.ok){ const info=await r.json(); list.innerHTML=folderOptions(info); if(!cwd.value) cwd.value=info.default||""; } }catch(_){} };
       $("nb-x").onclick=()=>dlg.close();
+      const backend=$("nb-backend"), syncBackend=()=>{ const box=backend.value==="sandbox"; $("nb-sandbox").hidden=!box; $("nb-size-l").hidden=box; };
+      backend.onchange=syncBackend; form.addEventListener("reset",()=>setTimeout(syncBackend));
       let making=false;
       form.onsubmit=async e=>{ e.preventDefault(); if(making) return;
         const f=Object.fromEntries(new FormData(form)), name=String(f.name||"").trim(); if(!name){ say("give the board a name",true); return; }
-        const where=String(f.cwd||"").trim(), peer=f.role==="peer", notes=String(f.notes||"").trim();
-        const text=`set up a new board named "${name}"${where?` in the folder ${where}`:""}, `+(peer?"joined to this board's fleet as a peer (federation).":"as a standalone board.")
-          +" use the board's own setup and federation docs, never put a key or token into a file in git, and ask me for anything you need."+(notes?`\n\nwhat it is for: ${notes}`:"");
+        const where=String(f.cwd||"").trim();
+        // the server checks the spec (board/provisioner.py) and writes the setup thread's first message from it
+        const provision={name,backend:f.backend,role:f.role,cwd:where,notes:String(f.notes||"").trim()};
+        if(f.backend==="sandbox") Object.assign(provision,{vcpu:f.vcpu,memory_gib:f.memory_gib,idle_stop_minutes:f.idle_stop_minutes}); else provision.size=f.size;
         making=true; go.disabled=true; say("creating…",false);
-        try{ const body={via:"typed",first_message:text,tags:"boards"}; if(where) body.cwd=where;
+        try{ const body={via:"typed",provision,tags:"boards"}; if(where) body.cwd=where;
           const j=await post("/api/threads/new",body,SLOW_WAIT); form.reset(); dlg.close();
           status(`board "${name}": setup thread ${j.thread||j.id||""} started`.trim(),false); }
         catch(err){ say(err.message,true); } finally{ making=false; go.disabled=false; } };
