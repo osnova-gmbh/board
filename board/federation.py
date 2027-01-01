@@ -236,7 +236,7 @@ def load_config(
 
     for item in peer_items:
         pid = str(item.get("board_id") or "").strip().lower()
-        if not pid or not BOARD_ID_RE.match(pid):
+        if pid == board_id or not BOARD_ID_RE.match(pid):
             continue
         raw_pcreds = rt_peers.get(pid)
         pcreds: dict[str, Any] = raw_pcreds if isinstance(raw_pcreds, dict) else {}
@@ -436,7 +436,7 @@ class OutboxWorker:
         now: datetime | None = None,
     ) -> dict[str, Any]:
         """Select a healthy VPS peer using fleet quota digests and enqueue the command (or raise DispatchThrottledError)."""
-        decision = quota_manager.select_dispatch_target(self.peers, mirror=mirror, exclude=exclude, now=now)
+        decision = quota_manager.select_dispatch_target(self.peers, cloud_claude=_needs_claude(payload), mirror=mirror, exclude=exclude, now=now)
         chosen = decision.get("board_id")
         if decision.get("throttled") or not isinstance(chosen, str) or not chosen:
             raise DispatchThrottledError(decision)
@@ -801,6 +801,15 @@ class FleetMirror:
 
 # ---- Opt-In 1-Minute Fleet Quota Digests & Dispatch Throttling / Rebalancing --------------------------------------
 
+def _needs_claude(payload: dict[str, Any]) -> bool:
+    return bool(payload.get("cloud")) and (payload.get("cloudProvider") or payload.get("engine") or "claude") == "claude"
+
+
+def _probe_failed(digest: dict[str, Any]) -> bool:
+    probe = digest.get("cloud_claude")
+    return isinstance(probe, dict) and probe.get("healthy") is False
+
+
 class QuotaDigestManager:
     """Opt-in 1-minute spend/quota roll-up digests for fleet-wide throttling and dispatch rebalancing."""
 
@@ -933,6 +942,8 @@ class QuotaDigestManager:
             spend_1m_override=spend_1m_override,
             spend_1h_override=spend_1h_override,
         )
+        from . import cloudhelper
+        digest["cloud_claude"] = cloudhelper.health()
         self.repository.put_fed_kv("@fed:quota_local", digest)
         seq = self.repository.emit_change(
             BOARD_SUMMARY_THREAD,
@@ -965,6 +976,7 @@ class QuotaDigestManager:
         self,
         peers: dict[str, PeerTarget],
         *,
+        cloud_claude: bool = False,
         mirror: FleetMirror | None = None,
         exclude: set[str] | tuple[str, ...] = (),
         now: datetime | None = None,
@@ -991,6 +1003,10 @@ class QuotaDigestManager:
                 eval_entry = {"board_id": bid, "eligible": True, "throttle_state": "green", "quota_pressure": 0.0, "active_runs": 0}
                 evaluations.append(eval_entry)
                 scored.append((0, 0.0, 0, bid, eval_entry))
+                continue
+
+            if cloud_claude and _probe_failed(digest):
+                evaluations.append({"board_id": bid, "eligible": False, "reason": "cloud_claude_unavailable"})
                 continue
 
             gen_dt = _parse_utc(str(digest.get("generated_at") or ""))
@@ -1293,7 +1309,11 @@ def start_if_enabled() -> FederationRuntime | None:
         if _active_runtime is not None:
             return _active_runtime
         rt = FederationRuntime(cfg, repo)
-        rt.start()
+        try:
+            rt.start()
+        except Exception:
+            rt.stop()
+            raise
         _active_runtime = rt
         return rt
 
@@ -1469,6 +1489,8 @@ def place_on_node(node: str, title: str, text: str, *, engine: str = "", thread_
     payload: dict[str, Any] = {"title": " ".join(str(title or "").split())[:200], "cloud": True}
     if engine:
         payload["engine"] = engine
+    if _needs_claude(payload) and _probe_failed(rt.quota.fleet_quota_digests().get(node, {})):
+        raise PlacementError("Cloud Claude unavailable: check fleet health and refresh OAuth or update the CLI")
     made = rt.outbox.enqueue(node, tid, "thread.create", payload, expected_rev=0, request_id=f"place-{tid}")
     sent = rt.outbox.enqueue(node, tid, "thread.send", {"text": text}, expected_rev=1, request_id=f"place-{tid}-first")
     rt.outbox.drain_target(node)
