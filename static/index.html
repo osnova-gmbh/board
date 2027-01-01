@@ -85,7 +85,7 @@
     <div class="notice" id="notice" hidden></div>
     <div class="toolbar">
       <div class="tabs boards-tabs" role="tablist" aria-label="boards">
-        <button class="tab" role="tab" data-bf="all" aria-selected="true">boards<span class="n" id="n-boards">1</span></button>
+        <button class="tab" role="tab" data-bf="all" aria-selected="true">all boards<span class="n" id="n-boards">1</span></button>
       </div>
       <div class="tabs threads-tabs" role="tablist" aria-label="filter threads">
         <button class="tab" role="tab" data-f="need" aria-selected="true">needs you<span class="n" id="n-need">0</span></button>
@@ -198,6 +198,13 @@
     <label>name<input name="name" id="nb-name" required maxlength="40" autocomplete="off" spellcheck="false" placeholder="e.g. research"></label>
     <label>folder<input name="cwd" id="nb-cwd" list="nb-folders" autocomplete="off" spellcheck="false" placeholder="where the new board lives"></label>
     <datalist id="nb-folders"></datalist>
+    <label>runs on<select name="backend" id="nb-backend"><option value="vps">a VPS: a board that stays up</option><option value="sandbox">a sandbox: a burst board (preview)</option></select></label>
+    <label id="nb-size-l">size<select name="size" id="nb-size"><option value="small">small · 2 vCPU, 4 GB</option><option value="medium">medium · 4 vCPU, 8 GB</option><option value="large">large · 8 vCPU, 16 GB</option></select></label>
+    <div class="nb-sandbox" id="nb-sandbox" hidden>
+      <label>vCPU<input type="number" name="vcpu" id="nb-vcpu" min="1" max="4" value="2" inputmode="numeric"></label>
+      <label>memory (GiB)<input type="number" name="memory_gib" id="nb-mem" min="1" max="8" value="4" inputmode="numeric"></label>
+      <label>stops when idle (min)<input type="number" name="idle_stop_minutes" id="nb-idle" min="0" max="240" value="5" inputmode="numeric"></label>
+    </div>
     <label>joins<select name="role" id="nb-role"><option value="standalone">nothing: a standalone board</option><option value="peer">this board's fleet, as a peer</option></select></label>
     <label>notes<textarea name="notes" id="nb-notes" rows="3" placeholder="optional: what it is for"></textarea></label>
     <div class="nt-foot"><span id="nb-foot" role="status">a setup thread creates it and asks you for anything it needs.</span><button type="submit" class="view-switch" id="nb-go">create board</button></div>

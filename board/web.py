@@ -24,6 +24,7 @@ from . import adopt, mobile_auth, pagefiles, quiet
 from . import capabilities, local_worktree, session_attach
 from . import cloudend
 from . import federation_guard
+from . import provisioner
 from . import cycle, measurements, scorecard, statscache, threadcontrol
 from . import agents, batches, brief, cleanup, cloud, config, conv_links, decisions, discard, events, followups, grants, holds, intake, multi_orch, openwork, orch, orders, payload, peers, periods, relay, result_cards, runsettings, permissions, policy, probes, reviewgate, rounds, runs, scratch, selfupdate, startwhen, status, steer, stats, store, super_agent, tags, tailnet, taint, textrules, threads, trunk_webhooks, usage, waits
 from .engines.caps import ANTIGRAVITY, CLAUDE, CODEX, FIXTURE, PI
@@ -3472,6 +3473,12 @@ class H(BaseHTTPRequestHandler):
             # the board fills in the rest
             if body.get("cloud") and not self._may_orchestrate("create a cloud thread at"):
                 return (403, {"error": "only the orchestrator and the user create cloud threads"})
+            if body.get("provision") is not None:
+                # the page's "new board" form: a checked BoardSpec becomes the setup thread's first message
+                try:
+                    body = {**body, "first_message": provisioner.setup_message(provisioner.parse_spec(body["provision"]))}
+                except provisioner.ProvisionError as e:
+                    return (400, {"error": str(e)})
             if not self._authed:
                 why = brief.check(body)
                 if why:
