@@ -338,6 +338,9 @@ class SnapshotRows(list):
         return positions, removed
 
 
+DatabaseError = sqlite3.Error  # for callers that read through SqliteBoardStore and must not import sqlite3
+
+
 class SqliteBoardStore:
     """All SQL, connection setup and migrations stay inside this adapter.
 
@@ -811,6 +814,44 @@ class SqliteBoardStore:
     def thread_ids(self) -> dict[str, str]:
         with self._connection() as con:
             return self._ids(con)
+
+    @staticmethod
+    def read_pr_recovery(path: Path) -> dict[tuple[str, int], dict[str, Any]]:
+        """PR recovery history by (repo, number), read-only; {} when the table is absent or unreadable."""
+        out: dict[tuple[str, int], dict[str, Any]] = {}
+        try:
+            with closing(sqlite3.connect(f"file:{path.as_posix()}?mode=ro", uri=True, timeout=2)) as con:
+                con.row_factory = sqlite3.Row
+                for row in con.execute("SELECT repo, pr, tid, attempts, ejected, escalated FROM prs"):
+                    out[(str(row["repo"]).lower(), int(row["pr"]))] = {
+                        "tid": row["tid"] or "", "attempts": int(row["attempts"] or 0),
+                        "ejected": bool(row["ejected"]), "escalated": bool(row["escalated"])}
+        except sqlite3.Error:
+            return {}
+        return out
+
+    @staticmethod
+    def open_readonly(folder: Path) -> sqlite3.Connection | None:
+        """Read-only connection to folder/board.db, or None when it is absent or unreadable.
+
+        mode=ro still creates the -wal and -shm side files of a WAL database when they are missing. They exist
+        while the board has the database open (read through them); without them nobody writes, and the file is
+        read as immutable so nothing appears beside it.
+        """
+        path = folder / "board.db"
+        if not path.is_file():
+            return None
+        live = path.with_name(path.name + "-wal").exists()
+        try:
+            con = sqlite3.connect(path.resolve().as_uri() + ("?mode=ro" if live else "?mode=ro&immutable=1"), uri=True, timeout=5)
+            con.execute("SELECT 1 FROM sqlite_master LIMIT 1")
+            return con
+        except sqlite3.Error:
+            return None
+
+    @staticmethod
+    def table_columns(con: sqlite3.Connection, table: str) -> set[str]:
+        return {r[1] for r in con.execute(f"PRAGMA table_info({table})")}
 
     def claim_federation_replay(self, sender_id: str, msg_id: str, now: float, ttl: float) -> bool:
         """Atomically record (sender_id, msg_id) until now+ttl; False if a live entry already exists.
