@@ -13,7 +13,7 @@ import threading
 import time
 from typing import Any
 from .engines import codex_paths, gate as launcher
-from . import config, engines, permissions, policy, prompts, status, store
+from . import capabilities, config, engines, permissions, policy, prompts, status, store
 
 HOOK_TIMEOUT = 30
 CARD_LIMIT_MS = 7 * 24 * 3600 * 1000       # Claude Code's own limits for one question to the bridge: a week
@@ -132,11 +132,12 @@ def edit_rules(never: bool = True) -> dict[str, list[str]]:
     return {"ask": [rule(p) for p in rights], "deny": deny}
 
 
-def mcp_config(tid, run_id):
+def mcp_config(tid, run_id, t=None):
     """The run's permission bridge (perm_mcp.py), as Claude Code's MCP settings. "timeout" sets both of Claude Code's
     limits for one call of this server far out: the hard one, and the one for a call that says nothing (30 minutes
     otherwise, after which the agent only hears that the tool hung). So the one clock on a card is the bridge's own,
-    BOARD_CARD_WAIT, which is handed on as it is set for the board."""
+    BOARD_CARD_WAIT, which is handed on as it is set for the board.
+    t: the thread; given, its capability profile picks the servers besides the board's own (board/capabilities.py)."""
     env = {"BOARD_DIR": str(config.DATA), "BOARD_THREAD": tid, "BOARD_RUN": run_id, "BOARD_PORT": str(config.PORT)}
     env["BOARD_GIT_SAFE"] = " ".join(config.GIT_SAFE)
     if os.environ.get("BOARD_CARD_WAIT"):
@@ -145,6 +146,8 @@ def mcp_config(tid, run_id):
     cfg = {"mcpServers": {"board": {"command": sys.executable,
                                     "args": [*PY_FLAGS, "-c", LAUNCH_BRIDGE, str(folder / BRIDGE), runtime_sha(BRIDGE)],
                                     "env": env, "timeout": CARD_LIMIT_MS}}}
+    if capabilities.enforced(tid, t):
+        cfg["mcpServers"] = capabilities.mcp_servers_for(capabilities.profile_of(t), cfg["mcpServers"])
     return json.dumps(cfg)          # given inline (--mcp-config takes JSON text): no file another program could swap
 
 
@@ -624,7 +627,8 @@ def thread_mode(t) -> str:
 
 def read_only(t) -> bool:
     """The thread only reads, whatever engine runs it: plan mode, or a probe in its parent's folder."""
-    return thread_mode(t) == "plan" or t.get("kind") == "review" or (t.get("kind") == "probe" and not t.get("probeScratch"))
+    return thread_mode(t) == "plan" or t.get("kind") == "review" or (t.get("kind") == "probe" and not t.get("probeScratch")) \
+        or t.get("capability_profile") == "review"      # the read-only capability profile (board/capabilities.py)
 
 
 def codex_read_only(t) -> bool:

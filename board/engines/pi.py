@@ -8,7 +8,7 @@ import shutil
 import uuid
 from typing import Any
 
-from .. import agents, config
+from .. import agents, capabilities, config
 from .caps import CAPS
 from .host import AskResult, Completed, Host, Invocation, SessionSpec
 from . import limits as recognise
@@ -36,6 +36,8 @@ def args(tid: str, t: dict[str, Any], run_id: str) -> list[str]:
         argv += ["--model", config.pi_model(t)]
     if agents.read_only(t):
         argv += ["--tools", PI_READ_TOOLS]      # it only reads: no shell, no edits
+    if capabilities.enforced(tid, t) and capabilities.loads_no_skills(capabilities.profile_of(t)):
+        argv += ["--no-skills"]                 # the capability profile names no skills (a message's links still work)
     return argv
 
 

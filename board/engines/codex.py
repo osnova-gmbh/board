@@ -11,7 +11,7 @@ import shutil
 import sys
 from typing import Any
 
-from .. import agents, compaction, config
+from .. import agents, capabilities, compaction, config
 from .base import RunContext, RunPlan, kill_child_tree
 from .caps import CAPS, CODEX
 from .host import AskResult, Completed, Host, Invocation, SessionSpec
@@ -56,6 +56,8 @@ class Codex:
             text += "\n\n" + self.handover(t, tid)
         text += MESSAGE_MARK + ctx.text
         refs = agents.skill_refs(t, ctx.message["text"])         # "/assess-repo" in the message links that skill
+        if capabilities.enforced(tid, t):                       # what the thread's capability profile lets it load
+            refs = capabilities.skills_allowed(capabilities.profile_of(t), refs)
         native = t.get("steering") and not agents.codex_read_only(t)
         if refs and not native:               # `codex exec` takes text only: point at the skill files
             text += config.skills.link_text(refs)
