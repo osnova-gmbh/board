@@ -1,6 +1,5 @@
 """Standalone Fatt bridge. Keep prompts off argv and convert the final summary to a Board result."""
 import json
-import os
 import pathlib
 import socket
 import subprocess
@@ -15,7 +14,7 @@ def send_prompt(path: pathlib.Path, prompt: str, child: subprocess.Popen[bytes])
         if child.poll() is not None or time.monotonic() >= deadline:
             raise RuntimeError("Fatt control endpoint unavailable")
         time.sleep(0.02)
-    if os.name == "nt":
+    if sys.platform == "win32":
         host, port = path.read_text().strip().split(":")
         if host != "127.0.0.1":
             raise ValueError("invalid control endpoint")
