@@ -298,9 +298,10 @@ def _terminate(_signum, _frame) -> None:
 
 def release_for_restart() -> None:
     """Close the HTTP listening socket and data-folder lock immediately before process replacement."""
-    from . import federation, keyhole
+    from . import keyhole
+    from .plugins_builtin import fleet_plugin
     plugins.stop_all()
-    federation.stop_active()
+    fleet_plugin.stop_runtime()
     keyhole.stop_active()
     while _active_claim:
         srv, lock = _active_claim.pop()
@@ -522,12 +523,10 @@ def main() -> None:
     if not store.CANARY:
         store.start_writer()
         web.resume_answers()
-        from . import federation
-        federation.start_if_enabled()
+        from .plugins_builtin import fleet_plugin
+        fleet_plugin.boot(config.DATA)                      # federation / autoscale, only when their settings say so
         from . import keyhole
         keyhole.start_if_enabled()                          # only with "keyhole": {"enabled": true}
-        from . import fleet_autoscale
-        fleet_autoscale.start_if_enabled(config.DATA)       # only with "fleet": {"autoscale": true}
         if not fleet_mode():
             threading.Thread(target=record_startup_release, daemon=True, name="release-boundary").start()
     quiet.STARTED.set()
