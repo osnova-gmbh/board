@@ -4132,7 +4132,7 @@ ONLY_READS = re.compile(r"(?i)^\s*(cat|type|more|less|head|tail|bat|get-content|
 # which no shell command may forge): a call to one is the agent's own business, whatever it sends (the orchestrator's
 # own call to close threads is no step about credentials). Every other route is the user's page. A test keeps this
 # list and web.py's together.
-OPEN_ROUTES = (r"(?:send|control|orch/view|dag/(?:plan|dispatch|status)|orchestrators/spawn|orchestrators/[A-Za-z0-9_-]+/retire|cards/answer|policy/repo-rules|github|health|housekeeping|stats/(?:period|compare|baselines?)|metrics/feedback/(?:boundaries|report|federated|evaluate)|"
+OPEN_ROUTES = (r"(?:send|control|orch/view|dag/(?:plan|dispatch|status)|orchestrators/spawn|super/inbox|orchestrators/[A-Za-z0-9_-]+/retire|cards/answer|policy/repo-rules|github|health|housekeeping|stats/(?:period|compare|baselines?)|metrics/feedback/(?:boundaries|report|federated|evaluate)|"
                r"context/index|capabilities|"
                r"threads/(?:new|rename|follow-ups|hold|release|cloud|engine|profile|start-when|wait|batch|review-limit|discard|covered|tags|[A-Za-z0-9_-]+/tags))")
 

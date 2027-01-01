@@ -19,12 +19,13 @@ import copy
 import hashlib
 import json
 import logging
+import re
 import threading
 import time
 import uuid
 from typing import Any, Literal
 
-from . import config, federation, fleet, multi_orch, quota, result_cards, store, textrules
+from . import config, federation, fleet, holds, multi_orch, quota, result_cards, status, store, textrules
 
 MODES = ("shadow", "active")
 SuperMode = Literal["shadow", "active"]
@@ -68,6 +69,11 @@ def _box_locked() -> dict[str, Any]:
         box["feed"] = []
     if not isinstance(box.get("counterfactuals"), list):
         box["counterfactuals"] = []
+    if not isinstance(box.get("orchInbox"), list):
+        box["orchInbox"] = []
+    if not isinstance(box.get("chat"), list):
+        box["chat"] = []
+    box.setdefault("settledNeedsYouTotal", 0)
     return box
 
 
@@ -207,6 +213,72 @@ def _count_orch_noise() -> int:
     return len(_orch_noise_keys())
 
 
+URGENT_CARD_KINDS = ("escalation", "failure", "paused")
+
+
+def _urgent_card_tids(open_cards: list[dict[str, Any]] | None = None) -> set[str]:
+    """Threads with an open escalation, failure or paused Result Card: those stay the user's."""
+    cards = _safe_open_cards() if open_cards is None else open_cards
+    return {str(c.get("thread_id") or "") for c in cards if c.get("kind") in URGENT_CARD_KINDS}
+
+
+def _waiting_perm_tids_locked() -> set[str]:
+    return {str(p.get("thread")) for p in store.state.get("permissions") or []
+            if isinstance(p, dict) and p.get("state") in ("waiting", "deciding")}
+
+
+def _own_messages_locked() -> dict[str, list[dict[str, Any]]]:
+    own: dict[str, list[dict[str, Any]]] = {}
+    for m in store.state.get("messages") or []:
+        if isinstance(m, dict) and isinstance(m.get("thread"), str):
+            own.setdefault(m["thread"], []).append(m)
+    return own
+
+
+def _routine_settleable_locked(tid: str, t: Any, msgs: list[dict[str, Any]], waiting_perm_tids: set[str],
+                               urgent_card_tids: set[str]) -> bool:
+    """A "Needs You" thread Super may settle: finished and idle, no permission card, the bulk accept's own rule holds
+    (so a question to the user, a review or probe and an open need are never touched), no blocked start, no hard hold
+    and no open escalation/failure/paused card. Called under store.lock."""
+    if not isinstance(t, dict) or tid == multi_orch.BASE_THREAD or t.get("status") != "need":
+        return False
+    if t.get("complete") is not True or t.get("run") == "running":
+        return False
+    if tid in waiting_perm_tids or tid in urgent_card_tids:
+        return False
+    start_when = t.get("startWhen")
+    if isinstance(start_when, dict) and start_when.get("blocked"):
+        return False
+    if holds.hard_reason(t):
+        return False
+    try:
+        tab = status.board_tab(t, msgs, store.state.get("permissions") or [])
+        return tab == "need" and status.bulk_acceptable(tid, t, msgs, waiting_perm_tids, "need")
+    except Exception as exc:
+        logging.getLogger(__name__).debug("needs-you triage skipped %s: %s", tid, type(exc).__name__)
+        return False
+
+
+def _needs_you_triage_locked(urgent_card_tids: set[str]) -> dict[str, Any]:
+    waiting = _waiting_perm_tids_locked()
+    own = _own_messages_locked()
+    box = _box_locked()
+    total, routine = 0, []
+    for tid, t in (store.state.get("threads") or {}).items():
+        if tid == multi_orch.BASE_THREAD or not isinstance(t, dict) or t.get("status") != "need":
+            continue
+        total += 1
+        if _routine_settleable_locked(tid, t, own.get(tid, []), waiting, urgent_card_tids):
+            routine.append(str(tid))
+    return {
+        "total_need": total,
+        "real_escalations": total - len(routine),
+        "routine_settleable": len(routine),
+        "routine_ids": sorted(routine),
+        "settled_by_super_total": int(box.get("settledNeedsYouTotal") or 0),
+    }
+
+
 def aggregate_state() -> dict[str, Any]:
     """Build a compact executive rollup across orchestrators, threads, open cards, quota, and fleet.
     Strict upward isolation: reads only structured metadata/rollups, never raw thread transcripts."""
@@ -216,8 +288,10 @@ def aggregate_state() -> dict[str, Any]:
     quota_rollup = _safe_quota_rollup()
     fleet_rollup = _safe_fleet_rollup()
     noise_filtered = _count_orch_noise()
+    urgent_card_tids = _urgent_card_tids(open_cards)
 
     with store.lock:
+        triage = _needs_you_triage_locked(urgent_card_tids)
         threads_map = store.state.get("threads") or {}
         perms = store.state.get("permissions") or []
         counts = {"total": 0, "working": 0, "need": 0, "done": 0, "complete": 0, "held": 0}
@@ -287,6 +361,7 @@ def aggregate_state() -> dict[str, Any]:
         "quota": quota_rollup,
         "fleet": fleet_rollup,
         "noise_filtered": noise_filtered,
+        "needs_you_triage": triage,
     }
 
 
@@ -316,6 +391,18 @@ def evaluate_candidates(snapshot: dict[str, Any]) -> list[dict[str, Any]]:
             "would_suppress_from_needs_you": True,
             "reason": f"thread is already done; result card {cid} can be closed cleanly",
             "refs": {"card_id": cid},
+        })
+
+    # Tier 0: Settle routine "Needs You" items (finished, bulk-acceptable, asking the user nothing).
+    for tid in (snapshot.get("needs_you_triage") or {}).get("routine_ids") or []:
+        decisions.append({
+            "tier": 0,
+            "action": "settle_routine_needs_you",
+            "target": tid,
+            "would_execute": True,
+            "would_suppress_from_needs_you": True,
+            "reason": f"{tid} finished and asks nothing of the user; Needs You keeps only real escalations",
+            "refs": {"thread_id": tid},
         })
 
     # Tier 1: Quota yellow advisory (guarded monitoring, no human interrupt).
@@ -453,7 +540,71 @@ def _still_due(cand: dict[str, Any]) -> bool:
         with store.lock:
             t = store.state["threads"].get(card["thread_id"]) or {}
             return t.get("status") == "done"
+    if cand["action"] == "settle_routine_needs_you":
+        urgent = _urgent_card_tids()
+        tid = str(cand["target"])
+        with store.lock:
+            t = store.state["threads"].get(tid)
+            msgs = [m for m in store.state.get("messages") or [] if isinstance(m, dict) and m.get("thread") == tid]
+            return _routine_settleable_locked(tid, t, msgs, _waiting_perm_tids_locked(), urgent)
     return True
+
+
+def _settle_needs_you_thread(tid: str, *, actor: str = "super", stamp: str = "") -> bool:
+    """Close one routine "Needs You" thread as accepted, the way the page's bulk accept does, and settle its open
+    turn_result cards. Re-checks every safety rule under the lock first. True when it closed the thread."""
+    from . import cloudend, cycle, grants          # late: they import modules that import this one
+    urgent = _urgent_card_tids()
+    with store.lock:
+        t = store.state["threads"].get(tid)
+        msgs = [m for m in store.state.get("messages") or [] if isinstance(m, dict) and m.get("thread") == tid]
+        if not isinstance(t, dict) or not _routine_settleable_locked(tid, t, msgs, _waiting_perm_tids_locked(), urgent):
+            return False
+        cycle.close(tid, t, "super", True, actor)
+        store.invalidate_decision(t)
+        t.update(status="done", outcome="accepted", doneBy=actor, complete=False, updated=store.now())
+        t.pop("snoozeUntil", None)
+        t.pop("parked", None)
+        grants.closed(t)
+        box = _box_locked()
+        box["settledNeedsYouTotal"] = int(box.get("settledNeedsYouTotal") or 0) + 1
+    settled_cards: list[str] = []
+    try:
+        for card in result_cards.list_cards(thread_id=tid, status="open", limit=100):
+            if card.get("kind") != "turn_result":
+                continue
+            try:
+                result_cards.settle_card(str(card["card_id"]), action_id="auto_close", actor=actor,
+                                         note="routine Needs You item settled by Super", status="settled",
+                                         at=stamp or None)
+                settled_cards.append(str(card["card_id"]))
+            except (KeyError, ValueError, result_cards.CardAlreadySettledError):
+                pass
+    except Exception as exc:
+        logging.getLogger(__name__).debug("could not settle cards of %s: %s", tid, type(exc).__name__)
+    store.log_decision({
+        "thread": tid,
+        "decision": "super-settle-needs-you",
+        "source": actor,
+        "reason": "finished, bulk-acceptable and asking the user nothing: settled so Needs You keeps real escalations",
+        "cards": settled_cards,
+    })
+    store.save_and_push(tids=[tid])
+    try:
+        cloudend.end(tid)
+    except Exception as exc:
+        logging.getLogger(__name__).debug("cloud end after settle %s: %s", tid, type(exc).__name__)
+    return True
+
+
+def settle_routine_needs_you(*, actor: str = "super") -> list[str]:
+    """Settle every routine "Needs You" thread now (the user's explicit order through Super's chat, any mode)."""
+    snapshot = aggregate_state()
+    done: list[str] = []
+    for tid in snapshot["needs_you_triage"]["routine_ids"]:
+        if _settle_needs_you_thread(str(tid), actor=actor):
+            done.append(str(tid))
+    return done
 
 
 def _tick(*, now: str | None = None, force_digest: bool = False) -> dict[str, Any]:
@@ -497,6 +648,9 @@ def _tick(*, now: str | None = None, force_digest: bool = False) -> dict[str, An
                     executed.append({**cand, "executed": True, "at": stamp})
                 except (KeyError, ValueError, result_cards.CardAlreadySettledError):
                     pass
+            elif act == "settle_routine_needs_you":
+                if _settle_needs_you_thread(str(cand["target"]), actor="super", stamp=stamp):
+                    executed.append({**cand, "executed": True, "at": stamp})
         if executed:
             # Refresh rollup after active Tier 0 actions so the calm digest reflects post-action state.
             snapshot = aggregate_state()
@@ -718,28 +872,314 @@ def periodic_tick() -> dict[str, Any] | None:
     return tick()
 
 
+def _is_critical_item(item: dict[str, Any]) -> bool:
+    """A Tier 2 item that asks the user for something (never a digest, however worried it reads)."""
+    return int(item.get("tier", 0) or 0) == 2 and str(item.get("kind") or "") != "digest"
+
+
 def get_feed(
     *,
     limit: int = 20,
     tier: int | None = None,
     include_counterfactuals: bool = False,
+    critical_only: bool = False,
 ) -> dict[str, Any]:
-    """Read the calm human-readable Super feed and rollup metrics."""
+    """Read the calm human-readable Super feed and rollup metrics. critical_only: only the Tier 2 escalations."""
     bound = max(1, min(int(limit), MAX_FEED_ITEMS))
     with store.lock:
         box = _box_locked()
         raw_feed = list(reversed(box["feed"]))
+        critical_count = sum(1 for item in raw_feed if isinstance(item, dict) and _is_critical_item(item))
         if tier is not None:
             raw_feed = [item for item in raw_feed if int(item.get("tier", 0)) == tier]
+        if critical_only:
+            raw_feed = [item for item in raw_feed if _is_critical_item(item)]
         feed_out = copy.deepcopy(raw_feed[:bound])
         out: dict[str, Any] = {
             "mode": str(box["mode"]),
             "last_tick_at": str(box.get("lastTickAt") or ""),
             "tick_count": int(box.get("tickCount") or 0),
             "noise_filtered": int(box.get("noiseFilteredTotal") or 0),
+            "critical_count": critical_count,
             "feed": feed_out,
         }
         if include_counterfactuals:
             out["counterfactuals"] = copy.deepcopy(list(reversed(box["counterfactuals"]))[:bound])
     out["summary"] = aggregate_state()
+    out["needs_you_triage"] = out["summary"]["needs_you_triage"]
     return out
+
+
+# ---- Orchestrator-only intake: Super hears orchestrators, never worker threads directly.
+
+MAX_ORCH_INBOX = 200
+MAX_CHAT_TURNS = 200
+SEVERITIES = ("info", "warning", "critical")
+INBOX_REFUSAL = "Super accepts messages only from orchestrators, never directly from worker threads"
+_KIND_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,31}$")
+
+
+def orchestrator_sender(sender_id: str) -> str:
+    """The canonical sender when sender_id names an orchestrator ("ORCH" for the base, a live scoped orch id, or
+    "BOARD" for the board's own escalations); "" for anyone else (a worker thread, an unknown or retired id)."""
+    sid = str(sender_id or "").strip()
+    if sid in (multi_orch.BASE_THREAD, multi_orch.BASE_ID):
+        return multi_orch.BASE_THREAD
+    if sid == "BOARD":
+        return "BOARD"
+    with store.lock:
+        is_thread = sid in (store.state.get("threads") or {})
+    if not sid or is_thread:
+        return ""                                      # a thread id is a worker thread's, whatever it looks like
+    rec = multi_orch.get_orchestrator(sid)
+    if rec and rec.get("role") == "batch" and rec.get("status") in ("active", "draining"):
+        return sid
+    return ""
+
+
+def ingest_orchestrator_message(
+    sender_id: str,
+    message: str,
+    *,
+    kind: str = "report",
+    severity: str = "info",
+    refs: dict[str, Any] | None = None,
+    now: str | None = None,
+) -> dict[str, Any]:
+    """Take one report from an orchestrator into Super's inbox. PermissionError for any sender that is no
+    orchestrator (worker threads above all), ValueError for a malformed report. Routine reports (info, warning) are
+    only counted as filtered noise; a critical one becomes a Tier 2 escalation in the user's feed."""
+    sender = orchestrator_sender(sender_id)
+    if not sender:
+        store.log_decision_once({"thread": "BOARD", "decision": "super-inbox-refused", "source": "board",
+                                 "message": textrules.short(f"refused sender {str(sender_id or '')[:48]!r}", 160)},
+                                f"super-inbox-refused:{str(sender_id or '')[:48]}", quiet_s=3600.0)
+        raise PermissionError(INBOX_REFUSAL)
+    if not isinstance(message, str) or not message.strip():
+        raise ValueError("message must be a non-empty string")
+    clean_kind = str(kind or "report").strip().lower()
+    if not _KIND_RE.match(clean_kind):
+        raise ValueError("kind must be a short lowercase slug")
+    clean_sev = str(severity or "info").strip().lower()
+    if clean_sev not in SEVERITIES:
+        raise ValueError("severity must be info, warning or critical")
+    if refs is not None and not isinstance(refs, dict):
+        raise ValueError("refs must be an object")
+    clean_refs: dict[str, str] = {}
+    for k, v in list((refs or {}).items())[:12]:
+        if isinstance(k, str) and isinstance(v, (str, int, float, bool)):
+            clean_refs[textrules.short(k, 40)] = textrules.short(str(v), 120)
+    text = textrules.short(" ".join(message.split()), 500)
+    stamp = now or store.now()
+    entry = {"id": f"oi_{uuid.uuid4().hex[:10]}", "at": stamp, "sender": sender, "kind": clean_kind,
+             "severity": clean_sev, "message": text, "refs": clean_refs}
+    escalated = False
+    with store.lock:
+        box = _box_locked()
+        inbox: list[dict[str, Any]] = box["orchInbox"]
+        inbox.append(entry)
+        if len(inbox) > MAX_ORCH_INBOX:
+            del inbox[:-MAX_ORCH_INBOX]
+        if clean_sev == "critical":
+            fp = hashlib.sha256(f"inbox:{sender}:{clean_kind}:{text}".encode()).hexdigest()[:16]
+            if not any(str(item.get("fingerprint") or "") == fp for item in box["feed"][-25:]):
+                box["feed"].append({
+                    "id": f"sf_{uuid.uuid4().hex[:10]}",
+                    "at": stamp,
+                    "kind": "escalation",
+                    "tier": 2,
+                    "mode": str(box["mode"]),
+                    "title": textrules.short(f"{sender}: {clean_kind.replace('_', ' ')}", 80),
+                    "message": textrules.short(text, 240),
+                    "refs": {"sender": sender, "inbox_id": entry["id"], **clean_refs},
+                    "fingerprint": fp,
+                })
+                if len(box["feed"]) > MAX_FEED_ITEMS:
+                    del box["feed"][:-MAX_FEED_ITEMS]
+            escalated = True
+        else:
+            box["noiseFilteredTotal"] = int(box.get("noiseFilteredTotal") or 0) + 1
+        noise_total = int(box.get("noiseFilteredTotal") or 0)
+    store.log_decision({"thread": "BOARD", "decision": "super-inbox", "source": sender, "kind": clean_kind,
+                        "severity": clean_sev, "escalated": escalated, "message": textrules.short(text, 200)})
+    store.save_and_push()
+    return {"accepted": True, "id": entry["id"], "sender": sender, "severity": clean_sev, "escalated": escalated,
+            "noise_filtered": noise_total}
+
+
+# ---- Spawning 1..N orchestrators, locally or in the cloud.
+
+def spawn_orchestrators(
+    count: int = 1,
+    *,
+    specs: list[dict[str, Any]] | None = None,
+    cloud: bool = False,
+    engine: str = "",
+    model: str = "",
+    summary: str = "",
+    tags: list[str] | None = None,
+    capability_profile: str = "",
+    actor: str = "super",
+) -> list[dict[str, Any]]:
+    """Spawn 1..N scoped orchestrators in one call (ready pool ones when a spec names no threads). Each spec may set
+    scope_thread_ids, summary, cloud, engine, model, tags, capability_profile, batch_id and orch_id; the keyword
+    arguments are the defaults. Refused whole (OrchestratorCapError) when the batch would pass the active cap."""
+    if specs is not None:
+        if not isinstance(specs, list) or not specs or not all(isinstance(x, dict) for x in specs):
+            raise ValueError("specs must be a non-empty list of objects")
+        plan = specs
+    else:
+        if isinstance(count, bool) or not isinstance(count, int) or count < 1:
+            raise ValueError("count must be a positive integer")
+        plan = [{} for _ in range(count)]
+    cap = multi_orch.active_cap()
+    if len(plan) > cap:
+        raise ValueError(f"count must be at most {cap}")
+    if multi_orch.active_scoped_count() + len(plan) > cap:
+        raise multi_orch.OrchestratorCapError(f"at most {cap} active scoped orchestrators allowed")
+    created: list[dict[str, Any]] = []
+    for spec in plan:
+        spec_cloud = spec.get("cloud", cloud)
+        created.append(multi_orch.spawn_scoped(
+            spec.get("scope_thread_ids") or [],
+            summary=str(spec.get("summary") or summary or ""),
+            batch_id=str(spec.get("batch_id") or ""),
+            orch_id=str(spec.get("orch_id") or ""),
+            actor=actor,
+            cloud=spec_cloud,
+            engine=spec.get("engine", engine),
+            model=spec.get("model", model),
+            tags=spec.get("tags", tags),
+            capability_profile=spec.get("capability_profile", capability_profile),
+            allow_empty_scope=True,
+        ))
+    store.log_decision({"thread": "BOARD", "decision": "super-spawned-orchestrators", "source": actor,
+                        "count": len(created), "cloud": sum(1 for o in created if o.get("cloud")),
+                        "ids": [str(o["orch_id"]) for o in created][:64]})
+    return created
+
+
+def orchestrators_summary() -> dict[str, Any]:
+    items = multi_orch.list_orchestrators(include_retired=False)
+    scoped = [o for o in items if o.get("role") == "batch"]
+    return {
+        "base": 1,
+        "active_scoped": len(scoped),
+        "cloud": sum(1 for o in scoped if o.get("cloud")),
+        "local": sum(1 for o in scoped if not o.get("cloud")),
+        "cap": multi_orch.active_cap(),
+    }
+
+
+# ---- The primary channel: the user's direct conversation with Super.
+
+def _chat_turn(role: str, text: str, *, stamp: str = "", meta: dict[str, Any] | None = None) -> dict[str, Any]:
+    turn: dict[str, Any] = {"id": f"sc_{uuid.uuid4().hex[:10]}", "at": stamp or store.now(), "role": role,
+                            "text": textrules.short(text, 4000)}
+    if meta:
+        turn["meta"] = meta
+    return turn
+
+
+def get_chat(*, limit: int = 50) -> dict[str, Any]:
+    """The user's conversation with Super: direct turns and the critical Tier 2 alerts only; orchestrator chatter is
+    a count (noise_filtered), never a message."""
+    bound = max(1, min(int(limit), MAX_CHAT_TURNS))
+    with store.lock:
+        box = _box_locked()
+        messages = [copy.deepcopy(m) for m in box["chat"] if isinstance(m, dict) and m.get("role") in ("user", "super")]
+        alerts = [copy.deepcopy(i) for i in reversed(box["feed"]) if isinstance(i, dict) and _is_critical_item(i)][:5]
+        out: dict[str, Any] = {
+            "mode": str(box["mode"]),
+            "messages": messages[-bound:],
+            "critical_alerts": alerts,
+            "noise_filtered": int(box.get("noiseFilteredTotal") or 0),
+        }
+    out["needs_you_triage"] = aggregate_state()["needs_you_triage"]
+    out["orchestrators_summary"] = orchestrators_summary()
+    return out
+
+
+_SPAWN_RE = re.compile(r"\b(?:spawn|spin up|launch|start|add)\s+(?:(\d{1,3})\s+|(?:an?|one)\s+)?(cloud|local)?\s*orch(?:estrator)?s?\b",
+                       re.I)
+_MODE_VERB_RE = re.compile(r"\b(?:go|switch|mode|turn|set|back)\b", re.I)
+_ROUTE_RE = re.compile(r"^\s*(?:task|orch|route|tell orch|ask orch)\s*[:,-]\s*(.+)$", re.I | re.S)
+HELP_TEXT = ("I answer: status, go active / go shadow, spawn N local|cloud orchestrators, settle routine, tick, "
+             "and task: <what to do> (handed to ORCH).")
+
+
+def _status_line() -> str:
+    snap = aggregate_state()
+    th, tri = snap["threads"], snap["needs_you_triage"]
+    summ = orchestrators_summary()
+    line = (f"{th['working']} working, {tri['real_escalations']} real escalation(s) in Needs You, {th['done']} done; "
+            f"1 base + {summ['active_scoped']} scoped orchestrator(s) ({summ['cloud']} cloud).")
+    if tri["routine_settleable"]:
+        line += f" {tri['routine_settleable']} routine item(s) can be settled."
+    return line
+
+
+def _respond(text: str, actor: str) -> tuple[str, str]:
+    """Super's reply to one chat message and what it did (intent)."""
+    low = text.lower().strip()
+    if (m := _ROUTE_RE.match(text)) is not None:
+        from . import threads                      # late: threads imports modules that import this one
+        task = textrules.short(m.group(1).strip(), 4000)
+        msg = threads.enqueue(multi_orch.BASE_THREAD, f"From the user, via Super: {task}", principal="user", by="you",
+                              via="super", entryChannel="super")
+        if msg is None:
+            return "ORCH didn't take it just now (it is held or busy); say it again in a moment.", "route-refused"
+        return "Handed to ORCH. I'll only come back to you if it needs your decision.", "route"
+    if (m := _SPAWN_RE.search(low)) is not None:
+        n = int(m.group(1) or 1)
+        cloud = (m.group(2) or "").lower() == "cloud"
+        try:
+            made = spawn_orchestrators(n, cloud=cloud, actor=actor, summary="spawned from Super chat")
+        except (ValueError, multi_orch.OrchestratorCapError) as exc:
+            return f"Couldn't spawn: {exc}.", "spawn-refused"
+        where = "cloud" if cloud else "local"
+        return f"Spawned {len(made)} {where} orchestrator(s): {', '.join(str(o['orch_id']) for o in made[:5])}" + \
+            ("…" if len(made) > 5 else "."), "spawn"
+    if re.search(r"\bactive\b", low) and _MODE_VERB_RE.search(low):
+        res = set_mode("active", actor=actor)
+        return "Active mode: I settle routine items myself and bring you only critical ones." if res["changed"] \
+            else "Already active.", "mode"
+    if re.search(r"\bshadow\b", low) and _MODE_VERB_RE.search(low):
+        res = set_mode("shadow", actor=actor)
+        return "Shadow mode: I only log what I would do." if res["changed"] else "Already in shadow mode.", "mode"
+    if "settle" in low:
+        done = settle_routine_needs_you(actor=actor)
+        return (f"Settled {len(done)} routine item(s): {', '.join(done[:8])}." if done
+                else "Nothing routine to settle: Needs You holds only real escalations."), "settle"
+    if low in ("tick", "run tick", "check") or low.startswith("tick"):
+        res = tick(force_digest=True)
+        return f"Checked the board ({res['mode']}): {len(res['executed'])} routine action(s) done. " + _status_line(), "tick"
+    if low in ("help", "?", "commands"):
+        return HELP_TEXT, "help"
+    if re.match(r"^(?:status|summary|report|how are we|what's up|whats up)\b", low):
+        return _status_line(), "status"
+    return _status_line() + " " + HELP_TEXT, "status"
+
+
+def post_chat(text: str, *, actor: str = "user") -> dict[str, Any]:
+    """The user writes to Super: the message and Super's crisp reply are kept (board.db), the intent is acted on."""
+    if not isinstance(text, str) or not text.strip():
+        raise ValueError("text must be a non-empty string")
+    clean = text.strip()
+    if len(clean) > 4000:
+        raise ValueError("text is at most 4000 characters")
+    with store.lock:
+        box = _box_locked()
+        box["chat"].append(_chat_turn("user", clean, meta={"by": actor}))
+        if len(box["chat"]) > MAX_CHAT_TURNS:
+            del box["chat"][:-MAX_CHAT_TURNS]
+    reply, intent = _respond(clean, actor)
+    with store.lock:
+        box = _box_locked()
+        box["chat"].append(_chat_turn("super", reply, meta={"intent": intent}))
+        if len(box["chat"]) > MAX_CHAT_TURNS:
+            del box["chat"][:-MAX_CHAT_TURNS]
+    store.log_decision({"thread": "BOARD", "decision": "super-chat", "source": actor, "intent": intent,
+                        "message": textrules.short(reply, 200)})
+    store.save_and_push()
+    return {"ok": True, "reply": reply, "intent": intent, "chat": get_chat()}
