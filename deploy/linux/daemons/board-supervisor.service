@@ -1,0 +1,19 @@
+[Unit]
+Description=Board supervisor
+PartOf=board.target
+
+[Service]
+Type=notify
+User=board
+Group=board
+WorkingDirectory=@BOARD_HOME@/board
+EnvironmentFile=-/etc/board/board.env
+Environment=BOARD_DATA=@BOARD_HOME@/board-data
+Environment=BOARD_SPLIT_DAEMONS=1
+Environment=BOARD_SUPERVISOR_MODE=observe
+ExecStart=@BOARD_HOME@/board/.venv/bin/python -I -m board.daemons.supervisor
+WatchdogSec=60
+Restart=always
+RestartSec=3
+MemoryMax=512M
+KillMode=mixed

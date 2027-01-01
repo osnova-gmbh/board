@@ -204,6 +204,11 @@ def redecide_cut_off() -> list[str]:
 def reconcile_startup_state(state: dict[str, Any], reattached: set[str]) -> None:
     """Finish messages stranded by a crash unless their run is still live, marking un-reattached interrupted runs
     across all engines for safe auto-resume unless held/done/probe or blocked by an active remote turn."""
+    from .daemons import watchdog as split
+    if split.split_daemons_enabled():          # runs board-watchdog owns go on without this board: never cut off
+        synced = split.sync_run_leases_into_state(store.board_store(), state, store.CUT_OFF_ANSWER)
+        reattached = (set(reattached) | active_watchdog_ids(store.board_store())
+                      | synced.managed_running(state))
     threads_map = state.get("threads") or {}
     orch_thread = threads_map.get("ORCH")
     if isinstance(orch_thread, dict) and holds.hold_of(orch_thread):
@@ -258,6 +263,24 @@ def reconcile_startup_state(state: dict[str, Any], reattached: set[str]) -> None
         if (latest and latest.get("id") and latest.get("state") == "stopped"
                 and latest.get("answer") == store.CUT_OFF_ANSWER and not latest.get("stoppedBy")):
             thread["cutOff"] = latest["id"]
+
+
+def active_watchdog_ids(repo: Any) -> set[str]:
+    from .daemons.watchdog import active_watchdog_thread_ids
+    return active_watchdog_thread_ids(repo)
+
+
+def sync_watchdog_runs() -> bool:
+    """BOARD_SPLIT_DAEMONS=1: board-watchdog's run rows into store.state and the open pages. True when it changed."""
+    from .daemons import watchdog as split
+    if not split.split_daemons_enabled():
+        return False
+    view = split.read_run_lease_view(store.board_store())     # database and process reads outside store.lock
+    with store.lock:
+        changed = split.apply_run_lease_view(view, store.state, store.CUT_OFF_ANSWER).changed
+    if changed:
+        store.save_and_push()
+    return changed
 
 
 _active_claim: list[tuple[Server, IO[str]]] = []
@@ -466,6 +489,9 @@ def main() -> None:
         orch.WATCHES.append(plugins.tick)
         orch.WATCHES.append(super_agent.retire_watch)  # auto-retire completed scoped batch orchestrators (not in shadow mode)
         orch.WATCHES.append(super_agent.periodic_tick) # calm executive supervisor tick (shadow by default)
+    from .daemons.watchdog import split_daemons_enabled
+    if split_daemons_enabled():
+        orch.WATCHES.append(sync_watchdog_runs)     # BOARD_SPLIT_DAEMONS=1: board-watchdog's runs reach the page
     if orch.supervisor_handover_watch not in orch.WATCHES:
         orch.WATCHES.append(orch.supervisor_handover_watch)  # opt-in supervisor handover watch (default off)
     # threads an older board left in needs-you after an outage get today's handling, once (cloud ones: later, their probe is slow)
