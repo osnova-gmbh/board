@@ -528,7 +528,7 @@ def next_engine(t: Thread, failed: str, kind: str = "work", tid: str = "", *, cl
     def usable(e: str) -> bool:
         if cloud_only and e not in cloud.PROVIDERS:
             return False                             # a cloud thread never fails over onto paid/metered pi
-        if ro and e not in engines.names(work=True, read_only=True):
+        if ro and e not in READ_ONLY_ENGINES:
             return False                             # a read-only thread never moves where it could write
         if e in out or is_out(e) or over_cap(e, tid):
             return False
@@ -574,7 +574,7 @@ def rehome_target(t: Thread, failed: str, kind: str = "work", tid: str = "", *, 
     def usable(e: str) -> bool:
         if cloud_only and e not in cloud.PROVIDERS:
             return False
-        if ro and e not in engines.names(work=True, read_only=True):
+        if ro and e not in READ_ONLY_ENGINES:
             return False
         if over_cap(e, tid):
             return False
