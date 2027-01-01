@@ -185,6 +185,9 @@ class EngineAvailability(unittest.TestCase):
         self.addCleanup(setattr, config, "codex_catalog", config.codex_catalog)
         config.codex_catalog = lambda: list(catalog)
         code, out, _ = _post.request("/api/engines")
+        probe = out.pop("cloud_claude")
+        self.assertIsInstance(probe["healthy"], bool)
+        self.assertIsInstance(probe["diagnostic"], str)
         self.assertEqual((code, out), (200, {"default": "claude", "engines": [
             {"name": "claude", "missing": ""}, {"name": "codex", "missing": "gone"}, {"name": "pi", "missing": ""},
             {"name": "antigravity", "missing": ""}]}))
