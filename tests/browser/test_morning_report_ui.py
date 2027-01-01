@@ -71,17 +71,20 @@ class MorningReportBrowser(RelayBoard):
                 page.on("console", lambda m: problems.append(m.text) if m.type == "error" else None)
                 page.on("pageerror", lambda e: problems.append(str(e)))
                 page.goto(self.origin)
-                # no morning report button on the main view: it opens from the settings menu at the bridge's foot
+                # no morning report button on the toolbar and no pop-up: it is the stats app's "morning report" tab
                 expect(page.locator("#rows tr[data-t]").first).to_be_attached(timeout=20000)
-                self.assertEqual(page.locator(".toolbar #morning-report-btn, .toolbar .morning-report-btn, .workspace #morning-report-btn").count(), 0)
-                button = page.locator("#board-menu #morning-report-btn")
+                self.assertEqual(page.locator(".toolbar .morning-report-btn, #bridge #morning-report-btn, dialog#morning-report-view").count(), 0)
+                button = page.locator('.toolbar .stats-tabs [data-stats-tab="morning-report"]')
                 expect(button).to_be_hidden()
-                page.locator("#menu-btn").click()
+                page.locator("#dash-open").click()
+                expect(page.locator(".toolbar .threads-tabs")).to_be_hidden()
                 expect(button).to_be_visible()
+                expect(page.locator('.toolbar .stats-tabs .tab')).to_have_count(5)
                 with page.expect_response(lambda r: "/api/morning-report" in r.url) as got:
                     button.click()
                 assert got.value.ok, got.value.text()
-                expect(page.locator("#board-menu")).to_be_hidden()
+                expect(button).to_have_attribute("aria-selected", "true")
+                expect(page.locator("#dash-body")).to_be_hidden()
                 card = page.locator("#morning-report-view")
                 expect(card).to_be_visible()
                 # layer 1: the KPI strip, the feature bullets, the incidents
@@ -172,12 +175,13 @@ class MorningReportBrowser(RelayBoard):
                 if SHOTS:
                     page.screenshot(path=f"{SHOTS}/morning-acted-{width}.png")
 
-                # the snooze is kept: a reload of the card still shows it
-                card.locator("#mr-close").click()
+                # the snooze is kept: the deep app link opens the tab again, with no pop-up in between
+                page.locator('[data-stats-tab="overview"]').click()
                 expect(card).to_be_hidden()
-                page.locator("#menu-btn").click()
                 with page.expect_response(lambda r: "/api/morning-report" in r.url):
-                    button.click()
+                    page.goto(self.origin + "/#app/stats/morning-report")
+                expect(card).to_be_visible()
+                self.assertEqual(page.evaluate("document.body.dataset.mainView"), "stats")
                 expect(card.locator('[data-mr-id="pr:acme/shop#7"] .mr-state')).to_contain_text("snoozed until")
                 self.command(op="flush")
                 self.assertTrue(self.snapshot()["threads"]["T7"].get("snoozeUntil"))

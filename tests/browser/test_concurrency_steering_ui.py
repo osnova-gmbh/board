@@ -515,8 +515,9 @@ def test_orch_messaging_idle_busy_and_post_stop_all_ui(tmp_path: Path) -> None:
             expect(page.locator("#p-sub")).to_contain_text("sent into the running turn.", timeout=5000)
             expect(page.locator("#conv")).to_contain_text("Codex steered live reply", timeout=15000)
 
-            # Trigger Stop all agents from the header menu.
+            # Trigger Stop all agents from the settings app's general tab.
             page.locator("#menu-btn").click()
+            page.get_by_role("tab", name="general", exact=True).click()
             with page.expect_response(lambda r: r.url.endswith("/api/stop-all") and r.request.method == "POST") as stop_resp:
                 page.locator('[data-menu="stop-all"]').click()
             assert stop_resp.value.ok, stop_resp.value.text()

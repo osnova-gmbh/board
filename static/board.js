@@ -2060,7 +2060,7 @@
     for(const [n,ids] of Object.entries(SETTINGS_TABS)) ids.forEach(id=>{ const el=$(id); if(el) el.hidden=n!==t; });
     document.querySelectorAll("[data-settings-tab]").forEach(b=>{b.setAttribute("aria-selected",String(b.dataset.settingsTab===t)); b.tabIndex=b.dataset.settingsTab===t?0:-1;});
     $("settings-status").classList.remove("err");
-    const save=$("settings-save"); if(save) save.hidden=t!=="engines";
+    const save=$("settings-save"); if(save) save.hidden=t!=="engines"&&t!=="general";
     if(t==="general"&&whoPol) whoFoot();
     else if(t==="plugins"){ $("settings-status").textContent="Plugin changes apply immediately."; loadPlugins(); }
     else if(t==="federation"){ renderFederationSettings(); $("settings-status").textContent="Federation lives in the boards app: each board is a card there."; }
@@ -3340,7 +3340,6 @@
       if(e.defaultPrevented||e.altKey||e.ctrlKey||e.metaKey||e.isComposing||e.repeat) return;
       if(isTypingTarget(e.target)||isTypingTarget(document.activeElement)) return;
       if(ctx||snoozeOpen||(document.querySelector&&document.querySelector("dialog[open]"))) return;
-      const bm=$("board-menu"); if(bm&&!bm.hidden) return;
       const idx=optKeyIndex(e.key); if(idx<0) return;
       const btn=triageShortcutButton(idx); if(!btn) return;
       e.preventDefault(); btn.click();

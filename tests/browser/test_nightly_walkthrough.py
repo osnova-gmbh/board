@@ -133,7 +133,6 @@ def test_nightly_low_res_full_app_walkthrough(tmp_path: Path) -> None:
 
             # 2. Settings dialog across all four tabs
             page.locator("#menu-btn").click()
-            page.locator('[data-menu="settings"]').click()
             dialog = page.locator("#who")
             expect(dialog).to_be_visible()
             for tab_id, panel_id in (
@@ -147,7 +146,7 @@ def test_nightly_low_res_full_app_walkthrough(tmp_path: Path) -> None:
                 expect(page.locator(f"#{panel_id}")).to_be_visible()
                 _pause(page, record, 220)
             _snap(page, walkthrough_dir, screenshots, record, "02_settings.png", "walkthrough-settings")
-            page.locator("#who-x").click()
+            page.locator("#view-threads").click()
             expect(dialog).to_be_hidden()
             sections_visited.append("settings")
 

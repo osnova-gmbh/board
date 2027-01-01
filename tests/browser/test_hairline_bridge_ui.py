@@ -1,4 +1,4 @@
-"""Real-server Playwright checks of the bridge: the clean 52px middle bar between the panel and the workspace.
+"""Real-server Playwright checks of the bridge: the clean 56px middle bar between the panel and the workspace.
 
 - the bar holds four icon buttons, top to bottom: boards, threads, stats, and settings anchored at the bottom; the top
   bar has no stats or gear button of its own any more
@@ -117,7 +117,7 @@ def test_hairline_bridge_desktop(tmp_path):
             assert page.locator(".toolbar #dash-open, .toolbar #menu-btn").count() == 0
             assert "fractal" not in page.locator("body").inner_text().lower()
             bb = bridge.bounding_box()
-            assert bb and abs(bb["width"] - 52) < 0.5, bb
+            assert bb and abs(bb["width"] - 56) < 0.5, bb
             key = page.locator(".panel .key").first.bounding_box()
             for sel in ICONS:
                 btn = page.locator(sel).bounding_box()
@@ -232,19 +232,48 @@ def test_hairline_bridge_desktop(tmp_path):
             page.locator("#thread-search").fill("")
             page.evaluate("document.activeElement.blur()")
 
-            # 3: stats; ",": the settings menu at the bottom of the bar
+            # every app is drawn in the same canvas skeleton and shows only its own tab strip
+            def strips():
+                return page.evaluate("[...document.querySelectorAll('.toolbar .tabs')].filter(e=>e.offsetParent).map(e=>e.className.replace('tabs ',''))")
+            assert strips() == ["threads-tabs"], strips()
+
+            # 3: stats, with its own tabs (overview, performance, quality, latency, morning report)
             page.keyboard.press("3")
             expect(page.locator("#dash")).to_be_visible()
             expect(page.locator("#dash-open")).to_have_attribute("aria-pressed", "true")
+            assert strips() == ["stats-tabs"], strips()
+            assert page.locator(".stats-tabs .tab").all_inner_texts() == ["overview", "performance", "quality", "latency", "morning report"]
+            page.screenshot(path=OUT / "bridge-stats-1440.png", animations="disabled")
             page.keyboard.press("2")
             expect(page.locator("#dash")).to_be_hidden()
+
+            # ",": the settings app on the canvas, never a pop-up or a dropdown
             page.keyboard.press(",")
-            expect(page.locator("#board-menu")).to_be_visible()
-            expect(page.locator('[data-menu="settings"]')).to_be_visible()
-            menu = page.locator("#board-menu").bounding_box()
-            assert menu["x"] >= bb["x"] + bb["width"] - 1, menu
-            page.keyboard.press("Escape")
-            expect(page.locator("#board-menu")).to_be_hidden()
+            who = page.locator("#who")
+            expect(who).to_be_visible()
+            expect(page.locator("#menu-btn")).to_have_attribute("aria-pressed", "true")
+            assert page.evaluate("document.getElementById('who').matches(':modal')") is False
+            assert strips() == ["settings-tabs"], strips()
+            assert page.locator(".toolbar .settings-tabs .tab").all_inner_texts() == ["general", "engines", "federation", "plugins", "appearance"]
+            assert who.bounding_box()["x"] >= bb["x"] + bb["width"] - 1
+            expect(page.locator(".toolbar #theme-toggle")).to_have_count(0)
+            page.get_by_role("tab", name="appearance", exact=True).click()
+            expect(page.locator("#settings-appearance #theme-toggle")).to_be_visible()
+            page.mouse.move(900, 600)
+            page.screenshot(path=OUT / "bridge-settings-1440.png", animations="disabled")
+            _no_overflow(page, 1440)
+
+            # deep app links open an app on a tab with no pop-up in between
+            page.goto("/#app/stats/latency")
+            expect(page.locator('.stats-tabs [data-stats-tab="latency"]')).to_have_attribute("aria-selected", "true")
+            assert strips() == ["stats-tabs"], strips()
+            page.goto("/#app/settings/federation")
+            expect(page.locator("#settings-federation")).to_be_visible()
+            page.goto("/#app/threads/needs")
+            expect(page.locator('.threads-tabs [data-f="need"]')).to_have_attribute("aria-selected", "true")
+            page.goto("/#app/boards/all")
+            expect(page.locator("#boards-row .board-card")).to_have_count(1)
+            assert strips() == ["boards-tabs"], strips()
             _no_overflow(page, 1440)
         finally:
             browser.close()
@@ -284,9 +313,10 @@ def test_hairline_bridge_phone_seam_strip(tmp_path):
             page.locator("#view-threads").tap()
             expect(page.locator(".table-container")).to_be_visible()
             page.locator("#menu-btn").tap()
-            expect(page.locator("#board-menu")).to_be_visible()
-            box = page.locator("#board-menu").bounding_box()
+            expect(page.locator("#who")).to_be_visible()
+            box = page.locator("#who").bounding_box()
             assert box["x"] >= 0 and box["x"] + box["width"] <= 390, box
+            expect(page.locator(".toolbar .threads-tabs")).to_be_hidden()
             _no_overflow(page, 390)
         finally:
             browser.close()
