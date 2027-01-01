@@ -479,7 +479,9 @@ def pair(facts: Row, days: int, filters: dict[str, list[str]] | None = None) -> 
 def prepare(facts: Row, threads: dict[str, Row], calls: list[Row], uses: list[Row]) -> None:
     facts["runTimes"] = [r["at"] for r in facts["runList"]]
     _quality_index(facts)
-    facts["history"] = cycle.episodes(facts["quality"], facts["runList"], threads)
+    runs_digest = _memo(facts, ("runDigest",), lambda: cycle.run_digest(facts["runList"]), facts["runList"])
+    rows_digest = _memo(facts, ("rowDigest",), lambda: cycle.row_digest(facts["quality"]), facts["quality"])
+    facts["history"] = cycle.episodes(facts["quality"], facts["runList"], threads, runs_digest=runs_digest, rows_digest=rows_digest)
     now = facts["at"]
     facts["wip"] = cycle.snapshot(facts["history"], now)
     facts["calibration"] = cycle.backtest(facts["history"], now)

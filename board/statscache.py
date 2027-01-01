@@ -110,6 +110,7 @@ class Inputs:
         self.own_members: dict[tuple[str, str], set[str]] = {}
         self.own_dirty: set[str] = set()
         self.own_all = True
+        self._own_view: dict[str, Any] | None = None        # the last answer of own_runs, while nothing changed
         self.changed = 0                  # bumped whenever either got something new
         self.decisions_version = 0        # bumped whenever a decision log file changed
         self.ledger_version = 0           # bumped whenever the run ledger changed
@@ -209,6 +210,9 @@ class Inputs:
         def timed(r: dict[str, Any] | None) -> bool:
             return r is not None and isinstance(r.get("at"), (int, float))
 
+        if not self.own_all and not self.own_dirty and self._own_view is not None:
+            return self._own_view                # nothing changed: the same answer, the same object
+
         if self.own_all:
             runs = {rid: r for rid, r in self.runs.items() if timed(r)}
             affected: set[str] = set(self.own)
@@ -242,7 +246,8 @@ class Inputs:
                 self.own_members.setdefault(stream, set()).add(rid)
         self.own_dirty.clear()
         self.own_all = False
-        return dict(self.own)
+        self._own_view = dict(self.own)
+        return self._own_view
 
     def update(self, progress: Any = None) -> bool:
         """Read what is new; True when something was."""

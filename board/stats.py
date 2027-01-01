@@ -152,43 +152,34 @@ def _memoized(what: str, m: dict[str, Any], ans: str, repo: str, compute: Any) -
     return hit[1]
 
 
-def gather(state: dict[str, Any] | None = None, runs: dict[str, dict[str, Any]] | None = None,
-           decisions: list[dict[str, Any]] | None = None,
-           resolved: dict[str, tuple[float | None, Any]] | None = None) -> dict[str, Any]:
-    """Everything the metrics need, as plain lists with epoch times. resolved: usage.resolve_own_runs of the timed runs,
-    when the caller already worked it out."""
-    if state is None:
-        state = snapshot()
-        msgs = _messages(state)
-    else:
-        msgs = list(state.get("messages") or [])
-    if runs is None:
-        runs, _ = usage.load()
-    if decisions is None:
-        decisions = _decision_log()
-    threads = state.get("threads") or {}
+_run_list_memo: tuple[Any, ...] | None = None
+_decision_memo: tuple[Any, ...] | None = None
 
-    # run tokens: cumulative sessions (legacy Claude or resumed codex exec/cloud) are differenced by (engine, session or thread)
-    timed_runs = {rid: r for rid, r in runs.items() if isinstance(r.get("at"), (int, float))}
-    if resolved is None:
-        resolved = usage.resolve_own_runs(timed_runs)
+
+def _run_list(timed_runs: dict[str, dict[str, Any]], runs: dict[str, dict[str, Any]],
+              resolved: dict[str, tuple[float | None, Any]]) -> list[dict[str, Any]]:
+    """The timed runs in time order, each with its own tokens: the same list while the runs and their shares are the
+    very same objects at the same size (a stats snapshot whose ledger did not change)."""
+    global _run_list_memo
+    hit = _run_list_memo
+    if hit is not None and hit[0] is runs and hit[1] == len(runs) and hit[2] is resolved and hit[3] == len(resolved):
+        return hit[4]
     run_list = []
     for rid, r in sorted(timed_runs.items(), key=lambda pair: float(pair[1]["at"])):
         own, _ = resolved.get(rid, (None, None))
         run_list.append(dict(r, own=own))
+    _run_list_memo = (runs, len(runs), resolved, len(resolved), run_list)
+    return run_list
 
-    # sizes: the orchestrator's, else an estimate from the thread's first message
-    first: dict[str, str] = {}
-    for m in msgs:
-        if m.get("thread") and m["thread"] not in first and m.get("text"):
-            first[m["thread"]] = m["text"]
-    sizes = {}
-    for tid, t in threads.items():
-        s = t.get("size")
-        est = t.get("sizeEstimate")         # recorded when the thread was made, else estimated now
-        sizes[tid] = (s, False) if s in SIZE_SCORE else \
-            (est if est in SIZE_SCORE else estimate_size(first.get(tid, "")), True)
 
+def _decision_events(decisions: list[dict[str, Any]]) -> tuple[Any, ...]:
+    """What the decision log gives the metrics: (the decisions that reached the user, failovers, completions, the
+    canonical merges, the orchestrator's dropped repeats), the same while the log is the very same list at the same
+    length (a stats snapshot whose decision log did not change). Callers copy what they change."""
+    global _decision_memo
+    hit = _decision_memo
+    if hit is not None and hit[0] is decisions and hit[1] == len(decisions):
+        return hit[2]
     events = []
     failovers = []
     completions = []
@@ -227,6 +218,48 @@ def gather(state: dict[str, Any] | None = None, runs: dict[str, dict[str, Any]] 
         told[tid] = (k, run)
         events.append({"at": at, "thread": tid, "why": "done" if k == "complete" else "engine"})
     restated.sort()
+    result = (events, failovers, completions, list(canonical_merges.values()), restated)
+    _decision_memo = (decisions, len(decisions), result)
+    return result
+
+
+def gather(state: dict[str, Any] | None = None, runs: dict[str, dict[str, Any]] | None = None,
+           decisions: list[dict[str, Any]] | None = None,
+           resolved: dict[str, tuple[float | None, Any]] | None = None) -> dict[str, Any]:
+    """Everything the metrics need, as plain lists with epoch times. resolved: usage.resolve_own_runs of the timed runs,
+    when the caller already worked it out."""
+    if state is None:
+        state = snapshot()
+        msgs = _messages(state)
+    else:
+        msgs = list(state.get("messages") or [])
+    if runs is None:
+        runs, _ = usage.load()
+    if decisions is None:
+        decisions = _decision_log()
+    threads = state.get("threads") or {}
+
+    # run tokens: cumulative sessions (legacy Claude or resumed codex exec/cloud) are differenced by (engine, session or thread)
+    timed_runs = {rid: r for rid, r in runs.items() if isinstance(r.get("at"), (int, float))}
+    if resolved is None:
+        resolved = usage.resolve_own_runs(timed_runs)
+    run_list = _run_list(timed_runs, runs, resolved)
+
+    # sizes: the orchestrator's, else an estimate from the thread's first message
+    first: dict[str, str] = {}
+    for m in msgs:
+        if m.get("thread") and m["thread"] not in first and m.get("text"):
+            first[m["thread"]] = m["text"]
+    sizes = {}
+    for tid, t in threads.items():
+        s = t.get("size")
+        est = t.get("sizeEstimate")         # recorded when the thread was made, else estimated now
+        sizes[tid] = (s, False) if s in SIZE_SCORE else \
+            (est if est in SIZE_SCORE else estimate_size(first.get(tid, "")), True)
+
+    decided, failovers, completions, canonical_list, restated = _decision_events(decisions)
+    events = list(decided)            # the decisions' events first, then the cards' and the messages', as always
+    restated = list(restated)         # _near uses the repeats up
     for p in state.get("permissions") or []:
         if not p.get("auto") or p.get("by") == "no answer":            # the user answered it, or it waited for them
             at = store.ts(p.get("at"))
@@ -285,7 +318,7 @@ def gather(state: dict[str, Any] | None = None, runs: dict[str, dict[str, Any]] 
         cards.append({"at": at, "thread": str(p["thread"]), "end": end, "waiting": p.get("state") in ("waiting", "deciding")})
         if not p.get("auto") and store.ts(p.get("decidedAt")):
             owner_actions.append({"at": store.ts(p["decidedAt"]), "thread": str(p["thread"])})
-    return {"runs": run_list, "events": events, "prs": list(prs.values()), "canonicalMerges": list(canonical_merges.values()),
+    return {"runs": run_list, "events": events, "prs": list(prs.values()), "canonicalMerges": list(canonical_list),
             "supervisorMessages": supervisor_msgs, "cards": cards,
             "completions": completions, "reviews": reviews, "sizes": sizes,
             "reviewDecisions": decisions, "ownerActions": owner_actions, "failovers": failovers, "answers": answers}

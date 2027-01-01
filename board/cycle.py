@@ -82,7 +82,59 @@ def close(tid: str, t: Row, route: str, human: bool, actor: str = "", *, rejecte
     )
 
 
-def episodes(rows: list[Row], runs: list[Row], threads: dict[str, Row]) -> list[Row]:
+def run_digest(runs: list[Row]) -> dict[str, Row]:
+    """What the work runs add to each episode, in the order episodes() meets them: the same for every snapshot that
+    holds the same run list, so a snapshot works it out once (scorecard keeps it with the list)."""
+    out: dict[str, Row] = {}
+    for r in runs:
+        if r.get("kind") == "work" and not r.get("backfilled") and r.get("thread") and r["thread"] != "ORCH":
+            tid = r.get("thread") or ""
+            d = out.setdefault(r.get("episodeId") or tid, dict(thread=tid, work=[], progress=[]))
+            d["work"].append(r)
+            d["progress"].append(r["at"])
+            if r.get("outcome") == "answered" and number(r.get("end")):
+                d["progress"].append(r["end"])
+            if "launch" not in d:
+                d.update(launch=r["at"], dimensions=[r.get(k) for k in ("size", "engine", "where", "repo")], sizeSource=r.get("sizeSource"))
+            elif d["dimensions"][1] != r.get("engine"):
+                d["mixed"] = True
+    return out
+
+
+def row_digest(rows: list[Row]) -> dict[str, Row]:
+    """What the measurements add to each episode, in the order episodes() meets them (see run_digest)."""
+    out: dict[str, Row] = {}
+    for r in rows:
+        tid = r.get("thread") or ""
+        if not tid or tid == "ORCH":
+            continue
+        d = out.setdefault(r.get("episodeId") or tid, dict(thread=tid, states=[], progress=[], prs={}))
+        k, at = r["metric"], r["at"]
+        if k == "created":
+            d["created"] = at
+        if k == "state":
+            reason = next((x for x in REASONS if x in (r.get("reasons") or [])), "unknown")
+            d["states"].append((at, reason))
+            if not r.get("ready"):
+                d.pop("ready", None)
+            else:
+                d.setdefault("ready", at)
+        if k in ("pr", "merge", "green", "prClosed") and r.get("repo") and r.get("pr"):
+            d["prs"].setdefault((r["repo"], r["pr"]), {}).setdefault(k, at)
+        if k == "thread-accepted-done":
+            d.setdefault("done", at)
+        if k == "closed":
+            d["closed"] = at
+        if k in ("pr", "merge", "green", "verdict", "progress"):
+            d["progress"].append(at)
+    return out
+
+
+def episodes(rows: list[Row], runs: list[Row], threads: dict[str, Row], *,
+             runs_digest: dict[str, Row] | None = None, rows_digest: dict[str, Row] | None = None) -> list[Row]:
+    """runs_digest, rows_digest: run_digest(runs) and row_digest(rows), when the caller keeps them between snapshots.
+    Neither threads nor the work runs set what the measurements set (ready, done, closed, prs), and the threads set no
+    launch: so each part's effect is worked out on its own, and applied in the same order as a single pass."""
     from . import store
 
     result: dict[str, Any] = {}
@@ -96,41 +148,28 @@ def episodes(rows: list[Row], runs: list[Row], threads: dict[str, Row]) -> list[
             if not e["reopened"]:
                 e["created"] = store.ts(t["created"]) or None
             e["inactive"] = t.get("status") == "done"
-    for r in runs:
-        if r.get("kind") == "work" and not r.get("backfilled") and r.get("thread") and r["thread"] != "ORCH":
-            tid = r.get("thread") or ""
-            e = get(tid, r.get("episodeId") or tid)
-            e["work"].append(r)
-            e["progress"].append(r["at"])
-            if r.get("outcome") == "answered" and number(r.get("end")):
-                e["progress"].append(r["end"])
-            if "launch" not in e:
-                e.update(launch=r["at"], dimensions=[r.get(k) for k in ("size", "engine", "where", "repo")], sizeSource=r.get("sizeSource"))
-            elif e["dimensions"][1] != r.get("engine"):
-                e["mixed"] = True
-    for r in rows:
-        tid = r.get("thread") or ""
-        if not tid or tid == "ORCH":
-            continue
-        e = get(tid, r.get("episodeId") or tid)
-        k, at = r["metric"], r["at"]
-        if k == "created":
-            e["created"] = at
-        if k == "state":
-            reason = next((x for x in REASONS if x in (r.get("reasons") or [])), "unknown")
-            e["states"].append((at, reason))
-            if not r.get("ready"):
-                e.pop("ready", None)
-            else:
-                e.setdefault("ready", at)
-        if k in ("pr", "merge", "green", "prClosed") and r.get("repo") and r.get("pr"):
-            e["prs"].setdefault((r["repo"], r["pr"]), {}).setdefault(k, at)
-        if k == "thread-accepted-done":
-            e.setdefault("done", at)
-        if k == "closed":
-            e["closed"] = at
-        if k in ("pr", "merge", "green", "verdict", "progress"):
-            e["progress"].append(at)
+    for ep, d in (runs_digest if runs_digest is not None else run_digest(runs)).items():
+        e = get(d["thread"], ep)
+        e["work"].extend(d["work"])
+        e["progress"].extend(d["progress"])
+        if "launch" in d:
+            e.update(launch=d["launch"], dimensions=list(d["dimensions"]), sizeSource=d["sizeSource"])
+        if d.get("mixed"):
+            e["mixed"] = True
+    for ep, d in (rows_digest if rows_digest is not None else row_digest(rows)).items():
+        e = get(d["thread"], ep)
+        if "created" in d:
+            e["created"] = d["created"]
+        e["states"].extend(d["states"])
+        if "ready" in d:
+            e["ready"] = d["ready"]
+        for key, pr in d["prs"].items():
+            e["prs"][key] = dict(pr)
+        if "done" in d:
+            e["done"] = d["done"]
+        if "closed" in d:
+            e["closed"] = d["closed"]
+        e["progress"].extend(d["progress"])
     for e in result.values():
         prs = [p for p in e["prs"].values() if "pr" in p]
         if prs:
