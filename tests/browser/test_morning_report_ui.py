@@ -70,11 +70,28 @@ class MorningReportBrowser(RelayBoard):
                 page = browser.new_page(viewport={"width": width, "height": height})
                 page.on("console", lambda m: problems.append(m.text) if m.type == "error" else None)
                 page.on("pageerror", lambda e: problems.append(str(e)))
-                with page.expect_response(lambda r: "/api/morning-report" in r.url) as got:
-                    page.goto(self.origin + "/#plugin/stats/morning-report")
-                expect(page.locator(".stats-tabs [aria-selected=true]")).to_have_text("morning report")
-                expect(page.locator("#morning-report-btn, dialog.mr, dialog[open]")).to_have_count(0)
+                page.goto(self.origin)
+                expect(page.locator("#rows tr[data-t]").first).to_be_attached(timeout=20000)
+                # no morning report button or menu item and no modal: the report is a tab of the stats canvas
+                self.assertEqual(page.locator("#morning-report-btn, .morning-report-btn, #morning-report-view, dialog.mr").evaluate_all("els=>els.map(e=>e.outerHTML.slice(0,80))"), [])
+                expect(page.locator(".threads-tabs")).to_be_visible()
+                expect(page.locator(".stats-tabs")).to_be_hidden()
+                page.locator("#dash-open").click()
+                # the stats show their own tabs in the shared skeleton, never the thread tabs
                 tabs = page.locator(".stats-tabs")
+                expect(tabs).to_be_visible()
+                expect(page.locator(".threads-tabs")).to_be_hidden()
+                self.assertEqual(tabs.locator(".tab").all_inner_texts(), ["overview", "performance", "quality", "latency", "morning report"])
+                for label in ("needs you", "working", "paused", "done"):
+                    expect(page.locator(".toolbar").get_by_role("tab", name=label)).to_have_count(0)
+                expect(tabs.get_by_role("tab", name="overview")).to_have_attribute("aria-selected", "true")
+                for name in ("performance", "quality", "latency"):
+                    tabs.get_by_role("tab", name=name).click()
+                    expect(tabs.get_by_role("tab", name=name)).to_have_attribute("aria-selected", "true")
+                    expect(page.locator("#dash-morning")).to_be_hidden()
+                    expect(page.locator("#dash")).to_have_attribute("data-tab", name)
+                with page.expect_response(lambda r: "/api/morning-report" in r.url) as got:
+                    tabs.get_by_role("tab", name="morning report").click()
                 assert got.value.ok, got.value.text()
                 card = page.locator("#dash-morning")
                 expect(card).to_be_visible()

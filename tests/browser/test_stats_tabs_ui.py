@@ -82,5 +82,13 @@ def test_stats_own_tabs_and_inline_morning_report(tmp_path, width, height):
         page.locator("#view-threads").click()
         expect(page.locator(".threads-tabs")).to_be_visible()
         expect(page.locator(".stats-tabs")).to_be_hidden()
+        # A fresh session must open the report without saved stats state or a click.
+        direct = browser.new_page(base_url=url, viewport={"width": width, "height": height})
+        with direct.expect_response(lambda r: "/api/morning-report?" in r.url) as report:
+            direct.goto("/#plugin/stats/morning-report")
+        assert report.value.ok
+        expect(direct.locator(".stats-tabs [aria-selected=true]")).to_have_text("morning report")
+        expect(direct.locator("#mr-kpis [data-kpi]")).to_have_count(7)
+        expect(direct.locator("dialog[open], #morning-report-btn, dialog.mr")).to_have_count(0)
         browser.close()
     assert problems == []
