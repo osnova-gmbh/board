@@ -66,6 +66,10 @@ def _listening(port: int) -> bool:
 def _start_node(data: Path, master_kid: str, master_pub: str, node_priv: str, node=NODE):
     """A whole board in its own process, switched to "node" in its settings file, its signing key in runtime/."""
     data.mkdir(parents=True)
+    if node == "node-b":
+        pr = {"repo": "example/project", "number": 12, "state": "MERGED", "notes": "internal"}
+        _node_db(data).write_state({"threads": {"T9": {"id": "T9", "status": "done", "pr": pr}},
+                                    "messages": [], "permissions": []})
     port, fed_port = _free_port(), _free_port()
     (data / "settings.json").write_text(json.dumps({
         "ci_watch": False, "settle_routine": False,
@@ -134,7 +138,7 @@ def fleet(tmp_path, monkeypatch, request):
     finally:
         federation.stop_active()
         post.stop()
-        for proc, log, data in running:
+        for proc, log, _data in running:
             proc.terminate()
             proc.wait(timeout=10)
             log.close()
@@ -324,6 +328,8 @@ def test_signed_dispatch_retry_load_steer_and_cancel(fleet, tmp_path):
     post, first = fleet
     _switch(post, "master")
     assert _wait(lambda: _fleet_view(post)["summary"]["boards_healthy"] == 3)
+    seeded = next(r for r in _fleet_view(post)["threads"] if r["board"] == "node-b" and r["thread"] == "T9")
+    assert seeded["pr"] == {"repo": "example/project", "number": 12, "state": "MERGED"}
     path = "/api/federation/dispatch"
     task = {"request_id": "work-1", "text": "check the build"}
     assert post(path, task, agent="T5")[0] == 403
@@ -342,6 +348,11 @@ def test_signed_dispatch_retry_load_steer_and_cancel(fleet, tmp_path):
         return next((r for r in post.request(peer)[1]["threads"] if r["thread"] == tid), None)
 
     assert _wait(mirrored)["status"] == "open"
+    # Re-send over signed HTTP as if the first response was lost after commit.
+    rt = federation.active_runtime()
+    item = rt.repository.get_outbox_item(placed["delivery_id"])
+    replay = rt.transport.deliver(rt.cfg.peers[NODE], item)
+    assert replay.status == "acked" and replay.replayed
     assert post(path, task)[1]["delivery_id"] == placed["delivery_id"]
     assert post(path, dict(task, peer="node-b"))[0] == 409
     other = post(path, dict(task, request_id="work-2"))[1]
