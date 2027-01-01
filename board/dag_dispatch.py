@@ -307,14 +307,16 @@ def validate_and_plan(raw_spec: Any, *, supports_cross_board_waits: bool = False
             waves.append(chunk)
     wave_of = {nid: w for w, chunk in enumerate(waves) for nid in chunk}
 
-    for i, nid in enumerate(nid for chunk in waves for nid in chunk):
+    rr = 0                                        # round-robin counts only the nodes that name no board of their own
+    for nid in (nid for chunk in waves for nid in chunk):
         n = by_id[nid]
         n["wave"] = wave_of[nid]
         n["gate"] = gates.get(nid, [])
         n["model"] = route_node_model(n, prefer_fast_models=defaults["prefer_fast_models"])
         n["model_routed"] = not str(next(r for r in raw_nodes if r.get("id") == nid).get("model") or "").strip() \
             and bool(n["model"])
-        n["target"] = assign_node_target(n, i, federated, auto_peer)
+        n["target"] = assign_node_target(n, rr, federated, auto_peer)
+        rr += 0 if n["target_board"] else 1
         waits = list(dict.fromkeys([*n["depends_on"], *n["gate"]]))
         if len(waits) > startwhen.MAX_CONDS:
             raise DagError(f"node {nid} would wait on {len(waits)} nodes; a thread waits on at most "
