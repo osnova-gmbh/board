@@ -2098,6 +2098,9 @@ def test_cloud_preflight_routing_and_redaction(tmp_path):
     manager = federation.QuotaDigestManager(SqliteBoardStore(tmp_path / "probe.db"), "master", federation.QuotaDigestConfig())
     peers = {name: federation.PeerTarget(board_id=name) for name in ("a", "b")}
     digest = manager.compute_local_digest()
+    digest["cloud_claude"] = {"healthy": None, "diagnostic": "pending"}
+    manager.ingest_peer_digest("a", digest)
+    assert manager.select_dispatch_target(peers, cloud_claude=True)["board_id"] == "a"
     digest["cloud_claude"] = {"healthy": False, "diagnostic": "Refresh OAuth"}
     manager.ingest_peer_digest("a", digest)
     assert manager.select_dispatch_target(peers, cloud_claude=True)["board_id"] == "b"
@@ -2168,3 +2171,53 @@ def test_master_lease_takeover_routes_and_fences_signed_commands(tmp_path):
     finally:
         listener.shutdown()
         standby.shutdown()
+
+def test_cloud_health_shares_refresh_and_expires_after_completion(monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Event, current_thread
+    from types import SimpleNamespace
+
+    from board import cloudhelper
+
+    clock = [100.0]
+    workers = []
+    release = Event()
+    started = Event()
+
+    def check(cli):
+        workers.append(current_thread())
+        started.set()
+        release.wait(5)
+        return "Refresh OAuth" if len(workers) == 1 else ""
+
+    monkeypatch.setattr(cloudhelper, "time", SimpleNamespace(monotonic=lambda: clock[0]))
+    monkeypatch.setattr(cloudhelper, "_probe", check)
+    monkeypatch.setattr(cloudhelper, "_probe_reason", None)
+    monkeypatch.setattr(cloudhelper, "_probe_until", 0.0)
+
+    def readers():
+        with ThreadPoolExecutor(max_workers=8) as pool:
+            return list(pool.map(lambda _: cloudhelper.health(), range(32)))
+
+    try:
+        initial = readers()
+        assert started.wait(2)
+        assert all(row["healthy"] is None for row in initial)
+        assert len(workers) == 1
+        clock[0] += 10
+    finally:
+        release.set()
+        for worker in workers:
+            worker.join(5)
+    clock[0] += 59
+    assert cloudhelper.health() == {"healthy": False, "diagnostic": "Refresh OAuth"}
+    assert len(workers) == 1
+    clock[0] += 1
+    started.clear()
+    readers()
+    assert started.wait(2)
+    assert len(workers) == 2
+    workers[1].join(5)
+    clock[0] += 299
+    assert cloudhelper.health() == {"healthy": True, "diagnostic": ""}
+    assert len(workers) == 2

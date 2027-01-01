@@ -98,7 +98,14 @@ class Fleet:
 
 
 @pytest.fixture()
-def fleet(tmp_path):
+def fleet(tmp_path, monkeypatch):
+    from board import cloudhelper
+
+    # These peers share a process. Keep their first probe pending throughout
+    # quota and delivery tests regardless of the machine's CLI installation.
+    monkeypatch.setattr(cloudhelper, "_probe_until", float("inf"))
+    monkeypatch.setattr(cloudhelper, "_probe_reason", None)
+
     made: list[Fleet] = []
 
     def build(names: list[str], **kw: Any) -> Fleet:
@@ -144,7 +151,7 @@ def test_master_places_on_the_green_sibling_not_the_loaded_or_pressured_node(fle
     assert by["busy"] == {"board_id": "busy", "eligible": False, "reason": "throttled_red", "quota_pressure": 1.0}
     assert by["warm"]["throttle_state"] == "yellow"
 
-    placed = f.worker.enqueue_rebalanced("T-new", "thread.create", {"title": "x", "cloud": True, "engine": "codex"},
+    placed = f.worker.enqueue_rebalanced("T-new", "thread.create", {"title": "x", "cloud": True},
                                          quota_manager=f.quota, mirror=f.mirror, expected_rev=0, request_id="r1")
     assert placed["board_id"] == "calm"
     f.worker.drain_once()
@@ -249,7 +256,7 @@ def test_dispatch_to_a_node_that_just_dropped_is_delivered_once_after_it_returns
     f.report("b", 5)
     f.mirror.sync_all()
     # "a" is the pick, then drops before the master's command arrives (no poll noticed yet)
-    placed = f.worker.enqueue_rebalanced("T-race", "thread.create", {"title": "race", "cloud": True, "engine": "codex"},
+    placed = f.worker.enqueue_rebalanced("T-race", "thread.create", {"title": "race", "cloud": True},
                                          quota_manager=f.quota, mirror=f.mirror, expected_rev=0, request_id="race-1")
     send = f.worker.enqueue("a", "T-race", "thread.send", {"text": "only once"}, expected_rev=1, request_id="race-2")
     assert placed["board_id"] == "a"
