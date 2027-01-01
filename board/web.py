@@ -208,6 +208,8 @@ RELAY_ACTIONS = frozenset({
     "/api/super/orchestrators/spawn",                  # have Super spawn 1..N local or cloud orchestrators
     "/api/supervisor/handover/check",                  # evaluate supervisor handover readiness
     "/api/supervisor/handover/trigger",                # trigger supervisor handover and acquire lock
+    "/api/morning-report/generate",                    # make a fresh morning PR report
+    "/api/morning-report/action",                      # a morning report quick action: merge, retry, close, snooze
     "/api/metrics/feedback/evaluate",                  # run the post-release metrics evaluation
 })
 
@@ -475,6 +477,38 @@ class H(BaseHTTPRequestHandler):
             except (OSError, AttributeError):
                 pass
         return self._json(code, {"error": why})
+
+    def _plugin_webhook(self, path_only):
+        """POST /api/plugins/webhook/<id>: an outside delivery, authenticated by the plugin's own signature check
+        (Plugin Host v2 webhook_hmac), never by the board's cookie. Credentials in the query string are refused."""
+        from urllib.parse import parse_qs
+        from . import cogit_plugins, plugins
+        query = self.path.split("?", 1)[1] if "?" in self.path else ""
+        if {k.lower() for k in parse_qs(query, keep_blank_values=True)} & {"token", "secret", "api_key", "apikey"}:
+            return self._refuse(400, "credentials in the query string are refused: sign the body instead")
+        try:
+            size = max(0, int(self.headers.get("Content-Length", 0) or 0))
+        except ValueError:
+            return self._refuse(400, "bad request")
+        if size > cogit_plugins.MAX_WEBHOOK_BODY_BYTES:
+            return self._refuse(413, "too large")
+        raw = self.rfile.read(size) if size else b""
+        pid = path_only[len("/api/plugins/webhook/"):]
+        try:
+            res = plugins.dispatch_webhook(pid, dict(self.headers.items()), raw)
+        except KeyError:
+            return self._json(404, {"error": "unknown plugin"})
+        except NotImplementedError as e:          # a RuntimeError subclass: caught first
+            return self._json(400, {"error": str(e)})
+        except RuntimeError as e:
+            return self._json(409, {"error": str(e)})
+        except PermissionError:
+            return self._json(401, {"error": "webhook signature refused"})
+        except ValueError as e:
+            return self._json(400, {"error": str(e)})
+        except Exception as e:
+            return self._json(500, {"error": f"plugin webhook failed: {type(e).__name__}"})
+        return self._json(200, res)
 
     def _json(self, code, obj):
         body = json.dumps(obj, separators=(",", ":")).encode()
@@ -1272,6 +1306,20 @@ class H(BaseHTTPRequestHandler):
                 return self._json(404, {"error": f"unknown plugin: {pid}"})
             except Exception as e:
                 return self._json(500, {"error": f"couldn't inspect plugins: {type(e).__name__}"})
+        elif url.path == "/api/plugins/events":
+            from . import plugins
+            pq = parse_qs(url.query)
+            pid = (pq.get("id") or [""])[0].strip() or None
+            try:
+                limit = int((pq.get("limit") or ["50"])[0])
+            except ValueError:
+                return self._json(400, {"error": "limit must be an integer"})
+            try:
+                return self._json(200, {"events": plugins.recent_ingress_events(plugin_id=pid, limit=limit)})
+            except KeyError:
+                return self._json(404, {"error": f"unknown plugin: {pid}"})
+            except Exception as e:
+                return self._json(500, {"error": f"couldn't read plugin events: {type(e).__name__}"})
         elif url.path == "/api/state":
             # what the page shows (board/payload.py), not the whole state.json (?lazy=1 omits done and stubs waiting)
             lazy = (parse_qs(url.query).get("lazy") or [""])[0] == "1"
@@ -1304,6 +1352,22 @@ class H(BaseHTTPRequestHandler):
                 out["threads"] = {k: t for k, t in out["threads"].items()
                                   if (not tag or tags.matches_tag(t, tag)) and (not repo_q or t.get("whereShort") == repo_q)}
             return self._json(200, out)
+        elif url.path == "/api/morning-report":
+            from . import morning_report
+            pq = parse_qs(url.query)
+            tag = (pq.get("tag") or [""])[0].strip().lower()
+            refresh = (pq.get("refresh") or [""])[0] in ("1", "true", "yes")
+            raw_window = (pq.get("window_hours") or [""])[0].strip()
+            try:
+                window = float(raw_window) if raw_window else None
+            except ValueError:
+                return self._json(400, {"error": "window_hours must be a number"})
+            if window is not None and not 1 <= window <= 24 * 31:
+                return self._json(400, {"error": "window_hours must be between 1 and 744"})
+            try:
+                return self._json(200, morning_report.latest(tag=tag, refresh=refresh, window_hours=window))
+            except Exception as e:
+                return self._json(500, {"error": f"couldn't make the morning report: {type(e).__name__}"})
         elif url.path == "/api/tags":
             with store.lock:
                 tag_counts = tags.list_tags(store.state["threads"])
@@ -1560,6 +1624,40 @@ class H(BaseHTTPRequestHandler):
                                 "source": actor, "by": actor,
                                 "via": actor.removeprefix("supervisor:")})
         return (200, {"ok": True})
+
+    def _morning_report(self, body):
+        """The morning PR report's two page routes (board/morning_report.py): the page's, or a signed relay's in its own name."""
+        from . import morning_report
+        if not self._authed and not self._relayed:
+            return self._json(403, {"error": "only the board page or a signed supervisor may do this"})
+        actor = ("supervisor:" + self._relayed) if self._relayed else "user"
+        if self.path == "/api/morning-report/generate":
+            repos, window, include = body.get("repos"), body.get("window_hours"), body.get("include_github")
+            if repos is not None and (not isinstance(repos, list) or not all(isinstance(r, str) for r in repos)):
+                return self._json(400, {"error": "repos must be a list of owner/name strings"})
+            if window is not None and (isinstance(window, bool) or not isinstance(window, (int, float))
+                                       or not 1 <= float(window) <= 24 * 31):
+                return self._json(400, {"error": "window_hours must be a number of hours between 1 and 744"})
+            if include is not None and not isinstance(include, bool):
+                return self._json(400, {"error": "include_github must be a boolean"})
+            try:
+                rep = morning_report.generate(repos=repos, window_hours=window, include_github=include)
+            except Exception as e:
+                return self._json(500, {"error": f"couldn't make the morning report: {type(e).__name__}"})
+            return self._json(200, morning_report.view(rep, tag=str(body.get("tag") or "")))
+        item_id, action = body.get("item_id"), body.get("action")
+        if not isinstance(item_id, str) or not item_id.strip() or not isinstance(action, str) or not action.strip():
+            return self._json(400, {"error": "item_id and action are required"})
+        params = {k: body[k] for k in ("hours", "dry_run") if k in body}
+        try:
+            result = morning_report.execute_action(item_id.strip(), action.strip(), actor=actor, params=params)
+        except KeyError:
+            return self._json(404, {"error": f"no such report item: {item_id.strip()[:80]}"})
+        except ValueError as e:
+            return self._json(400, {"error": str(e)})
+        except Exception as e:
+            return self._json(500, {"error": f"the action failed: {type(e).__name__}"})
+        return self._json(200 if result.get("ok") else 502, result)
 
     def _lift_hold(self, tid, t, by="user"):
         """The user's own message or click in a held thread (or a relay's continue, by its supervisor): the hold ends.
@@ -2131,6 +2229,8 @@ class H(BaseHTTPRequestHandler):
                 return self._json(*pr_recovery.webhook(raw, self.headers))
             code, resp = trunk_webhooks.handle_http(raw, self.headers)
             return self._json(code, resp)
+        if path_only.startswith("/api/plugins/webhook/"):
+            return self._plugin_webhook(path_only)
         # Who may ask is settled BEFORE the body is read: Host, Origin, then the session (callers without it may only
         # use AGENT_PATHS, with a smaller body). A refused request's body is never read; the connection closes.
         remote = not mobile_auth.is_loopback(getattr(self, "client_address", None))
@@ -2430,6 +2530,8 @@ class H(BaseHTTPRequestHandler):
             except Exception as e:
                 return self._json(500, {"error": f"plugin action failed: {type(e).__name__}"})
             return self._json(200, {"ok": True, "pluginId": pid.strip(), "action": action.strip(), "result": result})
+        if self.path in ("/api/morning-report/generate", "/api/morning-report/action"):
+            return self._morning_report(body)
         if self.path == "/api/decision-preset":
             before = policy.signature()
             why = runsettings.apply_decision_preset(body.get("preset"))

@@ -1132,3 +1132,44 @@ button.pill.tag-pill:hover{color:var(--green);border-color:var(--green)}
 .tag-x{appearance:none;background:none;border:0;padding:0 1px;font:400 12px/1 var(--mono);color:inherit;cursor:pointer}
 .tag-x:hover{color:var(--orange-dark)}
 .tag-input{font:400 11px var(--mono);padding:2px 7px;min-width:0;width:150px;max-width:100%;border:1px solid var(--line);border-radius:5px;background:var(--field);color:var(--ink)}
+
+/* morning report: the daily PR management card (static/board.js, "morning report") */
+.canvas-head{display:flex;justify-content:flex-end;align-items:center;gap:8px;margin:0 0 8px;min-width:0}
+body.in-dash .canvas-head{display:none}
+.canvas-head .morning-report-btn{min-height:32px;padding:0 12px;font-size:12px}
+dialog.mr{width:min(880px,calc(100vw - 24px))}
+.mr-head-acts{display:flex;align-items:center;gap:8px}
+.mr .mr-refresh{padding:4px 10px}
+.mr-kpis{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:8px;margin:0 0 10px}
+.mr-kpi{display:flex;flex-direction:column;gap:2px;min-width:0;padding:8px 10px;border:1px solid var(--line);border-radius:5px 4px 6px 3px;background:var(--field)}
+.mr-kpi b{font:600 22px/1.1 var(--brandf);color:var(--ink)}
+.mr-kpi span{font:400 10px var(--mono);color:var(--muted);letter-spacing:.3px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.mr-kpi[data-kpi="not_merged"] b,.mr-kpi[data-kpi="stale"] b{color:var(--orange-dark)}
+.mr-kpi[data-kpi="merged"] b,.mr-kpi[data-kpi="retried_merged"] b{color:var(--green)}
+.mr-tags{max-height:60px}
+.mr-body{padding-right:6px}
+.mr-sec .who-h .n{font:400 10px var(--mono);opacity:.7;margin-left:4px}
+.mr-list{list-style:none;margin:0;padding:0}
+.mr-item{padding:8px 0;border-bottom:1px solid var(--line);min-width:0}
+.mr-item:last-child{border-bottom:0}
+.mr-line{display:flex;align-items:baseline;gap:8px;min-width:0}
+.mr-ref{flex:none;font:500 11px var(--mono);color:var(--green);text-transform:none;text-decoration:none}
+a.mr-ref:hover{text-decoration:underline}
+.mr-title{flex:1 1 auto;min-width:0;font-size:13px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;text-transform:none}
+.mr-meta{display:flex;flex-wrap:wrap;align-items:center;gap:4px 8px;margin-top:4px;font-size:11px;color:var(--muted);min-width:0}
+.mr-reason{min-width:0;overflow-wrap:anywhere;text-transform:none}
+.mr-status{font:400 10px var(--mono);padding:1px 6px;border:1px solid currentColor;border-radius:4px;color:var(--muted)}
+.mr-status.s-green_ready,.mr-status.s-merged{color:var(--green)}
+.mr-status.s-ci_red,.mr-status.s-conflicts,.mr-status.s-stale{color:var(--orange-dark)}
+.mr-acts{display:flex;flex-wrap:wrap;align-items:center;gap:6px;margin-top:6px}
+.mr .mr-act{padding:3px 10px;font-size:11px}
+.mr .mr-act.pending{opacity:.6}
+.mr-state{font:400 10px var(--mono);color:var(--green)}
+.mr-state.err{color:var(--warn-ink)}
+@media (max-width:600px){
+  dialog.mr{padding:14px 12px 10px}
+  .mr-kpis{grid-template-columns:repeat(2,minmax(0,1fr));gap:6px}
+  .mr-kpi{padding:6px 8px}
+  .mr-kpi b{font-size:18px}
+  .mr-title{white-space:normal}
+}
