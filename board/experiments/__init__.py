@@ -1,4 +1,12 @@
-"""Board Experiment Engine v1: specs, budgets, Turn-1 preflight gate, fleet launcher and runner."""
+"""Board Experiment Engine v1: specs, budgets, Turn-1 preflight gate, fleet launcher, runner and DAG/federation adapters."""
+from .adapters import (
+    AdapterError,
+    ExperimentDispatchAdapter,
+    ExperimentPluginBridge,
+    FederatedExperimentAdapter,
+    HttpDagAdapter,
+    build_dag_payload,
+)
 from .budget import (
     BudgetCaps,
     BudgetSnapshot,
@@ -15,21 +23,34 @@ from .preflight import (
     verify_turn1_events,
     verify_worktree,
 )
-from .runner import collect_compaction_summary
+from .runner import collect_compaction_summary, run_dag_experiment
 from .spec import (
     VERDICTS,
     ExperimentSpec,
     ResultRecord,
     SpecError,
     append_event,
+    compute_arm_summary,
+    generate_ablation_specs,
     load_spec,
     parse_yaml_or_json,
+    spec_from_dict,
     validate_spec,
     write_result,
 )
 
 __all__ = [
     "VERDICTS",
+    "AdapterError",
+    "ExperimentDispatchAdapter",
+    "ExperimentPluginBridge",
+    "FederatedExperimentAdapter",
+    "HttpDagAdapter",
+    "build_dag_payload",
+    "compute_arm_summary",
+    "generate_ablation_specs",
+    "run_dag_experiment",
+    "spec_from_dict",
     "BudgetCaps",
     "BudgetSnapshot",
     "ExperimentSpec",
