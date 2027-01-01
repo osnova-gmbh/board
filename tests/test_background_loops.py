@@ -76,10 +76,10 @@ class OneWatch(unittest.TestCase):
 
 class CleanupStaysOut(unittest.TestCase):
     def test_modules_that_only_guard_paths_do_not_load_the_cleanup(self):
-        code = ("import sys; sys.path.insert(0, %r)\n"
+        code = (f"import sys; sys.path.insert(0, {str(HERE)!r})\n"
                 "import board.fsguard, board.scratch, board.diskjobs, board.plugins, board.morning_report, "
                 "board.engines.codex_cloud\n"
-                "assert 'board.cleanup' not in sys.modules, 'cleanup loaded'\n" % str(HERE))
+                "assert 'board.cleanup' not in sys.modules, 'cleanup loaded'\n")
         env = dict(os.environ, BOARD_DATA=str(TMP / "data2"))
         r = subprocess.run([sys.executable, "-I", "-c", code], capture_output=True, text=True, env=env, timeout=120)
         self.assertEqual(r.returncode, 0, r.stderr)
