@@ -14,12 +14,24 @@ import subprocess
 import sys
 import time
 from collections.abc import Callable, Iterable
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from .. import compaction, generations, usage
 from .budget import BudgetCaps, BudgetSnapshot, check_stop_rules, collect_spend_from_usage, count_gh_calls
 from .preflight import PreflightAbortController, Turn1Expectation, Turn1Receipt, expectation_for_arm
-from .spec import ExperimentSpec, ResultRecord, append_event, validate_spec, write_result
+from .spec import (
+    ExperimentSpec,
+    ResultRecord,
+    SpecError,
+    append_event,
+    compute_arm_summary,
+    generate_ablation_specs,
+    validate_spec,
+    write_result,
+)
+
+if TYPE_CHECKING:
+    from .adapters import ExperimentDispatchAdapter
 
 _OPUS_WIN_REJECT_RE = re.compile(r"reject\s+if\s+\w+\s+wins\s+(\d+)\s+or\s+more\s+of\s+(\d+)", re.I)
 _COST_RATIO_RE = re.compile(r"cost\s+ratio\s*<=\s*([0-9.]+)", re.I)
@@ -533,6 +545,168 @@ def run_paired_tasks(
     if exp_dir is not None:
         write_result(exp_dir, res)
     return res
+
+
+def _pick_ablation_arms(arm_names: list[str], summaries: dict[str, dict[str, Any]]) -> tuple[str, str]:
+    """(winner, baseline) for a bundle: the higher pass rate wins, then the lower cost; a tie goes to the variant."""
+    control, variant = arm_names[0], arm_names[1]
+    c, v = summaries.get(control, {}), summaries.get(variant, {})
+    if (c.get("pass_rate", 0.0), -float(c.get("total_cost_usd") or 0.0)) > (
+        v.get("pass_rate", 0.0), -float(v.get("total_cost_usd") or 0.0)
+    ):
+        return control, variant
+    return variant, control
+
+
+def run_dag_experiment(
+    spec: ExperimentSpec,
+    tasks: list[dict[str, Any]],
+    *,
+    adapter: ExperimentDispatchAdapter,
+    ledger_path: pathlib.Path,
+    exp_dir: pathlib.Path | None = None,
+    dry_run: bool = False,
+    seed: int = 0,
+    timeout_s: float = 600.0,
+    fixture_only: bool | None = None,
+) -> ResultRecord:
+    """Run every arm of a paired task set as a DAG through a dispatch adapter and score it arithmetically.
+
+    Budget caps are checked before any dispatch and again after each arm; a bundle (Swing-Big) design also emits the
+    single-factor ablation specs that isolate which bundled factor made the difference. Arms run in a seeded order.
+    """
+    def finish(res: ResultRecord, status: str) -> ResultRecord:
+        append_event(ledger_path, {"id": spec.id, "status": status, "verdict": res.verdict, "numbers": res.numbers,
+                                   "reason": res.reason})
+        if exp_dir is not None:
+            write_result(exp_dir, res)
+        return res
+
+    errs = validate_spec(spec)
+    if errs:
+        res = ResultRecord(id=spec.id, verdict="invalid", numbers={}, generations={}, spent={}, reason="; ".join(errs))
+        append_event(ledger_path, {"id": spec.id, "status": "invalid", "verdict": "invalid", "reason": res.reason})
+        return res
+    arm_names = list(spec.arms)
+    caps = BudgetCaps.from_dict(spec.budget)
+    t0 = time.monotonic()
+    spent_usd = 0.0
+    real_runs = lost_runs = total_runs = 0
+    adapter_name = str(getattr(adapter, "adapter_name", type(adapter).__name__))
+
+    def spent() -> dict[str, Any]:
+        return {"usd": round(spent_usd, 6), "window_share": 0.0, "gh_calls": 0,
+                "hours": round((time.monotonic() - t0) / 3600.0, 6)}
+
+    def stop_hit() -> tuple[str, str] | None:
+        return check_stop_rules(caps, BudgetSnapshot(
+            usd=spent_usd, boards=len(arm_names), real_runs=real_runs, hours=(time.monotonic() - t0) / 3600.0,
+            lost_runs=lost_runs, total_runs=total_runs,
+        ))
+
+    global_fixture = (caps.usd <= 0.0) or (_env_fixture_mode() if fixture_only is None else bool(fixture_only))
+    violation = ""
+    for arm_name, arm_cfg in spec.arms.items():
+        if global_fixture or _arm_is_fixture(arm_cfg):
+            violation = _fixture_arm_conflict(arm_cfg, f"fixture arm {arm_name!r}") or next(
+                (why for t in tasks if (why := _non_fixture_brief_reason(t, f"task {t.get('id', '')!r}"))), "")
+            if violation:
+                break
+    if violation:
+        return finish(ResultRecord(id=spec.id, verdict="invalid", numbers={"tasks_started": 0}, generations={},
+                                   spent=spent(), reason=violation), "invalid")
+
+    pre = stop_hit()
+    if pre is not None and not dry_run:
+        verdict = "invalid" if pre[0] == "invalid" else "inconclusive"
+        return finish(ResultRecord(id=spec.id, verdict=verdict, numbers={"tasks_started": 0, "arms": {}},
+                                   generations={}, spent=spent(), reason=pre[1]),
+                      "stopped" if pre[0] == "stopped" else "invalid")
+
+    order = list(arm_names)
+    random.Random(seed).shuffle(order)  # noqa: S311 - deterministic experiment randomization, not crypto
+    append_event(ledger_path, {"id": spec.id, "status": "running", "mode": "dag", "adapter": adapter_name,
+                               "arms": order, "dry_run": dry_run})
+    dags: dict[str, dict[str, Any]] = {}
+    receipts: dict[str, dict[str, Any]] = {}
+    arm_results: dict[str, list[dict[str, Any]]] = {}
+    stop_verdict = stop_reason = ""
+    for arm_name in order:
+        try:
+            dag = adapter.build_arm_dag(spec, arm_name, spec.arms[arm_name], tasks)
+            dags[arm_name] = dag
+            receipt = adapter.dispatch_arm(dag, dry_run=dry_run)
+            receipt = {**receipt, "tasks": tasks}
+            receipts[arm_name] = receipt
+            rows = [] if dry_run else adapter.collect_arm_results(receipt, timeout_s=timeout_s)
+        except (RuntimeError, ValueError, OSError) as exc:
+            stop_verdict, stop_reason = "invalid", f"arm {arm_name!r}: {exc}"
+            break
+        arm_results[arm_name] = rows
+        for row in rows:
+            total_runs += 1
+            spent_usd += float(row.get("cost_usd") or 0.0)
+            lost_runs += 1 if row.get("lost") else 0
+            eng = str(row.get("engine") or spec.arms[arm_name].get("engine") or "").strip().lower()
+            real_runs += 1 if eng and eng != _FIXTURE_ENGINE else 0
+            if (global_fixture or _arm_is_fixture(spec.arms[arm_name])) and eng and eng != _FIXTURE_ENGINE:
+                stop_verdict, stop_reason = "invalid", f"fixture-only arm {arm_name!r} executed non-fixture run ({eng})"
+        if stop_verdict:
+            break
+        hit = None if dry_run else stop_hit()
+        if hit is not None:
+            stop_verdict, stop_reason = hit
+            break
+
+    summaries = {arm: compute_arm_summary(rows) for arm, rows in arm_results.items()}
+    nums: dict[str, Any] = {
+        "mode": "dag", "adapter": adapter_name, "design": spec.design, "arm_order": order,
+        "tasks_started": total_runs, "expected_pairs": len(tasks), "arms": summaries,
+        "routes": {a: r.get("route", "") for a, r in receipts.items()},
+        "threads": {a: {str(row.get("task_id")): row.get("thread_id") for row in rows} for a, rows in arm_results.items()},
+    }
+    if dry_run:
+        nums["dry_run"] = True
+        nums["dags"] = dags
+        res = ResultRecord(id=spec.id, verdict="inconclusive", numbers=nums, generations={}, spent=spent(),
+                           reason="dry run: DAGs planned, nothing dispatched")
+        return finish(res, "checked")
+    if stop_verdict == "invalid":
+        return finish(ResultRecord(id=spec.id, verdict="invalid", numbers=nums, generations={}, spent=spent(),
+                                   invalid_runs=lost_runs, reason=stop_reason), "invalid")
+    control, variant = arm_names[0], arm_names[1]
+    c_rows = {str(r.get("task_id")): r for r in arm_results.get(control, [])}
+    v_rows = {str(r.get("task_id")): r for r in arm_results.get(variant, [])}
+    c_wins = v_wins = ties = 0
+    c_cost = v_cost = 0.0
+    for tid in sorted(set(c_rows) & set(v_rows)):
+        cr, vr = c_rows[tid], v_rows[tid]
+        c_cost += float(cr.get("cost_usd") or 0.0)
+        v_cost += float(vr.get("cost_usd") or 0.0)
+        c_ok, v_ok = bool(cr.get("passed")), bool(vr.get("passed"))
+        if c_ok and not v_ok:
+            c_wins += 1
+        elif v_ok and not c_ok:
+            v_wins += 1
+        else:
+            ties += 1
+    verdict, paired = evaluate_paired_rule(spec.rule, control_wins=c_wins, variant_wins=v_wins, ties=ties,
+                                           control_cost=c_cost, variant_cost=v_cost, min_pairs=len(tasks))
+    nums.update(paired)
+    if stop_verdict == "stopped" and (c_wins + v_wins + ties) < len(tasks):
+        verdict = "inconclusive"
+    if spec.design == "bundle" and control in summaries and variant in summaries:
+        winner, baseline = _pick_ablation_arms(arm_names, summaries)
+        try:
+            nums["ablation_manifest"] = {
+                "winner": winner, "baseline": baseline,
+                "specs": generate_ablation_specs(spec, winner_arm=winner, baseline_arm=baseline),
+            }
+        except SpecError as exc:
+            nums["ablation_manifest"] = {"winner": winner, "baseline": baseline, "specs": [], "error": str(exc)}
+    res = ResultRecord(id=spec.id, verdict=verdict, numbers=nums, generations={}, spent=spent(),
+                       invalid_runs=lost_runs, reason=stop_reason)
+    return finish(res, "stopped" if stop_verdict == "stopped" else "decided")
 
 
 def render_summary_md(ledger_path: pathlib.Path) -> str:

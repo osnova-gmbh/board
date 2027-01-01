@@ -18,10 +18,10 @@ HERE = pathlib.Path(__file__).resolve().parent.parent
 BOARD = HERE / "board"
 RANK = {"core": 0, "authority": 1, "engines": 1, "orchestration": 2, "surface": 3}
 LAYER = {
-    "core": "hostmem retries senders db skills thread_ids startwhen_models quiet cleanup stray_servers storage fence shapes config store textrules stops ghcalls periods pricing usage stats generations quality statscache statsview tokenstats measurements cycle scorecard statsimport cloudturns systemd fleet fleet_secrets fleet_autoscale fleet_lifecycle housekeeping memjobs diskjobs reset_schedule agy_vm_limit supervisor_handover compaction resources result_cards",
+    "core": "hostmem retries senders db skills thread_ids startwhen_models quiet cleanup stray_servers storage fence shapes config store textrules stops ghcalls periods pricing usage stats generations quality statscache statsview tokenstats measurements cycle scorecard statsimport cloudturns systemd fleet fleet_secrets fleet_autoscale fleet_lifecycle housekeeping memjobs diskjobs reset_schedule agy_vm_limit supervisor_handover compaction resources result_cards tags",
     "authority": "actor policy permissions grants useronly peers ownbranches drivers classifier mobile_auth federation_crypto federation_guard tailnet production keyhole taint",
     "engines": "agents steer session_attach",
-    "orchestration": "branchmerge cloudcensus cloudend assessments delivery local_worktree scratch adopt followups openwork cloudhelper cloudmerge cloudoverflow cloudobserve winverify pr_recovery pr_scope hotfixsweep pr_replacements pr_sweep mergequeue trunk_webhooks skills_check runs orch multi_orch super_agent intake limits holds waits startwhen ciwatch claims continuity comeback quota parked settle selfupdate probes steps threads status discard cloud events orders decider decisions brakes summaries reviewgate reviews visual_review rounds prompts buttons batches watchdog federation_transport federation threadcontrol plugins metrics_feedback",
+    "orchestration": "branchmerge cloudcensus cloudend assessments delivery local_worktree scratch adopt followups openwork cloudhelper cloudmerge cloudoverflow cloudobserve winverify pr_recovery pr_scope hotfixsweep pr_replacements pr_sweep mergequeue trunk_webhooks skills_check runs orch multi_orch super_agent intake limits holds waits startwhen ciwatch claims continuity comeback quota parked settle selfupdate probes steps threads status discard cloud events orders decider decisions brakes summaries reviewgate reviews visual_review rounds prompts buttons batches watchdog federation_transport federation threadcontrol plugins metrics_feedback conv_links",
     "surface": "brief filelinks relay web payload pagefiles app runsettings federation_http cli",
 }
 LAYER_OF = {m: layer for layer, names in LAYER.items() for m in names.split()}
@@ -127,7 +127,7 @@ class Layers(unittest.TestCase):
     def test_experiments_package_stays_below_orchestration_and_surface(self):
         pkg = BOARD / "experiments"
         self.assertTrue(pkg.is_dir(), "missing board/experiments package")
-        expected = {"__init__", "budget", "fleet", "preflight", "runner", "spec"}
+        expected = {"__init__", "adapters", "budget", "fleet", "preflight", "runner", "spec"}
         actual = {p.stem for p in pkg.glob("*.py")}
         self.assertEqual(actual, expected, "register new board/experiments modules in tests/test_layers.py")
         for p in sorted(pkg.glob("*.py")):

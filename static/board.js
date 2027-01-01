@@ -50,7 +50,7 @@
         g.addEventListener("pointermove",move); g.addEventListener("pointerup",up); });
     });
   })();
-  let S={threads:{},messages:[],permissions:[]}, threads=[], filter="need", sel=null, connected=false, dataAt=null, sending=false;
+  let S={threads:{},messages:[],permissions:[]}, threads=[], filter="need", tagFilter="", repoFilter="", sel=null, connected=false, dataAt=null, sending=false;
   let fleet={role:"off",nodes:[],threads:[]};   // a master board's nodes and their threads (fleetRows, loadFleet)
   const loadedTabs=typeof Set!=="undefined"?new Set():{has:()=>false,add:()=>{},delete:()=>{},clear:()=>{}};
   const hydrating=typeof Set!=="undefined"?new Set():{has:()=>false,add:()=>{},delete:()=>{},clear:()=>{}};
@@ -544,10 +544,10 @@
   function fleetOptions(){ const box=$("nt-runs"); if(!box) return;
     box.querySelectorAll("option[data-node]").forEach(o=>o.remove());
     if(fleet.role!=="master"&&fleet.role!=="hybrid") return;
-    fleet.nodes.forEach(n=>{ const o=document.createElement("option"); o.value="board:"+n.board; o.dataset.node=n.board;
+    fleet.nodes.forEach(n=>{ if(n.self) return; const o=document.createElement("option"); o.value="board:"+n.board; o.dataset.node=n.board;
       o.textContent=`board ${n.board} · its cloud`+(n.healthy?"":" (not reached yet)"); box.appendChild(o); }); }
   async function loadFleet(){ try{ const r=await fetchWithin("/api/fleet/threads",{cache:"no-store"},5000); if(!r.ok) return;
-      const was=JSON.stringify(fleet); fleet=await r.json(); if(JSON.stringify(fleet)!==was){ fleetOptions(); renderTable(); } }catch(_){} }
+      const was=JSON.stringify(fleet); fleet=await r.json(); if(JSON.stringify(fleet)!==was){ fleetOptions(); renderTable(); if(typeof fcRender==="function") fcRender(); } }catch(_){} }
   function renderTable(){ const _y=window.scrollY, _tc=document.querySelector(".table-container"), _ty=_tc?_tc.scrollTop:0, _tx=_tc?_tc.scrollLeft:0; try{ renderTable0(); } finally { if(_tc){ _tc.scrollTop=_ty; _tc.scrollLeft=_tx; } if(Math.abs(window.scrollY-_y)>1) window.scrollTo(window.scrollX,_y); } }
   function renderTable0(){
     const c={need:0,working:0,paused:0,waiting:0,done:0};
@@ -559,6 +559,7 @@
     $("n-all").textContent=lazyDone?(tc.all||0):threads.filter(t=>!isOrch(t)).length;
     syncPrimaryAction();
     syncWaitingBar();
+    renderFilterBar();
     document.querySelectorAll(".toolbar .tab").forEach(b=>b.setAttribute("aria-selected",String(b.dataset.f===filter)));
     const tn=$("tab-note"); if(tn){ tn.textContent=TAB_NOTE[filter]||""; tn.hidden=!TAB_NOTE[filter]; }
     // snoozed threads stay in their tab but sink to the bottom, dimmed, and don't count as "needs you"
@@ -568,7 +569,7 @@
       $("rows").innerHTML='<tr><td colspan="5"><div class="empty"><strong>loading…</strong><p>reading archived threads from the store.</p></div></td></tr>'; $("rows")._h=null; return;
     }
     const remote=fleetRows();
-    if(!shown.length&&!remote){ $("rows").innerHTML='<tr><td colspan="5"><div class="empty"><strong>nothing here</strong><p>no thread is in this state right now.</p></div></td></tr>'; $("rows")._h=null; return; }
+    if(!shown.length&&!remote){ $("rows").innerHTML=`<tr><td colspan="5"><div class="empty"><strong>nothing here</strong><p>${tagFilter||repoFilter?"no thread matches this filter in this tab.":"no thread is in this state right now."}</p></div></td></tr>`; $("rows")._h=null; return; }
     const html=groupRows(shown).map(t=>{
       if(t.head) return batchHead(t.head);
       const perms=waitingPerms(t.id);
@@ -587,7 +588,7 @@
       const dTitle = displayTitle(t);
       return `<tr data-t="${esc(t.id)}" class="${isOrch(t)?"orch":""}${t.isBatchMember?" in-batch":""}${t.isBatchLast?" in-batch-last":""}${zz?" snoozed":""}${t.pinned?" pinned":""}" tabindex="0">
       <td><div class="row-id">${esc(t.displayId||t.id)}</div>${rowIcons(t)}</td>
-      <td><div class="row-name" title="${esc(dTitle)}">${esc(dTitle)}</div><div class="row-meta">${tab==="paused"&&hold&&!busy(t)?`<span class="pill paused">${holdWho(t)}</span>`:tab==="waiting"?`<span class="pill parked">${withOrch?"with orchestrator":t.slotWait?"waiting for slot":waitsQuietly(t)?"waiting to start":"waiting"}</span>`:`<span class="pill ${esc(tab)}">${esc(tab==="need"&&t.complete&&!perms.length?"complete · accept":LABEL[tab])}</span>`}${t.kind==="probe"?`<span class="pill probe" title="${esc(t.probeQuestion||"")}">probe for ${esc(t.spawned_by||"?")}</span>`:""}${t.whereShort?`<span class="row-where" title="${esc(t.where||t.cwd||"")}">${esc(t.whereShort)}</span>`:""}${engineTag(t)}</div><div class="row-now clamp">${esc(nowText)}</div>${decLine(t)}${next?`<div class="row-next-mobile"><b>${you?"you":"next"}</b> ${esc(clip(next,100))}</div>`:""}</td>
+      <td><div class="row-name" title="${esc(dTitle)}">${esc(dTitle)}</div><div class="row-meta">${tab==="paused"&&hold&&!busy(t)?`<span class="pill paused">${holdWho(t)}</span>`:tab==="waiting"?`<span class="pill parked">${withOrch?"with orchestrator":t.slotWait?"waiting for slot":waitsQuietly(t)?"waiting to start":"waiting"}</span>`:`<span class="pill ${esc(tab)}">${esc(tab==="need"&&t.complete&&!perms.length?"complete · accept":LABEL[tab])}</span>`}${t.kind==="probe"?`<span class="pill probe" title="${esc(t.probeQuestion||"")}">probe for ${esc(t.spawned_by||"?")}</span>`:""}${t.whereShort?`<button type="button" class="row-where" data-repo-filter="${esc(t.whereShort)}" aria-pressed="${repoFilter===t.whereShort}" title="${esc((t.where||t.cwd||"")+" · click to show only this repository")}">${esc(t.whereShort)}</button>`:""}${tagPills(t)}${engineTag(t)}</div><div class="row-now clamp">${esc(nowText)}</div>${decLine(t)}${next?`<div class="row-next-mobile"><b>${you?"you":"next"}</b> ${esc(clip(next,100))}</div>`:""}</td>
       <td>${movedLine(t)}${reviewLine(t)}${followLine(t)}${(t.waitFor&&t.status!=="done")?`<div class="row-snooze">waits for: ${esc(t.waitFor.text||"")}</div>`:""}${(t.slotWait&&tab==="waiting")?`<div class="row-snooze">${esc(t.slotWait.text||"waits for a free local slot")}</div>`:""}${ws?(t.startWhen.blocked?`<div class="row-wait clamp"><b>blocked</b> ${esc(t.startWhen.blocked)}</div><div class="row-why clamp">was waiting to start: ${esc(t.startWhen.text||"")}</div>`:`<div class="row-snooze">waiting to start: ${esc(t.startWhen.text||"")}</div>`):""}${hold?holdLine(t):""}${zz?`<div class="row-dim clamp"><b>snoozed</b> until ${esc(untilText(t.snoozeUntil))} · back in its tab then</div>`:""}${you?`<div class="row-wait clamp"><b>you</b> ${esc(you)}</div>`:""}${youWhy?`<div class="row-why clamp">${esc(youWhy)}</div>`:""}${parked(t)&&!you?parkLine(t):""}${(t.left&&!nothing(t.left))?`<div class="row-miss clamp"><b>left</b> ${esc(t.left)}</div>`:""}${(!you&&!hold&&!ws&&!t.slotWait&&!parked(t)&&!reviewLine(t)&&(!t.left||nothing(t.left)))?"—":""}</td>
       <td>${acts||again?`<div class="acts">${acts}${again}</div>`:"—"}</td>
       <td><span class="number">${act?esc(since(act)):""}</span></td></tr>`;}).join("")+remote;
@@ -849,9 +850,40 @@
   // the row's and the open chat's one rule: the server's mark, nothing narrower and nothing wider
   const redecidable=t=>!!t&&!isOrch(t)&&!!t.redecidable;
   // pinned threads stay at the top of every tab they are in (under the orchestrator); snoozed ones sink to the bottom
+  // project tags (board/tags.py): pills on each row, the filter bar above the list, and the panel's inline editor. A filter
+  // is a tag or a repository (the row's folder badge); it composes with the status tabs
+  const tagsOf=t=>Array.isArray(t&&t.tags)?t.tags.filter(x=>typeof x==="string"&&x):[];
+  const projectMatch=t=>(!tagFilter||tagsOf(t).includes(tagFilter))&&(!repoFilter||t.whereShort===repoFilter);
+  const tagPills=t=>tagsOf(t).map(x=>`<button type="button" class="pill tag-pill" data-tag-filter="${esc(x)}" aria-pressed="${tagFilter===x}" title="project tag: click to show only ${esc(x)}">${esc(x)}</button>`).join("");
+  function renderFilterBar(){
+    const bar=$("filter-bar"); if(!bar) return;
+    const counts=new Map(); threads.filter(t=>!isOrch(t)).forEach(t=>tagsOf(t).forEach(x=>counts.set(x,(counts.get(x)||0)+1)));
+    if(tagFilter&&!counts.has(tagFilter)) counts.set(tagFilter,0);
+    const on=!!(tagFilter||repoFilter);
+    bar.hidden=!counts.size&&!on;
+    const html=[...counts].sort((a,b)=>b[1]-a[1]||(a[0]<b[0]?-1:1)).map(([x,n])=>`<button type="button" class="pill tag-pill" data-tag-filter="${esc(x)}" aria-pressed="${tagFilter===x}" title="show only threads tagged ${esc(x)}">${esc(x)}<span class="n">${n}</span></button>`).join("")
+      +(repoFilter?`<button type="button" class="pill tag-pill repo-chip" data-repo-filter="${esc(repoFilter)}" aria-pressed="true" title="showing only ${esc(repoFilter)}: click to stop">repo: ${esc(repoFilter)} ×</button>`:"")
+      +(on?`<button type="button" class="act panel-chip" data-filter-clear title="show every thread of the tab again">clear filter</button>`:"");
+    if(bar._h!==html){ bar.innerHTML=html; bar._h=html; }
+  }
+  const setProjectFilter=(tag,repo)=>{ tagFilter=tag; repoFilter=repo; render(); };
+  let tagEdit=null;
+  function renderPanelTags(t){
+    const box=$("panel-tags"); if(!box) return;
+    if(!t||isOrch(t)||t.kind==="probe"){ box.hidden=true; box._h=""; tagEdit=null; return; }
+    if(tagEdit&&tagEdit!==t.id) tagEdit=null;
+    const can=connected&&!t.lazyStub, key=[t.id,tagsOf(t).join(","),!!tagEdit,can].join("|");
+    box.hidden=false; if(box._h===key) return; box._h=key;
+    box.innerHTML=tagsOf(t).map(x=>`<span class="pill tag-pill">${esc(x)}${can?`<button type="button" class="tag-x" data-tag-remove="${esc(x)}" aria-label="remove tag ${esc(x)}" title="remove tag ${esc(x)}">×</button>`:""}</span>`).join("")
+      +(!can?"":tagEdit?`<input class="tag-input" id="panel-tag-input" maxlength="40" autocomplete="off" spellcheck="false" aria-label="new project tag" placeholder="tag, enter to add">`:`<button type="button" class="act panel-chip" data-tag-add title="add a project tag to this thread">+ tag</button>`);
+    const inp=$("panel-tag-input"); if(inp) inp.focus();
+  }
+  async function changeTags(tid,action,list){
+    try{ const j=await post("/api/threads/tags",{thread:tid,action,tags:list}); if(S.threads[tid]) S.threads[tid].tags=j.tags; tagEdit=null; render(); }
+    catch(err){ status(err.message,true); } }
   const rank=t=>isOrch(t)?0:t.pinned?1:snoozed(t)||onHold(t)?3:2;
   function visibleThreads(){
-    const list=threads.filter(t=>isOrch(t)||filter==="all"||tabOf(t)===filter).sort((a,b)=>rank(a)-rank(b) || (a.pinned&&b.pinned ? String(a.pinned).localeCompare(String(b.pinned)) : 0));
+    const list=threads.filter(t=>isOrch(t)||(filter==="all"||tabOf(t)===filter)&&projectMatch(t)).sort((a,b)=>rank(a)-rank(b) || (a.pinned&&b.pinned ? String(a.pinned).localeCompare(String(b.pinned)) : 0));
     // probes sit right under their parent (when the parent is in the list); otherwise where they are
     const ids=new Set(list.map(t=>t.id)), out=[];
     const probes=new Map();
@@ -936,8 +968,8 @@
     const hasConv=!!(t&&(t.engine==="codex"?t.codex_sid:t.engine==="pi"?t.pi_sid:t.engine==="antigravity"?t.agy_sid:t.ccid));
     // a cloud task's question takes only the user's written answer: the server refuses "continue" there
     key.disabled = !connected || !t || t.driver!=="board" || (!running && (!hasConv || cloudAsks(t)));
-    const meta=$("panel-meta"), pth=$("panel-thread"), ek=$("enginekey");
-    if(!t){ if(meta) meta.hidden=true; if(ek){ ek.disabled=true; ek.textContent=""; } if(typeof syncPanelExtras==="function") syncPanelExtras(null,true); $("p-sub").textContent="pick a thread on the right."; $("conv").innerHTML=""; convDrawn=""; convSel=null; ta.disabled=true; orb.disabled=true; return; }
+    const meta=$("panel-meta"), pth=$("panel-thread");
+    if(!t){ if(meta) meta.hidden=true; if(typeof syncPanelExtras==="function") syncPanelExtras(null,true); $("p-sub").textContent="pick a thread on the right."; $("conv").innerHTML=""; convDrawn=""; convSel=null; ta.disabled=true; orb.disabled=true; return; }
     // a different thread: start again at its last PAGE messages and open at its latest answer
     const sw=t.id!==convSel;
     if(sw){
@@ -958,17 +990,11 @@
     const onBoard=t.driver==="board";
     ta.disabled=!onBoard; orb.disabled=!onBoard||sending;
     const ck=$("cleankey"); if(ck) ck.disabled=!connected||!onBoard||t.run==="running"||(!hasConv&&!all.length&&!olderN);const cmk=$("compactkey"); if(cmk) cmk.disabled=!connected||!onBoard; ta.placeholder= onBoard ? "write to "+t.id+"'s agent" : "not run from the board yet";
-    if(meta&&pth&&ek){
-      const cur=t.engine||"claude", orchRow=isOrch(t);
-      const canSwitch=connected&&onBoard&&!orchRow&&t.kind!=="probe"&&t.run!=="running";
+    if(meta&&pth){
+      const orchRow=isOrch(t);
       meta.hidden=false;
       pth.textContent=(orchRow?"ORCH":t.id)+(t.cloud?" · cloud":"");
       pth.title=t.title?(orchRow?"ORCH · "+t.title:t.id+" · "+t.title):pth.textContent;
-      ek.disabled=!canSwitch;
-      ek.dataset.engine=cur;
-      ek.innerHTML=esc(cur)+(canSwitch?'<svg viewBox="0 0 12 12" aria-hidden="true"><path d="M3 4.5l3 3 3-3"/></svg>':"");
-      ek.title=orchRow?"orchestrator engine ("+cur+") is set in Settings":t.kind==="probe"?"probe engine ("+cur+")":t.run==="running"?"running on "+cur+": switch engine when this run finishes":!onBoard?"not run from the board yet":"switch engine (currently "+cur+"; next run starts fresh)";
-      ek.setAttribute("aria-label",canSwitch?"switch engine, currently "+cur:"engine "+cur);
       if(typeof syncPanelExtras==="function") syncPanelExtras(t,sw,hasConv);
     }
     swapDraft(t.id);   // the text box holds what you typed for this thread, nothing typed for another one
@@ -1232,10 +1258,9 @@
   // canvas shows the list (the table, unchanged), fractal tiles (A: root 4x on the left, 2x active/alert, 1x quiet leaves to
   // the right), vertical orchestrator chat columns that collapse sideways into slim rails, or both (split). a tile, a
   // column's thread or result card opens the right-side inspection drawer (B); the Supervisor panel never moves.
-  const FC_VIEW_KEY="board.canvas", FC_RAIL_KEY="board.canvas.rails", FC_VIEWS=["list","tiles","columns","split"];
+  const FC_RAIL_KEY="board.canvas.rails";
   const fc={view:"list",rails:new Set(),orchs:[],orchAt:0,orchSig:"",orchBusy:false,orchMissing:false,
     ins:{open:false,kind:"",id:"",cards:null,cardsFor:"",note:"",err:"",busy:false}};
-  try{ const v=localStorage.getItem(FC_VIEW_KEY); if(FC_VIEWS.includes(v)) fc.view=v; }catch(_){}
   try{ const r=JSON.parse(localStorage.getItem(FC_RAIL_KEY)||"[]"); if(Array.isArray(r)) fc.rails=new Set(r.filter(x=>typeof x==="string").slice(0,32)); }catch(_){}
   // a thread's quiet status tone: green carries "fine" with no word; amber wants you; terracotta is stopped or failing
   const fcTone=t=>{ if(!t) return "ok";
@@ -1276,28 +1301,43 @@
       +(size==="x1"?"":`<span class="fc-tile-n">${esc(x.name)}</span>`)
       +(Array.isArray(x.dots)&&x.dots.length?`<span class="fc-matrix" aria-hidden="true">${x.dots.map(fcDot).join("")}</span>`:"")+`</button>`;
   }
+  // federated boards as a calm read-only strip under the tiles (not tiles: they open no inspector)
+  function fcPeerBand(){
+    if(typeof fleet!=="object"||!fleet||(fleet.role!=="master"&&fleet.role!=="hybrid")||!Array.isArray(fleet.nodes)) return "";
+    const peers=fleet.nodes.filter(n=>!n.self); if(!peers.length) return "";
+    return `<div class="fc-band fc-bandpeers" aria-label="federated boards">`+peers.map(n=>`<span class="fc-peer" data-fc-peer="${esc(n.board)}" data-tone="${n.healthy?"ok":"err"}" title="${esc("board "+n.board+" · "+(n.carrier||""))}">${fcDot(n.healthy?"ok":"err")}<b>${esc(n.board)}</b> <span>${esc(`${n.threads||0} threads · ${n.working||0} working`)}</span></span>`).join("")+`</div>`; }
   function fcTilesHtml(){
     const t=fcTiles();
     if(!t.four.length&&!t.two.length&&!t.one.length) return `<div class="fc-tiles" id="fc-tiles"><p class="fc-empty">no boards or threads yet</p></div>`;
     return `<div class="fc-tiles" id="fc-tiles" aria-label="fleet tiles">`
       +`<div class="fc-band fc-band4">${t.four.map(x=>fcTile(x,"x4")).join("")}</div>`
       +(t.two.length?`<div class="fc-band fc-band2">${t.two.map(x=>fcTile(x,"x2")).join("")}</div>`:"")
-      +(t.one.length?`<div class="fc-band fc-band1">${t.one.map(x=>fcTile(x,"x1")).join("")}</div>`:"")+`</div>`;
+      +(t.one.length?`<div class="fc-band fc-band1">${t.one.map(x=>fcTile(x,"x1")).join("")}</div>`:"")+fcPeerBand()+`</div>`;
   }
   // a message as one calm line (no streaming details): the answer's first sentence, or what was asked
   const fcLine=m=>{ const s=String((m&&(m.answer||m.text))||"").replace(/\s+/g," ").trim(); return s.length>220?s.slice(0,219).replace(/\s+\S*$/,"")+"…":s; };
   function fcColumns(){
     const cols=[], orch=Object.values(S.threads||{}).find(isOrch);
-    if(orch) cols.push({id:"base",title:"base orch",tone:fcTone(orch),kind:"base"});
+    const isFed=typeof fleet==="object"&&fleet&&(fleet.role==="master"||fleet.role==="hybrid")&&Array.isArray(fleet.nodes);
+    const me=isFed?fleet.nodes.find(n=>n.self):null;
+    if(orch) cols.push({id:"base",title:isFed?"master "+String((me&&me.board)||fleet.board||"")+" · self":"base orch",tone:fcTone(orch),kind:"base",n:me||null});
     for(const o of fcActiveOrchs()) cols.push({id:String(o.orch_id),title:String(o.orch_id),tone:o.status==="active"?"ok":"warn",kind:"scoped",o});
-    if(typeof fleet==="object"&&fleet&&(fleet.role==="master"||fleet.role==="hybrid")&&Array.isArray(fleet.nodes))
-      for(const n of fleet.nodes.slice(0,4)) cols.push({id:"peer:"+String(n.board),title:"peer "+String(n.board),tone:n.healthy?"ok":"err",kind:"peer",n});
+    if(isFed)
+      for(const n of fleet.nodes.filter(x=>!x.self).slice(0,4)) cols.push({id:"peer:"+String(n.board),title:"peer "+String(n.board),tone:n.healthy?"ok":"err",kind:"peer",n});
     return cols;
   }
+  // compact health line of a board: mirror age, thread/working counts and the quota throttle state when it has one
+  function fcMeta(n){ if(!n) return "";
+    const q=n.quota&&typeof n.quota==="object"?n.quota:null, thr=q&&(q.throttle_state||q.throttle||q.state);
+    const bits=[n.self?"live":ageText(n.mirror_age_s), `${n.threads||0} threads`, `${n.working||0} working`];
+    if(n.need) bits.push(`${n.need} need`);
+    if(thr&&thr!==false&&thr!=="ok"&&thr!=="green") bits.push("quota "+(thr===true?"throttled":String(thr)));
+    if(!n.healthy&&n.error) bits.push(String(n.error).slice(0,60));
+    return `<p class="fc-meta">${bits.map(esc).join(" · ")}</p>`; }
   function fcColBody(c){
     if(c.kind==="base"){
       const msgs=threadMsgs("ORCH").filter(m=>!m.compact).slice(-6);
-      return msgs.length?msgs.map(m=>`<p class="fc-msg${m.by==="you"?" fc-you":""}">${esc(fcLine(m))}</p>`).join(""):`<p class="fc-empty">quiet</p>`;
+      return fcMeta(c.n)+(msgs.length?msgs.map(m=>`<p class="fc-msg${m.by==="you"?" fc-you":""}">${esc(fcLine(m))}</p>`).join(""):`<p class="fc-empty">quiet</p>`);
     }
     if(c.kind==="scoped"){
       const scope=Array.isArray(c.o.scope_thread_ids)?c.o.scope_thread_ids:[];
@@ -1305,7 +1345,7 @@
         +scope.map(tid=>{ const t=S.threads[tid]; return `<button type="button" class="fc-chip" data-fc-tile="${esc(tid)}" data-fc-kind="thread">${fcDot(fcTone(t))}<b>${esc(tid)}</b><span>${esc(t?fcName(t,40):"")}</span></button>`; }).join("");
     }
     const rows=(fleet.threads||[]).filter(r=>String(r.board)===String(c.n.board)).slice(0,8);
-    return rows.length?rows.map(r=>`<p class="fc-msg"><b>${esc(r.thread)}</b> ${esc(r.title||"")}</p>`).join(""):`<p class="fc-empty">quiet</p>`;
+    return fcMeta(c.n)+(rows.length?rows.map(r=>`<p class="fc-msg"><b>${esc(r.thread)}</b> ${esc(r.title||"")}</p>`).join(""):`<p class="fc-empty">quiet</p>`);
   }
   function fcColumnsHtml(){
     const cols=fcColumns();
@@ -1316,13 +1356,9 @@
         +`<button type="button" class="fc-col-x" data-fc-collapse="${esc(c.id)}" aria-expanded="${rail?"false":"true"}" aria-label="${esc((rail?"expand ":"collapse ")+c.title)}" title="${rail?"expand":"collapse"}">${rail?"›":"‹"}</button></header>`
         +(rail?"":`<div class="fc-col-b">${fcColBody(c)}</div>`)+`</section>`; }).join("")+`</div>`;
   }
-  function fcSyncSwitch(){
-    document.querySelectorAll("button[data-canvas]").forEach(b=>b.setAttribute("aria-pressed",String(b.dataset.canvas===fc.view)));
-    document.body.dataset.fleetCanvas=fc.view;
-  }
   function fcRender(){
     const box=$("fleet-canvas"); if(!box) return;
-    fcSyncSwitch();
+    document.body.dataset.fleetCanvas=fc.view;
     const on=fc.view!=="list";
     box.hidden=!on;
     if(on){
@@ -1336,7 +1372,6 @@
     fcRenderInspect();
   }
   setInterval(()=>{ if(fc.view!=="list"&&connected&&!document.hidden) fcLoadOrchs(false); },15000);
-  function fcSetView(v){ if(!FC_VIEWS.includes(v)) return; fc.view=v; try{ localStorage.setItem(FC_VIEW_KEY,v); }catch(_){} if(v!=="list") fcLoadOrchs(true); fcRender(); }
   function fcToggleRail(id){ if(fc.rails.has(id)) fc.rails.delete(id); else fc.rails.add(id);
     try{ localStorage.setItem(FC_RAIL_KEY,JSON.stringify([...fc.rails])); }catch(_){} fcRender(); }
   // ---- the inspection drawer (Option B)
@@ -1422,7 +1457,6 @@
     }catch(e){ fc.ins={...fc.ins,err:"settle failed: "+(e.message||String(e))}; fcRenderInspect(); }
   }
   document.addEventListener("click",e=>{
-    const v=e.target.closest("button[data-canvas]"); if(v){ fcSetView(v.dataset.canvas); return; }
     const c=e.target.closest("[data-fc-collapse]"); if(c){ fcToggleRail(c.dataset.fcCollapse); return; }
     const tl=e.target.closest("[data-fc-tile]"); if(tl){ fcInspect(tl.dataset.fcKind==="orch"?"orch":"thread",tl.dataset.fcTile); return; }
     if(e.target.closest("#fc-ins-close")){ fcClose(); return; }
@@ -2355,26 +2389,7 @@
   // your own scrolling in the chat (wheel, touch, scrollbar drag, keys) holds back redraws for a moment
   ["wheel","touchmove","pointerdown","keydown"].forEach(ev=>document.addEventListener(ev,e=>{ const c=$("conv"); if(!c||!c.contains(e.target)) return; if(ev==="keydown"&&!/^(Arrow|Page|Home|End| )/.test(e.key)) return; if(ev==="pointerdown"&&!(e.target===c&&e.clientX>c.getBoundingClientRect().left+c.clientWidth)) return; userScrollAt=Date.now(); },{passive:true,capture:true}));
   function selInConv(){ const s=window.getSelection(); if(!s||s.isCollapsed||!s.rangeCount) return false; const c=$("conv"); return !!c&&c.contains(s.getRangeAt(0).commonAncestorContainer); }
-  function closeCtx(){ if(ctx){ ctx.remove(); ctx=null; } const ek=$("enginekey"); if(ek) ek.setAttribute("aria-expanded","false"); if(convPending&&!selInConv()) renderPanel(); }
-  function openEngineMenu(btn,tid){
-    const t=S.threads[tid]; if(!t||isOrch(t)||t.kind==="probe"||t.run==="running") return;
-    const cur=t.engine||"claude";
-    const others=["claude","codex","antigravity","pi"].filter(x=>x!==cur);
-    ctx=document.createElement("div"); ctx.className="ctx"; ctx.setAttribute("role","menu"); ctx.dataset.for="enginekey";
-    ctx.innerHTML=others.map(x=>`<button role="menuitem" data-engine-switch="${x}">run on ${x}</button>`).join("");
-    ctx.querySelectorAll("[data-engine-switch]").forEach(b=>b.onclick=async()=>{
-      const x=b.dataset.engineSwitch; closeCtx();
-      btn.disabled=true;
-      try{ await post("/api/threads/engine",{thread:tid,engine:x},SLOW_WAIT); status(tid+": switched to "+x+" (next run starts fresh)."); }
-      catch(err){ status(err.message,true); } finally{ renderPanel(); }
-    });
-    document.body.appendChild(ctx);
-    btn.setAttribute("aria-expanded","true");
-    const br=btn.getBoundingClientRect(), mr=ctx.getBoundingClientRect();
-    const left=Math.max(8,Math.min(br.right-mr.width,innerWidth-mr.width-8));
-    const top=br.bottom+4+mr.height<=innerHeight-8 ? br.bottom+4 : Math.max(8,br.top-mr.height-4);
-    ctx.style.left=left+"px"; ctx.style.top=top+"px";
-  }
+  function closeCtx(){ if(ctx){ ctx.remove(); ctx=null; } if(convPending&&!selInConv()) renderPanel(); }
   // which agent runs a thread: claude, codex, pi or antigravity (with its model, if the thread has its own), shown in the row
   // (then the model and effort its latest run asked for: a local run's command line, a cloud session's own; "haiku · low")
   const engineTag=t=>(t&&t.engine?`<span class="row-engine" title="${esc(t.model?"agent "+t.engine+" · model "+t.model:"agent "+t.engine)}">${esc(t.engine)}</span>`+
@@ -2394,6 +2409,7 @@
   function newThreadBody(f){ const b={via:"typed",first_message:String(f.first_message||"").trim()};
     if(String(f.runs||"").startsWith("board:")){ b.board=String(f.runs).slice(6); return b; }   // one of this master's nodes
     const cwd=String(f.cwd||"").trim(); if(cwd) b.cwd=cwd;
+    const projectTags=String(f.tags||"").trim(); if(projectTags) b.tags=projectTags;   // the server cleans them (board/tags.py)
     if(f.runs==="local"){ b.cloud=false; b.local_why="you picked this pc in the form"; }   // empty: the board's default
     else if(f.runs){ b.cloud=true; if(f.runs==="codex"||f.runs==="antigravity"){ b.engine=String(f.runs); } else if(f.runs!=="cloud"){ b.engine="claude"; b.cloud_model=String(f.runs); } // an explicit cloud engine or named Claude model
       b.repos=String(f.repos||"").split(/[,\s]+/).filter(Boolean).map(x=>x.includes("github.com")?x:"https://github.com/"+x); }
@@ -2526,13 +2542,18 @@
 
   document.addEventListener("click",e=>{ const g=e.target.closest("[data-goto]"); if(!g) return; e.preventDefault(); if(S.threads[g.dataset.goto]){ selectThread(g.dataset.goto); } });
   document.addEventListener("click",async e=>{
-    if(ctx&&!e.target.closest(".ctx,#enginekey")) closeCtx();
+    if(ctx&&!e.target.closest(".ctx")) closeCtx();
     const cp=e.target.closest("[data-copy]"); if(cp){ e.stopPropagation(); const m=msgById(cp.dataset.copy); if(!m) return;
       const txt = cp.dataset.kind==="a" ? answerBy(S.threads[m.thread],m)+": "+(stripSummary(m.answer)||m.answer||"") : sender(m)+": "+(m.text||"");
       if(await copyText(txt)){ cp.textContent="copied ✓"; cp.classList.add("done"); setTimeout(()=>{ cp.textContent="copy"; cp.classList.remove("done"); },1500); } else status("couldn't copy",true);
       return; }
     const wm=e.target.closest("[data-why-more]"); if(wm){ e.stopPropagation(); const id=wm.dataset.whyMore; moreWhy.has(id)?moreWhy.delete(id):moreWhy.add(id); renderTable(); return; }
     const wy=e.target.closest("[data-why]"); if(wy){ e.stopPropagation(); const id=wy.dataset.why; if(openWhy.has(id)){ openWhy.delete(id); moreWhy.delete(id); } else openWhy.set(id,wy.dataset.dec); renderTable(); return; }
+    const tf=e.target.closest("[data-tag-filter]"); if(tf){ e.stopPropagation(); const x=tf.dataset.tagFilter; setProjectFilter(tagFilter===x?"":x,repoFilter); return; }
+    const rf=e.target.closest("[data-repo-filter]"); if(rf){ e.stopPropagation(); const x=rf.dataset.repoFilter; setProjectFilter(tagFilter,repoFilter===x?"":x); return; }
+    if(e.target.closest("[data-filter-clear]")){ e.stopPropagation(); setProjectFilter("",""); return; }
+    const ta_=e.target.closest("[data-tag-add]"); if(ta_){ e.stopPropagation(); tagEdit=sel; renderPanelTags(S.threads[sel]); return; }
+    const tx=e.target.closest("[data-tag-remove]"); if(tx&&sel){ e.stopPropagation(); changeTags(sel,"remove",[tx.dataset.tagRemove]); return; }
     const pn=e.target.closest("[data-pin]"); if(pn){ e.stopPropagation(); try{ await post("/api/pin",{thread:pn.dataset.pin,on:pn.dataset.on==="1"}); }catch(err){ status(err.message,true); } return; }
     const so=e.target.closest("[data-snooze-open]"); if(so){ e.stopPropagation(); snoozeOpen = snoozeOpen===so.dataset.snoozeOpen ? null : so.dataset.snoozeOpen; renderTable(); scrRender(true); return; }
     const sz=e.target.closest("[data-snooze]"); if(sz){ e.stopPropagation(); snoozeOpen=null; if(Number(sz.dataset.snooze)>0){ scrSnoozedAway.add(sz.dataset.thread); if(scrPin===sz.dataset.thread) scrPin=null; } else scrSnoozedAway.delete(sz.dataset.thread); renderTable(); scrRender(true); try{ await post("/api/snooze",{thread:sz.dataset.thread,hours:Number(sz.dataset.snooze)}); }catch(err){ scrSnoozedAway.delete(sz.dataset.thread); scrRender(true); status(err.message,true); } return; }
@@ -2578,10 +2599,6 @@
     // in the screens the keys act on the card in view, also right after a swipe that has not settled yet; the last
     // card names no thread, so there they do nothing
     if(view==="screens"&&e.target.closest("#cleankey,#compactkey,#runkey")){ const i=scrIndex(); if(!scrList[i]) return; scrFollow(i); }
-    const ek=e.target.closest("#enginekey"); if(ek){ e.stopPropagation();
-      if(view==="screens"){ const i=scrIndex(); if(!scrList[i]) return; scrFollow(i); }
-      if(ctx&&ctx.dataset.for==="enginekey"){ closeCtx(); return; }
-      closeCtx(); openEngineMenu(ek,sel); return; }
     const cb=e.target.closest("#cleankey"); if(cb){ const t=S.threads[sel]; if(!t) return;
       if(!confirm("Clean "+t.id+"'s history?\n\nIts board messages are archived and its next message starts a fresh conversation. The old conversation stays saved on disk.")) return;
       cb.disabled=true; try{ await clearHistory(t.id); }catch(err){ status(err.message,true); } finally{ renderPanel(); } return; }
@@ -2635,6 +2652,11 @@
     }
   },true);
   document.addEventListener("keydown",e=>{
+    if(e.target.id==="panel-tag-input"){
+      if(e.key==="Enter"&&!e.isComposing){ e.preventDefault(); const v=e.target.value.trim(); if(v&&sel) changeTags(sel,"add",[v]); else { tagEdit=null; renderPanelTags(S.threads[sel]); } }
+      else if(e.key==="Escape"){ e.preventDefault(); tagEdit=null; renderPanelTags(S.threads[sel]); }
+      return;
+    }
     if(e.target.matches("tbody tr[data-t]")&&(e.key==="Enter"||e.key===" ")){ e.preventDefault(); e.target.click(); }
     if(e.target.id==="msg"&&e.key==="Enter"&&!e.shiftKey&&!e.isComposing){ e.preventDefault(); send(e.target.value,true); }
   });
@@ -2655,16 +2677,12 @@
     if(draftFor!=null){ if(ta.value.trim()) drafts[draftFor]=ta.value; else delete drafts[draftFor]; }
     ta.value=drafts[tid]||""; draftFor=tid; }
 
-  // ---- quiet additive thread & orchestrator drawers: Session / Attach, Super mode & Scoped Orchestrators, Result Cards
+  // ---- quiet additive thread & orchestrator drawers: Super mode & Scoped Orchestrators
   let superMode="shadow", superFeedLoadedAt=0, superFeedData=null, superAvailable=true;
-  let attachState={open:false,tid:"",busy:false,data:null,err:""};
   let orchDrawerState={open:false,busy:false,orchs:null,feed:null,err:"",note:""};
-  let cardsDrawerState={open:false,tid:"",busy:false,cards:null,err:"",note:""};
   function closePanelDrawers(){
-    attachState={open:false,tid:"",busy:false,data:null,err:""};
     orchDrawerState={open:false,busy:false,orchs:null,feed:null,err:"",note:""};
-    cardsDrawerState={open:false,tid:"",busy:false,cards:null,err:"",note:""};
-    for(const [k,d] of [["attachkey","panel-attach-drawer"],["orchdrawer-key","panel-orch-drawer"],["cardskey","panel-cards-drawer"]]){
+    for(const [k,d] of [["orchdrawer-key","panel-orch-drawer"]]){
       const btn=$(k), dr=$(d);
       if(btn) btn.setAttribute("aria-expanded","false");
       if(dr){ dr.hidden=true; dr.innerHTML=""; }
@@ -2694,62 +2712,14 @@
     return null;
   }
   function syncPanelExtras(t,sw,hasConv){
-    const sp=$("supermode-pill"), ok=$("orchdrawer-key"), ak=$("attachkey"), ck=$("cardskey");
+    const sp=$("supermode-pill"), ok=$("orchdrawer-key");
     if(sw||!t) closePanelDrawers();
-    if(!t){ if(sp) sp.hidden=true; if(ok) ok.hidden=true; if(ak) ak.hidden=true; if(ck) ck.hidden=true; return; }
+    if(!t){ renderPanelTags(null); if(sp) sp.hidden=true; if(ok) ok.hidden=true; return; }
     const orchRow=isOrch(t);
+    renderPanelTags(t);
     if(sp){ sp.hidden=!orchRow||!superAvailable; if(orchRow) updateSuperPill(); }
     if(ok) ok.hidden=!orchRow;
-    if(ak){ ak.hidden=orchRow; ak.dataset.hasConv=hasConv?"1":"0"; }
-    if(ck) ck.hidden=orchRow;
     if(orchRow&&connected&&(sw||!superFeedLoadedAt)) loadSuperFeed(false);
-  }
-  function renderAttachDrawer(){
-    const dr=$("panel-attach-drawer"), btn=$("attachkey"); if(!dr) return;
-    if(btn) btn.setAttribute("aria-expanded",String(attachState.open));
-    dr.hidden=!attachState.open;
-    if(!attachState.open){ dr.innerHTML=""; return; }
-    if(attachState.busy){ dr.innerHTML=`<div class="panel-drawer-head"><strong>Session / Attach</strong><span class="panel-drawer-pill">loading…</span></div>`; return; }
-    if(attachState.err){ dr.innerHTML=`<div class="panel-drawer-head"><strong>Session / Attach</strong><span class="panel-drawer-pill">unavailable</span></div><p class="panel-drawer-note">${esc(attachState.err)}</p>`; return; }
-    const d=attachState.data;
-    if(!d){ dr.innerHTML=`<div class="panel-drawer-head"><strong>Session / Attach</strong></div><p class="panel-drawer-note">No session details available.</p>`; return; }
-    const res=d.resume&&typeof d.resume==="object"?d.resume:{};
-    const statusLabel=d.live?("live · "+(d.send||"running")):"resumable";
-    const desktopUri=safeUri(res.desktop_uri,true);
-    const cliArr=Array.isArray(res.cli)?res.cli:[];
-    const cliCmd=cliArr.map(a=>{ const s=String(a); return /\s/.test(s)?JSON.stringify(s):s; }).join(" ");
-    const isHttp=/^https?:\/\//i.test(desktopUri);
-    const linkHtml=desktopUri?`<a class="panel-drawer-link" href="${esc(desktopUri)}"${isHttp?' target="_blank"':""} rel="noopener noreferrer">Open in ${esc(res.desktop_app||d.engine||"desktop app")}</a>`:"";
-    dr.innerHTML=`<div class="panel-drawer-head"><strong>Session / Attach · ${esc(d.engine||"agent")}</strong><span class="panel-drawer-pill${d.live?" live":""}">${esc(statusLabel)}</span></div>`
-      +(d.session_id?`<div class="panel-drawer-meta">session: ${esc(d.session_id)}${d.pid?" · pid "+esc(d.pid):""}</div>`:"")
-      +(res.cli_cwd?`<div class="panel-drawer-meta">cwd: ${esc(res.cli_cwd)}</div>`:"")
-      +(cliCmd?`<code class="panel-drawer-cmd" id="attach-cli-cmd">${esc(cliCmd)}</code>`:"")
-      +`<div class="panel-drawer-row">${linkHtml}${cliCmd?`<button type="button" class="panel-drawer-btn" data-copy-cli="${esc(cliCmd)}">Copy CLI resume</button>`:""}</div>`
-      +(d.live&&res.live==="after_exit"?`<p class="panel-drawer-note">Stop or wait for the live run to finish before opening in the desktop app.</p>`:"");
-  }
-  async function toggleAttachDrawer(){
-    const t=S.threads[sel]; if(!t||isOrch(t)) return;
-    if(attachState.open&&attachState.tid===t.id){ closePanelDrawers(); return; }
-    closePanelDrawers();
-    attachState={open:true,tid:t.id,busy:true,data:null,err:""};
-    const hasSid=!!(t.ccid||t.codex_sid||t.pi_sid||t.agy_sid);
-    if(!hasSid){
-      attachState={open:true,tid:t.id,busy:false,data:null,err:"No session recorded for this thread yet."};
-      renderAttachDrawer(); return;
-    }
-    renderAttachDrawer();
-    try{
-      const r=await fetchWithin("/api/session-attach?thread="+encodeURIComponent(t.id),{cache:"no-store"},10000);
-      const j=await r.json().catch(()=>({}));
-      if(attachState.tid!==t.id||!attachState.open) return;
-      if(r.status===404) attachState={open:true,tid:t.id,busy:false,data:null,err:j.error||"Session attach is not available for this thread."};
-      else if(!r.ok) attachState={open:true,tid:t.id,busy:false,data:null,err:j.error||("HTTP "+r.status)};
-      else attachState={open:true,tid:t.id,busy:false,data:j,err:""};
-    }catch(e){
-      if(attachState.tid!==t.id||!attachState.open) return;
-      attachState={open:true,tid:t.id,busy:false,data:null,err:e.message||String(e)};
-    }
-    renderAttachDrawer();
   }
   function renderOrchDrawer(){
     const dr=$("panel-orch-drawer"), btn=$("orchdrawer-key"); if(!dr) return;
@@ -2826,76 +2796,11 @@
       orchDrawerState.err="Retire failed: "+(e.message||String(e)); renderOrchDrawer();
     }
   }
-  function renderCardsDrawer(){
-    const dr=$("panel-cards-drawer"), btn=$("cardskey"); if(!dr) return;
-    if(btn) btn.setAttribute("aria-expanded",String(cardsDrawerState.open));
-    dr.hidden=!cardsDrawerState.open;
-    if(!cardsDrawerState.open){ dr.innerHTML=""; return; }
-    if(cardsDrawerState.busy){ dr.innerHTML=`<div class="panel-drawer-head"><strong>Result Cards</strong><span class="panel-drawer-pill">loading…</span></div>`; return; }
-    const list=Array.isArray(cardsDrawerState.cards)?cardsDrawerState.cards:[];
-    const items=list.length?list.map(c=>{
-      const st=String(c.status||"open"), isOpen=st==="open";
-      const arts=Array.isArray(c.artifacts)?c.artifacts:[];
-      const acts=Array.isArray(c.actions)?c.actions:[];
-      const artHtml=arts.length?`<div class="panel-drawer-meta">${arts.map(a=>{
-        const rawRef=a.ref||a.url||a.value||"";
-        const href=safeUri(rawRef,false);
-        const lbl=esc(a.label||a.kind||rawRef||"artifact");
-        return href?`<a class="panel-drawer-link" href="${esc(href)}" target="_blank" rel="noopener noreferrer">${lbl}</a>`:`<span>${lbl}${rawRef&&a.label?": "+esc(rawRef):""}</span>`;
-      }).join(" · ")}</div>`:"";
-      const actButtons=acts.map(a=>`<button type="button" class="panel-drawer-btn" data-settle-card="${esc(c.card_id)}" data-settle-action="${esc(a.id||"settle")}" data-settle-status="settled" title="Mark this card settled as ${esc(a.label||a.id||"settle")} (records settlement only; does not execute the action)">Mark settled as: ${esc(a.label||a.id||"settle")}</button>`).join("");
-      const btnHtml=isOpen?`<div class="panel-drawer-row"><button type="button" class="panel-drawer-btn primary" data-settle-card="${esc(c.card_id)}" data-settle-action="settle" data-settle-status="settled">Settle</button>${actButtons}<button type="button" class="panel-drawer-btn" data-settle-card="${esc(c.card_id)}" data-settle-action="dismiss" data-settle-status="dismissed">Dismiss</button></div>`
-        :(c.settlement?`<div class="panel-drawer-meta">settled (${esc(c.settlement.action_id||st)}) by ${esc(c.settlement.actor||"user")}</div>`:"");
-      return `<div class="panel-drawer-item" data-result-card="${esc(c.card_id)}"><div class="panel-drawer-item-h"><b>${esc(c.title||"Result card")}</b><span class="panel-drawer-pill${isOpen?" open":" active"}">${esc(st)}</span></div>`
-        +(c.summary?`<div class="panel-drawer-note">${esc(c.summary)}</div>`:"")
-        +artHtml+btnHtml+`</div>`;
-    }).join(""):`<p class="panel-drawer-note">No result cards for this thread yet.</p>`;
-    dr.innerHTML=`<div class="panel-drawer-head"><strong>Result Cards · ${esc(cardsDrawerState.tid)}</strong><span class="panel-drawer-pill">${esc(list.length)}</span></div>`
-      +(cardsDrawerState.err?`<p class="panel-drawer-err">${esc(cardsDrawerState.err)}</p>`:"")
-      +(cardsDrawerState.note?`<p class="panel-drawer-note">${esc(cardsDrawerState.note)}</p>`:"")
-      +items;
-  }
-  async function loadCardsDrawer(tid,note=""){
-    cardsDrawerState={open:true,tid,busy:true,cards:null,err:"",note}; renderCardsDrawer();
-    try{
-      const r=await fetchWithin("/api/threads/"+encodeURIComponent(tid)+"/cards",{cache:"no-store"},10000);
-      const j=await r.json().catch(()=>({}));
-      if(cardsDrawerState.tid!==tid||!cardsDrawerState.open) return;
-      if(r.status===404) cardsDrawerState={open:true,tid,busy:false,cards:[],err:j.error||"Result cards are not available for this thread.",note};
-      else if(!r.ok) cardsDrawerState={open:true,tid,busy:false,cards:[],err:j.error||("HTTP "+r.status),note};
-      else cardsDrawerState={open:true,tid,busy:false,cards:j.cards||[],err:"",note};
-    }catch(e){
-      if(cardsDrawerState.tid!==tid||!cardsDrawerState.open) return;
-      cardsDrawerState={open:true,tid,busy:false,cards:[],err:e.message||String(e),note};
-    }
-    renderCardsDrawer();
-  }
-  async function toggleCardsDrawer(){
-    const t=S.threads[sel]; if(!t||isOrch(t)) return;
-    if(cardsDrawerState.open&&cardsDrawerState.tid===t.id){ closePanelDrawers(); return; }
-    closePanelDrawers();
-    await loadCardsDrawer(t.id);
-  }
-  async function settleResultCard(cid,actionId,cardStatus){
-    const tid=cardsDrawerState.tid||sel;
-    try{
-      await post("/api/cards/"+encodeURIComponent(cid)+"/settle",{action_id:actionId||"settle",status:cardStatus||"settled",note:""},15000);
-      await loadCardsDrawer(tid,`Card ${cardStatus==="dismissed"?"dismissed":"settled"}.`);
-    }catch(e){
-      cardsDrawerState.err="Settle failed: "+(e.message||String(e)); renderCardsDrawer();
-    }
-  }
   document.addEventListener("click",async e=>{
-    if(e.target.closest("#attachkey")){ toggleAttachDrawer(); return; }
     if(e.target.closest("#orchdrawer-key")){ toggleOrchDrawer(); return; }
     if(e.target.closest("#supermode-pill")){ toggleSuperMode(); return; }
-    if(e.target.closest("#cardskey")){ toggleCardsDrawer(); return; }
-    const cp=e.target.closest("[data-copy-cli]");
-    if(cp){ const ok=await copyText(cp.dataset.copyCli||""); const orig=cp.textContent; cp.textContent=ok?"Copied ✓":"Copy failed"; setTimeout(()=>{ if(cp.isConnected) cp.textContent=orig; },1400); return; }
     const ret=e.target.closest("[data-retire-orch]");
     if(ret){ ret.disabled=true; await retireOrchestrator(ret.dataset.retireOrch); return; }
-    const setBtn=e.target.closest("[data-settle-card]");
-    if(setBtn){ setBtn.disabled=true; await settleResultCard(setBtn.dataset.settleCard,setBtn.dataset.settleAction,setBtn.dataset.settleStatus); return; }
   });
 
   // ---- screens: the panel as small decision cards, one at a time, the way a phone shows them. the first card is the

@@ -24,7 +24,7 @@ import time
 import uuid
 from typing import Any, Literal
 
-from . import config, fleet, multi_orch, quota, result_cards, store, textrules
+from . import config, federation, fleet, multi_orch, quota, result_cards, store, textrules
 
 MODES = ("shadow", "active")
 SuperMode = Literal["shadow", "active"]
@@ -141,16 +141,28 @@ def _safe_quota_rollup() -> dict[str, Any]:
 
 
 def _safe_fleet_rollup() -> dict[str, Any]:
+    """Registry machines merged with the live federated nodes (by name), so Super sees every board of a fleet."""
+    machines: dict[str, str] = {}
     try:
         db_path = config.STATE_FILE.with_name("board.db")
-        if not db_path.exists():
-            return {"total": 0, "healthy": 0, "unhealthy": []}
-        machines = fleet.Registry(db_path).all()
+        if db_path.exists():
+            for m in fleet.Registry(db_path).all():
+                machines[str(m.get("name"))] = str(m.get("state") or "")
+    except Exception as exc:
+        print(f"super fleet registry: {type(exc).__name__}: {exc}", flush=True)
+    out: dict[str, Any] = {}
+    try:
+        view = federation.fleet_view()
+        if view.get("role") in ("master", "hybrid"):
+            for n in view.get("nodes") or []:
+                machines[str(n.get("board"))] = "healthy" if n.get("healthy") else "unhealthy"
+            out = {"federated_role": view.get("role"), "federated_nodes": list(view.get("nodes") or []),
+                   "federated_summary": dict(view.get("summary") or {})}
     except Exception:
-        return {"total": 0, "healthy": 0, "unhealthy": []}
-    unhealthy = [str(m.get("name")) for m in machines if m.get("state") == "unhealthy"]
-    healthy = sum(1 for m in machines if m.get("state") == "healthy")
-    return {"total": len(machines), "healthy": healthy, "unhealthy": sorted(unhealthy)}
+        out = {}
+    unhealthy = sorted(n for n, st in machines.items() if st == "unhealthy")
+    healthy = sum(1 for st in machines.values() if st == "healthy")
+    return {"total": len(machines), "healthy": healthy, "unhealthy": unhealthy, **out}
 
 
 OPEN_CARD_LIMIT = 200

@@ -11,6 +11,10 @@ from a caller that no agent run started, so an agent that runs this gets a refus
   python scripts/relay.py post /api/threads/new '{"title": "...", "first_message": "...", "cwd": "C:/work/x"}'
   python scripts/relay.py post /api/threads/hold - < body.json             # the JSON body from standard input
 
+  python scripts/relay.py context-conversation <conversation-id> [--turn <turn-id>] [--limit 20]
+                                                                           # read the orchestrator conversation a thread
+                                                                           # links to (parent_orch_conversation_id)
+
   python scripts/relay.py driver-key claude-desktop                         # print that driver's key (for a driver
                                                                            # elsewhere: set BOARD_RELAY_DRIVER_KEY)
 
@@ -30,6 +34,7 @@ import secrets
 import sys
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 
 
@@ -76,6 +81,11 @@ def main(argv: list[str]) -> int:
     s.add_argument("--why", default="")
     reopen = sub.add_parser("reopen", help="move a closed card out of Done without sending a message")
     reopen.add_argument("thread")
+    c = sub.add_parser("context-conversation", help="read one orchestrator conversation (GET, read-only)")
+    c.add_argument("conversation_id")
+    c.add_argument("--turn", default="")
+    c.add_argument("--limit", type=int, default=20)
+    c.add_argument("--before", default="")
     k = sub.add_parser("driver-key")
     k.add_argument("name", help="the driver's name (lowercase letters, digits, dashes)")
     q = sub.add_parser("post")
@@ -110,6 +120,12 @@ def main(argv: list[str]) -> int:
         except ValueError as e:
             print(f"the body is not JSON: {e}", file=sys.stderr)
             return 2
+    elif a.cmd == "context-conversation":
+        if not re.fullmatch(r"[A-Za-z0-9_.:-]{1,128}", a.conversation_id) or (a.turn and not re.fullmatch(r"[A-Za-z0-9_.:-]{1,128}", a.turn)):
+            print("the conversation and turn ids are letters, digits and _ . : - (at most 128)", file=sys.stderr)
+            return 2
+        query = urllib.parse.urlencode({k: v for k, v in (("turn", a.turn), ("limit", a.limit), ("before", a.before)) if v})
+        path, obj = "/api/context/conversation/" + a.conversation_id + ("?" + query if query else ""), {}
     else:
         path, obj = "", {}
     own = os.environ.get("BOARD_RELAY_DRIVER_KEY", "").strip()      # a driver elsewhere holds only its own key
@@ -124,10 +140,13 @@ def main(argv: list[str]) -> int:
         print(driver_key(master, a.name))
         return 0
     secret = own or driver_key(master, a.via)
-    body = json.dumps(obj).encode("utf-8")
+    reading = a.cmd == "context-conversation"                # a read: GET, signed over the empty body
+    method = "GET" if reading else "POST"
+    body = b"" if reading else json.dumps(obj).encode("utf-8")
     origin = f"http://127.0.0.1:{a.port}"
-    req = urllib.request.Request(origin + path, data=body, method="POST", headers={   # noqa: S310 -- a fixed http://127.0.0.1 address
-        "Content-Type": "application/json", "Origin": origin, "X-Board-Relay": sign(secret, a.via, "POST", path, body)})
+    req = urllib.request.Request(origin + path, data=None if reading else body, method=method, headers={   # noqa: S310 -- a fixed http://127.0.0.1 address
+        **({} if reading else {"Content-Type": "application/json", "Origin": origin}),
+        "X-Board-Relay": sign(secret, a.via, method, path, body)})
     try:
         with urllib.request.urlopen(req, timeout=60) as r:  # noqa: S310 -- a fixed http://127.0.0.1 address
             print(r.read().decode("utf-8", "replace"))

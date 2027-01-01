@@ -406,10 +406,19 @@ def _find_pidless_run(tid: str, known: set[int]) -> tuple[int, str, str] | None:
     return adopt.find_run(tid, skip=known)
 
 
+def _watchdog_sync_at_start():
+    """BOARD_SPLIT_DAEMONS=1: runs board-watchdog owns are its own; this board neither re-attaches nor cuts them off."""
+    from .daemons import watchdog as split
+    if CANARY or not split.split_daemons_enabled():
+        return split.RunLeaseSync(frozenset(), frozenset(), False)
+    return split.sync_run_leases_into_state(board_store(), state, CUT_OFF_ANSWER)
+
+
+_WATCHDOG_AT_START = _watchdog_sync_at_start()
 REATTACH = []
 _known = {t["pid"] for t in state["threads"].values() if isinstance(t.get("pid"), int) and t.get("run") == "running"}
 for tid, t in state["threads"].items():   # re-attach to agents still running from before a restart
-    if t.get("run") == "running":
+    if t.get("run") == "running" and tid not in _WATCHDOG_AT_START.managed:
         m = next((m for m in reversed(state["messages"]) if m["thread"] == tid and m["state"] == "running"), None)
         if m and not t.get("pid"):
             # its start was under way when the board stopped: its process id was never saved. A process of it that
@@ -459,9 +468,11 @@ def _orphan_runs() -> list[dict[str, Any]]:
     never works beside another. Returns the decisions to log."""
     from . import adopt
     notes: list[dict[str, Any]] = []
-    held = {r[0] for r in REATTACH}
+    held = {r[0] for r in REATTACH} | _WATCHDOG_AT_START.managed
     roots = sorted(adopt.run_roots(skip=_known), key=lambda r: r[4], reverse=True)      # newest first
     for tid, pid, log, run, _started in roots:
+        if tid in _WATCHDOG_AT_START.managed:
+            continue                               # board-watchdog's run: never adopted, never stopped here
         t = state["threads"].get(tid)
         m = None
         if t is not None and tid not in held and t.get("run") != "running" and t.get("status") != "done":
@@ -489,7 +500,7 @@ def _orphan_runs() -> list[dict[str, Any]]:
 
 
 _START_NOTES = _orphan_runs() if not CANARY else []
-_live = {r[0] for r in REATTACH}
+_live = {r[0] for r in REATTACH} | _WATCHDOG_AT_START.managed_running(state)
 if isinstance(state.get("logCarry"), dict):   # the reading places of runs that are not re-attached: of no use any more
     for _tid in [k for k in state["logCarry"] if k not in _live]:
         state["logCarry"].pop(_tid, None)

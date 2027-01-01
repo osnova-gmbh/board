@@ -25,7 +25,7 @@ from . import local_worktree, session_attach
 from . import cloudend
 from . import federation_guard
 from . import cycle, measurements, scorecard, statscache, threadcontrol
-from . import agents, batches, brief, cleanup, cloud, config, decisions, discard, events, followups, grants, holds, intake, multi_orch, openwork, orch, orders, payload, peers, periods, relay, result_cards, runsettings, permissions, policy, probes, reviewgate, rounds, runs, scratch, selfupdate, startwhen, status, steer, stats, store, super_agent, tailnet, taint, textrules, threads, trunk_webhooks, usage, waits
+from . import agents, batches, brief, cleanup, cloud, config, conv_links, decisions, discard, events, followups, grants, holds, intake, multi_orch, openwork, orch, orders, payload, peers, periods, relay, result_cards, runsettings, permissions, policy, probes, reviewgate, rounds, runs, scratch, selfupdate, startwhen, status, steer, stats, store, super_agent, tags, tailnet, taint, textrules, threads, trunk_webhooks, usage, waits
 from .engines.caps import ANTIGRAVITY, CLAUDE, CODEX, FIXTURE, PI
 
 SENDER_LIMIT = 64
@@ -169,12 +169,17 @@ AGENT_READS = {"/api/stats/period", "/api/stats/compare", "/api/stats/baselines"
                "/api/metrics/feedback/federated"}
 # how the page says the user answered: a click on a button of the board, or words typed into the text box
 VIA = ("button", "typed")
+# read-only: one orchestrator conversation a thread links to (board/conv_links.py). The page, a signed relay and the board's
+# own agents may read it; no other page route is open to agents by this.
+CONTEXT_READ = "/api/context/conversation"
 AGENT_PATHS = {"/api/orch/view", "/api/send", "/api/threads/new", "/api/threads/rename", "/api/cards/answer", "/api/perm/ask", "/api/perm/peek",
                "/api/threads/hold", "/api/threads/release", "/api/policy/repo-rules", "/api/threads/start-when",
                "/api/threads/wait", "/api/threads/cloud", "/api/threads/engine", "/api/threads/batch", "/api/threads/review-limit",
                "/api/threads/discard", "/api/stats/baseline", "/api/threads/follow-ups", "/api/threads/covered", "/api/control",
-               "/api/orchestrators/spawn", "/api/metrics/feedback/evaluate"}
+               "/api/orchestrators/spawn", "/api/threads/tags",
+               "/api/metrics/feedback/evaluate"}
 _THREAD_CARDS_RE = re.compile(r"^/api/threads/([^/]+)/cards$")
+_THREAD_TAGS_RE = re.compile(r"^/api/threads/([^/]+)/tags$")
 _CARD_SETTLE_RE = re.compile(r"^/api/cards/([^/]+)/settle$")
 _ORCH_RETIRE_RE = re.compile(r"^/api/orchestrators/([^/]+)/retire$")
 AGENT_ONLY = ("agents use /api/send, /api/threads/new, /api/threads/rename, /api/threads/follow-ups and /api/cards/answer (the orchestrator also "
@@ -195,6 +200,7 @@ RELAY_ACTIONS = frozenset({
     "/api/engines/back",                               # an engine is back before its reset
     "/api/control",                                    # thread control: start, stop, hold, re-dispatch, report
     "/api/orchestrators/spawn",                        # spawn a scoped batch orchestrator
+    "/api/threads/tags",                               # set, add or remove a thread's project tags
     "/api/super/tick",                                 # run a Super supervisor cycle
     "/api/super/mode",                                 # switch Super supervisor mode (shadow/active)
     "/api/supervisor/handover/check",                  # evaluate supervisor handover readiness
@@ -205,12 +211,13 @@ RELAY_ACTIONS = frozenset({
 
 def _is_agent_path(path: str) -> bool:
     clean = path.split("?", 1)[0]
-    return clean in AGENT_PATHS or bool(_ORCH_RETIRE_RE.match(clean))
+    return clean in AGENT_PATHS or bool(_ORCH_RETIRE_RE.match(clean)) or bool(_THREAD_TAGS_RE.match(clean))
 
 
 def _is_relay_path(path: str) -> bool:
     clean = path.split("?", 1)[0]
-    return clean in RELAY_ACTIONS or bool(_CARD_SETTLE_RE.match(clean)) or bool(_ORCH_RETIRE_RE.match(clean))
+    return (clean in RELAY_ACTIONS or bool(_CARD_SETTLE_RE.match(clean)) or bool(_ORCH_RETIRE_RE.match(clean))
+            or bool(_THREAD_TAGS_RE.match(clean)))
 
 
 def relay_may(path: str, body: dict[str, Any]) -> bool:
@@ -640,6 +647,31 @@ class H(BaseHTTPRequestHandler):
                 principal = "thread:" + who
         return {"principal": principal, "from_agent": True}
 
+    def _conversation_context(self, url: Any, native: bool) -> None:
+        """GET /api/context/conversation/<id> (or ?id=<id>), &turn=, &limit=, &before=: see board/conv_links.py."""
+        from urllib.parse import parse_qs, unquote
+        if not native and not self._signed_in():
+            header = str(self.headers.get(relay.HEADER) or "")
+            if header:
+                refused = self._relay_refusal(header, b"", "GET")
+                if refused:
+                    return self._json(403, {"error": refused})
+            else:
+                who = self._agent()
+                if not who or who == peers.UNKNOWN:
+                    return self._json(401, {"error": "no board cookie: reload the board page"})
+        query = parse_qs(url.query)
+        conv = unquote(url.path[len(CONTEXT_READ) + 1:]) if url.path.startswith(CONTEXT_READ + "/") else ""
+        conv = conv or (query.get("id") or [""])[0]
+        try:
+            self._json(200, conv_links.fetch_conversation(
+                conv, turn_id=(query.get("turn") or [""])[0], limit=int((query.get("limit") or [conv_links.LIMIT_DEFAULT])[0]),
+                before=(query.get("before") or [""])[0]))
+        except LookupError as ex:
+            self._json(404, {"error": str(ex)})
+        except ValueError as ex:
+            self._json(400, {"error": str(ex)})
+
     def _agent(self) -> str | None:
         """The thread whose agent run made this request (see board/peers.py); "" for anyone else (the browser, the
         user's own programs); None when the operating system can't say: then the board does what it did before. Asked
@@ -761,7 +793,7 @@ class H(BaseHTTPRequestHandler):
                             + f" tried to {doing}")
         return False
 
-    def _relay_refusal(self, header: str, raw: bytes) -> str:
+    def _relay_refusal(self, header: str, raw: bytes, method: str = "POST") -> str:
         """Check a request that carries the user's relay signature. "" when it is good (then self._relayed names who
         relays); otherwise why it is refused. A signature from a caller an agent run started (or one the system can't
         look up) is refused before it is read: the key alone makes nobody the user."""
@@ -771,7 +803,7 @@ class H(BaseHTTPRequestHandler):
                                             "the orchestrator" if who == "ORCH" else "a caller the board can't look up")
                                 + " presented the user's relay signature at")
             return "the user's relay is for the user's own assistant session, not for an agent run the board started"
-        via, why = relay.verify(header, "POST", self.path, raw)
+        via, why = relay.verify(header, method, self.path, raw)
         if not via:
             store.log_decision({"thread": "BOARD", "decision": "relay-refused", "source": "board",
                                 "message": textrules.short(f"{why} {self.path.split('?', 1)[0]}", 160)})
@@ -912,6 +944,8 @@ class H(BaseHTTPRequestHandler):
                 return self._json(200, {"answered": True, "allow": False,
                                         "message": req.get("message") or "The board restarted; ask again."})
             return self._json(200, {"answered": False})
+        if url.path == CONTEXT_READ or url.path.startswith(CONTEXT_READ + "/"):
+            return self._conversation_context(url, native)
         open_read = url.path in AGENT_READS        # counts only: agents read these without the cookie
         if not native and not open_read and not self._signed_in():
             return self._json(401, {"error": "no board cookie: reload the board page"})
@@ -1209,6 +1243,10 @@ class H(BaseHTTPRequestHandler):
         elif url.path == "/api/state":
             # what the page shows (board/payload.py), not the whole state.json (?lazy=1 omits done and stubs waiting)
             lazy = (parse_qs(url.query).get("lazy") or [""])[0] == "1"
+            from .daemons.watchdog import split_daemons_enabled
+            if split_daemons_enabled():               # BOARD_SPLIT_DAEMONS=1: board-watchdog's run rows, fresh
+                from . import app
+                app.sync_watchdog_runs()
             with store.lock:
                 store.clear_expired_snoozes()
                 page = payload.page_state(store.state, lazy=lazy)
@@ -1229,7 +1267,15 @@ class H(BaseHTTPRequestHandler):
             with store.lock:
                 store.clear_expired_snoozes()
                 out = payload.page_state(store.state, tabs={tab})
+            tag, repo_q = (pq.get("tag") or [""])[0].strip().lower(), (pq.get("repo") or [""])[0].strip()
+            if (tag or repo_q) and isinstance(out.get("threads"), dict):
+                out["threads"] = {k: t for k, t in out["threads"].items()
+                                  if (not tag or tags.matches_tag(t, tag)) and (not repo_q or t.get("whereShort") == repo_q)}
             return self._json(200, out)
+        elif url.path == "/api/tags":
+            with store.lock:
+                tag_counts = tags.list_tags(store.state["threads"])
+            return self._json(200, {"tags": tag_counts})
         elif url.path == "/api/threads/cloud-request":
             from . import cloudturns
             tid = _code((parse_qs(url.query).get("thread") or [""])[0])
@@ -3366,6 +3412,12 @@ class H(BaseHTTPRequestHandler):
                 dependency_refusal = followups.immediate_start_refusal(fup)
                 return not dependency_refusal
 
+            try:
+                new_tags = tags.normalize_tags(body.get("tags"))
+            except ValueError as exc:
+                return (400, {"error": str(exc)})
+            if new_tags:
+                tuned_fields["tags"] = new_tags
             verify_dependencies = dependencies_finished if autonomous and fup and not conds else None
             if verify_dependencies:
                 # Refuse before preparing a workspace. Creation rechecks under the lock.
@@ -3406,8 +3458,14 @@ class H(BaseHTTPRequestHandler):
                 cwd = made_clone["cwd"]
             clone_fields: dict[str, Any] = {"scratch": {"path": made_clone["path"], "kind": "clone"}} if made_clone else {}
             try:
+                origin = conv_links.capture_parent_origin(caller or "", body, lane=lane)
+            except ValueError as ex:
+                if made_clone:
+                    scratch.discard(made_clone["path"])
+                return (400, {"error": str(ex)})
+            try:
                 tid = threads.new_thread(title, goal, cwd, first, body.get("where"),
-                                         own_folder=not cwd,
+                                         own_folder=not cwd, **origin,
                                          request=self._thread_request(scheduled=bool(conds)),
                                          **clone_fields,
                                          msg_flags=self._message_flags(body, caller), engine=engine, model=model,
@@ -3426,6 +3484,7 @@ class H(BaseHTTPRequestHandler):
                 return (409, self._dispatch_refused("BOARD", dependency_refusal, self._creator()))
             with store.lock:
                 placed.update(uuid=store.state["threads"][tid]["uuid"], displayId=tid)
+            placed.update(origin)
             for note in notes:              # each also goes on the thread's runs' ledger rows (usage.record_start)
                 store.log_decision({"thread": tid, "decision": "brief-field-ignored", "source": "board",
                                     "message": note})
@@ -3435,18 +3494,40 @@ class H(BaseHTTPRequestHandler):
             if conds:
                 with store.lock:
                     text = (store.state["threads"][tid].get("startWhen") or {}).get("text", "")
-                return (200, {"ok": True, "thread": tid, "waiting": text, **placed})
+                return (200, {"ok": True, "thread": tid, "waiting": text, **placed, **({"tags": new_tags} if new_tags else {})})
             if not self._page_or_supervisor():
                 store.log_decision({"thread": tid, "decision": "thread-proposed", "source": "agent",
                                     "message": textrules.short(title, 120)})
             if not tsize:            # the caller gave no triage size: the board estimated one, and says so
                 with store.lock:
                     est = store.state["threads"][tid].get("sizeEstimate", "")
-                return (200, {"ok": True, "thread": tid, "sizeEstimate": est, **placed,
+                return (200, {"ok": True, "thread": tid, "sizeEstimate": est, **placed, **({"tags": new_tags} if new_tags else {}),
                                         "note": f"no size given: estimated as {est}; give \"size\" (tiny, small, medium, "
                                                 "large or hierarchical) with every new thread"})
-            return (200, {"ok": True, "thread": tid, **placed})
+            return (200, {"ok": True, "thread": tid, **placed, **({"tags": new_tags} if new_tags else {})})
         raise ValueError("unknown inbox operation")
+
+    def _thread_tags(self, body):
+        """Set, add or remove one thread's project tags (board/tags.py): the page, the orchestrator and a relay."""
+        match = _THREAD_TAGS_RE.match(self.path)
+        if match:
+            from urllib.parse import unquote
+            tid = _code(unquote(match.group(1)))
+        else:
+            tid = _code(str(body.get("thread") or ""))
+        action = str(body.get("action") or "set").strip().lower()
+        if action not in tags.ACTIONS:
+            return self._json(400, {"error": "action is set, add or remove"})
+        if not self._may_orchestrate("tag threads at"):
+            return self._json(403, {"error": "only the orchestrator and the user tag threads"})
+        change = {"set": tags.set_tags, "add": tags.add_tags, "remove": tags.remove_tags}[action]
+        try:
+            new = change(tid, body.get("tags"), actor=self._creator())
+        except KeyError:
+            return self._json(400, {"error": "unknown thread"})
+        except ValueError as exc:
+            return self._json(400, {"error": str(exc)})
+        return self._json(200, {"ok": True, "thread": tid, "tags": new})
 
     def _other_post(self, body, thread_id):
         if self.path == "/api/threads/follow-ups":
@@ -3485,6 +3566,8 @@ class H(BaseHTTPRequestHandler):
                                 "message": textrules.short(f"{old} -> {title}", 160)})
             store.save_and_push(tids=shown_in)
             return self._json(200, {"ok": True})
+        if self.path == "/api/threads/tags" or _THREAD_TAGS_RE.match(self.path):
+            return self._thread_tags(body)
         if self.path in ("/api/threads/hold", "/api/threads/release"):
             return self._hold(body, self.path.endswith("/hold"))
         if self.path == "/api/threads/federation-run":
