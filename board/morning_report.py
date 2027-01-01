@@ -21,7 +21,6 @@ import json
 import os
 import pathlib
 import shutil
-import sqlite3
 import subprocess
 import tempfile
 import threading
@@ -162,14 +161,13 @@ def _recovery_rows() -> dict[tuple[str, int], dict[str, Any]]:
     if not path.is_file():
         return {}
     out: dict[tuple[str, int], dict[str, Any]] = {}
+    from .db import DatabaseError, SqliteBoardStore
     try:
-        with contextlib.closing(sqlite3.connect(f"file:{path.as_posix()}?mode=ro", uri=True, timeout=2)) as db:
-            db.row_factory = sqlite3.Row
-            for row in db.execute("SELECT repo, pr, tid, attempts, ejected, escalated FROM prs"):
-                out[(str(row["repo"]).lower(), int(row["pr"]))] = {
-                    "tid": row["tid"] or "", "attempts": int(row["attempts"] or 0),
-                    "ejected": bool(row["ejected"]), "escalated": bool(row["escalated"])}
-    except sqlite3.Error:
+        for row in SqliteBoardStore.read_only_rows(path, "SELECT repo, pr, tid, attempts, ejected, escalated FROM prs"):
+            out[(str(row["repo"]).lower(), int(row["pr"]))] = {
+                "tid": row["tid"] or "", "attempts": int(row["attempts"] or 0),
+                "ejected": bool(row["ejected"]), "escalated": bool(row["escalated"])}
+    except DatabaseError:
         return {}
     return out
 
@@ -687,8 +685,8 @@ def execute_action(item_id: str, action: str, *, actor: str = "user", params: Ma
         if is_pr:
             result["recoveryTrigger"] = True
             if not dry:
-                from .db import SqliteBoardStore
-                with contextlib.suppress(sqlite3.Error, OSError):
+                from .db import DatabaseError, SqliteBoardStore
+                with contextlib.suppress(DatabaseError, OSError):
                     SqliteBoardStore.signal_prs(config.DATA, repo, {number}, now)
         if "via" not in result and not is_pr:
             raise ValueError("nothing to retry: no owning thread and no PR")

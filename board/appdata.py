@@ -216,8 +216,8 @@ def _is_sqlite(path: pathlib.Path) -> bool:
 
 
 def _copy_sqlite(src: pathlib.Path, dst: pathlib.Path) -> None:
-    from . import db                      # (SQLite itself is spoken only in board/db.py)
-    db.copy_database(src, dst)
+    from .db import SqliteBoardStore      # (SQLite itself is spoken only in board/db.py)
+    SqliteBoardStore.copy_database(src, dst)
 
 
 def _target(rel: pathlib.PurePath, root: pathlib.Path) -> pathlib.Path:

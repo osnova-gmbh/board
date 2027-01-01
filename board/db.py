@@ -70,20 +70,8 @@ def parse_strict_utc(value: Any) -> str:
 
 
 
-def copy_database(src: Path, dst: Path) -> None:
-    """A consistent copy of one SQLite file (committed rows still in its WAL included) through SQLite's backup API,
-    checked with integrity_check; the source is opened read-only. OSError when it can't be read or the copy is bad
-    (board/appdata.py moves a legacy data folder with it)."""
-    dst.parent.mkdir(parents=True, exist_ok=True)
-    try:
-        with closing(sqlite3.connect(f"file:{src.as_posix()}?mode=ro", uri=True)) as source, \
-                closing(sqlite3.connect(str(dst))) as target:
-            source.backup(target)
-            ok = target.execute("PRAGMA integrity_check").fetchone()
-    except sqlite3.Error as ex:
-        raise OSError(f"{src.name} can't be copied: {ex}") from ex
-    if not ok or ok[0] != "ok":
-        raise OSError(f"the copy of {src.name} failed SQLite's integrity check")
+DatabaseError = sqlite3.Error      # what callers outside this file catch (SQLite is spoken only here)
+Connection = sqlite3.Connection    # the type of a connection open_read_only hands out
 
 class RevisionConflict(Exception):
     status = 409
@@ -747,6 +735,53 @@ class SqliteBoardStore:
                     except BaseException:
                         con.rollback()
                         raise
+
+    @staticmethod
+    def copy_database(src: Path, dst: Path) -> None:
+        """A consistent copy of one SQLite file (committed rows still in its WAL included) through SQLite's backup
+        API, checked with integrity_check; the source is opened read-only. OSError when it can't be read or the copy
+        is bad (board/appdata.py moves a legacy data folder with it)."""
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        try:
+            with closing(sqlite3.connect(f"file:{src.as_posix()}?mode=ro", uri=True)) as source, \
+                    closing(sqlite3.connect(str(dst))) as target:
+                source.backup(target)
+                ok = target.execute("PRAGMA integrity_check").fetchone()
+        except sqlite3.Error as ex:
+            raise OSError(f"{src.name} can't be copied: {ex}") from ex
+        if not ok or ok[0] != "ok":
+            raise OSError(f"the copy of {src.name} failed SQLite's integrity check")
+
+    @staticmethod
+    def open_read_only(path: Path, timeout: float = 5.0) -> sqlite3.Connection | None:
+        """Another board's (or a snapshot's) database, read-only; None when it is missing or unreadable. mode=ro still
+        makes the -wal and -shm side files of a WAL database when they are missing. They are there while a board has
+        the database open (a writer may be at work: read through them); without them nobody writes, and the file is
+        read as immutable, so nothing at all appears beside it."""
+        if not path.is_file():
+            return None
+        live = path.with_name(path.name + "-wal").exists()
+        try:
+            con = sqlite3.connect(path.resolve().as_uri() + ("?mode=ro" if live else "?mode=ro&immutable=1"), uri=True,
+                                  timeout=timeout)
+            con.execute("SELECT 1 FROM sqlite_master LIMIT 1")
+            return con
+        except sqlite3.Error:
+            return None
+
+    @staticmethod
+    def table_columns(con: sqlite3.Connection, table: str) -> set[str]:
+        """The column names of one table (an older database may lack newer ones)."""
+        if not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", table):
+            raise ValueError(f"invalid table name: {table!r}")
+        return {r[1] for r in con.execute(f"PRAGMA table_info({table})")}
+
+    @staticmethod
+    def read_only_rows(path: Path, query: str, timeout: float = 2.0) -> list[dict[str, Any]]:
+        """Rows of one query against a database opened read-only (another module's file, such as PR recovery's)."""
+        with closing(sqlite3.connect(f"file:{path.as_posix()}?mode=ro", uri=True, timeout=timeout)) as con:
+            con.row_factory = sqlite3.Row
+            return [dict(row) for row in con.execute(query)]
 
     @staticmethod
     def _backup(path: Path) -> None:
