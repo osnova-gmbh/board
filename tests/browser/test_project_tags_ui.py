@@ -52,6 +52,14 @@ class ProjectTagsBrowser(RelayBoard):
                 expect(bar.locator('[data-tag-filter="web"] .n')).to_have_text("2")
                 self.no_overflow(page)
 
+                # a pill or badge click only filters: it never selects the row it sits in
+                picked = page.locator("#panel-thread").inner_text()
+                other = "T7" if picked != "T7" else "T6"
+                page.locator(f'#rows tr[data-t="{other}"] .tag-pill').first.click()
+                assert page.locator("#panel-thread").inner_text() == picked
+                page.locator("#filter-bar [data-filter-clear]").click()
+                self.assertEqual(self.shown(page), ["T5", "T6", "T7", "T8"])
+
                 # a tag pill in the bar filters; the same pill on a row switches to that tag; a second click clears it
                 bar.locator('[data-tag-filter="web"]').click()
                 self.assertEqual(self.shown(page), ["T5", "T6"])
@@ -59,7 +67,6 @@ class ProjectTagsBrowser(RelayBoard):
                 self.assertEqual(self.shown(page), ["T5"])
                 page.locator('#rows tr[data-t="T5"] [data-tag-filter="launch"]').click()
                 self.assertEqual(self.shown(page), ["T5", "T6", "T7", "T8"])
-                assert page.locator("#panel-thread").inner_text() != "T5", "a pill click must not select the row"
 
                 # the folder badge filters the same way, shows a chip, and composes with the status tabs
                 page.locator('#rows tr[data-t="T7"] .row-where').click()
@@ -68,7 +75,7 @@ class ProjectTagsBrowser(RelayBoard):
                 bar.locator('[data-tag-filter="api"]').click()
                 self.assertEqual(self.shown(page), ["T7"])
                 page.locator('[data-f="working"]').click()
-                expect(page.locator("#rows .empty")).to_contain_text("no thread matches this filter")
+                self.assertEqual(self.shown(page), [])
                 page.locator('[data-f="all"]').click()
                 if SHOTS:
                     page.screenshot(path=f"{SHOTS}/filter-{width}.png")

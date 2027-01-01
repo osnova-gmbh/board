@@ -883,7 +883,7 @@
     catch(err){ status(err.message,true); } }
   const rank=t=>isOrch(t)?0:t.pinned?1:snoozed(t)||onHold(t)?3:2;
   function visibleThreads(){
-    const list=threads.filter(t=>(isOrch(t)?!(tagFilter||repoFilter):(filter==="all"||tabOf(t)===filter)&&projectMatch(t))).sort((a,b)=>rank(a)-rank(b) || (a.pinned&&b.pinned ? String(a.pinned).localeCompare(String(b.pinned)) : 0));
+    const list=threads.filter(t=>isOrch(t)||(filter==="all"||tabOf(t)===filter)&&projectMatch(t)).sort((a,b)=>rank(a)-rank(b) || (a.pinned&&b.pinned ? String(a.pinned).localeCompare(String(b.pinned)) : 0));
     // probes sit right under their parent (when the parent is in the list); otherwise where they are
     const ids=new Set(list.map(t=>t.id)), out=[];
     const probes=new Map();
