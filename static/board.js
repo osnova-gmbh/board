@@ -3701,6 +3701,77 @@ ${note}${d.scorecard?"</details>":""}
       location.reload();
     }catch(e){} finally{ checkPageBusy=false; }
   }
+  // morning report: the daily PR management card (board/morning_report.py): counts, project-tag slices, decision points
+  // with quick actions (POST /api/morning-report/action), then what merged after retries and what merged cleanly
+  { const dlg=$("morning-report-view"), open=$("morning-report-btn");
+    let mrTag="", mrRep=null, mrBusy=false;
+    const MR_KPI=[["merged","merged"],["retried_merged","retried & merged"],["not_merged","not merged"],["stale","stale work"]];
+    const MR_LABEL={merge:"merge",retry:"retry",close:"close",snooze:"snooze"};
+    const mrSay=(text,ok)=>{ const f=$("mr-foot"); f.textContent=text||""; f.className="who-foot"+(text?(ok?" ok":" err"):""); };
+    function mrRow(i,decide){
+      const tagsHtml=(i.tags||[]).map(x=>`<button type="button" class="pill tag-pill" data-mr-tag="${esc(x)}" aria-pressed="${mrTag===x}">${esc(x)}</button>`).join("");
+      const st=i.actionStatus, snoozed=i.snoozedUntil;
+      const acts=decide&&!snoozed&&!(st&&st.done)?(i.actions||[]).map(a=>`<button type="button" class="button mr-act${a==="merge"?" primary":""}" data-mr-act="${esc(a)}" data-mr-item="${esc(i.id)}">${MR_LABEL[a]||esc(a)}</button>`).join(""):"";
+      const settled=snoozed?`<span class="mr-state">snoozed until ${esc(String(snoozed).slice(0,16).replace("T"," "))}</span>`
+        :st?`<span class="mr-state${st.ok?"":" err"}">${esc(st.action)}${st.dryRun?" (dry run)":""} · ${st.ok?"done":"failed"}</span>`:"";
+      const link=i.url?`<a class="mr-ref" href="${esc(i.url)}" target="_blank" rel="noopener noreferrer">${esc(i.ref)}</a>`:`<span class="mr-ref">${esc(i.ref)}</span>`;
+      return `<li class="mr-item" data-mr-id="${esc(i.id)}" data-mr-cat="${esc(i.category)}"><div class="mr-line">${link}<span class="mr-title">${esc(i.title||i.threadTitle||"")}</span></div>`
+        +`<div class="mr-meta"><span class="mr-status s-${esc(i.status)}">${esc(String(i.status).replace("_"," "))}</span><span class="mr-reason">${esc(i.reason||"")}</span>${tagsHtml}</div>`
+        +(acts||settled?`<div class="mr-acts">${acts}${settled}</div>`:"")+`</li>`;
+    }
+    function mrDraw(){
+      const r=mrRep; if(!r) return;
+      const c=r.counts||{};
+      $("mr-sum").textContent=`${r.date||""} · last ${Math.round(r.windowHours||24)} h · ${c.decision_points||0} decision point${c.decision_points===1?"":"s"}`+(mrTag?` · tag ${mrTag}`:"")+(r.generatedAt?` · made ${String(r.generatedAt).slice(11,16)} utc`:"");
+      $("mr-kpis").innerHTML=MR_KPI.map(([k,l])=>`<div class="mr-kpi" data-kpi="${k}"><b>${c[k]||0}</b><span>${l}</span></div>`).join("");
+      const bar=$("mr-tags"), tl=r.tags||[];
+      bar.hidden=!tl.length;
+      bar.innerHTML=tl.map(x=>`<button type="button" class="pill tag-pill" data-mr-tag="${esc(x.tag)}" aria-pressed="${mrTag===x.tag}">${esc(x.tag)}<span class="n">${x.count}</span></button>`).join("")
+        +(mrTag?`<button type="button" class="pill tag-pill" data-mr-tag="" title="show every tag">all ×</button>`:"");
+      const items=r.items||[], of=cat=>items.filter(i=>i.category===cat);
+      const sec=(key,title,list,decide,empty)=>`<section class="mr-sec" data-mr-sec="${key}"><h3 class="who-h">${title} <span class="n">${list.length}</span></h3>`
+        +(list.length?`<ul class="mr-list">${list.map(i=>mrRow(i,decide)).join("")}</ul>`:`<p class="who-note">${empty}</p>`)+`</section>`;
+      $("mr-body").innerHTML=sec("not_merged","decision points · not merged",of("not_merged"),true,"nothing open needs a decision.")
+        +sec("stale","decision points · stale work",of("stale"),true,"no stale work.")
+        +sec("retried_merged","retried &amp; merged",of("retried_merged"),false,"nothing merged after retries.")
+        +sec("merged","merged",of("merged"),false,"nothing merged in this window.");
+    }
+    async function mrLoad(refresh){
+      if(mrBusy) return; mrBusy=true; $("mr-refresh").disabled=true;
+      try{
+        const q=new URLSearchParams(); if(mrTag) q.set("tag",mrTag);
+        let j;
+        if(refresh) j=await post("/api/morning-report/generate",{tag:mrTag},SLOW_WAIT);
+        else { const r=await fetchWithin("/api/morning-report?"+q.toString(),{cache:"no-store"},SLOW_WAIT); j=await r.json().catch(()=>({})); if(!r.ok) throw new Error(j.error||("HTTP "+r.status)); }
+        mrRep=j; mrDraw(); mrSay(refresh?"fresh report made.":"",true);
+      }catch(e){ mrSay(String(e.message||e),false); }
+      finally{ mrBusy=false; $("mr-refresh").disabled=false; }
+    }
+    if(dlg&&open){
+      open.addEventListener("click",()=>{ if(!dlg.open) dlg.showModal(); mrLoad(false); });
+      $("mr-close").addEventListener("click",()=>dlg.close());
+      $("mr-refresh").addEventListener("click",()=>mrLoad(true));
+      dlg.addEventListener("click",async e=>{
+        const tg=e.target.closest("[data-mr-tag]");
+        if(tg){ const x=tg.dataset.mrTag; mrTag=(x&&mrTag!==x)?x:""; mrLoad(false); return; }
+        const b=e.target.closest("[data-mr-act]"); if(!b) return;
+        const li=b.closest(".mr-item"), act=b.dataset.mrAct, id=b.dataset.mrItem;
+        li.querySelectorAll("[data-mr-act]").forEach(x=>{ x.disabled=true; });
+        b.classList.add("pending"); b.textContent=act+"…";
+        try{
+          const j=await post("/api/morning-report/action",{item_id:id,action:act,hours:24});
+          const it=(mrRep.items||[]).find(i=>i.id===id);
+          if(it){ it.actionStatus=j.actionStatus; if(act==="snooze"&&j.result&&j.result.until) it.snoozedUntil=j.result.until; }
+          if(mrRep.counts&&j.ok) mrRep.counts.decision_points=Math.max(0,(mrRep.counts.decision_points||0)-1);
+          mrDraw(); mrSay(`${act}: ${id.replace(/^(pr|thread):/,"")} ${j.ok?"done":"failed"}`+(j.result&&j.result.why?` · ${j.result.why}`:""),!!j.ok);
+        }catch(err){
+          li.querySelectorAll("[data-mr-act]").forEach(x=>{ x.disabled=false; });
+          b.classList.remove("pending"); b.textContent=MR_LABEL[act]||act;
+          mrSay(String(err.message||err),false);
+        }
+      });
+    }
+  }
   let checkPageBusy=false;
   checkPage(); setInterval(checkPage,4000);
   const newsTimer=setInterval(()=>{ if(connected) showNews(); },3000);
