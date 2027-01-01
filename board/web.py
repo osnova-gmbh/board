@@ -1321,6 +1321,9 @@ class H(BaseHTTPRequestHandler):
         elif url.path == "/api/session-attach":
             # Attach to a session that runs (or ran) without a window: the page's and mobile's only (never AGENT_READS)
             return self._session_attach_get(url)
+        elif url.path == "/api/plugins/canvas":
+            from . import plugins
+            return self._json(200, {"plugins": plugins.REGISTRY.canvas_views()})
         elif url.path == "/api/plugins":
             from . import plugins
             pq = parse_qs(url.query)
