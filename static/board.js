@@ -3188,8 +3188,9 @@
     const on=view==="screens"; box.hidden=!on; $("scr-actions").hidden=!on; document.body.classList.toggle("in-screens",on);
     // the status line and the text box go with the cards into the left panel, and back to the right canvas after
     { const foot=$("panel-foot"), sub=$("p-sub"), home=on?document.querySelector(".panel"):$("rchat");
-      if(foot&&home&&foot.parentElement!==home) home.appendChild(foot);
-      if(sub&&home&&sub.parentElement!==home){ if(on) home.insertBefore(sub,$("screens")); else home.insertBefore(sub,$("conv")); }
+      if(home&&typeof home.insertBefore==="function"){
+        if(foot&&foot.parentElement!==home) home.appendChild(foot);
+        if(sub&&sub.parentElement!==home) home.insertBefore(sub,on?$("screens"):$("conv")); }
       const sp=$("super-pane"); if(sp) sp.hidden=on; renderRchat(); }
     // the panel's own key: an icon, always called "screens"; pressed while the screens show
     { const sw=$("panel-view"); if(sw){ sw.setAttribute("aria-pressed",String(on)); sw.dataset.view=on?"chat":"screens"; } }
