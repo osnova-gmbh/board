@@ -1615,6 +1615,8 @@ def test_theme_surfaces_and_persistence(tmp_path, tmp_path_factory, width, heigh
             page.locator(".sc").evaluate("el=>el.scrollIntoView({block:'start',behavior:'instant'})")
             shot("stats")
             contrast(".sc-grid>details,.sc-grid strong,.sc-grid small,.sc summary,.sc p,.sc label")
+            # the run breakdown lives on the stats app's performance tab
+            page.locator('.stats-tabs [data-stab-go="performance"]').click()
             if page.locator(".sc-runs").get_attribute("open") is None:
                 page.locator('[data-evidence="runs"] > summary').click()
             expect(page.locator(".st-row")).to_be_visible()
@@ -1626,6 +1628,7 @@ def test_theme_surfaces_and_persistence(tmp_path, tmp_path_factory, width, heigh
                 assert page.locator(".cmp").first.bounding_box()["width"] <= width
             shot("stats-chart")
             contrast(".dash-tab th,.dash-tab td")
+            page.locator('.stats-tabs [data-stab-go="overview"]').click()   # the stats remember their tab
             page.locator("#dash-open").click()
             if theme == "dark":
                 assert page.evaluate("localStorage.getItem('theme')") == "dark"

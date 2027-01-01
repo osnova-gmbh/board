@@ -3330,7 +3330,6 @@
       if(e.defaultPrevented||e.altKey||e.ctrlKey||e.metaKey||e.isComposing||e.repeat) return;
       if(isTypingTarget(e.target)||isTypingTarget(document.activeElement)) return;
       if(ctx||snoozeOpen||(document.querySelector&&document.querySelector("dialog[open]"))) return;
-      const bm=$("board-menu"); if(bm&&!bm.hidden) return;
       const idx=optKeyIndex(e.key); if(idx<0) return;
       const btn=triageShortcutButton(idx); if(!btn) return;
       e.preventDefault(); btn.click();
