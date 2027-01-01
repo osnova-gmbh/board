@@ -2828,8 +2828,8 @@
           renderSuperChannel(true);
         }catch(e){ status(e.message||String(e),true); superQueue.length=0; orb.dataset.state="idle"; return; }
       }
-      orb.dataset.state="sent"; status("Super answered.");
-      setTimeout(()=>{ orb.dataset.state="idle"; },1500);
+      const dot=orb.querySelector(".orb-dot"); orb.dataset.state="sent"; if(dot) dot.textContent="✓"; status("Super answered.");
+      setTimeout(()=>{ orb.dataset.state="idle"; if(dot) dot.textContent=""; },1500);
     }
     finally{ superSending=false; renderSuperChannel(true); }
   }
