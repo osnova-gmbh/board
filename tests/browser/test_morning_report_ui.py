@@ -71,8 +71,13 @@ class MorningReportBrowser(RelayBoard):
                 page.on("console", lambda m: problems.append(m.text) if m.type == "error" else None)
                 page.on("pageerror", lambda e: problems.append(str(e)))
                 page.goto(self.origin)
-                button = page.locator(".canvas-head #morning-report-btn")
+                button = page.locator(".toolbar #morning-report-btn")
                 expect(button).to_be_visible()
+                # the button rides inside the toolbar: no row of its own under the status tabs
+                inside = page.evaluate("""()=>{const t=document.querySelector('.toolbar').getBoundingClientRect(),
+                    b=document.getElementById('morning-report-btn').getBoundingClientRect();
+                    return b.top>=t.top-1&&b.bottom<=t.bottom+1}""")
+                assert inside, "morning report button sits outside the toolbar"
                 with page.expect_response(lambda r: "/api/morning-report" in r.url) as got:
                     button.click()
                 assert got.value.ok, got.value.text()
@@ -99,6 +104,7 @@ class MorningReportBrowser(RelayBoard):
                 expect(inc.filter(has_text="checks are failing")).to_have_count(1)
                 expect(card.locator('[data-mr-inc="none"]')).to_have_count(0)
                 self.no_overflow(page)
+                assert card.locator("#mr-tags").evaluate("el=>el.scrollHeight<=el.clientHeight+1"), "tag rows are sliced"
                 if SHOTS:
                     page.screenshot(path=f"{SHOTS}/morning-summary-{width}.png")
 

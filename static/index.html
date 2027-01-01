@@ -88,6 +88,7 @@
           <div class="filter-bar" id="filter-bar" role="group" aria-label="filter threads by project tag or repository" hidden></div>
         </div>
         <button type="button" class="new-thread" id="new-thread" aria-haspopup="dialog" title="start a thread yourself: write what it should do">new thread</button>
+        <button type="button" class="view-switch morning-report-btn" id="morning-report-btn" aria-haspopup="dialog" aria-controls="morning-report-view" title="morning report: what merged, what needs a decision, what went stale">morning report</button>
         <button type="button" class="new-thread new-board" id="new-board" aria-haspopup="dialog" title="create a new board">new board</button>
       </div>
       <div class="board-menu">
@@ -107,7 +108,6 @@
     <section class="fleet-canvas" id="fleet-canvas" hidden aria-label="fleet canvas"></section>
     <!-- stats: threads per day, their size, the decisions that reached the user, in place of the table (static/board.js, "stats") -->
     <section class="dash" id="dash" hidden aria-label="stats"><div class="dash-body" id="dash-body" aria-live="polite"></div></section>
-    <div class="canvas-head" id="canvas-head"><button type="button" class="view-switch morning-report-btn" id="morning-report-btn" aria-haspopup="dialog" aria-controls="morning-report-view" title="morning report: what merged, what needs a decision, what went stale">morning report</button></div>
     <!-- boards: this board and its federated boards, left to right (static/board.js, "boards view") -->
     <section class="boards-view" id="boards-view" aria-label="boards"><div class="boards-row" id="boards-row"></div></section>
     <div class="table-container">
