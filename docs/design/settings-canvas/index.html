@@ -1,0 +1,64 @@
+<!doctype html>
+<meta charset=utf-8>
+<title>Settings layout study</title>
+<style>
+body{margin:0;background:#eef2f5;color:#182f42;font:16px system-ui}
+main{max-width:980px;margin:auto;padding:16px}
+button,input{font:inherit;padding:9px;border:1px solid #becbd4;background:white;border-radius:6px;color:inherit;margin:2px}
+[aria-pressed=true]{background:#164f56;color:white}
+section{background:white;padding:16px;margin-top:12px;border-radius:10px}
+.B{display:grid;grid-template-columns:170px 1fr}
+.B nav button{display:block}
+.C section{max-width:620px;margin:12px auto}
+@media(max-width:600px){.B{display:block}.B nav button{display:inline-block}button{font-size:14px}}
+</style>
+<main>
+<header></header>
+<h2>Settings</h2>
+<div id="layout"><nav></nav><article></article></div>
+</main>
+<script>
+let option='A', tab='Federation', enabled=true, dark=false, interval=30
+const layout=document.querySelector('#layout')
+function choices(node, values, active, select){
+  node.replaceChildren()
+  for(const value of values){
+    const button=document.createElement('button')
+    button.textContent=value
+    button.ariaPressed=String(value===active)
+    button.onclick=()=>{select(value);render()}
+    node.append(button)
+  }
+}
+function render(){
+  choices(document.querySelector('header'),['A','B','C'],option,value=>option=value)
+  layout.className=option
+  choices(document.querySelector('nav'),['Federation','Plugins','Appearance'],tab,value=>tab=value)
+  const panels={
+    Federation:['Mode · Hub','East · Healthy<br>West · Unreachable','Pre-flight · 1 of 2 peers reachable'],
+    Plugins:['Reports <button id="toggle">'+(enabled?'Disable':'Enable')+'</button>',
+      '<label>Refresh seconds <input type="number" min="1" required style="width:70px" value="'+interval+'"></label><button id="save">Save</button><output></output>'],
+    Appearance:['<label><input type="checkbox" '+(dark?'checked':'')+'> Dark mode</label>']
+  }
+  const rows=panels[tab]
+  if(option==='B') rows.reverse()
+  if(option==='C' && rows.length>1) rows.splice(0,rows.length,rows.join('<hr>'))
+  document.querySelector('article').innerHTML=rows.map(row=>'<section>'+row+'</section>').join('')
+  if(tab==='Plugins'){
+    document.querySelector('#toggle').onclick=()=>{enabled=!enabled;render()}
+    document.querySelector('#save').onclick=()=>{
+      const field=document.querySelector('input')
+      if(field.reportValidity()){
+        interval=field.valueAsNumber
+        document.querySelector('output').textContent=' Saved'
+      }
+    }
+  }
+  if(tab==='Appearance') document.querySelector('input').onchange=event=>{
+    dark=event.target.checked
+    document.body.style.background=dark?'#223545':''
+    document.querySelector('h2').style.color=dark?'white':''
+  }
+}
+render()
+</script>
