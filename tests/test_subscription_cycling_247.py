@@ -2410,16 +2410,23 @@ def _reserve_board(tmp_path, order):
 
     def settled():
         t = live.get("/api/state")[1]["threads"][tid]
-        return t.get("run") != "running" and all(m["state"] not in ("queued", "running", "steering")
-                                                 for m in live.messages(tid))
+        if t.get("run") == "running" or t.get("deciding"):     # the board's own decision about the thread is a turn to come
+            return False
+        return all(m["state"] not in ("queued", "running", "steering") for m in live.messages(tid))
+
+    def quiet():                                     # idle and undecided on consecutive looks: no turn is between steps
+        if not settled():
+            return None
+        time.sleep(1.5)
+        return settled() and settled()
 
     deadline = time.monotonic() + 120               # the board's own check-in turn, when it comes, runs first
     while time.monotonic() < deadline and not [m for m in live.messages(tid) if m.get("principal") == "decision-engine"
                                                and m["state"] == "answered"]:
         time.sleep(0.5)
-    live.until(settled, seconds=90)
+    live.until(quiet, seconds=120)
     time.sleep(5)
-    live.until(settled, seconds=90)
+    live.until(quiet, seconds=120)
     live.halt()
     from board.db import SqliteBoardStore
     db = SqliteBoardStore(live.data / "board.db")
@@ -2435,7 +2442,7 @@ def _reserve_board(tmp_path, order):
     assert (sup["engine"], sup["reserved"], round(sup["usedPct"])) == ("claude", True, 78), sup
     assert not (q["accounts"].get("claude") or {}).get("burnSoon"), q["accounts"].get("claude")
     def picked():                                   # the user's "run on claude", once the thread is idle again
-        if not settled():
+        if not quiet():
             return None
         code, went = live.post("/api/threads/engine", {"thread": tid, "engine": "claude"})
         return code == 200 and went

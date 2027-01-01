@@ -1,0 +1,20 @@
+[Unit]
+Description=Board watchdog shard %i
+PartOf=board.target
+
+[Service]
+Type=notify
+User=board
+Group=board
+WorkingDirectory=@BOARD_HOME@/board
+EnvironmentFile=-/etc/board/board.env
+Environment=BOARD_DATA=@BOARD_HOME@/board-data
+Environment=BOARD_SPLIT_DAEMONS=1
+ExecStart=@BOARD_HOME@/board/.venv/bin/python -I -m board.daemons.watchdog --shard %i
+WatchdogSec=45
+Restart=always
+RestartSec=2
+TimeoutStopSec=20
+# KillMode=process is mandatory. Restart only board-watchdog@%i so detached
+# agent scopes survive, including agents still in this cgroup during scope setup or setsid fallback.
+KillMode=process

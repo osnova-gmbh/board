@@ -259,3 +259,53 @@ def test_a_node_holds_a_local_run_for_a_click_and_refuses_the_orchestrator(fleet
     assert state["threads"]["main-local1"]["cloud"] is False
     assert state["threads"]["main-local1"].get("run") != "running"
     assert not [m for m in state["messages"] if m.get("thread") == "ORCH" and "do this now" in str(m.get("text"))]
+
+
+def test_master_lists_itself_first_with_local_counts_and_a_fleet_summary(fleet):
+    post, _node_data = fleet
+    with store.lock:
+        store.state["threads"]["T1"] = {"id": "T1", "title": "local one", "status": "working", "run": "running"}
+        store.state["threads"]["T2"] = {"id": "T2", "title": "local two", "status": "done"}
+        store.state["threads"]["T3"] = {"id": "T3", "title": "local three", "status": "need"}
+        store.state["threads"]["ORCH"] = {"id": "ORCH", "title": "orchestrator", "status": "working"}
+    store.board_store().write_state(store.state)
+    _switch(post, "master")
+    rt = federation.active_runtime()
+    assert rt is not None
+    view = _wait(lambda: (lambda v: v if next(n for n in v["nodes"] if n["board"] == NODE)["healthy"] else None)(
+        _fleet_view(post)), 20)
+    assert view, "the node was never mirrored"
+    me, peer = view["nodes"][0], view["nodes"][1]
+    assert me["self"] is True and me["board"] == "main" and me["carrier"] == "local" and me["healthy"] is True
+    assert me["mirror_age_s"] == 0.0 and me["error"] == "" and me["role"] == "master"
+    assert (me["threads"], me["working"], me["need"], me["done"]) == (3, 1, 1, 1), "ORCH is not a counted thread"
+    assert peer["board"] == NODE and peer["self"] is False and peer["carrier"] == rt.cfg.peers[NODE].carrier
+    for key in ("threads", "working", "need", "done", "waiting_cards", "spend_usd", "quota"):
+        assert key in peer
+    s = view["summary"]
+    assert s["boards_total"] == 2 and s["boards_healthy"] == 2 and s["boards_unreachable"] == 0
+    assert s["threads_total"] == me["threads"] + peer["threads"]
+    assert s["done_total"] == me["done"] + peer["done"]
+    assert set(s) == {"boards_total", "boards_healthy", "boards_unreachable", "threads_total", "working_total",
+                      "need_total", "done_total", "waiting_cards_total", "spend_usd_total"}
+
+
+def test_a_node_seeds_its_existing_threads_as_changes_once(tmp_path, monkeypatch):
+    monkeypatch.setattr(store, "background", False)
+    repo = SqliteBoardStore(tmp_path / "board.db")
+    monkeypatch.setattr(store, "state", {"threads": {"T9": {"id": "T9", "title": "already here", "status": "working"}},
+                                         "messages": [], "permissions": []})
+    cfg = federation.FederationConfig(enabled=True, role="node", board_id="seed-node")
+    rt = federation.FederationRuntime(cfg, repo)
+    assert repo.latest_change_seq() == 0
+    try:
+        rt.start()
+        seeded = repo.latest_change_seq()
+        assert seeded > 0
+        rows, _ = repo.read_changes(0)
+        assert any("T9" in json.dumps(r) for r in rows)
+        rt.stop()
+        rt.start()                                                  # a restart does not seed a second time
+        assert repo.latest_change_seq() == seeded
+    finally:
+        rt.stop()
