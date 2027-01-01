@@ -27,10 +27,18 @@ sys.path.insert(0, str(ROOT))
 for _name in [n for n in sys.modules if n == "board" or n.startswith("board.")]:
     del sys.modules[_name]
 
-from board import config, dag_dispatch, startwhen, store
+from board import config, dag_dispatch, federation, startwhen, store, web
 from board.dag_dispatch import BoardDispatchBackend, DagError, TransientDispatchError, validate_and_plan
+from board.db import SqliteBoardStore
+from board.federation_crypto import generate_keypair
+from board.federation_transport import ChangesPage, PeerTarget, TransportResult, _outbox_command_body
 
 assert config.DATA == TMP, "tests must never touch the real data folder"
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import real_post
+
+_post = real_post.poster(web)
 
 WORK = Path(tempfile.mkdtemp(prefix="board-dag-work-"))
 
@@ -575,7 +583,7 @@ class ExperimentRepoPassthrough(unittest.TestCase):
                      "other": {"engine": "claude", "model": "opus", "size": "small"}},
             "workload": {"task_count": 3, "repeats": 1}, "primary": "pass rate", "rule": "confirm",
             "budget": {"usd": 0.0, "window_share": 0.0, "gh_calls": 0, "boards": 1, "hours": 1.0}})
-        tasks = [{"id": "t1", "prompt": "one", "repo": "acme/one", "repos": ["acme/lib"]},
+        tasks: list[dict[str, Any]] = [{"id": "t1", "prompt": "one", "repo": "acme/one", "repos": ["acme/lib"]},
                  {"id": "t2", "prompt": "two"},
                  {"id": "t3", "prompt": "three", "cwd": str(WORK), "repo": "acme/ignored"}]
         payload = build_dag_payload(spec, "cloud", spec.arms["cloud"], tasks)
@@ -590,6 +598,225 @@ class ExperimentRepoPassthrough(unittest.TestCase):
                          {"t1": "acme/one", "t2": "acme/default", "t3": ""})
         with self.assertRaises(AdapterError):
             build_dag_payload(spec, "cloud", spec.arms["cloud"], [{"id": "x", "prompt": "p", "repos": "acme/x"}])
+
+
+# ---- the threads/new fallback of HttpDagAdapter: all or nothing ----------------------------------------------------
+
+class InProcessAdapter:
+    """HttpDagAdapter whose requests go to this process's real board handler (real_post: a real HTTP server with the
+    page's cookie); fail_new_at: the n-th /api/threads/new (1-based) is answered 500, as a board that fails part-way."""
+
+    @staticmethod
+    def make(fail_new_at: int = 0):
+        from board.experiments.adapters import HttpDagAdapter
+
+        class _A(HttpDagAdapter):
+            def __init__(self) -> None:
+                super().__init__("", name="board-1")
+                self.calls: list[tuple[str, dict[str, Any]]] = []
+                self.news = 0
+
+            def request(self, method: str, path: str, payload: Any = None, *, url: str = "") -> tuple[int, Any]:
+                self.calls.append((path, dict(payload or {})))
+                if path == "/api/threads/new":
+                    self.news += 1
+                    if self.news == fail_new_at:
+                        return 500, {"error": "the board failed while making this thread"}
+                return _post(path, payload)
+        return _A()
+
+
+def _fallback_payload(n_waves: int = 3) -> dict[str, Any]:
+    from board.experiments.adapters import build_dag_payload
+    from board.experiments.spec import spec_from_dict
+    spec = spec_from_dict({
+        "id": "E-601", "title": "fallback", "hypothesis": "the fallback is all or nothing", "design": "bundle",
+        "bundle_factors": ["model"],
+        "arms": {"a": {"engine": "fixture-agent", "model": "fixture-small/turns:1", "size": "small"},
+                 "b": {"engine": "fixture-agent", "model": "fixture-large/turns:1", "size": "small"}},
+        "workload": {"task_count": 4, "repeats": 1}, "primary": "pass rate", "rule": "confirm",
+        "budget": {"usd": 0.0, "window_share": 0.0, "gh_calls": 0, "boards": 1, "hours": 1.0}})
+    tasks: list[dict[str, Any]] = [{"id": "t1", "prompt": "one", "cwd": str(WORK)}, {"id": "t2", "prompt": "two", "cwd": str(WORK)},
+             {"id": "t3", "prompt": "three", "cwd": str(WORK), "depends_on": ["t1"]},
+             {"id": "t4", "prompt": "four", "cwd": str(WORK)}]
+    arm = {**spec.arms["a"], "max_wave_width": 2}                           # t4 is staggered into wave 1
+    return build_dag_payload(spec, "a", arm, tasks)
+
+
+class FallbackAllOrNothing(_Env):
+    def test_a_node_failing_part_way_discards_every_thread_the_fallback_made(self):
+        from board.experiments.adapters import AdapterError
+        adapter = InProcessAdapter.make(fail_new_at=3)
+        with self.assertRaises(AdapterError) as ctx:
+            adapter._dispatch_by_waves(_fallback_payload())
+        self.assertIn("rolled back 2 of 2 thread(s) made", str(ctx.exception))
+        made = [c for c in adapter.calls if c[0] == "/api/threads/new"]
+        self.assertEqual(len(made), 3)
+        self.assertTrue(all(c[1]["start_when"] for c in made))                 # every node was made waiting
+        discards = [c[1]["thread"] for c in adapter.calls
+                    if c[0] == "/api/threads/start-when" and c[1]["action"] == "discard"]
+        self.assertEqual(len(discards), 2)
+        for tid in discards:
+            t = store.state["threads"][tid]
+            self.assertTrue(t["discarded"], tid)
+            self.assertEqual(_queued(tid), [])
+        self.assertEqual(self.runs, [])                                         # nothing of it ever ran
+
+    def test_a_complete_fallback_starts_only_its_first_wave_and_chains_the_rest(self):
+        adapter = InProcessAdapter.make()
+        out = adapter._dispatch_by_waves(_fallback_payload())
+        n2t = {k.split(":")[1]: v["thread"] for k, v in out.items()}
+        self.assertEqual(sorted(self.runs), sorted([n2t["t1"], n2t["t2"]]))    # the commit started wave 0 only
+        with store.lock:
+            t3 = store.state["threads"][n2t["t3"]]["startWhen"]["conds"]
+            t4 = store.state["threads"][n2t["t4"]]["startWhen"]["conds"]
+        self.assertEqual([(c["thread"], c["is"]) for c in t3], [(n2t["t1"], "goal_reached")])
+        self.assertEqual(sorted((c["thread"], c["is"]) for c in t4),           # the stagger, without a blocking wait
+                         sorted([(n2t["t1"], "answered"), (n2t["t2"], "answered")]))
+
+    def test_a_thread_that_cannot_be_discarded_is_named_in_the_error(self):
+        from board.experiments.adapters import AdapterError
+        adapter = InProcessAdapter.make(fail_new_at=2)
+        original = adapter.request
+
+        def refuse_discard(method: str, path: str, payload: Any = None, *, url: str = "") -> tuple[int, Any]:
+            if path == "/api/threads/start-when" and (payload or {}).get("action") == "discard":
+                return 409, {"error": "it has started"}
+            return original(method, path, payload, url=url)
+        adapter.request = refuse_discard                                        # type: ignore[method-assign]
+        with self.assertRaises(AdapterError) as ctx:
+            adapter._dispatch_by_waves(_fallback_payload())
+        first = next(c[1] for c in adapter.calls if c[0] == "/api/threads/new")
+        self.assertIn("rolled back 0 of 1", str(ctx.exception))
+        self.assertIn("could not discard", str(ctx.exception))
+        self.assertTrue(first["start_when"][0]["at"])
+
+
+# ---- orphaned remote nodes: taken back at once, then by reconcile until gone ----------------------------------------
+
+class RemoteBackend(FlakyBackend):
+    """Places remote nodes (as a peer would) and takes them back: retire[attempt] says whether that try is acked."""
+
+    supports_cross_board_waits = True
+
+    def __init__(self, retire_ok: list[bool], **kw: Any) -> None:
+        super().__init__(**kw)
+        self.retire_ok = list(retire_ok)
+        self.retired: list[tuple[str, int]] = []
+
+    def place_remote_thread(self, node, *, dag_id, actor):
+        return {"thread": dag_dispatch.remote_thread_id(dag_id, node["id"]), "board": node["target"], "delivered": True}
+
+    def retire_remote(self, entry, *, why, attempt):
+        self.retired.append((str(entry["thread"]), attempt))
+        if not self.retire_ok:
+            raise OSError("peer unreachable")
+        return self.retire_ok.pop(0)
+
+
+class OrphanedRemoteRollback(_Env):
+    def _spec(self, dag_id: str) -> dict[str, Any]:
+        return _spec(dag_id, [_node("r", target_board="peer-a"), _node("l"), _node("m", ["l"])])
+
+    def test_a_rollback_retires_its_remote_node_at_once_when_the_peer_acks(self):
+        be = RemoteBackend([True], fail={"m": [DagError("node m: refused", status=409)]})
+        with self.assertRaises(DagError) as ctx:
+            dag_dispatch.dispatch_dag(self._spec("dag-orphan-ok"), backend=be)
+        entry = store.state["dags"]["dag-orphan-ok"]["orphaned_remote"][0]
+        self.assertEqual(be.retired, [(entry["thread"], 1)])
+        self.assertTrue(entry["removed"])
+        self.assertEqual(ctx.exception.extra["partial"]["orphaned_remote"][0]["thread"], entry["thread"])
+        self.assertNotIn("retired_remote", dag_dispatch.reconcile())            # nothing left to retire
+
+    def test_reconcile_retries_an_orphaned_remote_node_with_backoff_until_it_is_gone(self):
+        be = RemoteBackend([False, False], fail={"m": [DagError("node m: refused", status=409)]})
+        with self.assertRaises(DagError):
+            dag_dispatch.dispatch_dag(self._spec("dag-orphan-retry"), backend=be)
+        entry = store.state["dags"]["dag-orphan-retry"]["orphaned_remote"][0]
+        self.assertEqual(entry["attempts"], 1)
+        self.assertNotIn("removed", entry)
+        t0 = float(entry["next_s"])
+        dag_dispatch.reconcile(t0 - 1, backend=be)                              # before its backoff: not tried
+        self.assertEqual(len(be.retired), 1)
+        dag_dispatch.reconcile(t0, backend=be)                                   # refused again: backoff doubles
+        self.assertEqual(entry["attempts"], 2)
+        self.assertAlmostEqual(float(entry["next_s"]) - t0, 2 * dag_dispatch.ORPHAN_BACKOFF_S, places=3)
+        with store.lock:                                                        # a pruned-first pass keeps it
+            self.assertFalse(dag_dispatch._terminal(store.state["dags"]["dag-orphan-retry"]))
+        be.retire_ok = []                                                       # the peer is unreachable: an error
+        dag_dispatch.reconcile(float(entry["next_s"]), backend=be)
+        self.assertEqual(entry["attempts"], 3)
+        self.assertIn("peer unreachable", entry["last_error"])
+        be.retire_ok = [True]
+        done = dag_dispatch.reconcile(float(entry["next_s"]), backend=be)
+        self.assertEqual(done["retired_remote"], [f"peer-a/{entry['thread']}"])
+        self.assertTrue(entry["removed"])
+        self.assertEqual([a for _, a in be.retired], [1, 2, 3, 4])
+        dag_dispatch.reconcile(time.time() + 10 * dag_dispatch.ORPHAN_BACKOFF_MAX_S, backend=be)
+        self.assertEqual(len(be.retired), 4)                                    # gone: never tried again
+        self.assertTrue(dag_dispatch.dag_status("dag-orphan-retry")["orphaned_remote"][0]["removed"])
+
+    def test_the_backoff_is_capped(self):
+        entry: dict[str, Any] = {"board": "peer-a", "thread": "x-dag-1", "attempts": 20}
+        dag_dispatch._retire_one(RemoteBackend([False]), "d", entry, 1000.0)
+        self.assertEqual(entry["next_s"], 1000.0 + dag_dispatch.ORPHAN_BACKOFF_MAX_S)
+
+
+class PeerRejectsFirstDelete:
+    """A peer board: acks every command except the first thread.delete, which it rejects."""
+
+    def __init__(self) -> None:
+        self.delivered: list[tuple[str, str, str]] = []
+        self.deletes = 0
+
+    def deliver(self, target: PeerTarget, item: dict[str, Any]) -> TransportResult:
+        cmd = _outbox_command_body(item)
+        self.delivered.append((target.board_id, str(cmd.get("thread_id")), str(cmd.get("op"))))
+        if cmd.get("op") == "thread.delete":
+            self.deletes += 1
+            if self.deletes == 1:
+                return TransportResult("rejected", 403, {}, error="not yet")
+        return TransportResult("acked", 200, {})
+
+    def pull_changes(self, target: PeerTarget, after_seq: int, limit: int = 200) -> ChangesPage:
+        return ChangesPage(target.board_id, [], after_seq)
+
+    def fetch_thread_messages(self, target, thread_id, limit=100, before=None):
+        return {"messages": []}
+
+    def fetch_quota_digest(self, target: PeerTarget) -> dict[str, Any] | None:
+        return None
+
+
+class RealFederationRetire(_Env):
+    def test_the_board_backend_retires_through_a_real_outbox_until_the_peer_acks(self):
+        kid, priv, _ = generate_keypair(issuer="master")
+        peers = {"peer-a": {"carrier": "direct", "url": "http://127.0.0.1:9/peer-a", "key_id": kid,
+                            "private_key_b64": priv, "require_signed_receipts": False}}
+        cfg = federation.load_config({"enabled": True, "role": "master", "board_id": "master", "peers": peers},
+                                     allow_inline_secrets=True)
+        with tempfile.TemporaryDirectory() as tmp:
+            transport = PeerRejectsFirstDelete()
+            federation._active_runtime = federation.FederationRuntime(
+                cfg, SqliteBoardStore(Path(tmp) / "master.db"), transport=transport, reconcile_live_state=False)
+            try:
+                be = BoardDispatchBackend()
+                tid = dag_dispatch.remote_thread_id("dag-real", "r")
+                placed = be.place_remote_thread({"id": "r", "target": "peer-a", "title": "remote r", "engine": "claude",
+                                                 "first_message": "Do r."}, dag_id="dag-real", actor="user")
+                self.assertEqual(placed["thread"], tid)
+                again = be.place_remote_thread({"id": "r", "target": "peer-a", "title": "remote r", "engine": "claude",
+                                                "first_message": "Do r."}, dag_id="dag-real", actor="user")
+                self.assertEqual(again["thread"], tid)
+                creates = [d for d in transport.delivered if d[2] == "thread.create"]
+                self.assertEqual(len(creates), 1)                              # a retried placement: one thread
+                entry = {"board": "peer-a", "thread": tid}
+                self.assertFalse(be.retire_remote(entry, why="rolled back", attempt=1))   # the peer rejects it
+                self.assertTrue(be.retire_remote(entry, why="rolled back", attempt=2))    # then takes it
+                self.assertEqual([d[2] for d in transport.delivered].count("thread.delete"), 2)
+                self.assertFalse(be.retire_remote({"board": "nobody", "thread": tid}, why="x", attempt=1))
+            finally:
+                federation._active_runtime = None
 
 
 if __name__ == "__main__":

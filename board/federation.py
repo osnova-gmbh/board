@@ -1398,6 +1398,27 @@ def fleet_view(*, now: datetime | None = None) -> dict[str, Any]:
                         "waiting_cards_total": _sum("waiting_cards"), "spend_usd_total": round(_sum("spend_usd"), 6)}}
 
 
+def retire_placed(node: str, thread_id: str, why: str = "", *, attempt: int = 1) -> str:
+    """Take back a thread this master placed on a node (board/dag_dispatch.py rolls back a DAG): a thread.delete
+    through the outbox, tried at once. Returns the delivery's outcome: "acked" (gone on that board), "pending" or
+    "retry" (not reached yet: the outbox keeps trying), or the node's refusal. attempt numbers the request, so a
+    refused try can be made again later. Raises PlacementError when this board is not a master or the node is
+    unknown."""
+    rt = active_runtime()
+    if rt is None or not rt.cfg.runs_master:
+        raise PlacementError("federation is off on this board: set it to master in Settings first")
+    node = str(node or "").strip().lower()
+    if node not in rt.cfg.peers:
+        raise PlacementError(f"{node or 'no board'} is not one of this board's nodes")
+    tid = str(thread_id or "").strip()
+    if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.:-]{0,95}", tid):
+        raise PlacementError("a placed thread's id is 1-96 letters, digits, '.', ':', '_' or '-'")
+    d = rt.outbox.enqueue(node, tid, "thread.delete", {"reason": " ".join(str(why or "").split())[:200]},
+                          request_id=f"retire-{tid}-{max(1, int(attempt))}")
+    rt.outbox.drain_target(node)
+    return str((rt.repository.get_outbox_item(d["delivery_id"]) or {}).get("outcome") or "pending")
+
+
 def place_on_node(node: str, title: str, text: str, *, engine: str = "", thread_id: str = "") -> dict[str, Any]:
     """Make a thread on one of the master's nodes and hand it its first message, through the outbox.
 
