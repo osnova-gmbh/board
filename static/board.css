@@ -1317,6 +1317,5 @@ body:not([data-main-view="boards"]) :is(.boards-tabs,#boards-view,#new-board){di
 .rchat-keys .key{width:36px;height:36px}
 @media (max-width:820px){
   .frame.rchat-open{grid-template-columns:none}
-  .rchat{position:static;height:auto;min-height:min(70dvh,560px);margin-right:0;padding:14px 14px 8px}
-  .rchat .conversation{min-height:240px}
+  .rchat{position:static;height:calc(100dvh - 56px - var(--foot-h,150px));min-height:220px;margin-right:0;padding:14px 14px 8px}
 }
