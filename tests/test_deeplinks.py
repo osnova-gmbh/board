@@ -66,7 +66,7 @@ class DeepLinkButtons(unittest.TestCase):
             try:
                 for i in range(2000):
                     deeplinks.parse(links[i % 4])
-            except Exception as e:  # noqa: BLE001
+            except Exception as e:
                 bad.append(e)
 
         ts = [threading.Thread(target=work) for _ in range(8)]
