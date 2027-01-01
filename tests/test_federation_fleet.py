@@ -375,3 +375,30 @@ def test_signed_dispatch_retry_load_steer_and_cancel(fleet, tmp_path):
     assert row["status"] == "need" and row["stopped"]
     assert _node_db(first).read_state()["threads"][tid]["hold"]["stop"]
     assert not any(m["state"] == "queued" for m in messages())
+
+
+@pytest.mark.parametrize("fleet", [[NODE, "node-b"]], indirect=True)
+def test_explicit_peer_dispatch_retry_and_force_stop(fleet, tmp_path):
+    post, first = fleet
+    _switch(post, "master")
+    assert _wait(lambda: _fleet_view(post)["summary"]["boards_healthy"] == 3)
+    path = "/api/federation/peers/node-b/threads"
+    task = {"request_id": "explicit", "text": "inspect the build"}
+    code, placed = post(path, task)
+    assert code == 202 and placed["board"] == "node-b"
+    tid = placed["thread"]
+    code, retry = post(path, task)
+    assert code == 202 and retry["delivery_id"] == placed["delivery_id"]
+    assert retry["thread"] == tid
+
+    def mirrored():
+        return next((r for r in post.request(path)[1]["threads"] if r["thread"] == tid), None)
+
+    assert _wait(mirrored)["status"] == "open"
+    target = _node_db(tmp_path / "node-b")
+    state = target.read_state()
+    assert [m["text"] for m in state["messages"] if m["thread"] == tid] == [task["text"]]
+    assert tid not in _node_db(first).read_state()["threads"]
+    assert post(f"{path}/{tid}/force-stop", {"request_id": "explicit-stop"})[0] == 202
+    assert _wait(lambda: mirrored()["stopped"])
+    assert target.read_state()["threads"][tid]["hold"]["stop"]
