@@ -25,7 +25,7 @@ from . import capabilities, local_worktree, session_attach
 from . import cloudend
 from . import federation_guard
 from . import cycle, measurements, scorecard, statscache, threadcontrol
-from . import agents, batches, brief, cleanup, cloud, config, conv_links, decisions, discard, events, followups, grants, holds, intake, multi_orch, openwork, orch, orders, payload, peers, periods, relay, result_cards, runsettings, permissions, policy, probes, reviewgate, rounds, runs, scratch, selfupdate, startwhen, status, steer, stats, store, super_agent, tailnet, taint, textrules, threads, trunk_webhooks, usage, waits
+from . import agents, batches, brief, cleanup, cloud, config, conv_links, decisions, discard, events, followups, grants, holds, intake, multi_orch, openwork, orch, orders, payload, peers, periods, relay, result_cards, runsettings, permissions, policy, probes, reviewgate, rounds, runs, scratch, selfupdate, startwhen, status, steer, stats, store, super_agent, tags, tailnet, taint, textrules, threads, trunk_webhooks, usage, waits
 from .engines.caps import ANTIGRAVITY, CLAUDE, CODEX, FIXTURE, PI
 
 SENDER_LIMIT = 64
@@ -178,8 +178,9 @@ AGENT_PATHS = {"/api/orch/view", "/api/send", "/api/threads/new", "/api/threads/
                "/api/threads/hold", "/api/threads/release", "/api/policy/repo-rules", "/api/threads/start-when",
                "/api/threads/wait", "/api/threads/cloud", "/api/threads/engine", "/api/threads/batch", "/api/threads/review-limit",
                "/api/threads/discard", "/api/stats/baseline", "/api/threads/follow-ups", "/api/threads/covered", "/api/control",
-               "/api/orchestrators/spawn", "/api/threads/profile"}
+               "/api/orchestrators/spawn", "/api/threads/profile", "/api/threads/tags"}
 _THREAD_CARDS_RE = re.compile(r"^/api/threads/([^/]+)/cards$")
+_THREAD_TAGS_RE = re.compile(r"^/api/threads/([^/]+)/tags$")
 _CARD_SETTLE_RE = re.compile(r"^/api/cards/([^/]+)/settle$")
 _ORCH_RETIRE_RE = re.compile(r"^/api/orchestrators/([^/]+)/retire$")
 AGENT_ONLY = ("agents use /api/send, /api/threads/new, /api/threads/rename, /api/threads/follow-ups and /api/cards/answer (the orchestrator also "
@@ -201,6 +202,7 @@ RELAY_ACTIONS = frozenset({
     "/api/engines/back",                               # an engine is back before its reset
     "/api/control",                                    # thread control: start, stop, hold, re-dispatch, report
     "/api/orchestrators/spawn",                        # spawn a scoped batch orchestrator
+    "/api/threads/tags",                               # set, add or remove a thread's project tags
     "/api/super/tick",                                 # run a Super supervisor cycle
     "/api/super/mode",                                 # switch Super supervisor mode (shadow/active)
     "/api/supervisor/handover/check",                  # evaluate supervisor handover readiness
@@ -211,12 +213,13 @@ RELAY_ACTIONS = frozenset({
 
 def _is_agent_path(path: str) -> bool:
     clean = path.split("?", 1)[0]
-    return clean in AGENT_PATHS or bool(_ORCH_RETIRE_RE.match(clean))
+    return clean in AGENT_PATHS or bool(_ORCH_RETIRE_RE.match(clean)) or bool(_THREAD_TAGS_RE.match(clean))
 
 
 def _is_relay_path(path: str) -> bool:
     clean = path.split("?", 1)[0]
-    return clean in RELAY_ACTIONS or bool(_CARD_SETTLE_RE.match(clean)) or bool(_ORCH_RETIRE_RE.match(clean))
+    return (clean in RELAY_ACTIONS or bool(_CARD_SETTLE_RE.match(clean)) or bool(_ORCH_RETIRE_RE.match(clean))
+            or bool(_THREAD_TAGS_RE.match(clean)))
 
 
 def relay_may(path: str, body: dict[str, Any]) -> bool:
@@ -1229,7 +1232,15 @@ class H(BaseHTTPRequestHandler):
             with store.lock:
                 store.clear_expired_snoozes()
                 out = payload.page_state(store.state, tabs={tab})
+            tag, repo_q = (pq.get("tag") or [""])[0].strip().lower(), (pq.get("repo") or [""])[0].strip()
+            if (tag or repo_q) and isinstance(out.get("threads"), dict):
+                out["threads"] = {k: t for k, t in out["threads"].items()
+                                  if (not tag or tags.matches_tag(t, tag)) and (not repo_q or t.get("whereShort") == repo_q)}
             return self._json(200, out)
+        elif url.path == "/api/tags":
+            with store.lock:
+                tag_counts = tags.list_tags(store.state["threads"])
+            return self._json(200, {"tags": tag_counts})
         elif url.path == "/api/threads/cloud-request":
             from . import cloudturns
             tid = _code((parse_qs(url.query).get("thread") or [""])[0])
@@ -3393,6 +3404,12 @@ class H(BaseHTTPRequestHandler):
                 dependency_refusal = followups.immediate_start_refusal(fup)
                 return not dependency_refusal
 
+            try:
+                new_tags = tags.normalize_tags(body.get("tags"))
+            except ValueError as exc:
+                return (400, {"error": str(exc)})
+            if new_tags:
+                tuned_fields["tags"] = new_tags
             verify_dependencies = dependencies_finished if autonomous and fup and not conds else None
             if verify_dependencies:
                 # Refuse before preparing a workspace. Creation rechecks under the lock.
@@ -3471,18 +3488,40 @@ class H(BaseHTTPRequestHandler):
             if conds:
                 with store.lock:
                     text = (store.state["threads"][tid].get("startWhen") or {}).get("text", "")
-                return (200, {"ok": True, "thread": tid, "waiting": text, **placed})
+                return (200, {"ok": True, "thread": tid, "waiting": text, **placed, **({"tags": new_tags} if new_tags else {})})
             if not self._page_or_supervisor():
                 store.log_decision({"thread": tid, "decision": "thread-proposed", "source": "agent",
                                     "message": textrules.short(title, 120)})
             if not tsize:            # the caller gave no triage size: the board estimated one, and says so
                 with store.lock:
                     est = store.state["threads"][tid].get("sizeEstimate", "")
-                return (200, {"ok": True, "thread": tid, "sizeEstimate": est, **placed,
+                return (200, {"ok": True, "thread": tid, "sizeEstimate": est, **placed, **({"tags": new_tags} if new_tags else {}),
                                         "note": f"no size given: estimated as {est}; give \"size\" (tiny, small, medium, "
                                                 "large or hierarchical) with every new thread"})
-            return (200, {"ok": True, "thread": tid, **placed})
+            return (200, {"ok": True, "thread": tid, **placed, **({"tags": new_tags} if new_tags else {})})
         raise ValueError("unknown inbox operation")
+
+    def _thread_tags(self, body):
+        """Set, add or remove one thread's project tags (board/tags.py): the page, the orchestrator and a relay."""
+        match = _THREAD_TAGS_RE.match(self.path)
+        if match:
+            from urllib.parse import unquote
+            tid = _code(unquote(match.group(1)))
+        else:
+            tid = _code(str(body.get("thread") or ""))
+        action = str(body.get("action") or "set").strip().lower()
+        if action not in tags.ACTIONS:
+            return self._json(400, {"error": "action is set, add or remove"})
+        if not self._may_orchestrate("tag threads at"):
+            return self._json(403, {"error": "only the orchestrator and the user tag threads"})
+        change = {"set": tags.set_tags, "add": tags.add_tags, "remove": tags.remove_tags}[action]
+        try:
+            new = change(tid, body.get("tags"), actor=self._creator())
+        except KeyError:
+            return self._json(400, {"error": "unknown thread"})
+        except ValueError as exc:
+            return self._json(400, {"error": str(exc)})
+        return self._json(200, {"ok": True, "thread": tid, "tags": new})
 
     def _other_post(self, body, thread_id):
         if self.path == "/api/threads/follow-ups":
@@ -3521,6 +3560,8 @@ class H(BaseHTTPRequestHandler):
                                 "message": textrules.short(f"{old} -> {title}", 160)})
             store.save_and_push(tids=shown_in)
             return self._json(200, {"ok": True})
+        if self.path == "/api/threads/tags" or _THREAD_TAGS_RE.match(self.path):
+            return self._thread_tags(body)
         if self.path in ("/api/threads/hold", "/api/threads/release"):
             return self._hold(body, self.path.endswith("/hold"))
         if self.path == "/api/threads/federation-run":

@@ -50,7 +50,7 @@
         g.addEventListener("pointermove",move); g.addEventListener("pointerup",up); });
     });
   })();
-  let S={threads:{},messages:[],permissions:[]}, threads=[], filter="need", sel=null, connected=false, dataAt=null, sending=false;
+  let S={threads:{},messages:[],permissions:[]}, threads=[], filter="need", tagFilter="", repoFilter="", sel=null, connected=false, dataAt=null, sending=false;
   let fleet={role:"off",nodes:[],threads:[]};   // a master board's nodes and their threads (fleetRows, loadFleet)
   const loadedTabs=typeof Set!=="undefined"?new Set():{has:()=>false,add:()=>{},delete:()=>{},clear:()=>{}};
   const hydrating=typeof Set!=="undefined"?new Set():{has:()=>false,add:()=>{},delete:()=>{},clear:()=>{}};
@@ -559,6 +559,7 @@
     $("n-all").textContent=lazyDone?(tc.all||0):threads.filter(t=>!isOrch(t)).length;
     syncPrimaryAction();
     syncWaitingBar();
+    renderFilterBar();
     document.querySelectorAll(".toolbar .tab").forEach(b=>b.setAttribute("aria-selected",String(b.dataset.f===filter)));
     const tn=$("tab-note"); if(tn){ tn.textContent=TAB_NOTE[filter]||""; tn.hidden=!TAB_NOTE[filter]; }
     // snoozed threads stay in their tab but sink to the bottom, dimmed, and don't count as "needs you"
@@ -568,7 +569,7 @@
       $("rows").innerHTML='<tr><td colspan="5"><div class="empty"><strong>loading…</strong><p>reading archived threads from the store.</p></div></td></tr>'; $("rows")._h=null; return;
     }
     const remote=fleetRows();
-    if(!shown.length&&!remote){ $("rows").innerHTML='<tr><td colspan="5"><div class="empty"><strong>nothing here</strong><p>no thread is in this state right now.</p></div></td></tr>'; $("rows")._h=null; return; }
+    if(!shown.length&&!remote){ $("rows").innerHTML=`<tr><td colspan="5"><div class="empty"><strong>nothing here</strong><p>${tagFilter||repoFilter?"no thread matches this filter in this tab.":"no thread is in this state right now."}</p></div></td></tr>`; $("rows")._h=null; return; }
     const html=groupRows(shown).map(t=>{
       if(t.head) return batchHead(t.head);
       const perms=waitingPerms(t.id);
@@ -587,7 +588,7 @@
       const dTitle = displayTitle(t);
       return `<tr data-t="${esc(t.id)}" class="${isOrch(t)?"orch":""}${t.isBatchMember?" in-batch":""}${t.isBatchLast?" in-batch-last":""}${zz?" snoozed":""}${t.pinned?" pinned":""}" tabindex="0">
       <td><div class="row-id">${esc(t.displayId||t.id)}</div>${rowIcons(t)}</td>
-      <td><div class="row-name" title="${esc(dTitle)}">${esc(dTitle)}</div><div class="row-meta">${tab==="paused"&&hold&&!busy(t)?`<span class="pill paused">${holdWho(t)}</span>`:tab==="waiting"?`<span class="pill parked">${withOrch?"with orchestrator":t.slotWait?"waiting for slot":waitsQuietly(t)?"waiting to start":"waiting"}</span>`:`<span class="pill ${esc(tab)}">${esc(tab==="need"&&t.complete&&!perms.length?"complete · accept":LABEL[tab])}</span>`}${t.kind==="probe"?`<span class="pill probe" title="${esc(t.probeQuestion||"")}">probe for ${esc(t.spawned_by||"?")}</span>`:""}${t.whereShort?`<span class="row-where" title="${esc(t.where||t.cwd||"")}">${esc(t.whereShort)}</span>`:""}${engineTag(t)}</div><div class="row-now clamp">${esc(nowText)}</div>${decLine(t)}${next?`<div class="row-next-mobile"><b>${you?"you":"next"}</b> ${esc(clip(next,100))}</div>`:""}</td>
+      <td><div class="row-name" title="${esc(dTitle)}">${esc(dTitle)}</div><div class="row-meta">${tab==="paused"&&hold&&!busy(t)?`<span class="pill paused">${holdWho(t)}</span>`:tab==="waiting"?`<span class="pill parked">${withOrch?"with orchestrator":t.slotWait?"waiting for slot":waitsQuietly(t)?"waiting to start":"waiting"}</span>`:`<span class="pill ${esc(tab)}">${esc(tab==="need"&&t.complete&&!perms.length?"complete · accept":LABEL[tab])}</span>`}${t.kind==="probe"?`<span class="pill probe" title="${esc(t.probeQuestion||"")}">probe for ${esc(t.spawned_by||"?")}</span>`:""}${t.whereShort?`<button type="button" class="row-where" data-repo-filter="${esc(t.whereShort)}" aria-pressed="${repoFilter===t.whereShort}" title="${esc((t.where||t.cwd||"")+" · click to show only this repository")}">${esc(t.whereShort)}</button>`:""}${tagPills(t)}${engineTag(t)}</div><div class="row-now clamp">${esc(nowText)}</div>${decLine(t)}${next?`<div class="row-next-mobile"><b>${you?"you":"next"}</b> ${esc(clip(next,100))}</div>`:""}</td>
       <td>${movedLine(t)}${reviewLine(t)}${followLine(t)}${(t.waitFor&&t.status!=="done")?`<div class="row-snooze">waits for: ${esc(t.waitFor.text||"")}</div>`:""}${(t.slotWait&&tab==="waiting")?`<div class="row-snooze">${esc(t.slotWait.text||"waits for a free local slot")}</div>`:""}${ws?(t.startWhen.blocked?`<div class="row-wait clamp"><b>blocked</b> ${esc(t.startWhen.blocked)}</div><div class="row-why clamp">was waiting to start: ${esc(t.startWhen.text||"")}</div>`:`<div class="row-snooze">waiting to start: ${esc(t.startWhen.text||"")}</div>`):""}${hold?holdLine(t):""}${zz?`<div class="row-dim clamp"><b>snoozed</b> until ${esc(untilText(t.snoozeUntil))} · back in its tab then</div>`:""}${you?`<div class="row-wait clamp"><b>you</b> ${esc(you)}</div>`:""}${youWhy?`<div class="row-why clamp">${esc(youWhy)}</div>`:""}${parked(t)&&!you?parkLine(t):""}${(t.left&&!nothing(t.left))?`<div class="row-miss clamp"><b>left</b> ${esc(t.left)}</div>`:""}${(!you&&!hold&&!ws&&!t.slotWait&&!parked(t)&&!reviewLine(t)&&(!t.left||nothing(t.left)))?"—":""}</td>
       <td>${acts||again?`<div class="acts">${acts}${again}</div>`:"—"}</td>
       <td><span class="number">${act?esc(since(act)):""}</span></td></tr>`;}).join("")+remote;
@@ -849,9 +850,40 @@
   // the row's and the open chat's one rule: the server's mark, nothing narrower and nothing wider
   const redecidable=t=>!!t&&!isOrch(t)&&!!t.redecidable;
   // pinned threads stay at the top of every tab they are in (under the orchestrator); snoozed ones sink to the bottom
+  // project tags (board/tags.py): pills on each row, the filter bar above the list, and the panel's inline editor. A filter
+  // is a tag or a repository (the row's folder badge); it composes with the status tabs
+  const tagsOf=t=>Array.isArray(t&&t.tags)?t.tags.filter(x=>typeof x==="string"&&x):[];
+  const projectMatch=t=>(!tagFilter||tagsOf(t).includes(tagFilter))&&(!repoFilter||t.whereShort===repoFilter);
+  const tagPills=t=>tagsOf(t).map(x=>`<button type="button" class="pill tag-pill" data-tag-filter="${esc(x)}" aria-pressed="${tagFilter===x}" title="project tag: click to show only ${esc(x)}">${esc(x)}</button>`).join("");
+  function renderFilterBar(){
+    const bar=$("filter-bar"); if(!bar) return;
+    const counts=new Map(); threads.filter(t=>!isOrch(t)).forEach(t=>tagsOf(t).forEach(x=>counts.set(x,(counts.get(x)||0)+1)));
+    if(tagFilter&&!counts.has(tagFilter)) counts.set(tagFilter,0);
+    const on=!!(tagFilter||repoFilter);
+    bar.hidden=!counts.size&&!on;
+    const html=[...counts].sort((a,b)=>b[1]-a[1]||(a[0]<b[0]?-1:1)).map(([x,n])=>`<button type="button" class="pill tag-pill" data-tag-filter="${esc(x)}" aria-pressed="${tagFilter===x}" title="show only threads tagged ${esc(x)}">${esc(x)}<span class="n">${n}</span></button>`).join("")
+      +(repoFilter?`<button type="button" class="pill tag-pill repo-chip" data-repo-filter="${esc(repoFilter)}" aria-pressed="true" title="showing only ${esc(repoFilter)}: click to stop">repo: ${esc(repoFilter)} ×</button>`:"")
+      +(on?`<button type="button" class="act panel-chip" data-filter-clear title="show every thread of the tab again">clear filter</button>`:"");
+    if(bar._h!==html){ bar.innerHTML=html; bar._h=html; }
+  }
+  const setProjectFilter=(tag,repo)=>{ tagFilter=tag; repoFilter=repo; render(); };
+  let tagEdit=null;
+  function renderPanelTags(t){
+    const box=$("panel-tags"); if(!box) return;
+    if(!t||isOrch(t)||t.kind==="probe"){ box.hidden=true; box._h=""; tagEdit=null; return; }
+    if(tagEdit&&tagEdit!==t.id) tagEdit=null;
+    const can=connected&&!t.lazyStub, key=[t.id,tagsOf(t).join(","),!!tagEdit,can].join("|");
+    box.hidden=false; if(box._h===key) return; box._h=key;
+    box.innerHTML=tagsOf(t).map(x=>`<span class="pill tag-pill">${esc(x)}${can?`<button type="button" class="tag-x" data-tag-remove="${esc(x)}" aria-label="remove tag ${esc(x)}" title="remove tag ${esc(x)}">×</button>`:""}</span>`).join("")
+      +(!can?"":tagEdit?`<input class="tag-input" id="panel-tag-input" maxlength="40" autocomplete="off" spellcheck="false" aria-label="new project tag" placeholder="tag, enter to add">`:`<button type="button" class="act panel-chip" data-tag-add title="add a project tag to this thread">+ tag</button>`);
+    const inp=$("panel-tag-input"); if(inp) inp.focus();
+  }
+  async function changeTags(tid,action,list){
+    try{ const j=await post("/api/threads/tags",{thread:tid,action,tags:list}); if(S.threads[tid]) S.threads[tid].tags=j.tags; tagEdit=null; render(); }
+    catch(err){ status(err.message,true); } }
   const rank=t=>isOrch(t)?0:t.pinned?1:snoozed(t)||onHold(t)?3:2;
   function visibleThreads(){
-    const list=threads.filter(t=>isOrch(t)||filter==="all"||tabOf(t)===filter).sort((a,b)=>rank(a)-rank(b) || (a.pinned&&b.pinned ? String(a.pinned).localeCompare(String(b.pinned)) : 0));
+    const list=threads.filter(t=>isOrch(t)||(filter==="all"||tabOf(t)===filter)&&projectMatch(t)).sort((a,b)=>rank(a)-rank(b) || (a.pinned&&b.pinned ? String(a.pinned).localeCompare(String(b.pinned)) : 0));
     // probes sit right under their parent (when the parent is in the list); otherwise where they are
     const ids=new Set(list.map(t=>t.id)), out=[];
     const probes=new Map();
@@ -2377,6 +2409,7 @@
   function newThreadBody(f){ const b={via:"typed",first_message:String(f.first_message||"").trim()};
     if(String(f.runs||"").startsWith("board:")){ b.board=String(f.runs).slice(6); return b; }   // one of this master's nodes
     const cwd=String(f.cwd||"").trim(); if(cwd) b.cwd=cwd;
+    const projectTags=String(f.tags||"").trim(); if(projectTags) b.tags=projectTags;   // the server cleans them (board/tags.py)
     if(f.runs==="local"){ b.cloud=false; b.local_why="you picked this pc in the form"; }   // empty: the board's default
     else if(f.runs){ b.cloud=true; if(f.runs==="codex"||f.runs==="antigravity"){ b.engine=String(f.runs); } else if(f.runs!=="cloud"){ b.engine="claude"; b.cloud_model=String(f.runs); } // an explicit cloud engine or named Claude model
       b.repos=String(f.repos||"").split(/[,\s]+/).filter(Boolean).map(x=>x.includes("github.com")?x:"https://github.com/"+x); }
@@ -2516,6 +2549,11 @@
       return; }
     const wm=e.target.closest("[data-why-more]"); if(wm){ e.stopPropagation(); const id=wm.dataset.whyMore; moreWhy.has(id)?moreWhy.delete(id):moreWhy.add(id); renderTable(); return; }
     const wy=e.target.closest("[data-why]"); if(wy){ e.stopPropagation(); const id=wy.dataset.why; if(openWhy.has(id)){ openWhy.delete(id); moreWhy.delete(id); } else openWhy.set(id,wy.dataset.dec); renderTable(); return; }
+    const tf=e.target.closest("[data-tag-filter]"); if(tf){ e.stopPropagation(); const x=tf.dataset.tagFilter; setProjectFilter(tagFilter===x?"":x,repoFilter); return; }
+    const rf=e.target.closest("[data-repo-filter]"); if(rf){ e.stopPropagation(); const x=rf.dataset.repoFilter; setProjectFilter(tagFilter,repoFilter===x?"":x); return; }
+    if(e.target.closest("[data-filter-clear]")){ e.stopPropagation(); setProjectFilter("",""); return; }
+    const ta_=e.target.closest("[data-tag-add]"); if(ta_){ e.stopPropagation(); tagEdit=sel; renderPanelTags(S.threads[sel]); return; }
+    const tx=e.target.closest("[data-tag-remove]"); if(tx&&sel){ e.stopPropagation(); changeTags(sel,"remove",[tx.dataset.tagRemove]); return; }
     const pn=e.target.closest("[data-pin]"); if(pn){ e.stopPropagation(); try{ await post("/api/pin",{thread:pn.dataset.pin,on:pn.dataset.on==="1"}); }catch(err){ status(err.message,true); } return; }
     const so=e.target.closest("[data-snooze-open]"); if(so){ e.stopPropagation(); snoozeOpen = snoozeOpen===so.dataset.snoozeOpen ? null : so.dataset.snoozeOpen; renderTable(); scrRender(true); return; }
     const sz=e.target.closest("[data-snooze]"); if(sz){ e.stopPropagation(); snoozeOpen=null; if(Number(sz.dataset.snooze)>0){ scrSnoozedAway.add(sz.dataset.thread); if(scrPin===sz.dataset.thread) scrPin=null; } else scrSnoozedAway.delete(sz.dataset.thread); renderTable(); scrRender(true); try{ await post("/api/snooze",{thread:sz.dataset.thread,hours:Number(sz.dataset.snooze)}); }catch(err){ scrSnoozedAway.delete(sz.dataset.thread); scrRender(true); status(err.message,true); } return; }
@@ -2614,6 +2652,11 @@
     }
   },true);
   document.addEventListener("keydown",e=>{
+    if(e.target.id==="panel-tag-input"){
+      if(e.key==="Enter"&&!e.isComposing){ e.preventDefault(); const v=e.target.value.trim(); if(v&&sel) changeTags(sel,"add",[v]); else { tagEdit=null; renderPanelTags(S.threads[sel]); } }
+      else if(e.key==="Escape"){ e.preventDefault(); tagEdit=null; renderPanelTags(S.threads[sel]); }
+      return;
+    }
     if(e.target.matches("tbody tr[data-t]")&&(e.key==="Enter"||e.key===" ")){ e.preventDefault(); e.target.click(); }
     if(e.target.id==="msg"&&e.key==="Enter"&&!e.shiftKey&&!e.isComposing){ e.preventDefault(); send(e.target.value,true); }
   });
@@ -2671,8 +2714,9 @@
   function syncPanelExtras(t,sw,hasConv){
     const sp=$("supermode-pill"), ok=$("orchdrawer-key");
     if(sw||!t) closePanelDrawers();
-    if(!t){ if(sp) sp.hidden=true; if(ok) ok.hidden=true; return; }
+    if(!t){ renderPanelTags(null); if(sp) sp.hidden=true; if(ok) ok.hidden=true; return; }
     const orchRow=isOrch(t);
+    renderPanelTags(t);
     if(sp){ sp.hidden=!orchRow||!superAvailable; if(orchRow) updateSuperPill(); }
     if(ok) ok.hidden=!orchRow;
     if(orchRow&&connected&&(sw||!superFeedLoadedAt)) loadSuperFeed(false);
