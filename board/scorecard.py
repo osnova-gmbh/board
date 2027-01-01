@@ -358,18 +358,31 @@ def window(facts: Row, lo: float, hi: float, filters: dict[str, list[str]] | Non
     stale_events = [e for e in all_events if e["thread"] not in work and e["thread"] != "ORCH"]
     decisions_by = {k: sum(1 for e in all_events if e.get("why") == k) for k in stats.REASONS}
     decisions_scope = {"work": len(work_events), "orch": len(orch_events), "stale": len(stale_events)}
+    # the formula behind "Decisions reaching you": what the owner did + what still waits for them; automated events
+    # (completions, engine parks, failed runs, orchestrator handling) are listed beside it and never added
+    inside_ok = (lambda e: not filters or e["thread"] in work)
+    surfaced = [e for e in _stat_window(facts, "escalations", lo, hi) if inside_ok(e)]
+    automated = [e for e in _stat_window(facts, "automatedEvents", lo, hi) if inside_ok(e)]
+    owner_clicks = decisions_by.get("owner", 0)
+    open_escalations = decisions_by.get("escalation", 0)
+    formula: dict[str, Any] = {
+        "ownerActions": owner_clicks, "openEscalations": open_escalations, "escalationsToOwner": len(surfaced),
+        "automatedEvents": len(automated),
+        "automatedBy": {k: sum(1 for e in automated if e.get("why") == k) for k in stats.AUTOMATED},
+        "formula": "owner clicks/answers + open escalations awaiting you; automated completions/parks excluded",
+    }
     days = max((hi - lo) / m.DAY, 1e-9)
     inside = m.window_of(runs, lo, hi, _in_time_order(facts, "runList"))
     agent_hours = sum(max(0.0, min(float(r.get("end") or r["at"]), hi) - r["at"]) for r in inside) / 3600
     metrics["decisionsPerThread"] = m.rate(
         lo, hi, "active work", len(work_events), len(work), unit="/thread",
         decisionsBy={k: sum(1 for e in work_events if e.get("why") == k) for k in stats.REASONS},
-        decisionsScope=decisions_scope,
+        decisionsScope=decisions_scope, **formula,
     )
     metrics["decisionsPerDay"] = m.rate(
-        lo, hi, "all user decisions", len(all_events), round(days, 2), unit="/day",
+        lo, hi, "owner actions + open escalations", len(all_events), round(days, 2), unit="/day",
         decisionsBy=decisions_by,
-        decisionsScope=decisions_scope,
+        decisionsScope=decisions_scope, **formula,
         decisionsPerWorkHour=round(len(all_events) / agent_hours, 2) if agent_hours > 0.01 else None,
         agentHours=round(agent_hours, 1),
     )

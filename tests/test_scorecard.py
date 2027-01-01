@@ -426,3 +426,21 @@ def test_a_measurement_recorded_in_the_same_clock_tick_is_in_the_summary_until_n
     quality.record(coldLoadMs=123)
     assert quality.summary()["coldLoadMs"] == 123
     assert "coldLoadMs" not in quality.summary(lo=0, hi=1_800_000_000.0)      # an explicit window still ends before its end
+
+
+def test_decisions_reaching_you_excludes_automated_completions_and_parks():
+    now = 1_800_000_000.0
+    facts = _split_facts(now)
+    auto = [{"at": now - 10 - i, "thread": "T1" if i % 2 else "T2", "why": "done" if i < 100 else "engine"} for i in range(120)]
+    facts["stats"] = {**facts["stats"], "events": [], "automatedEvents": auto, "escalations": [], "ownerActions": []}
+    zero = scorecard.window(facts, now - m.DAY, now)["metrics"]
+    for key in ("decisionsPerDay", "decisionsPerThread"):
+        assert zero[key]["numerator"] == 0 and zero[key]["value"] == 0
+        assert zero[key]["automatedEvents"] == 120 and zero[key]["ownerActions"] == 0 and zero[key]["openEscalations"] == 0
+    assert zero["decisionsPerDay"]["automatedBy"]["done"] == 100
+    facts["stats"] = {**facts["stats"],
+                      "events": [{"at": now - 50, "thread": "T1", "why": "owner"}, {"at": now - 40, "thread": "T1", "why": "escalation"}],
+                      "escalations": [{"at": now - 40, "thread": "T1", "kind": "ask", "answered": False},
+                                      {"at": now - 70, "thread": "T1", "kind": "ask", "answered": True}]}
+    real = scorecard.window(facts, now - m.DAY, now)["metrics"]["decisionsPerDay"]
+    assert (real["numerator"], real["ownerActions"], real["openEscalations"], real["escalationsToOwner"]) == (2, 1, 1, 2)

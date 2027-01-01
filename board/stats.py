@@ -36,7 +36,11 @@ from . import config, quality, store, textrules, threads, usage
 
 WINDOW = 7 * 86400
 SIZE_SCORE = {"tiny": 1, "small": 1, "medium": 2, "large": 3, "hierarchical": 4}
-REASONS = ("engine", "orchestrator", "card", "failed", "done")
+# what the owner carried (the only things "Decisions reaching you" counts): a decision they took, or one still waiting on them
+REASONS = ("owner", "escalation")
+# what the board settled without the owner (completions, engine parks and pauses, failed runs, orchestrator handling):
+# shown as automated events, never mixed into the owner's decisions
+AUTOMATED = ("done", "engine", "orchestrator", "failed", "card")
 PR_RE = re.compile(r"https://github\.com/([\w.-]+)/([\w.-]+)/pull/(\d+)")
 PR_REF_RE = re.compile(r"(?i)(?<![\w/])(?:PR|pull request)\s*#(\d+)\b")
 MERGED_RE = re.compile(r"(?i)\bmerged\b")
@@ -189,7 +193,9 @@ def gather(state: dict[str, Any] | None = None, runs: dict[str, dict[str, Any]] 
         sizes[tid] = (s, False) if s in SIZE_SCORE else \
             (est if est in SIZE_SCORE else estimate_size(first.get(tid, "")), True)
 
-    events = []
+    events: list[dict[str, Any]] = []       # owner burden: filled once the owner's actions are known (below)
+    automated: list[dict[str, Any]] = []    # settled without the owner
+    asks: list[dict[str, Any]] = []         # ask-user decisions: questions that surfaced to the owner
     failovers = []
     completions = []
     canonical_merges: dict[str, dict[str, Any]] = {}
@@ -225,13 +231,21 @@ def gather(state: dict[str, Any] | None = None, runs: dict[str, dict[str, Any]] 
         if run and told.get(tid) == (k, run):
             continue                # decided again on the same run with the same outcome: the user was told once
         told[tid] = (k, run)
-        events.append({"at": at, "thread": tid, "why": "done" if k == "complete" else "engine"})
+        if k == "ask-user":
+            asks.append({"at": at, "thread": tid})
+        else:
+            automated.append({"at": at, "thread": tid, "why": "done" if k == "complete" else "engine"})
     restated.sort()
+    escalations = [{"at": a["at"], "thread": a["thread"], "kind": "ask", "answered": False} for a in asks]
     for p in state.get("permissions") or []:
         if not p.get("auto") or p.get("by") == "no answer":            # the user answered it, or it waited for them
             at = store.ts(p.get("at"))
             if at and p.get("thread"):
-                events.append({"at": at, "thread": str(p["thread"]), "why": "card"})
+                if p.get("auto"):        # nobody answered it: it waited for the owner
+                    escalations.append({"at": at, "thread": str(p["thread"]), "kind": "card", "answered": False})
+                else:                    # surfaced to the owner; their click is counted as an owner action
+                    escalations.append({"at": at, "thread": str(p["thread"]), "kind": "card",
+                                        "answered": bool(store.ts(p.get("decidedAt"))) or p.get("state") not in ("waiting", "deciding")})
     # the repository a thread works in (its latest run's), for a pull request its answer names only by number
     repo_of: dict[str, str] = {}
     for r in sorted((r for r in run_list), key=lambda x: float(x.get("at") or 0.0)):
@@ -248,13 +262,13 @@ def gather(state: dict[str, Any] | None = None, runs: dict[str, dict[str, Any]] 
         if not at or not tid:
             continue
         if m.get("state") == "failed" and not m.get("limit") and tid != "ORCH" and not m.get("review"):
-            events.append({"at": at, "thread": tid, "why": "failed"})
+            automated.append({"at": at, "thread": tid, "why": "failed"})
         if m.get("state") != "answered" or not ans:
             continue
         if tid == "ORCH" and not m.get("by_orch"):
             nobody = _memoized("needs", m, ans, "", lambda a, r: textrules.is_none(textrules.parse_summary(a).get("needs") or ""))
             if not nobody and not _near(restated, at):
-                events.append({"at": at, "thread": tid, "why": "orchestrator"})
+                automated.append({"at": at, "thread": tid, "why": "orchestrator"})
         if m.get("review") and str(m.get("reviewThread") or "") not in review_threads:
             must = _memoized("must", m, ans, "", lambda a, r: (textrules.parse_summary(a).get("must_fix") or "").strip())
             reviews.append({"at": at, "thread": tid, "kind": str(m["review"]),
@@ -267,8 +281,10 @@ def gather(state: dict[str, Any] | None = None, runs: dict[str, dict[str, Any]] 
     # how the user answered: a click on a button, or words typed (the page says so in "via"); old messages say nothing
     answers = [{"at": store.ts(m.get("at")), "thread": str(m.get("thread") or ""), "via": m["via"]}
                for m in msgs if m.get("via") in ("button", "typed") and store.ts(m.get("at"))]
+    # the owner's own actions: a click on a button, or words they typed on a work thread (not to the orchestrator)
     owner_actions.extend({"at": store.ts(msg["at"]), "thread": str(msg.get("thread") or "")}
-                         for msg in msgs if msg.get("principal") == "user" and msg.get("via") == "button" and msg.get("at"))
+                         for msg in msgs if msg.get("principal") == "user" and msg.get("at") and msg.get("thread")
+                         and (msg.get("via") == "button" or (msg.get("via") == "typed" and msg.get("thread") != "ORCH")))
     live = {str(m.get("id")) for m in msgs}              # what was memoised for a message that is gone is dropped
     with _memo_lock:
         for mkey in [k for k in _memo if k[1] not in live]:
@@ -285,7 +301,17 @@ def gather(state: dict[str, Any] | None = None, runs: dict[str, dict[str, Any]] 
         cards.append({"at": at, "thread": str(p["thread"]), "end": end, "waiting": p.get("state") in ("waiting", "deciding")})
         if not p.get("auto") and store.ts(p.get("decidedAt")):
             owner_actions.append({"at": store.ts(p["decidedAt"]), "thread": str(p["thread"])})
-    return {"runs": run_list, "events": events, "prs": list(prs.values()), "canonicalMerges": list(canonical_merges.values()),
+    owner_actions.sort(key=lambda a: a["at"])
+    by_thread: dict[str, list[float]] = {}
+    for a in owner_actions:
+        by_thread.setdefault(a["thread"], []).append(a["at"])
+    for e in escalations:       # an ask the owner answered afterwards is that answer, not a second decision
+        if e["kind"] == "ask":
+            e["answered"] = any(t >= e["at"] for t in by_thread.get(e["thread"], ()))
+    events.extend({"at": a["at"], "thread": a["thread"], "why": "owner"} for a in owner_actions)
+    events.extend({"at": e["at"], "thread": e["thread"], "why": "escalation"} for e in escalations if not e["answered"])
+    events.sort(key=lambda e: e["at"])
+    return {"runs": run_list, "events": events, "automatedEvents": automated, "escalations": escalations, "prs": list(prs.values()), "canonicalMerges": list(canonical_merges.values()),
             "supervisorMessages": supervisor_msgs, "cards": cards,
             "completions": completions, "reviews": reviews, "sizes": sizes,
             "reviewDecisions": decisions, "ownerActions": owner_actions, "failovers": failovers, "answers": answers}
@@ -357,6 +383,9 @@ def window(data: dict[str, Any], lo: float, hi: float, flt: dict[str, set[str]])
     keep = (lambda tid: True) if not flt else (lambda tid: tid in allowed)
     ev = [e for e in data["events"] if lo <= e["at"] < hi and keep(e["thread"])]
     why = {k: sum(1 for e in ev if e["why"] == k) for k in REASONS}
+    auto = [e for e in data.get("automatedEvents") or [] if lo <= e["at"] < hi and keep(e["thread"])]
+    auto_by = {k: sum(1 for e in auto if e["why"] == k) for k in AUTOMATED}
+    esc = [e for e in data.get("escalations") or [] if lo <= e["at"] < hi and keep(e["thread"])]
     ev_work = [e for e in ev if e["thread"] in wt]
     ev_orch = [e for e in ev if e["thread"] == "ORCH"]
     ev_stale = [e for e in ev if e["thread"] not in wt and e["thread"] != "ORCH"]
@@ -393,8 +422,10 @@ def window(data: dict[str, Any], lo: float, hi: float, flt: dict[str, set[str]])
         "complexity": rnd(sum(SIZE_SCORE[s] for s, _ in sizes) / n) if n else None,
         "complexityEstimated": sum(1 for _, est in sizes if est),
         "decisions": len(ev), "decisionsBy": why,
-        "observedOwnerActions": sum(1 for a in data.get("ownerActions", []) if lo <= a["at"] < hi and keep(a["thread"])),
-        "decisionBasis": "owner-facing events",
+        "observedOwnerActions": why["owner"], "ownerActions": why["owner"],
+        "escalationsToOwner": len(esc), "openEscalations": why["escalation"],
+        "automatedEvents": len(auto), "automatedBy": auto_by,
+        "decisionBasis": "owner actions + open escalations; automated events excluded",
         "decisionsScope": {"work": len(ev_work), "orch": len(ev_orch), "stale": len(ev_stale)},
         "decisionsPerDay": rnd(len(ev) / days), "decisionsPerHour": rnd(len(ev) / days / 24, 3),
         "decisionsPerThread": rnd(len(ev) / n) if n else None,
@@ -435,5 +466,5 @@ def report(period: str = "week", filters: dict[str, list[str]] | None = None, da
         "now": cur, "before": before, "quality": quality.summary(hi=now) if legacy is None else legacy,
         "series": {"labels": [time.strftime(fmt, time.localtime(e)) for e in ends],
                    **{k: [p[k] for p in points] for k in SERIES_KEYS}},
-        "reasons": list(REASONS),
+        "reasons": list(REASONS), "automatedReasons": list(AUTOMATED),
     }

@@ -206,9 +206,13 @@ class Metrics(unittest.TestCase):
         self.assertEqual(n["tokensPerThread"], 900)              # (1000 + 500 + 300) / 2
         self.assertEqual(n["complexity"], 2.0)                   # large 3, "fix a typo" estimated small 1
         self.assertEqual(n["complexityEstimated"], 1)
-        self.assertEqual(n["decisionsBy"], {"engine": 1, "orchestrator": 1, "card": 2, "failed": 1, "done": 1})
-        self.assertEqual(n["decisionsPerThread"], 3.0)
-        self.assertEqual(n["decisionsPerWorkHour"], round(6 / (5 * 600 / 3600), 2))
+        # only the ask T1 got and the card nobody answered reached the owner; completions, parks, failures and the
+        # orchestrator's handling are automated and not counted
+        self.assertEqual(n["decisionsBy"], {"owner": 0, "escalation": 2})
+        self.assertEqual(n["automatedBy"], {"done": 1, "engine": 0, "orchestrator": 1, "failed": 1, "card": 0})
+        self.assertEqual((n["decisions"], n["escalationsToOwner"], n["automatedEvents"]), (2, 3, 3))
+        self.assertEqual(n["decisionsPerThread"], 1.0)
+        self.assertEqual(n["decisionsPerWorkHour"], round(2 / (5 * 600 / 3600), 2))
         self.assertEqual((n["prsOpened"], n["prsMerged"]), (1, 1))
         self.assertEqual((n["reviews"], n["reviewsBy"], n["reviewsMustFix"]), (2, {"quality": 1, "security": 1}, 1))
 
@@ -222,7 +226,7 @@ class Metrics(unittest.TestCase):
     def test_filters_follow_the_runs(self):
         n = stats.report("week", {"engine": ["codex"]}, data=self.data(), now=NOW)["now"]
         self.assertEqual(n["threads"], 1)                         # T2 only
-        self.assertEqual(n["decisionsBy"], {"engine": 0, "orchestrator": 0, "card": 1, "failed": 0, "done": 1})
+        self.assertEqual(n["decisionsBy"], {"owner": 0, "escalation": 1})
         self.assertEqual((n["prsOpened"], n["reviews"]), (1, 0))
 
     def test_size_estimates(self):
@@ -262,13 +266,14 @@ class WhatReachedTheUser(unittest.TestCase):
                               {"thread": "T1", "decision": "park", "park_on": "report", "at": at},
                               {"thread": "T2", "decision": "park", "park_on": "you", "at": at},
                               {"thread": "T2", "decision": "park", "at": stamp(NOW - DAY + 60)}])     # older: no ground kept
-        self.assertEqual(n["decisionsBy"]["engine"], 2)
+        self.assertEqual(n["automatedBy"]["engine"], 2)
+        self.assertEqual(n["decisions"], 0)
 
     def test_the_same_decision_on_the_same_run_is_told_once(self):
         d = lambda run_id, k="ask-user", s=0: {"thread": "T1", "decision": k, "at": stamp(NOW - DAY + s),
                                                "inputs": {"run": run_id}}
         n = self.n(decisions=[d("m1"), d("m1", s=60), d("m2", s=120), d("m2", "complete", s=180), d("m2", "complete", s=240)])
-        self.assertEqual((n["decisionsBy"]["engine"], n["decisionsBy"]["done"]), (2, 1))
+        self.assertEqual((n["decisionsBy"]["escalation"], n["automatedBy"]["done"]), (2, 1))
 
     def test_an_orchestrator_question_its_row_dropped_as_a_repeat_never_reached_the_user(self):
         at = NOW - DAY
@@ -276,7 +281,8 @@ class WhatReachedTheUser(unittest.TestCase):
         n = self.n([dict(ask, id="1", answeredAt=stamp(at)), dict(ask, id="2", answeredAt=stamp(at + 3600))],
                    [{"thread": "ORCH", "decision": "not-repeated", "threads": ["T1"], "at": stamp(at)}],
                    runs={"a": run("a", "T1", at), "o": run("o", "ORCH", at, kind="orchestrator")})
-        self.assertEqual(n["decisionsBy"]["orchestrator"], 1)
+        self.assertEqual(n["automatedBy"]["orchestrator"], 1)
+        self.assertEqual(n["decisions"], 0)
 
     def test_pull_requests_named_by_number_and_not_merged(self):
         self.assertEqual(sorted(stats.pr_mentions(
@@ -363,3 +369,43 @@ class TriageSize(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class DecisionsReachingTheOwner(unittest.TestCase):
+    """"Decisions reaching you" is the owner's own burden: what they did plus what still waits for them. Hundreds of
+    autonomous completions and engine parks with nobody at the keyboard are zero."""
+
+    def n(self, msgs=(), decisions=(), perms=()):
+        runs = {"a": run("a", "T1", NOW - DAY, repo="o/board")}
+        state = {"threads": {"T1": {}}, "messages": list(msgs), "permissions": list(perms)}
+        return stats.report("week", data=stats.gather(state, runs, list(decisions)), now=NOW)["now"]
+
+    def test_autonomous_completions_and_parks_with_no_owner_action_are_zero(self):
+        decisions = [{"thread": f"T{i}", "decision": "complete", "at": stamp(NOW - DAY + i)} for i in range(100)]
+        decisions += [{"thread": f"P{i}", "decision": "park", "park_on": "you", "at": stamp(NOW - DAY + i)} for i in range(20)]
+        decisions += [{"thread": f"Q{i}", "decision": "pause", "at": stamp(NOW - DAY + i)} for i in range(5)]
+        n = self.n(decisions=decisions)
+        self.assertEqual((n["decisions"], n["observedOwnerActions"], n["escalationsToOwner"]), (0, 0, 0))
+        self.assertEqual((n["automatedEvents"], n["automatedBy"]["done"], n["automatedBy"]["engine"]), (125, 100, 25))
+        self.assertEqual(n["decisionsPerDay"], 0.0)
+
+    def test_real_asks_and_owner_clicks_count_once(self):
+        at = NOW - DAY
+        msgs = [{"id": "1", "thread": "T1", "text": "ok", "principal": "user", "via": "button", "at": stamp(at + 600)},
+                {"id": "2", "thread": "T1", "text": "do it", "principal": "user", "via": "typed", "at": stamp(at + 900)},
+                {"id": "3", "thread": "ORCH", "text": "hi", "principal": "user", "via": "typed", "at": stamp(at + 900)}]
+        asks = [{"thread": "T1", "decision": "ask-user", "at": stamp(at), "inputs": {"run": "r1"}},     # answered by the click
+                {"thread": "T1", "decision": "ask-user", "at": stamp(at + 2000), "inputs": {"run": "r2"}}]   # still waiting
+        n = self.n(msgs, [*asks, {"thread": "T1", "decision": "complete", "at": stamp(at + 3000)}])
+        self.assertEqual(n["ownerActions"], 2)                  # the click and the typed answer; not the orchestrator chat
+        self.assertEqual((n["escalationsToOwner"], n["openEscalations"]), (2, 1))
+        self.assertEqual(n["decisions"], 3)                     # 2 actions + 1 open escalation; the answered ask is not twice
+        self.assertEqual(n["automatedEvents"], 1)
+
+    def test_permission_cards(self):
+        at = NOW - DAY
+        perms = [{"thread": "T1", "at": stamp(at), "auto": False, "state": "allowed", "decidedAt": stamp(at + 30)},
+                 {"thread": "T1", "at": stamp(at), "auto": False, "state": "waiting"},
+                 {"thread": "T1", "at": stamp(at), "auto": True, "by": "policy"}]
+        n = self.n(perms=perms)
+        self.assertEqual((n["ownerActions"], n["openEscalations"], n["escalationsToOwner"], n["decisions"]), (1, 1, 2, 2))
