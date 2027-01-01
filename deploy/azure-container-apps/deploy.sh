@@ -1,19 +1,17 @@
 #!/usr/bin/env bash
-# One command: deploy main.bicep into an existing resource group.
-#   BOARD_IMAGE=<registry>/<image>:<tag> ./deploy.sh [extra az deployment args, e.g. ingressMode=external]
-# Environment: BOARD_IMAGE (required), BOARD_RESOURCE_GROUP (default: board), BOARD_KEY_VAULT, BOARD_TS_SECRET_URL,
+# One command: OpenTofu init, plan and apply of this folder into an existing resource group.
+#   BOARD_IMAGE=<registry>/<image>:<tag> ./deploy.sh [extra tofu apply args, e.g. -var ingress_mode=external]
+# Environment: BOARD_IMAGE (required), BOARD_RESOURCE_GROUP (default: board), BOARD_KEY_VAULT, BOARD_TS_SECRET_ID,
 # BOARD_TAILNET_HOST, BOARD_TAILNET_USERS. Log in first (az login); nothing secret is read or written here.
 set -euo pipefail
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 : "${BOARD_IMAGE:?set BOARD_IMAGE to the board image}"
-rg=${BOARD_RESOURCE_GROUP:-board}
-command -v az >/dev/null || { echo "the Azure CLI (az) is missing" >&2; exit 1; }
-az provider show -n Microsoft.App --query registrationState -o tsv | grep -qx Registered \
-  || { echo "Microsoft.App is not registered: az provider register -n Microsoft.App" >&2; exit 1; }
-params=(boardImage="$BOARD_IMAGE")
-[ -z "${BOARD_KEY_VAULT:-}" ] || params+=(keyVaultName="$BOARD_KEY_VAULT")
-[ -z "${BOARD_TS_SECRET_URL:-}" ] || params+=(tailscaleAuthKeySecretUrl="$BOARD_TS_SECRET_URL")
-[ -z "${BOARD_TAILNET_HOST:-}" ] || params+=(tailnetHost="$BOARD_TAILNET_HOST")
-[ -z "${BOARD_TAILNET_USERS:-}" ] || params+=(tailnetUsers="$BOARD_TAILNET_USERS")
-az deployment group create -g "$rg" -f "$here/main.bicep" -p "${params[@]}" "$@" \
-  --query properties.outputs -o json
+command -v tofu >/dev/null || { echo "OpenTofu (tofu) is missing" >&2; exit 1; }
+vars=(-var "board_image=$BOARD_IMAGE" -var "resource_group_name=${BOARD_RESOURCE_GROUP:-board}")
+[ -z "${BOARD_KEY_VAULT:-}" ] || vars+=(-var "key_vault_name=$BOARD_KEY_VAULT")
+[ -z "${BOARD_TS_SECRET_ID:-}" ] || vars+=(-var "tailscale_authkey_secret_id=$BOARD_TS_SECRET_ID")
+[ -z "${BOARD_TAILNET_HOST:-}" ] || vars+=(-var "tailnet_host=$BOARD_TAILNET_HOST")
+[ -z "${BOARD_TAILNET_USERS:-}" ] || vars+=(-var "tailnet_users=$BOARD_TAILNET_USERS")
+tofu -chdir="$here" init -input=false
+tofu -chdir="$here" plan -input=false -out=board.tfplan "${vars[@]}" "$@"
+tofu -chdir="$here" apply -input=false board.tfplan

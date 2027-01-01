@@ -1,8 +1,0 @@
-using './main.bicep'
-
-param boardImage = '<registry>/<image>:<tag>'
-param ingressMode = 'tailscale'
-param keyVaultName = '<vault-name>'
-param tailscaleAuthKeySecretUrl = 'https://<vault-name>.vault.azure.net/secrets/<secret-name>'
-param tailnetHost = '<board>.<tailnet>.ts.net'
-param tailnetUsers = '<login@example.com>'
