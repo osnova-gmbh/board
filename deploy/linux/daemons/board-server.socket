@@ -1,0 +1,11 @@
+[Unit]
+Description=Board server listening socket (zero-downtime reload)
+
+[Socket]
+ListenStream=127.0.0.1:7820
+Backlog=128
+Accept=no
+Service=board-server.service
+
+[Install]
+WantedBy=sockets.target

@@ -12,6 +12,7 @@ import webbrowser
 from http.server import ThreadingHTTPServer
 from typing import IO, Any
 from . import retries
+from .daemons import reload as daemon_reload
 from . import agents, ciwatch, cleanup, cloudturns, holds, intake, config, continuity, decisions, grants, limits, multi_orch, orch, pagefiles, payload, permissions, plugins, quiet, relay, rounds, runs, selfupdate, startwhen, status, steps, store, summaries, super_agent, textrules, threads, trunk_webhooks, waits, web
 
 
@@ -20,6 +21,48 @@ class Server(ThreadingHTTPServer):
     take its connections, so there the port is taken exclusively: a second board on the same port fails to start."""
     daemon_threads = True
     allow_reuse_address = sys.platform != "win32"
+
+    def __init__(self, server_address: tuple[str, int], handler: Any, bind_and_activate: bool = True, *,
+                 inherited_socket: socket.socket | None = None) -> None:
+        """inherited_socket: a listening socket handed over by systemd (board-server.socket), served instead of
+        binding server_address. Without it the server binds exactly as before."""
+        self._drain = daemon_reload.RequestDrainTracker()
+        self._in_request = threading.local()
+        self._inherited_socket = inherited_socket is not None
+        if inherited_socket is None:
+            super().__init__(server_address, handler, bind_and_activate)
+            return
+        super().__init__(server_address, handler, bind_and_activate=False)
+        self.socket.close()                     # the unbound socket TCPServer made; systemd's is already listening
+        self.socket = inherited_socket
+        self.server_address = inherited_socket.getsockname()
+        host, port = self.server_address[:2]
+        self.server_name = socket.getfqdn(host)
+        self.server_port = port
+
+    def process_request_thread(self, request, client_address) -> None:  # type: ignore[no-untyped-def]
+        self._drain.enter()
+        self._in_request.active = True
+        try:
+            super().process_request_thread(request, client_address)
+        finally:
+            self._in_request.active = False
+            self._drain.exit()
+
+    def drain_in_flight(self, timeout_s: float) -> bool:
+        """Wait up to timeout_s for the connections being answered (not counting the caller's own, when a request
+        asked for the restart). True when none is left; at once when idle."""
+        self._drain.begin_drain()
+        own = 1 if getattr(self._in_request, "active", False) else 0
+        deadline = time.monotonic() + max(0.0, timeout_s)
+        while self._drain.in_flight() > own:
+            left = deadline - time.monotonic()
+            if left <= 0:
+                return False
+            if not own and self._drain.wait_drained(left):
+                return True
+            time.sleep(min(0.05, left))
+        return True
 
     def server_bind(self) -> None:
         if sys.platform == "win32":
@@ -55,10 +98,14 @@ def lock_data(folder: pathlib.Path) -> IO[str] | None:
 def claim(port: int, folder: pathlib.Path, waits: int) -> tuple[Server, IO[str]]:
     """The port and the data folder, before anything at start changes state. After a restart from the menu the old
     process may hold both a moment (waits: tries, half a second apart); a fresh start that finds them taken stops."""
+    fd = daemon_reload.systemd_listen_fd()      # None unless systemd's board-server.socket started this process
+    inherited = daemon_reload.adopt_listen_socket(fd) if fd is not None else None
     for _try in range(waits):
         lock = lock_data(folder)
         if lock:
             try:
+                if inherited is not None:
+                    return Server(("127.0.0.1", port), web.H, inherited_socket=inherited), lock
                 return Server(("127.0.0.1", port), web.H), lock
             except OSError:
                 lock.close()
@@ -286,9 +333,27 @@ def sync_watchdog_runs() -> bool:
 _active_claim: list[tuple[Server, IO[str]]] = []
 
 
+def _drains_on_release(srv: Server) -> bool:
+    """Only a split or socket-activated server waits for its requests before closing; single-process mode never does."""
+    return srv._inherited_socket or os.environ.get("BOARD_SPLIT_DAEMONS") == "1"
+
+
+def _close_and_drain(srv: Server) -> None:
+    try:
+        srv.server_close()
+    except OSError:
+        pass
+    if _drains_on_release(srv):
+        srv.drain_in_flight(daemon_reload.reload_grace_seconds())
+
+
 def _terminate(_signum, _frame) -> None:
     """SIGTERM (update-board.sh, a service stop, kill): leave through the normal exit, so the state is written once more
-    (store._shutdown_flush runs at exit) instead of the process vanishing mid-write."""
+    (store._shutdown_flush runs at exit) instead of the process vanishing mid-write. A socket-activated server first
+    stops accepting and lets its in-flight requests finish (systemd keeps the socket, so new ones wait for the next)."""
+    for srv, _lock in _active_claim:
+        if srv._inherited_socket:
+            _close_and_drain(srv)
     try:
         plugins.stop_all()
     except Exception as ex:      # a plugin that fails to stop must not keep the board from leaving
@@ -304,10 +369,7 @@ def release_for_restart() -> None:
     keyhole.stop_active()
     while _active_claim:
         srv, lock = _active_claim.pop()
-        try:
-            srv.server_close()
-        except OSError:
-            pass
+        _close_and_drain(srv)
         try:
             lock.close()
         except OSError:
