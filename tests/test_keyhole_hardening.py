@@ -336,3 +336,97 @@ def test_path_allowlists_are_case_sensitive_on_every_platform():
     assert resources._path_matches_patterns("/v1/models", ["/v1/models"])
     assert not resources._path_matches_patterns("/V1/Models", ["/v1/models"])
     assert not resources._path_matches_patterns("/v1/Admin/x", ["/v1/admin/*"])
+
+
+def _metered_board(tmp_path, up_port: int, *, cost: float, cap: float | None, monthly: float | None = None):
+    st = db.SqliteBoardStore(tmp_path / "board.db")
+    resources.upsert_resource(st, {
+        "resource_id": "metered",
+        "kind": "api_service",
+        "name": "Metered upstream",
+        "uri": f"http://127.0.0.1:{up_port}",
+        "secret_ref": "env://UPSTREAM_KEY",
+        "allowed_hosts": [f"127.0.0.1:{up_port}"],
+        "monthly_budget_eur": monthly,
+        "meta": {"cost_per_request_eur": cost},
+    })
+    grant, lease = resources.issue_grant(st, principal_id="worker-1", resource_id="metered", budget_cap_eur=cap)
+    return st, grant["grant_id"], lease
+
+
+def test_keyhole_charges_the_declared_cost_and_stops_at_the_grant_cap(tmp_path):
+    upstream, up_port, seen = _start_upstream()
+    try:
+        st, gid, lease = _metered_board(tmp_path, up_port, cost=0.1, cap=0.25)
+        proxy = keyhole.KeyholeProxy(st, _CountingResolver(SECRET))
+        with keyhole.KeyholeServer(proxy) as server:
+            codes = [_call(server.port, "/svc/metered/ok", {"X-Keyhole-Lease": lease}) for _ in range(3)]
+        assert [c[0] for c in codes] == [200, 200, 403]
+        assert json.loads(codes[2][2])["error"] == "grant_budget_exhausted"
+        assert len(seen) == 2
+        assert st.get_resource_grant(gid)["spent_eur"] == pytest.approx(0.2)
+        assert st.get_resource("metered")["current_spend_eur"] == pytest.approx(0.2)
+    finally:
+        upstream.shutdown()
+
+
+def test_concurrent_requests_never_spend_past_the_cap_together(tmp_path):
+    upstream, up_port, seen = _start_upstream()
+    try:
+        st, gid, lease = _metered_board(tmp_path, up_port, cost=0.1, cap=0.5)
+        proxy = keyhole.KeyholeProxy(st, _CountingResolver(SECRET))
+        results: list[int] = []
+        lock = threading.Lock()
+        with keyhole.KeyholeServer(proxy) as server:
+            def hit() -> None:
+                status, _, _ = _call(server.port, "/svc/metered/ok", {"X-Keyhole-Lease": lease})
+                with lock:
+                    results.append(status)
+
+            workers = [threading.Thread(target=hit) for _ in range(20)]
+            for w in workers:
+                w.start()
+            for w in workers:
+                w.join(timeout=30)
+        assert results.count(200) == 5 and results.count(403) == 15
+        assert len(seen) == 5
+        assert st.get_resource_grant(gid)["spent_eur"] == pytest.approx(0.5)
+    finally:
+        upstream.shutdown()
+
+
+def test_resource_monthly_budget_is_charged_and_enforced(tmp_path):
+    upstream, up_port, seen = _start_upstream()
+    try:
+        st, _, lease = _metered_board(tmp_path, up_port, cost=0.1, cap=None, monthly=0.15)
+        proxy = keyhole.KeyholeProxy(st, _CountingResolver(SECRET))
+        with keyhole.KeyholeServer(proxy) as server:
+            first = _call(server.port, "/svc/metered/ok", {"X-Keyhole-Lease": lease})
+            second = _call(server.port, "/svc/metered/ok", {"X-Keyhole-Lease": lease})
+        assert first[0] == 200 and second[0] == 403
+        assert len(seen) == 1
+        assert st.get_resource("metered")["current_spend_eur"] == pytest.approx(0.1)
+    finally:
+        upstream.shutdown()
+
+
+def test_atomic_charge_refuses_inactive_grants_and_overshoot(tmp_path):
+    st, gid, _ = _metered_board(tmp_path, 1, cost=0.1, cap=0.3)
+    assert st.charge_resource_grant(gid, 0.2) == ""
+    assert st.charge_resource_grant(gid, 0.2) == "grant_budget_exhausted"
+    assert st.get_resource_grant(gid)["spent_eur"] == pytest.approx(0.2)
+    st.revoke_resource_grant(gid)
+    assert st.charge_resource_grant(gid, 0.01) == "grant_inactive"
+    with pytest.raises(ValueError):
+        st.charge_resource_grant(gid, -1.0)
+
+
+@pytest.mark.parametrize("bad", [-0.5, "0.1", True, float("inf")])
+def test_invalid_declared_cost_is_refused_when_the_resource_is_saved(tmp_path, bad):
+    st = db.SqliteBoardStore(tmp_path / "board.db")
+    with pytest.raises(resources.ResourceValidationError):
+        resources.upsert_resource(st, {
+            "resource_id": "bad-cost", "kind": "api_service", "name": "x", "uri": "https://api.vendor.test",
+            "secret_ref": "env://UPSTREAM_KEY", "allowed_hosts": ["api.vendor.test"],
+            "meta": {"cost_per_request_eur": bad},
+        })
