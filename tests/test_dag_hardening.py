@@ -21,6 +21,7 @@ from typing import Any
 
 TMP = Path(tempfile.mkdtemp(prefix="board-dag-hardening-"))
 os.environ["BOARD_DATA"] = str(TMP)
+os.environ["BOARD_FIXTURE_AGENT"] = "1"       # the zero-cost fixture engine: no agent CLI needs to be installed
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 for _name in [n for n in sys.modules if n == "board" or n.startswith("board.")]:
@@ -39,7 +40,8 @@ def _node(nid: str, deps: list[str] | None = None, **extra: Any) -> dict[str, An
 
 
 def _spec(dag_id: str, nodes: list[dict[str, Any]], **extra: Any) -> dict[str, Any]:
-    return {"topic": f"hardening {dag_id}", "dag_id": dag_id, "defaults": {"cloud": False, "cwd": str(WORK)},
+    return {"topic": f"hardening {dag_id}", "dag_id": dag_id,
+            "defaults": {"cloud": False, "cwd": str(WORK), "engine": "fixture-agent"},
             "nodes": nodes, **extra}
 
 
@@ -279,7 +281,8 @@ class IdempotentDispatch(_Env):
         self.assertEqual(len(_dag_threads("dag-twice")), 2)
 
     def test_a_client_retry_without_a_dag_id_replays_inside_the_window_only(self):
-        spec = {"topic": "no id retry", "defaults": {"cloud": False, "cwd": str(WORK)}, "nodes": [_node("a")]}
+        spec = {"topic": "no id retry", "defaults": {"cloud": False, "cwd": str(WORK), "engine": "fixture-agent"},
+                "nodes": [_node("a")]}
         first = dag_dispatch.dispatch_dag(spec, backend=FlakyBackend(), actor="orchestrator")
         again = dag_dispatch.dispatch_dag(spec, backend=FlakyBackend(), actor="orchestrator")
         self.assertEqual(again["dag_id"], first["dag_id"])
