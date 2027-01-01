@@ -221,7 +221,7 @@ def test_additive_ui_surfaces_live_desktop_and_mobile(tmp_path):
         expect(page.locator("#panel-meta")).to_be_visible(timeout=20000)
 
         # Defect 7: welcome card uses inline editorial SVGs, zero high-codepoint emojis.
-        welcome = page.locator(".screen.welcome")
+        welcome = page.locator("#conv .screen.welcome")
         expect(welcome).to_be_visible()
         welcome_text = welcome.inner_text()
         assert "welcome to T42" in welcome_text

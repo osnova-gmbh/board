@@ -376,7 +376,7 @@
   function fileClose(popped){ ++fileSeq; const d=$("fv"); if(!fileOpen) return; const {from,tid,fromPath}=fileOpen; fileOpen=null;
     if(d&&d.open) d.close();
     if(!popped&&history.state&&history.state.fv){ try{ fileBacking=true; clearTimeout(fileBackTimer); fileBackTimer=setTimeout(fileBackFinish,600); history.back(); }catch(e){ fileBackFinish(); } }
-    const target=from&&from.isConnected?from:(fromPath&&[...document.querySelectorAll('[data-fpath][data-fok="1"]')].find(el=>el.dataset.fpath===fromPath&&fileTid(el)===tid));
+    const target=from&&from.isConnected?from:(fromPath&&[...document.querySelectorAll('[data-fpath][data-fok="1"]')].find(el=>el.dataset.fpath===fromPath&&fileTid(el)===tid&&el.getClientRects().length));
     if(target) try{ target.focus({preventScroll:true}); }catch(e){} }
   const fileHit=e=>{ const el=e.target.closest&&e.target.closest('[data-fpath][data-fok="1"]'); if(!el) return;
     e.preventDefault(); e.stopPropagation(); fileShow(fileTid(el),el.dataset.fpath,el); };
@@ -967,6 +967,7 @@
   let keyWant=null;   // the run state a click on the play/stop key asked for, until the board reports it
   function renderPanel(){
     const t=S.threads[sel];
+    renderRchat();
     const ta=$("msg"), orb=$("orb");
     const key=$("runkey");
     let running=!!(t&&t.run==="running");
@@ -981,7 +982,7 @@
     // a cloud task's question takes only the user's written answer: the server refuses "continue" there
     key.disabled = !connected || !t || t.driver!=="board" || (!running && (!hasConv || cloudAsks(t)));
     const meta=$("panel-meta"), pth=$("panel-thread");
-    if(!t){ if(meta) meta.hidden=true; if(typeof syncPanelExtras==="function") syncPanelExtras(null,true); $("p-sub").textContent="pick a thread on the right."; $("conv").innerHTML=""; convDrawn=""; convSel=null; ta.disabled=true; orb.disabled=true; return; }
+    if(!t){ if(meta) meta.hidden=true; if(typeof syncPanelExtras==="function") syncPanelExtras(null); $("p-sub").textContent="pick a thread on the right."; $("conv").innerHTML=""; convDrawn=""; convSel=null; ta.disabled=true; orb.disabled=true; return; }
     // a different thread: start again at its last PAGE messages and open at its latest answer
     const sw=t.id!==convSel;
     if(sw){
@@ -1007,7 +1008,7 @@
       meta.hidden=false;
       pth.textContent=(orchRow?"ORCH":t.id)+(t.cloud?" · cloud":"");
       pth.title=t.title?(orchRow?"ORCH · "+t.title:t.id+" · "+t.title):pth.textContent;
-      if(typeof syncPanelExtras==="function") syncPanelExtras(t,sw,hasConv);
+      if(typeof syncPanelExtras==="function") syncPanelExtras(t);
     }
     // the primary Super channel: the same chat and text box, talking to Super instead of ORCH
     if(typeof superChannelOn==="function"&&superChannelOn(t)){
@@ -1731,6 +1732,7 @@
     document.addEventListener("click",e=>{ if(!menu.hidden&&!e.target.closest(".bridge-settings")) shut(); });
     document.addEventListener("keydown",e=>{ if(e.key==="Escape"&&!menu.hidden){ shut(); btn.focus(); } });
     menu.addEventListener("click",async e=>{ const it=e.target.closest("[data-menu]"); if(!it) return; e.stopPropagation();
+      if(it.dataset.menu==="morning"){ shut(); return; }
       if(it.dataset.menu==="settings"){
         // the panel opens only with the policy in hand: an older server (no /api/policy) gets a note here instead
         say("opening…"); try{ await whoOpen(); shut(); }catch(err){ say(err.message); }
@@ -2363,9 +2365,9 @@
   }
   document.addEventListener("click",e=>{ const x=e.target.closest("[data-att-x]"); if(!x) return; const list=pendingAtt[sel]||[]; list[+x.dataset.attX]?.remove(); renderTray(); });
   document.addEventListener("paste",e=>{ if(e.target.id!=="msg") return; const files=[...(e.clipboardData&&e.clipboardData.files||[])]; if(files.length){ e.preventDefault(); uploadFiles(files); } });
-  document.addEventListener("dragover",e=>{ if(e.target.closest&&e.target.closest(".panel")&&[...(e.dataTransfer&&e.dataTransfer.types||[])].includes("Files")){ e.preventDefault(); document.querySelector(".composer").classList.add("drop"); } });
-  document.addEventListener("dragleave",e=>{ if(!e.relatedTarget) document.querySelector(".composer").classList.remove("drop"); });
-  document.addEventListener("drop",e=>{ document.querySelector(".composer").classList.remove("drop"); if(e.target.closest&&e.target.closest(".panel")&&e.dataTransfer&&e.dataTransfer.files.length){ e.preventDefault(); uploadFiles([...e.dataTransfer.files]); } });
+  document.addEventListener("dragover",e=>{ if(e.target.closest&&e.target.closest(".panel,.rchat")&&[...(e.dataTransfer&&e.dataTransfer.types||[])].includes("Files")){ e.preventDefault(); $("composer").classList.add("drop"); } });
+  document.addEventListener("dragleave",e=>{ if(!e.relatedTarget) $("composer").classList.remove("drop"); });
+  document.addEventListener("drop",e=>{ $("composer").classList.remove("drop"); if(e.target.closest&&e.target.closest(".panel,.rchat")&&e.dataTransfer&&e.dataTransfer.files.length){ e.preventDefault(); uploadFiles([...e.dataTransfer.files]); } });
   // a next-step button (in a row or under an answer): its text goes to the thread. the button says "sending…" at once,
   // and after that what became of it ("queued ✓", "running ✓", "sent ✓": optMark), through every redraw; a refusal
   // or no answer says why under the panel's title and the button can be clicked again
@@ -2425,7 +2427,7 @@
       if(sentAtts) clearAttachments(tid,atts); $("orb").dataset.state="sent"; $("orb-dot").textContent="✓";
       scrWritten(tid,text);
       render();
-      if(backToOrch&&sel===tid&&S.threads.ORCH){ sel="ORCH"; render(); $("msg").focus({preventScroll:true}); }
+      if(backToOrch&&sel===tid) $("msg").focus({preventScroll:true});
       status(j.steered ? "sent into the running turn." : j.intake ? "taken by parallel intake." : (j.queued && S.threads[tid]?.run==="running") ? "it's busy; this starts as soon as the current run ends." : "started.");
       setTimeout(()=>{ $("orb").dataset.state="idle"; $("orb-dot").textContent=""; },2000);
     }catch(e){ $("orb").dataset.state="idle"; status(e.message,true); }
@@ -2584,7 +2586,34 @@
   window.addEventListener("resize",revealPhoneTab);
   window.addEventListener("resize",closeCtx);
   document.addEventListener("selectionchange",()=>{ if(convPending&&!ctx&&!selInConv()) renderPanel(); });
-  function selectThread(tid){ sel=tid;
+  // ---- the right canvas: every chat the user opens (a thread row, ORCH, a link to a thread) gets a tab there, next to
+  // the bridge; the left panel never leaves Super. closing the last tab folds the canvas away
+  let rchatOpen=false; const rchatTabs=[];
+  function openRchat(tid){ if(!tid) return; if(!rchatTabs.includes(tid)) rchatTabs.push(tid); rchatOpen=true; }
+  function closeRchatTab(tid){
+    const i=rchatTabs.indexOf(tid); if(i>=0) rchatTabs.splice(i,1);
+    if(tid!==sel&&rchatOpen) return renderRchat();
+    if(rchatTabs.length) return selectThread(rchatTabs[Math.min(i,rchatTabs.length-1)]);
+    rchatOpen=false; history.replaceState(null,"",location.pathname+location.search); renderRchat();
+  }
+  function renderRchat(){
+    const pane=$("rchat"); if(!pane) return;
+    for(let i=rchatTabs.length-1;i>=0;i--) if(!S.threads[rchatTabs[i]]&&!/^(?:T\d+|[a-f0-9-]{36})$/i.test(rchatTabs[i])) rchatTabs.splice(i,1);
+    const show=rchatOpen&&!!sel&&view!=="screens";
+    if(pane.hidden===show) pane.hidden=!show;
+    document.querySelector(".frame")?.classList.toggle("rchat-open",show);
+    const tabs=$("rchat-tabs"); if(!tabs) return;
+    const html=rchatTabs.map(id=>{ const t=S.threads[id], on=id===sel, name=t&&isOrch(t)?"ORCH":id;
+      return `<span class="rchat-tab${on?" on":""}" role="presentation"><button type="button" role="tab" aria-selected="${on}" data-rchat-tab="${esc(id)}" title="${esc(t&&t.title?name+" · "+t.title:name)}">${esc(name)}</button><button type="button" class="rchat-x" data-rchat-close="${esc(id)}" aria-label="close ${esc(name)}'s chat">×</button></span>`; }).join("");
+    if(tabs._h!==html){ tabs._h=html; tabs.innerHTML=html; }
+  }
+  document.addEventListener("click",e=>{
+    const op=e.target.closest("[data-rchat-open]"); if(op){ const id=op.dataset.rchatOpen; if(view==="screens") setView("chat"); if(S.threads[id]) selectThread(id); return; }
+    const tb=e.target.closest("[data-rchat-tab]"); if(tb){ selectThread(tb.dataset.rchatTab); return; }
+    const cx=e.target.closest("[data-rchat-close]"); if(cx){ e.stopPropagation(); closeRchatTab(cx.dataset.rchatClose); return; }
+    if(e.target.closest("#rchat-close")){ closeRchatTab(sel); }
+  });
+  function selectThread(tid){ sel=tid; if(view!=="screens") openRchat(tid);
     history.replaceState(null,"","#"+tid);
     if(S.threads[tid]&&S.threads[tid].lazyStub) hydrateThread(tid);
     else if(!S.threads[tid]&&S.tabCounts) hydrateThread(tid);
@@ -2597,7 +2626,8 @@
   // Native restoration can scroll back to the phone table even after the first render.
   if(location.hash&&matchMedia("(max-width:820px)").matches) history.scrollRestoration="manual";
   function revealPhonePanel(behavior="auto"){
-    if(matchMedia("(max-width:820px)").matches) document.querySelector(".panel").scrollIntoView({block:"start",behavior});
+    if(!matchMedia("(max-width:820px)").matches) return;
+    const pane=$("rchat"); (pane&&!pane.hidden?pane:document.querySelector(".panel")).scrollIntoView({block:"start",behavior});
   }
   function goHash(){ const h=hashThread(); if(h&&(S.threads[h]||(/^(?:T\d+|[a-f0-9-]{36})$/i.test(h)&&S.tabCounts))){ selectThread(h); revealPhonePanel(); } }
   window.addEventListener("hashchange",goHash);
@@ -2743,34 +2773,24 @@
   // ---- the primary Super channel. In ORCH's row the pill switches the left rail between ORCH's conversation and the
   // user's own conversation with Super (GET/POST /api/super/chat): a calm header (mode, real escalations in Needs You,
   // orchestrator updates kept out of sight), critical Tier 2 alerts, then the direct chat. var: read before this runs
-  var superChannel=false, superChat=null, superChatAt=0, superChatBusy=false;
-  try{ superChannel=sessionStorage.getItem("board.superChannel")==="1"; }catch(_){}
-  function superChannelOn(t){ return !!(superChannel&&t&&isOrch(t)&&superAvailable!==false); }
-  function updateChannelPill(){
-    const cp=$("superchannel-pill"); if(!cp) return;
-    cp.textContent="channel: "+(superChannel?"super":"orch");
-    cp.setAttribute("aria-pressed",String(!!superChannel));
-    cp.title=superChannel?"you are talking to Super: click to go back to ORCH's conversation":"talk to Super, your primary channel above every orchestrator";
-  }
-  function toggleSuperChannel(){
-    superChannel=!superChannel;
-    try{ sessionStorage.setItem("board.superChannel",superChannel?"1":"0"); }catch(_){}
-    updateChannelPill(); convDrawn="";
-    if(superChannel) loadSuperChat();
-    renderPanel();
-  }
+  var superChat=null, superChatAt=0, superChatBusy=false, superSending=false;
+  // the left panel always talks to Super: no thread's chat takes its place (the thread chats open in the right canvas)
+  function superChannelOn(){ return false; }
   async function loadSuperChat(){
     if(superChatBusy) return;
     superChatBusy=true;
     try{
       const r=await fetchWithin("/api/super/chat?limit=60",{cache:"no-store"},10000);
-      if(r.status===404){ superAvailable=false; superChannel=false; }
+      if(r.status===404){ superAvailable=false; }
       else{ const j=await r.json().catch(()=>null); if(r.ok&&j){ superChat=j; if(j.mode==="shadow"||j.mode==="active"){ superMode=j.mode; updateSuperPill(); } } }
     }catch(_){}
-    finally{ superChatAt=Date.now(); superChatBusy=false; if(superChannelOn(S.threads[sel])) renderPanel(); else updateChannelPill(); }
+    finally{ superChatAt=Date.now(); superChatBusy=false; renderSuperChannel(); }
   }
+  let superDrawn="";
   function renderSuperChannel(force){
-    const conv=$("conv"); if(!conv) return;
+    const conv=$("super-conv"); if(!conv) return;
+    if(superAvailable===false){ const off=`<div class="screen welcome"><div class="sc-h"><span>Super is not available</span></div><p>this board's server has no Super channel yet (no /api/super/chat). open ORCH's chat on the right instead.</p></div>`;
+      if(superDrawn!==off){ superDrawn=off; conv.innerHTML=off; } const sm=$("super-msg"), so=$("super-orb"); if(sm) sm.disabled=true; if(so) so.disabled=true; return; }
     if(!superChatBusy&&(!superChat||Date.now()-superChatAt>20000)) loadSuperChat();
     const c=superChat||{}, tri=c.needs_you_triage||{}, os=c.orchestrators_summary||{};
     const real=Number(tri.real_escalations||0), routine=Number(tri.routine_settleable||0), noise=Number(c.noise_filtered||0);
@@ -2784,11 +2804,10 @@
     const msgs=Array.isArray(c.messages)?c.messages:[];
     const ico='<svg class="sc-ico" viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="6"/><circle cx="8" cy="8" r="2" fill="currentColor" stroke="none"/></svg>';
     const body=msgs.length?msgs.map(m=>`<div class="message ${m.role==="user"?"user":"super"} super-turn"><span class="who">${m.role==="user"?"you":"super"}${esc(whenSuffix(m.at))}</span>${esc(m.text||"")}</div>`).join("")
-      :`<div class="screen welcome"><div class="sc-h">${ico}<span>welcome to Super</span></div><p>i sit above every orchestrator, keep their chatter out of your way and bring you only what needs your decision.</p><p class="sc-now">ask for status, say spawn 3 cloud orchestrators, settle routine, or task: … to hand work to ORCH.</p></div>`;
+      :`<div class="screen welcome super-welcome"><div class="sc-h">${ico}<span>welcome to Super</span></div><p>i sit above every orchestrator, keep their chatter out of your way and bring you only what needs your decision.</p><p class="sc-now">ask for status, say spawn 3 cloud orchestrators, settle routine, or task: … to hand work to ORCH.</p></div>`;
     const html=head+alerts+`<div class="super-chat" id="super-chat">${body}</div>`+(superChatBusy&&!superChat?`<div class="older">loading Super…</div>`:"");
-    const key="super:"+html;
-    if(!force&&key===convDrawn&&conv.childElementCount) return;
-    convDrawn=key; conv.innerHTML=html; conv.scrollTop=conv.scrollHeight;
+    if(!force&&html===superDrawn&&conv.childElementCount) return;
+    superDrawn=html; conv.innerHTML=html; conv.scrollTop=conv.scrollHeight;
   }
   // Messages written while Super is still answering queue up here and go out one by one, in the order typed:
   // the box clears at once, so the user keeps typing short follow-ups without waiting or losing any.
@@ -2796,23 +2815,29 @@
   async function sendSuper(text,fromBox){
     text=(text||"").trim();
     if(!text){ status("type a message for Super first",true); return; }
-    if(fromBox){ const ta=$("msg"); if(ta.value.trim()===text){ ta.value=""; delete drafts.SUPER; saveDrafts(); } }
-    if(sending){ superQueue.push(text); status("queued ("+superQueue.length+"): Super answers in order."); return; }
-    sending=true;
+    const box=$("super-msg"), orb=$("super-orb");
+    if(fromBox&&box&&box.value.trim()===text){ box.value=""; delete drafts.SUPER; saveDrafts(); }
+    if(superSending){ superQueue.push(text); status("queued ("+superQueue.length+"): Super answers in order."); return; }
+    superSending=true;
     try{
       for(let next=text; next!==undefined; next=superQueue.shift()){
-        $("orb").dataset.state="sending"; status("sending to Super…"+(superQueue.length?" ("+superQueue.length+" queued)":""));
+        orb.dataset.state="sending"; status("sending to Super…"+(superQueue.length?" ("+superQueue.length+" queued)":""));
         try{
           const j=await post("/api/super/chat",{text:next},20000);
           if(j&&j.chat){ superChat=j.chat; superChatAt=Date.now(); if(j.chat.mode==="shadow"||j.chat.mode==="active"){ superMode=j.chat.mode; updateSuperPill(); } }
-          convDrawn=""; renderPanel();
-        }catch(e){ status(e.message||String(e),true); superQueue.length=0; $("orb").dataset.state="idle"; return; }
+          renderSuperChannel(true);
+        }catch(e){ status(e.message||String(e),true); superQueue.length=0; orb.dataset.state="idle"; return; }
       }
-      $("orb").dataset.state="sent"; status("Super answered.");
-      setTimeout(()=>{ $("orb").dataset.state="idle"; },1500);
+      const dot=orb.querySelector(".orb-dot"); orb.dataset.state="sent"; if(dot) dot.textContent="✓"; status("Super answered.");
+      setTimeout(()=>{ orb.dataset.state="idle"; if(dot) dot.textContent=""; },1500);
     }
-    finally{ sending=false; convDrawn=""; renderPanel(); }
+    finally{ superSending=false; renderSuperChannel(true); }
   }
+  document.addEventListener("keydown",e=>{ if(e.target&&e.target.id==="super-msg"&&e.key==="Enter"&&!e.shiftKey&&!e.isComposing){ e.preventDefault(); sendSuper(e.target.value,true); } });
+  document.addEventListener("click",e=>{ if(e.target.closest("#super-orb")) sendSuper(($("super-msg")||{}).value,true); });
+  // Super's chat stays current while the page is open
+  setInterval(()=>{ if(!document.hidden&&superAvailable!==false&&!superSending&&Date.now()-superChatAt>20000) loadSuperChat(); },5000);
+  setTimeout(()=>{ renderSuperChannel(true); updateSuperPill(); },0);
   async function spawnFromDrawer(btn){
     const n=Math.max(1,Math.min(64,parseInt(($("orch-spawn-count")||{}).value||"1",10)||1));
     const cloud=(($("orch-spawn-where")||{}).value)==="cloud", summary=((($("orch-spawn-summary")||{}).value)||"").trim();
@@ -2858,17 +2883,9 @@
     }catch(_){}
     return null;
   }
-  function syncPanelExtras(t,sw,hasConv){
-    const sp=$("supermode-pill"), ok=$("orchdrawer-key");
-    if(sw||!t) closePanelDrawers();
-    const cp=$("superchannel-pill");
-    if(!t){ renderPanelTags(null); if(sp) sp.hidden=true; if(ok) ok.hidden=true; if(cp) cp.hidden=true; return; }
-    const orchRow=isOrch(t);
-    if(cp){ cp.hidden=!orchRow||!superAvailable; updateChannelPill(); }
-    renderPanelTags(t);
-    if(sp){ sp.hidden=!orchRow||!superAvailable; if(orchRow) updateSuperPill(); }
-    if(ok) ok.hidden=!orchRow;
-    if(orchRow&&connected&&(sw||!superFeedLoadedAt)) loadSuperFeed(false);
+  function syncPanelExtras(t){
+    renderPanelTags(t||null);
+    const sp=$("supermode-pill"); if(sp){ sp.hidden=!superAvailable; updateSuperPill(); }
   }
   function renderOrchDrawer(){
     const dr=$("panel-orch-drawer"), btn=$("orchdrawer-key"); if(!dr) return;
@@ -2950,7 +2967,6 @@
   document.addEventListener("click",async e=>{
     if(e.target.closest("#orchdrawer-key")){ toggleOrchDrawer(); return; }
     if(e.target.closest("#supermode-pill")){ toggleSuperMode(); return; }
-    if(e.target.closest("#superchannel-pill")){ toggleSuperChannel(); return; }
     const settle=e.target.closest("[data-super-settle]");
     if(settle){ settle.disabled=true; sendSuper("settle routine",false); return; }
     const spawn=e.target.closest("[data-spawn-orch]");
@@ -3170,6 +3186,12 @@
   function scrRender(force){
     const box=$("screens"), feed=$("scr-feed"); if(!box||!feed) return;
     const on=view==="screens"; box.hidden=!on; $("scr-actions").hidden=!on; document.body.classList.toggle("in-screens",on);
+    // the status line and the text box go with the cards into the left panel, and back to the right canvas after
+    { const foot=$("panel-foot"), sub=$("p-sub"), home=on?document.querySelector(".panel"):$("rchat");
+      if(home&&typeof home.insertBefore==="function"){
+        if(foot&&foot.parentElement!==home) home.appendChild(foot);
+        if(sub&&sub.parentElement!==home) home.insertBefore(sub,on?$("screens"):$("conv")); }
+      const sp=$("super-pane"); if(sp) sp.hidden=on; renderRchat(); }
     // the panel's own key: an icon, always called "screens"; pressed while the screens show
     { const sw=$("panel-view"); if(sw){ sw.setAttribute("aria-pressed",String(on)); sw.dataset.view=on?"chat":"screens"; } }
     for(const id of scrSnoozedAway) if(snoozed(S.threads[id])) scrSnoozedAway.delete(id);
@@ -3249,7 +3271,7 @@
     finally{ scrPending.delete(key); scrActions(scrIndex()); } }
   function setView(v){ view=v==="screens"?"screens":"chat"; try{ localStorage.setItem(VIEW_KEY,view); }catch(e){} scrFresh=true;
     if(view==="screens"){ scrPin=sel&&!isOrch(S.threads[sel])?sel:null; scrRender(true); const f=$("scr-feed"); if(f) f.focus({preventScroll:true}); }
-    else { scrRender(true); convSel=null; renderPanel(); } }   // back in the chat: it opens at the latest answer
+    else { if(sel&&S.threads[sel]) openRchat(sel); scrRender(true); convSel=null; renderPanel(); } }   // back in the chat: the card's thread opens on the right, at its latest answer
   // left and right: one card, clamped to the deck; home and end: the first and the last card;
   // enter: the preselected button
   function scrStep(d,key){ const f=$("scr-feed"); if(!f) return; scrActions(scrIndex());
@@ -3375,7 +3397,7 @@
         if(filter==="done"||filter==="all") ensureTabLoaded(filter);
         if(view==="chat"&&sel&&d.threads.del.includes(sel)) hydrateThread(sel);
       }
-      if(!sel){ const h=hashThread(); if(h&&S.threads[h]){ sel=h; if(S.threads[h].lazyStub) hydrateThread(h); if(view==="screens"&&!isOrch(S.threads[h])) scrPin=h; } else if(h&&/^(?:T\d+|[a-f0-9-]{36})$/i.test(h)&&S.tabCounts){ sel=h; if(view==="screens") scrPin=h; hydrateThread(h); } else if(S.threads.ORCH) sel="ORCH"; else { const first=Object.values(S.threads).sort((a,b)=>a.id.localeCompare(b.id)).find(t=>t.status==="need"); if(first) sel=first.id; } }
+      if(!sel){ const h=hashThread(); if(h&&S.threads[h]){ sel=h; if(view!=="screens") openRchat(h); if(S.threads[h].lazyStub) hydrateThread(h); if(view==="screens"&&!isOrch(S.threads[h])) scrPin=h; } else if(h&&/^(?:T\d+|[a-f0-9-]{36})$/i.test(h)&&S.tabCounts){ sel=h; if(view==="screens") scrPin=h; else openRchat(h); hydrateThread(h); } else if(S.threads.ORCH) sel="ORCH"; else { const first=Object.values(S.threads).sort((a,b)=>a.id.localeCompare(b.id)).find(t=>t.status==="need"); if(first) sel=first.id; } }
       if(first){
         render();
         // Reload can restore the phone's document scroll down at the table.

@@ -71,16 +71,17 @@ class MorningReportBrowser(RelayBoard):
                 page.on("console", lambda m: problems.append(m.text) if m.type == "error" else None)
                 page.on("pageerror", lambda e: problems.append(str(e)))
                 page.goto(self.origin)
-                button = page.locator(".toolbar #morning-report-btn")
+                # no morning report button on the main view: it opens from the settings menu at the bridge's foot
+                expect(page.locator("#rows tr[data-t]").first).to_be_attached(timeout=20000)
+                self.assertEqual(page.locator(".toolbar #morning-report-btn, .toolbar .morning-report-btn, .workspace #morning-report-btn").count(), 0)
+                button = page.locator("#board-menu #morning-report-btn")
+                expect(button).to_be_hidden()
+                page.locator("#menu-btn").click()
                 expect(button).to_be_visible()
-                # the button rides inside the toolbar: no row of its own under the status tabs
-                inside = page.evaluate("""()=>{const t=document.querySelector('.toolbar').getBoundingClientRect(),
-                    b=document.getElementById('morning-report-btn').getBoundingClientRect();
-                    return b.top>=t.top-1&&b.bottom<=t.bottom+1}""")
-                assert inside, "morning report button sits outside the toolbar"
                 with page.expect_response(lambda r: "/api/morning-report" in r.url) as got:
                     button.click()
                 assert got.value.ok, got.value.text()
+                expect(page.locator("#board-menu")).to_be_hidden()
                 card = page.locator("#morning-report-view")
                 expect(card).to_be_visible()
                 # layer 1: the KPI strip, the feature bullets, the incidents
@@ -174,6 +175,7 @@ class MorningReportBrowser(RelayBoard):
                 # the snooze is kept: a reload of the card still shows it
                 card.locator("#mr-close").click()
                 expect(card).to_be_hidden()
+                page.locator("#menu-btn").click()
                 with page.expect_response(lambda r: "/api/morning-report" in r.url):
                     button.click()
                 expect(card.locator('[data-mr-id="pr:acme/shop#7"] .mr-state')).to_contain_text("snoozed until")
