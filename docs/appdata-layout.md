@@ -109,3 +109,6 @@ moved to the root (`appdata.checkout_data`), so a live board is never taken for 
 the first-run copy with a WAL-mode database, a lock held by another process, refusal to merge, a corrupt database,
 fresh interpreters importing `config` and `context_layer` in both layouts, the policy guard over `context/`, and the
 thread date index.
+
+`tests/test_no_home_paths.py` keeps literal home-folder paths out of tracked files, so the layout's examples use `~/.board`
+and `%APPDATA%\board` only.
