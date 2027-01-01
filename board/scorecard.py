@@ -178,7 +178,7 @@ def _power_of_swarm(facts: Row, rows: list[Row], lo: float, hi: float, work: set
 
     def size_info(tid: str) -> tuple[int, bool]:
         entry = sizes.get(tid)
-        if isinstance(entry, tuple) and len(entry) == 2 and entry[0] in stats.SIZE_SCORE:
+        if isinstance(entry, (tuple, list)) and len(entry) == 2 and entry[0] in stats.SIZE_SCORE:   # a list once it went through JSON
             return stats.SIZE_SCORE[entry[0]], bool(entry[1])
         return 1, True
 
@@ -220,7 +220,12 @@ def _power_of_swarm(facts: Row, rows: list[Row], lo: float, hi: float, work: set
             pr_source = "heuristic"
 
     pr_owner_threads = {tid for tid in merged_prs.values() if tid}
-    no_pr_completed = completed - pr_owner_threads
+    # a thread whose pull request merged at any time is delivered by that merge: its completion before or after the
+    # window must not score it a second time (a merge in another window used to leave the completion counting again)
+    ever_merged = {str(r.get("thread") or "") for r in index.get("merge") or () if r.get("repo") and type(r.get("pr")) is int}
+    ever_merged |= {str(d.get("thread") or "") for d in _decisions_of(facts, "cloud-merge", "trunk-pr-merged")
+                    if d.get("repo") and type(d.get("pr")) is int}
+    no_pr_completed = completed - pr_owner_threads - ever_merged
     weighted_prs = 0
     unweighted_prs = 0
     triaged_count = 0
@@ -321,8 +326,10 @@ def _card_wait(facts: Row, lo: float, hi: float, work: set[str], filters: dict[s
     """Minutes a card waited for the owner, from its asking to the owner's answer (or to the day the run gave up on it).
     A card without an end stamp is counted as missing; one still waiting is pending."""
     cards = [c for c in facts.get("stats", {}).get("cards") or [] if lo <= c["at"] < hi and (not filters or c["thread"] in work)]
-    waits = [(c["end"] - c["at"]) / 60 for c in cards if c.get("end") and c["end"] >= c["at"]]
-    pending = sum(1 for c in cards if c.get("waiting"))
+    measured = [c for c in cards if c.get("end") and c["end"] >= c["at"]]     # an end before the start (clock skew) is not a wait
+    waits = [(c["end"] - c["at"]) / 60 for c in measured]
+    done = {id(c) for c in measured}
+    pending = sum(1 for c in cards if c.get("waiting") and id(c) not in done)    # a card counts once: waited, pending or missing
     return m.metric(lo, hi, "min", "permission cards", len(waits), m.percentile(waits, 0.5),
                     missing=len(cards) - len(waits) - pending, p90=m.percentile(waits, 0.9),
                     pending=pending, cards=len(cards), totalMinutes=round(sum(waits), 1))
@@ -358,18 +365,31 @@ def window(facts: Row, lo: float, hi: float, filters: dict[str, list[str]] | Non
     stale_events = [e for e in all_events if e["thread"] not in work and e["thread"] != "ORCH"]
     decisions_by = {k: sum(1 for e in all_events if e.get("why") == k) for k in stats.REASONS}
     decisions_scope = {"work": len(work_events), "orch": len(orch_events), "stale": len(stale_events)}
+    # the formula behind "Decisions reaching you": what the owner did + what still waits for them; automated events
+    # (completions, engine parks, failed runs, orchestrator handling) are listed beside it and never added
+    inside_ok = (lambda e: not filters or e["thread"] in work)
+    surfaced = [e for e in _stat_window(facts, "escalations", lo, hi) if inside_ok(e)]
+    automated = [e for e in _stat_window(facts, "automatedEvents", lo, hi) if inside_ok(e)]
+    owner_clicks = decisions_by.get("owner", 0)
+    open_escalations = decisions_by.get("escalation", 0)
+    formula: dict[str, Any] = {
+        "ownerActions": owner_clicks, "openEscalations": open_escalations, "escalationsToOwner": len(surfaced),
+        "automatedEvents": len(automated),
+        "automatedBy": {k: sum(1 for e in automated if e.get("why") == k) for k in stats.AUTOMATED},
+        "formula": "owner clicks/answers + open escalations awaiting you; automated completions/parks excluded",
+    }
     days = max((hi - lo) / m.DAY, 1e-9)
     inside = m.window_of(runs, lo, hi, _in_time_order(facts, "runList"))
     agent_hours = sum(max(0.0, min(float(r.get("end") or r["at"]), hi) - r["at"]) for r in inside) / 3600
     metrics["decisionsPerThread"] = m.rate(
         lo, hi, "active work", len(work_events), len(work), unit="/thread",
         decisionsBy={k: sum(1 for e in work_events if e.get("why") == k) for k in stats.REASONS},
-        decisionsScope=decisions_scope,
+        decisionsScope=decisions_scope, **formula,
     )
     metrics["decisionsPerDay"] = m.rate(
-        lo, hi, "all user decisions", len(all_events), round(days, 2), unit="/day",
+        lo, hi, "owner actions + open escalations", len(all_events), round(days, 2), unit="/day",
         decisionsBy=decisions_by,
-        decisionsScope=decisions_scope,
+        decisionsScope=decisions_scope, **formula,
         decisionsPerWorkHour=round(len(all_events) / agent_hours, 2) if agent_hours > 0.01 else None,
         agentHours=round(agent_hours, 1),
     )

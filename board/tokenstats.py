@@ -67,13 +67,14 @@ def _empty() -> dict[str, Any]:
 
 
 def _add(row: dict[str, Any], u: dict[str, Any], engine: str, model: str) -> None:
-    row["new"] += int(u.get("in") or 0)
-    row["cacheWrite"] += int(u.get("cw") or 0)
-    row["output"] += int(u.get("out") or 0)
-    row["cacheRead"] += int(u.get("cr") or 0)
-    row["reasoning"] += int(u.get("re") or 0)
+    # a negative share (a baseline that moved between two cumulative logs) is not a saving: it counts as nothing
+    row["new"] += max(0, int(u.get("in") or 0))
+    row["cacheWrite"] += max(0, int(u.get("cw") or 0))
+    row["output"] += max(0, int(u.get("out") or 0))
+    row["cacheRead"] += max(0, int(u.get("cr") or 0))
+    row["reasoning"] += max(0, int(u.get("re") or 0))
     source = usage.price_source(engine, model, u)
-    if isinstance(u.get("usd"), (int, float)):
+    if isinstance(u.get("usd"), (int, float)) and u["usd"] >= 0:
         parts = row["priceBySource"]
         parts[source] = round(parts.get(source, 0.0) + float(u["usd"]), 6)
     if source in usage.FALLBACK_PRICES or source in ("unpriced", "partial"):
