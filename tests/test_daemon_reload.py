@@ -29,8 +29,10 @@ posix_only = pytest.mark.skipif(sys.platform == "win32", reason="systemd socket 
 
 # -- helpers -----------------------------------------------------------------------------------------------------------
 
-def backend_handler(name: str, slow_s: float = 0.0) -> type[BaseHTTPRequestHandler]:
-    """/api/health answers the backend's name; /slow answers after slow_s with a 64 KiB body; /stream sends chunks."""
+def backend_handler(name: str, slow_s: float = 0.0,
+                    slow_started: threading.Event | None = None) -> type[BaseHTTPRequestHandler]:
+    """/api/health answers the backend's name; /slow answers after slow_s with a 64 KiB body (setting slow_started
+    when it begins); /stream sends chunks."""
 
     class Handler(BaseHTTPRequestHandler):
         protocol_version = "HTTP/1.1"
@@ -40,6 +42,8 @@ def backend_handler(name: str, slow_s: float = 0.0) -> type[BaseHTTPRequestHandl
 
         def do_GET(self) -> None:
             if self.path == "/slow":
+                if slow_started is not None:
+                    slow_started.set()
                 time.sleep(slow_s)
                 body = (name.encode() + b":") + b"x" * 65536
             elif self.path == "/stream":
@@ -68,8 +72,8 @@ def backend_handler(name: str, slow_s: float = 0.0) -> type[BaseHTTPRequestHandl
 
 
 @contextlib.contextmanager
-def backend(name: str, slow_s: float = 0.0) -> Iterator[int]:
-    srv = app.Server(("127.0.0.1", 0), backend_handler(name, slow_s))
+def backend(name: str, slow_s: float = 0.0, slow_started: threading.Event | None = None) -> Iterator[int]:
+    srv = app.Server(("127.0.0.1", 0), backend_handler(name, slow_s, slow_started))
     t = threading.Thread(target=srv.serve_forever, daemon=True)
     t.start()
     try:
@@ -239,9 +243,12 @@ def test_inherited_socket_handoff_refuses_no_connection_and_drains_the_old_serve
     listener.listen(128)
     port = listener.getsockname()[1]
 
+    old_slow = threading.Event()
+
     def serve(name: str, slow_s: float) -> tuple[app.Server, threading.Thread]:
         sock = daemon_reload.adopt_listen_socket(os.dup(listener.fileno()))
-        srv = app.Server(("127.0.0.1", port), backend_handler(name, slow_s), inherited_socket=sock)
+        handler = backend_handler(name, slow_s, old_slow if name == "old" else None)
+        srv = app.Server(("127.0.0.1", port), handler, inherited_socket=sock)
         assert srv._inherited_socket and srv.server_address[1] == port
         t = threading.Thread(target=srv.serve_forever, daemon=True)
         t.start()
@@ -255,7 +262,7 @@ def test_inherited_socket_handoff_refuses_no_connection_and_drains_the_old_serve
             slow_thread = threading.Thread(target=lambda: slow.update(r=get(port, "/slow")), daemon=True)
             # the slow request must land on the old server: it is the only one accepting yet
             slow_thread.start()
-            until(lambda: old._drain.in_flight() >= 1)
+            assert old_slow.wait(10)
             new, _new_thread = serve("new", 0.0)
             old.shutdown()                      # stop accepting; the kernel queue keeps feeding the new server
             started = time.monotonic()
@@ -338,7 +345,8 @@ def test_split_mode_release_waits_for_in_flight_requests(monkeypatch: pytest.Mon
 # -- blue-green proxy --------------------------------------------------------------------------------------------------
 
 def test_blue_green_swap_keeps_every_request_and_drains_the_old_backend() -> None:
-    with backend("A", slow_s=1.5) as port_a, backend("B") as port_b:
+    a_slow = threading.Event()
+    with backend("A", slow_s=1.5, slow_started=a_slow) as port_a, backend("B") as port_b:
         proxy = BlueGreenProxy(0, port_a).start()
         try:
             assert get(proxy.port) == (200, b"A")
@@ -347,7 +355,7 @@ def test_blue_green_swap_keeps_every_request_and_drains_the_old_backend() -> Non
                 until(lambda: len(hammer.results) >= 20)
                 slow_thread = threading.Thread(target=lambda: slow.update(r=get(proxy.port, "/slow")), daemon=True)
                 slow_thread.start()
-                until(lambda: proxy.connections(port_a) >= 1)
+                assert a_slow.wait(10)
                 result = proxy.swap_backend(port_b, drain_timeout_s=10.0)
                 assert result.ok and result.drained
                 assert (result.old_port, result.new_port) == (port_a, port_b)
