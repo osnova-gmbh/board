@@ -161,14 +161,14 @@ def order(kind: str = "work") -> list[str]:
     """
     o = (settings().get("order") or {}).get(kind) or []
     # the fixture engine (zero cost, scratch boards) counts only while it is explicitly enabled
-    known = set(agents.ENGINES) | ({engines.FIXTURE} if agents.fixture_enabled() else set())
+    known = set(agents.work_engines())
     result = [e for e in o if isinstance(e, str) and e in known] if isinstance(o, list) else []
     if kind in ("work", "probe") and result and config.SETTINGS_FILE.exists():
         try:
             raw = json.loads(config.SETTINGS_FILE.read_text(encoding="utf-8")).get("agents")
         except Exception:
             raw = None
-        if isinstance(raw, str) and raw in agents.ENGINES:
+        if isinstance(raw, str) and raw in known:
             result = [raw, *[e for e in result if e != raw]]
     return paid_last(result)
 
@@ -331,7 +331,7 @@ def wait_out(tid: str, t: Thread, msg: Message, why: str, kind: str, floor_secs:
             for k in cloud.KEYS:
                 t.pop(k, None)
             t.update(cloud=True, cloudProvider=prov)
-        t.pop(SIDS.get(str(t.get("engine") or ""), ""), None)
+        t.pop(engines.sid_fields(include_synthetic=True).get(str(t.get("engine") or ""), ""), None)
         t["handoverNote"] = handover_note(tid, t, eng, eng, WHY[SESSION], "", _cloud_branch(tid, t) if t.get("cloud") else "",
                                           from_cloud=bool(t.get("cloud")), to_cloud=bool(t.get("cloud")))
     t.pop("autoContinue", None)
@@ -434,9 +434,10 @@ def spent(engine: str, tid: str = "", runs: dict[str, dict[str, Any]] | None = N
         runs = {**runs, **{f"call-{i}": r for i, r in enumerate(usage.paid_calls())}}
     now = time.time() if now is None else now
     mine = day = 0.0
+    amount_key = "cost" if engine in engines.names(paid=True) else "spend"
     for r in runs.values():
         # a paid engine's dollars are its reported cost; a subscription engine's are the API-equivalent estimate (spend)
-        amount = r.get("cost") if engine in PAID else r.get("spend")
+        amount = r.get(amount_key)
         if r.get("engine") != engine or not isinstance(amount, (int, float)):
             continue
         if tid and r.get("budget_thread", r.get("thread")) == tid:
@@ -449,13 +450,14 @@ def spent(engine: str, tid: str = "", runs: dict[str, dict[str, Any]] | None = N
 def over_cap(engine: str, tid: str = "") -> str:
     """Why a paid engine may not take this thread ('' when it may): its cost cap for the thread or the day is reached."""
     configured = (settings().get("cost_caps_usd") or {}).get(engine)
-    if engine not in PAID and not (isinstance(configured, dict) and any(isinstance(configured.get(k), (int, float)) and configured[k] > 0
-                                                                        for k in ("per_thread", "per_day"))):
+    paid = engine in engines.names(paid=True)
+    if not paid and not (isinstance(configured, dict) and any(
+            isinstance(configured.get(k), (int, float)) and configured[k] > 0 for k in ("per_thread", "per_day"))):
         return ""            # a subscription engine is capped only by a cap the user set (its dollars are API-equivalent estimates)
-    caps = ((settings().get("cost_caps_usd") or {}).get(engine) or ({"per_thread": 5, "per_day": 20} if engine == engines.PI else {}))
+    caps = configured or {}
     if not isinstance(caps, dict):
         return ""
-    if engine == engines.PI:
+    if paid:
         caps = {"per_thread": 5, "per_day": 20, **caps}
     try:
         mine, day = spent(engine, tid)
@@ -463,7 +465,7 @@ def over_cap(engine: str, tid: str = "") -> str:
         return f"{engine} cannot start: its cost ledger could not be read"
     for key, have in (("per_thread", mine), ("per_day", day)):
         cap = caps.get(key)
-        if isinstance(cap, (int, float)) and (cap > 0 or engine in PAID) and have >= cap:
+        if isinstance(cap, (int, float)) and (cap > 0 or paid) and have >= cap:
             return f"{engine} reached its cost cap {key.replace('_', ' ')} (USD {have:.2f} of {cap:.2f})"
     return ""
 
@@ -526,7 +528,7 @@ def next_engine(t: Thread, failed: str, kind: str = "work", tid: str = "", *, cl
     def usable(e: str) -> bool:
         if cloud_only and e not in cloud.PROVIDERS:
             return False                             # a cloud thread never fails over onto paid/metered pi
-        if ro and e not in READ_ONLY_ENGINES:
+        if ro and e not in engines.names(work=True, read_only=True):
             return False                             # a read-only thread never moves where it could write
         if e in out or is_out(e) or over_cap(e, tid):
             return False
@@ -572,7 +574,7 @@ def rehome_target(t: Thread, failed: str, kind: str = "work", tid: str = "", *, 
     def usable(e: str) -> bool:
         if cloud_only and e not in cloud.PROVIDERS:
             return False
-        if ro and e not in READ_ONLY_ENGINES:
+        if ro and e not in engines.names(work=True, read_only=True):
             return False
         if over_cap(e, tid):
             return False
@@ -971,7 +973,7 @@ def failover(tid: str, t: Thread, msg: Message, sig: dict[str, Any], *,
         old = src_cloud
     # a conversation can't move between engines (threads.change_engine): the new one starts fresh with a hand-over;
     # the old engine's conversation id stays, so a return can resume it
-    t.pop(SIDS[new], None)
+    t.pop(engines.caps_of(new).sid_field, None)
     new_model = _cloud_default_model(tid, t, new) if to_cloud else ("" if new == CODEX_NAME else model_for(new, t))
     t["engine"], t["model"], t["run"] = new, new_model, "idle"   # (local Codex: by size, config.codex_pick)
     t["handoverNote"] = handover_note(tid, t, old, new, why, wip, branch, from_cloud=from_cloud, to_cloud=to_cloud)
@@ -1040,7 +1042,7 @@ def review_engine(reviewed: str, want: str) -> str:
     if want != reviewed:
         return want
     for e in plan.review_candidates(order("review")):
-        if e != reviewed and e in agents.ENGINES and not agents.engine_missing(e) and not is_out(e) \
+        if e != reviewed and e in engines.names(review=True) and not agents.engine_missing(e) and not is_out(e) \
                 and not model_unavailable(e):
             return e
     return want
@@ -1172,7 +1174,7 @@ def rehome_one(tid: str, t: Thread, *, available_cloud: frozenset[str] | set[str
         for k in cloud.KEYS:
             t.pop(k, None)
         t.update(cloud=True, cloudProvider=new)
-    t.pop(SIDS.get(new, ""), None)                   # a fresh conversation on the new engine, with the hand-over
+    t.pop(engines.sid_fields(include_synthetic=True).get(new, ""), None)                   # a fresh conversation on the new engine, with the hand-over
     t["engine"] = new
     t["model"] = _cloud_default_model(tid, t, new) if from_cloud else ("" if new == CODEX_NAME else model_for(new, t))
     t["run"], t["needs"] = "idle", ""

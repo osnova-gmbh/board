@@ -10,7 +10,7 @@ import time
 
 def send_prompt(path: pathlib.Path, prompt: str, child: subprocess.Popen[bytes]) -> None:
     deadline = time.monotonic() + 15
-    while not path.exists():
+    while not path.exists() or (sys.platform == "win32" and not path.stat().st_size):
         if child.poll() is not None or time.monotonic() >= deadline:
             raise RuntimeError("Fatt control endpoint unavailable")
         time.sleep(0.02)
@@ -21,9 +21,10 @@ def send_prompt(path: pathlib.Path, prompt: str, child: subprocess.Popen[bytes])
         sock = socket.create_connection((host, int(port)), timeout=5)
     else:
         sock = socket.socket(socket.AF_UNIX)
-        sock.settimeout(5)
-        sock.connect(str(path))
     with sock:
+        sock.settimeout(5)
+        if sys.platform != "win32":
+            sock.connect(str(path))
         packet = {"jsonrpc": "2.0", "id": 1, "method": "prompt", "params": {"text": prompt}}
         sock.sendall((json.dumps(packet, ensure_ascii=False) + "\n").encode())
         with sock.makefile("rb") as stream:

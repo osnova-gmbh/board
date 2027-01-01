@@ -13,8 +13,12 @@ from .registry import FATT, REGISTRY
 class Fatt:
     caps = REGISTRY[FATT]
 
+    @staticmethod
+    def _executable() -> str:
+        return shutil.which(os.environ.get("BOARD_FATT") or FATT) or ""
+
     def missing(self) -> str:
-        exe = shutil.which(os.environ.get("BOARD_FATT") or FATT)
+        exe = self._executable()
         if not exe:
             return "fatt was not found: install it or set BOARD_FATT"
         return config.refused_exe(exe)
@@ -22,16 +26,16 @@ class Fatt:
     def plan_run(self, ctx: RunContext) -> RunPlan:
         from .. import agents, continuity
         t = ctx.thread
-        why = self.missing() or continuity.over_cap(FATT, ctx.tid)
+        exe = self._executable()
+        if not exe:
+            raise RuntimeError("fatt was not found")
+        why = ctx.refused(exe) or continuity.over_cap(FATT, ctx.tid)
         if why:
             raise RuntimeError(why)
         model = config.own_model(t, FATT) or config.setting("fatt_model", "")
         provider = config.setting("fatt_provider", "openai-responses")
         if not model or not isinstance(model, str) or not isinstance(provider, str):
             raise RuntimeError("select a Fatt model or set fatt_model")
-        exe = shutil.which(os.environ.get("BOARD_FATT") or FATT)
-        if not exe:
-            raise RuntimeError("fatt was not found")
         sid = t.get(self.caps.sid_field)
         if not isinstance(sid, str) or not re.fullmatch("[a-f0-9]{32}", sid):
             sid = uuid.uuid4().hex
@@ -42,7 +46,7 @@ class Fatt:
         text = ctx.text
         if session.is_file():
             argv.append("--continue")
-        elif any(t.get(c.sid_field) for c in REGISTRY.values() if c.work and c.name != FATT):
+        elif REGISTRY.has_history(t, FATT):
             text = agents.takeover(ctx.tid, t, FATT) + "\n\nThe user's message:\n" + text
         t[self.caps.sid_field] = sid
         run = ctx.run_dir()

@@ -2636,7 +2636,7 @@ def _compact_wait(tid, msg, p, log_path, before, orch_row):
         t = store.state["threads"][tid]
         t_engine = t.get("engine")
     rid = usage.run_id_of(log_path)
-    if t_engine in (engines.CODEX, engines.PI):
+    if t_engine in engines.names(compact_event=True):
         ok = '"type": "board.compacted", "ok": true' in raw
         for line in raw.splitlines():
             if '"board.engine"' in line:                 # Pi's own state: the model and effort it ran with
@@ -2678,7 +2678,7 @@ def _compact_wait(tid, msg, p, log_path, before, orch_row):
                     and isinstance(ev.get("model_usage_since_last_result"), dict):
                 cost_usd = float(ev["total_cost_usd"])   # (only a result that also carries its own share)
     fields = tokens.fields()
-    if t_engine in (engines.CODEX, engines.PI) or not fields.get("cum"):
+    if t_engine in engines.names(compact_event=True) or not fields.get("cum"):
         overhead_tokens, overhead_usd = compaction.overhead_from_fields(fields)
     else:        # Claude's legacy json reply: only cumulative totals of the whole session, no share of its own
         overhead_tokens, overhead_usd = compaction.overhead_from_fields({})

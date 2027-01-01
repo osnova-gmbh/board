@@ -16,6 +16,7 @@ from .host import AskResult, Completed, Host, Invocation, SessionSpec
 from . import limits as recognise
 from .oneshot import ENGINE_READ_TOOLS
 from . import wording
+from .registry import REGISTRY
 from .wording import SIGNATURES as _WORDING
 
 SIGNATURES = _WORDING["claude"]               # what an account that stops Claude says (engines/wording.py)
@@ -75,7 +76,7 @@ class Claude:
         A probe answers once (its message goes on stdin, messages sent meanwhile wait for it); every other run is
         steerable. plan.planned: an "Opus plans, Sonnet executes" thread's planning run (marked planned once it started)."""
         tid, t, run_id, text = ctx.tid, ctx.thread, ctx.run_id, ctx.text
-        if not t.get("ccid") and (t.get("codex_sid") or t.get("pi_sid") or t.get("agy_sid")):
+        if not t.get("ccid") and REGISTRY.has_history(t, self.caps.name):
             # a Codex, Pi or Antigravity thread moved to Claude: the first Claude run gets where it stands and the earlier history
             text = self.handover(t, tid) + MESSAGE_MARK + text
         argv = agents.claude_args(tid, t, text, run_id)

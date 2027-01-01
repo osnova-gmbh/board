@@ -124,6 +124,7 @@ def catalog() -> list[dict[str, Any]]:
         ("codex_model_large", "Codex · large / complex (Astra)", "gpt-6.3-astra"),
         ("antigravity_model", "Antigravity / Gemini · default (Neon)", "gemini-4-neon"),
         ("antigravity_model_large", "Antigravity / Gemini · optional large tier", ""),
+        ("fatt_model", "Fatt · default", ""),
         ("pi_model", "Pi · default (DeepSeek, both tiers)", config.PI_MODEL),
     ]:
         out.append(_s(key, "Runs", title, "model", default))
@@ -144,8 +145,9 @@ def catalog() -> list[dict[str, Any]]:
         _s("continuity.red", "Limits & Safety", "Red · hand over at (%)", "number", 95, min=1, max=100),
         _s("continuity.quota_probes", "Limits & Safety", "Refresh idle quota readings", "bool", True),
         _s("continuity.probe_minutes", "Limits & Safety", "Retry out engines (30–60 minutes, 0 = off)", "int", 45, max=60),
-        _s("continuity.cost_caps_usd.pi.per_thread", "Limits & Safety", "Pi per-thread cap (USD)", "number", 5, min=0),
-        _s("continuity.cost_caps_usd.pi.per_day", "Limits & Safety", "Pi per-day cap (USD)", "number", 20, min=0),
+        *(_s(f"continuity.cost_caps_usd.{name}.{period}", "Limits & Safety",
+             f"{name.capitalize()} {period.replace('_', '-')} cap (USD)", "number", default, min=0)
+          for name in engines.names(paid=True) for period, default in (("per_thread", 5), ("per_day", 20))),
         _s("continuity.cost_caps_usd.codex.per_thread", "Limits & Safety", "Codex per-thread cap (USD, API-equivalent; 0 = none)", "number", 0, min=0),
         _s("continuity.cost_caps_usd.codex.per_day", "Limits & Safety", "Codex per-day cap (USD, API-equivalent; 0 = none)", "number", 0, min=0),
         _s("continuity.cost_caps_usd.antigravity.per_thread", "Limits & Safety", "Antigravity per-thread cap (USD, API-equivalent; 0 = none)", "number", 0, min=0),
@@ -461,7 +463,8 @@ def _apply_key(raw: dict[str, Any], s: dict[str, Any], value: Any, reset: bool =
 
 def _sync_continuity_order(raw: dict[str, Any], primary: str) -> None:
     """Keep continuity.order aligned with Primary engine so failover never routes away from it."""
-    if primary not in _choices():
+    choices = _choices()
+    if primary not in choices:
         return
     cont = raw.get("continuity")
     if not isinstance(cont, dict):
@@ -472,16 +475,16 @@ def _sync_continuity_order(raw: dict[str, Any], primary: str) -> None:
         order = {}
         cont["order"] = order
     raw_work = order.get("work")
-    cur_work = raw_work if isinstance(raw_work, list) else _choices()
-    base_work = [e for e in cur_work if isinstance(e, str) and e in _choices() and e != primary]
+    cur_work = raw_work if isinstance(raw_work, list) else choices
+    base_work = [e for e in cur_work if isinstance(e, str) and e in choices and e != primary]
     if not base_work:
-        base_work = [e for e in _choices() if e != primary]
+        base_work = [e for e in choices if e != primary]
     order["work"] = [primary, *base_work]
     if engines.caps_of(primary).own_runs:
         for kind in ("orch", "decider", "review", "probe"):
             cur = order.get(kind)
             if isinstance(cur, list):
-                rest = [e for e in cur if isinstance(e, str) and e in _choices() and e != primary]
+                rest = [e for e in cur if isinstance(e, str) and e in choices and e != primary]
                 order[kind] = [primary, *rest]
 
 

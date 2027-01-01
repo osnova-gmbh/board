@@ -22,6 +22,7 @@ class Adapter:
     cloud: bool = False
     vision: bool = False
     helper: bool = False
+    compact_event: bool = False
     private_session: bool = False
     session_event: bool = False
     inline_review: bool = False
@@ -65,6 +66,10 @@ class EngineRegistry(Mapping[str, Capabilities]):
             rows.sort(key=lambda a: a.priority)
         return tuple(a.caps.name for a in rows)
 
+    def has_history(self, thread: dict[str, Any], other_than: str) -> bool:
+        return any(a.caps.work and a.caps.name != other_than and thread.get(a.caps.sid_field)
+                   for a in self._entries.values())
+
     def driver(self, name: str) -> Any:
         # Loading a driver can import Board modules. Never hold the writer lock here.
         return self.adapter(name).load()
@@ -78,8 +83,8 @@ def _driver(name: str) -> Callable[[], Any]:
 REGISTRY = EngineRegistry()
 _options: dict[str, dict[str, Any]] = {
     CLAUDE: dict(priority=1, cloud=True, vision=True, helper=True, delayed_delivery=True, review_target=ANTIGRAVITY),
-    CODEX: dict(priority=0, cloud=True, vision=True, helper=True, review_target=CLAUDE),
-    PI: dict(priority=3, helper=True, private_session=True, inline_review=True, review_target=CODEX),
+    CODEX: dict(priority=0, compact_event=True, cloud=True, vision=True, helper=True, review_target=CLAUDE),
+    PI: dict(priority=3, compact_event=True, helper=True, private_session=True, inline_review=True, review_target=CODEX),
     ANTIGRAVITY: dict(priority=2, cloud=True, vision=True, helper=True, inline_review=True,
                       session_event=True, delayed_delivery=True, review_target=CODEX),
 }

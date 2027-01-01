@@ -222,7 +222,7 @@ def agents_engine() -> str:
     if cont_any:
         return cont_any[0]
     s = agents_setting()
-    return engines.CLAUDE if s in WORK_ONLY else s
+    return s if engines.caps_of(s).own_runs else engines.CLAUDE
 
 
 _DEFAULT_AGENTS_ENGINE = agents_engine
