@@ -59,7 +59,7 @@ def claim(port: int, folder: pathlib.Path, waits: int) -> tuple[Server, IO[str]]
         lock = lock_data(folder)
         if lock:
             try:
-                return Server(("127.0.0.1", port), web.H), lock
+                return Server((config.BIND_HOST, port), web.H), lock
             except OSError:
                 lock.close()
                 if _try == waits - 1:
@@ -354,7 +354,7 @@ def main() -> None:
         raise SystemExit(wrong_folder)             # before the port, the data folder or any thread is touched
     if os.environ.get("BOARD_CANARY") == "1":
         store.state = store.load()
-        with Server(("127.0.0.1", config.PORT), web.H) as canary:
+        with Server((config.BIND_HOST, config.PORT), web.H) as canary:
             canary.serve_forever()
         return
     srv, _lock = claim(config.PORT, config.DATA, 40 if config.RESTARTED else 1)
@@ -518,7 +518,7 @@ def main() -> None:
         runs.refresh_local_running()
         payload.feed.update(store.state)
     threading.Thread(target=web.warm_stats, daemon=True, name="warm-stats").start()
-    print(f"the board: http://127.0.0.1:{config.PORT}", flush=True)
+    print(f"the board: http://{config.BIND_HOST}:{config.PORT}", flush=True)
     if not store.CANARY:
         store.start_writer()
         web.resume_answers()

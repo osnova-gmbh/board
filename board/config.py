@@ -514,6 +514,9 @@ if not _is_readonly_cli():
         d.mkdir(parents=True, exist_ok=True)
 STATE_FILE = DATA / "state.json"
 PORT = int(os.environ.get("BOARD_PORT", "7820"))
+# Interface the page listens on: loopback unless a container (BOARD_BIND_HOST=0.0.0.0) is published on purpose.
+# Non-loopback peers still need the mobile credentials (board/mobile_auth.py), so widening this adds no open door.
+BIND_HOST = (os.environ.get("BOARD_BIND_HOST") or "127.0.0.1").strip()
 
 
 def is_unc(path: object) -> bool:

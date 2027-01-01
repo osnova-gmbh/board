@@ -689,6 +689,14 @@ class H(BaseHTTPRequestHandler):
         self._tailnet_seen = (headers, who)
         return who
 
+    def _local_peer(self) -> bool:
+        """True when a process on this machine holds the other end of the connection (so it may be an agent's)."""
+        addr = getattr(getattr(self, "server", None), "server_address", None)
+        client = getattr(self, "client_address", None)
+        if not isinstance(addr, tuple) or not isinstance(client, tuple):
+            return True
+        return peers.owner(int(client[1]), int(addr[1])) is not None
+
     def _host_ok(self) -> bool:
         return self.headers.get("Host") in HOSTS or bool(self._tailnet())
 
@@ -934,6 +942,8 @@ class H(BaseHTTPRequestHandler):
             caller = self._agent()
         except Exception:
             caller = None
+        if caller is None and remote and not self._local_peer():
+            caller = ""      # a peer on another host (a container's published port): no local process to be an agent run
         if caller != "":
             self._refuse(403, "mobile authority requires a caller outside board agent runs")
             return False
@@ -1006,6 +1016,8 @@ class H(BaseHTTPRequestHandler):
             return self._json(403, {"error": "read-only canary"})
         if AGENT_HEADER in self.headers or self.path.split("?", 1)[0] == "/api/agent/context":
             return self._agent_context()
+        if self.path.split("?", 1)[0] == "/healthz":     # liveness for container probes: no state, no credentials
+            return self._json(200, {"ok": True})
         remote = not mobile_auth.is_loopback(getattr(self, "client_address", None))
         native = remote or mobile_auth.presented(self.headers)
         if native and not self._mobile_request("GET", remote=remote):
