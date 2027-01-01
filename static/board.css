@@ -882,6 +882,10 @@ dialog.fv::backdrop{background:#292d2766}
 /* Academy-style compact theme control beside Settings. Sibling rules supply height and hover. */
 .board-menu{display:flex;align-items:center;gap:6px;flex:none}
 #theme-toggle{display:inline-grid;place-items:center;padding:0;color:var(--muted)}
+/* the same size, radius and (transparent) rest and hover fills as the bridge's settings icon, so the two read as one family */
+.board-menu>#theme-toggle{width:30px;height:30px;min-width:0;min-height:0;border:0;border-radius:7px;background:none}
+@media (hover:hover){.board-menu>#theme-toggle:hover{background:var(--btn-hover)}}
+@media (max-width:820px){.board-menu>#theme-toggle{width:36px;height:36px}}
 #theme-toggle:hover{color:var(--ink)}
 #theme-toggle svg{width:16px;height:16px;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}
 #theme-toggle .theme-sun,html.dark #theme-toggle .theme-moon{display:none}
