@@ -1685,13 +1685,14 @@ def ensure_builtins_registered(registry: PluginRegistry | None = None) -> list[s
     with _builtins_lock:
         if target is REGISTRY and _builtins_loaded:
             return target.list_ids()
-        from .builtin.manifests import BUILTIN_SPECS
+        from .builtin.manifests import BUILTIN_DESCRIBE, BUILTIN_SPECS
         from .registry import LazyPlugin
 
         have = set(target.list_ids())
         for pid, (manifest, rel_target) in BUILTIN_SPECS.items():
             if pid not in have:                  # a lazy stand-in: the plugin's module is imported on first use
-                target.register(LazyPlugin(manifest, f"{__package__}.builtin.{rel_target}"))
+                target.register(LazyPlugin(manifest, f"{__package__}.builtin.{rel_target}",
+                                           describe=BUILTIN_DESCRIBE.get(pid)))
         if target is REGISTRY:
             _builtins_loaded = True
             try:

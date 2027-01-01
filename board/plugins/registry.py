@@ -43,9 +43,10 @@ def resolve_target(target: str) -> Any:
 class LazyPlugin:
     """A registry entry that imports and instantiates its plugin on first use."""
 
-    __slots__ = ("_manifest", "_target", "_factory", "_lock", "_plugin", "_error")
+    __slots__ = ("_manifest", "_target", "_factory", "_lock", "_plugin", "_error", "_describe")
 
-    def __init__(self, manifest: PluginManifest, target: str | Callable[[], Any]) -> None:
+    def __init__(self, manifest: PluginManifest, target: str | Callable[[], Any], *,
+                 describe: Mapping[str, Any] | None = None) -> None:
         if not isinstance(manifest, PluginManifest):
             raise TypeError("manifest must be a PluginManifest")
         self._manifest = manifest
@@ -54,6 +55,7 @@ class LazyPlugin:
         self._lock = threading.Lock()
         self._plugin: Any = None
         self._error: BaseException | None = None
+        self._describe = dict(describe) if describe is not None else None
 
     # -- static facts: never import -----------------------------------------------------------------------------------
     @property
@@ -71,6 +73,20 @@ class LazyPlugin:
     def __repr__(self) -> str:
         state = "loaded" if self._plugin is not None else ("failed" if self._error else "lazy")
         return f"<LazyPlugin {self._manifest.id} {state} {self._target}>"
+
+    def describe(self) -> dict[str, Any]:
+        """The static operation spec when one was registered (no import), else the loaded plugin's ``describe()``."""
+        if self._describe is not None:
+            return dict(self._describe)
+        fn = getattr(self.load(), "describe", None)
+        if not callable(fn):
+            raise AttributeError("describe")
+        result: dict[str, Any] = fn()
+        return result
+
+    @property
+    def has_static_describe(self) -> bool:
+        return self._describe is not None
 
     # -- loading --------------------------------------------------------------------------------------------------------
     def load(self) -> Any:

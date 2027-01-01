@@ -46,6 +46,10 @@ class MorningReportPlugin(BasePlugin):
             "updatedAt": st.get("generatedAt") or None,
         }
 
+    def describe(self) -> dict[str, Any]:
+        """The operations this plugin answers (read by the dynamic CLI, board/plugins/cli.py)."""
+        return dict(manifests.MORNING_PR_REPORT_SPEC)
+
     def handle_action(self, ctx: PluginContext, action: str, params: Mapping[str, Any]) -> dict[str, Any]:
         if action == "generate":
             repos = params.get("repos")

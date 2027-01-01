@@ -39,3 +39,52 @@ BUILTIN_SPECS: dict[str, tuple[PluginManifest, str]] = {
     STORAGE_MANAGER.id: (STORAGE_MANAGER, "storage_manager:StorageManagerPlugin"),
     MORNING_PR_REPORT.id: (MORNING_PR_REPORT, "morning_report:MorningReportPlugin"),
 }
+
+
+# Self-describing operation specs (``describe()``), read by the dynamic CLI (board/plugins/cli.py) without importing
+# the plugin: the CLI builds its subcommands from these and loads the plugin only to run one.
+_PRESSURE = {"name": "pressure", "type": "str", "choices": ["ok", "warn", "critical"],
+             "help": "pretend this disk pressure (testing the guards)"}
+_CATEGORIES = {"name": "categories", "type": "list", "help": "storage categories to include (default: all)"}
+
+STORAGE_MANAGER_SPEC: dict[str, object] = {
+    "name": STORAGE_MANAGER.id,
+    "summary": STORAGE_MANAGER.description,
+    "operations": [
+        {"name": "sample", "summary": "take one free-space sample now", "readOnly": False, "params": []},
+        {"name": "inventory", "summary": "what takes disk space, by category", "readOnly": True,
+         "params": [_CATEGORIES, _PRESSURE]},
+        {"name": "cleanup", "summary": "prune safe-to-delete storage (dry run unless --no-dry-run)", "readOnly": False,
+         "params": [{"name": "dry_run", "type": "bool", "default": True, "help": "only list what would go"},
+                    _CATEGORIES, _PRESSURE]},
+        {"name": "housekeeping_view", "summary": "the housekeeping jobs and their last runs", "readOnly": True,
+         "params": []},
+        {"name": "housekeeping_run", "summary": "run one housekeeping job (dry run unless --no-dry)", "readOnly": False,
+         "params": [{"name": "job", "type": "str", "required": True, "help": "the job's name"},
+                    {"name": "dry", "type": "bool", "default": True, "help": "only list what it would do"}]},
+    ],
+}
+
+MORNING_PR_REPORT_SPEC: dict[str, object] = {
+    "name": MORNING_PR_REPORT.id,
+    "summary": MORNING_PR_REPORT.description,
+    "operations": [
+        {"name": "generate", "summary": "make the morning PR report now", "readOnly": False,
+         "params": [{"name": "repos", "type": "list", "help": "owner/name repositories (default: the board's)"},
+                    {"name": "window_hours", "type": "float", "help": "look back this many hours (1..744)"},
+                    {"name": "include_github", "type": "bool", "help": "ask GitHub for PR states"},
+                    {"name": "tag", "type": "str", "help": "only this project tag"}]},
+        {"name": "latest", "summary": "the latest report", "readOnly": True,
+         "params": [{"name": "tag", "type": "str", "help": "only this project tag"},
+                    {"name": "refresh", "type": "bool", "default": False, "help": "refresh live states first"}]},
+        {"name": "action", "summary": "act on one report item (merge, retry, close, snooze)", "readOnly": False,
+         "params": [{"name": "item_id", "type": "str", "required": True, "help": "the report item"},
+                    {"name": "action", "type": "str", "required": True,
+                     "choices": ["merge", "retry", "close", "snooze"], "help": "what to do"}]},
+    ],
+}
+
+BUILTIN_DESCRIBE: dict[str, dict[str, object]] = {
+    STORAGE_MANAGER.id: STORAGE_MANAGER_SPEC,
+    MORNING_PR_REPORT.id: MORNING_PR_REPORT_SPEC,
+}

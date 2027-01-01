@@ -420,6 +420,10 @@ class StorageManagerPlugin(BasePlugin):
             "updatedAt": pressure.get("checkedAt"),
         }
 
+    def describe(self) -> dict[str, Any]:
+        """The operations this plugin answers (read by the dynamic CLI, board/plugins/cli.py)."""
+        return dict(manifests.STORAGE_MANAGER_SPEC)
+
     def handle_action(self, ctx: PluginContext, action: str, params: Mapping[str, Any]) -> dict[str, Any]:
         if action == "sample":
             pressure, growth = self._record_sample(ctx, time.time())
