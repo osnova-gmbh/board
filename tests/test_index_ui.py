@@ -129,7 +129,11 @@ class CleanTopBar(unittest.TestCase):
         self.assertEqual(HTML.count(">accept</button>"), 1)
         self.assertEqual(HTML.count('id="accept-done"'), 1)
         self.assertIn('data-f="paused"', HTML)
-        self.assertRegex(HTML, r'(?s)id="toolbar-actions">.*id="accept-done".*id="dash-open".*id="new-thread".*</div>\s*<div class="board-menu">')
+        # the search and tags filter sit inline where the stats button was; stats and settings moved to the hairline bridge
+        self.assertRegex(HTML, r'(?s)id="toolbar-actions">.*id="accept-done".*id="finder".*id="thread-search".*id="filter-open".*id="new-thread".*</div>\s*<div class="board-menu">')
+        toolbar = HTML.split('<div class="toolbar">', 1)[1].split('<p class="tab-note"', 1)[0]
+        self.assertNotIn('id="dash-open"', toolbar)
+        self.assertNotIn('id="menu-btn"', toolbar)
         self.assertIn('post("/api/accept-done"', PAGE)
         self.assertIn('post("/api/resume-held"', PAGE)
         self.assertIn('post("/api/stop-all"', PAGE)
@@ -2048,8 +2052,8 @@ class Dashboard(unittest.TestCase):
         self.assertNotIn('<svg class="dash-svg"', h)
 
     def test_page_has_the_button_and_the_view(self):
-        self.assertIn('id="dash-open" aria-pressed="false" title="stats: threads per day', HTML)
-        self.assertIn(">stats</button>", HTML)
+        bridge = HTML.split('<nav class="bridge"', 1)[1].split("</nav>", 1)[0]
+        self.assertIn('id="dash-open" data-view-go="stats" aria-pressed="false" aria-label="stats" data-tip="stats · 3"', bridge)
         self.assertIn('<section class="dash" id="dash" hidden aria-label="stats">', HTML)
         self.assertIn("body.in-dash .table-container", CSS)
 
