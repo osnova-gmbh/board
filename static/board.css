@@ -1113,3 +1113,19 @@ html.dark{--fc-paper:#181a18;--fc-surface:#faf9f50d;--fc-ink:#faf9f5;--fc-line:#
   .toolbar>.tabs .tab{flex:none;white-space:nowrap}
   .toolbar>.board-menu{flex:none;align-self:start}
 }
+
+/* project tags: pills on the rows, the filter bar above the list, the panel's inline editor */
+button.row-where{appearance:none;background:none;border:0;border-bottom:1px dotted var(--line);border-radius:0;padding:0;cursor:pointer;max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+button.row-where:hover,button.row-where[aria-pressed="true"]{color:var(--green);border-bottom-color:var(--green)}
+.pill.tag-pill{display:inline-flex;align-items:center;gap:5px;max-width:100%;margin-top:0;color:var(--muted);background:var(--field);border-color:var(--line);cursor:pointer;text-transform:none;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+button.pill.tag-pill:hover{color:var(--green);border-color:var(--green)}
+.pill.tag-pill[aria-pressed="true"]{color:var(--green-dark);background:var(--wash);border-color:var(--green)}
+.pill.tag-pill .n{font:400 10px var(--mono);opacity:.7}
+.filter-bar{display:flex;flex-wrap:wrap;align-items:center;gap:6px 8px;margin:0 0 8px;max-height:84px;overflow-y:auto;min-width:0}
+.filter-bar[hidden],body.in-dash .filter-bar{display:none}
+.panel-tags{display:flex;flex-wrap:wrap;align-items:center;gap:5px 6px;margin:0 0 8px;min-width:0}
+.panel-tags[hidden]{display:none}
+.panel-tags .pill.tag-pill{cursor:default}
+.tag-x{appearance:none;background:none;border:0;padding:0 1px;font:400 12px/1 var(--mono);color:inherit;cursor:pointer}
+.tag-x:hover{color:var(--orange-dark)}
+.tag-input{font:400 11px var(--mono);padding:2px 7px;min-width:0;width:150px;max-width:100%;border:1px solid var(--line);border-radius:5px;background:var(--field);color:var(--ink)}
