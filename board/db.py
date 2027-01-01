@@ -1631,6 +1631,43 @@ class SqliteBoardStore:
             )
             return cur.rowcount > 0
 
+    def charge_resource_grant(self, grant_id: str, amount_eur: float) -> str:
+        """Atomically add ``amount_eur`` to a grant's ``spent_eur`` and its resource's ``current_spend_eur``.
+
+        Returns "" when charged, or why nothing was charged: "grant_inactive", "grant_budget_exhausted" (the charge
+        would pass ``budget_cap_eur``) or "resource_budget_exhausted" (it would pass ``monthly_budget_eur``). Both rows
+        change in one IMMEDIATE transaction, so concurrent requests can never overshoot a cap together."""
+        amount = float(amount_eur)
+        if not math.isfinite(amount) or amount < 0:
+            raise ValueError("charge amount must be a finite non-negative number")
+        stamp = utc_stamp()
+        with self._transaction() as con:
+            row = con.execute(
+                "SELECT resource_id, status, revoked_at, budget_cap_eur, spent_eur FROM resource_grants WHERE grant_id=?",
+                (grant_id,),
+            ).fetchone()
+            if row is None or row[1] != "active" or row[2]:
+                return "grant_inactive"
+            resource_id, cap, spent = str(row[0]), row[3], float(row[4] or 0.0)
+            if cap is not None and spent + amount > float(cap) + 1e-9:
+                return "grant_budget_exhausted"
+            res = con.execute(
+                "SELECT monthly_budget_eur, current_spend_eur FROM resources WHERE resource_id=?", (resource_id,)
+            ).fetchone()
+            if res is None:
+                return "grant_inactive"
+            if res[0] is not None and float(res[1] or 0.0) + amount > float(res[0]) + 1e-9:
+                return "resource_budget_exhausted"
+            con.execute(
+                "UPDATE resource_grants SET spent_eur=spent_eur+?, updated_at=? WHERE grant_id=?",
+                (amount, stamp, grant_id),
+            )
+            con.execute(
+                "UPDATE resources SET current_spend_eur=current_spend_eur+?, updated_at=? WHERE resource_id=?",
+                (amount, stamp, resource_id),
+            )
+            return ""
+
     def list_audit_events(self, *, kind: str = "", limit: int = 100) -> list[dict[str, Any]]:
         bound = max(1, min(1000, int(limit)))
         with self._connection() as con:
