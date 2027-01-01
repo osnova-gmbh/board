@@ -7,7 +7,7 @@ Scope: `board/keyhole.py` (every line), the helpers it calls in `board/resources
 
 The question: can an agent that holds a Keyhole lease, or none, learn the raw upstream credential?
 
-Line numbers refer to `board/keyhole.py` after this change unless another file is named.
+Line numbers refer to `board/keyhole.py` as merged in PR #1638 (commit `ca4fe619`) unless another file is named; F14 (added later) is referenced by function and step name.
 
 ## Verdict
 
@@ -44,6 +44,7 @@ What no proxy can promise is listed under *Residual risks*.
 | F11 | Low | Injected header name could be a framing/routing header | 633-641, 1163-1166 | Fixed |
 | F12 | Low | No idle timeout on client connections (thread pile-up) | 1382 | Fixed |
 | F13 | Low | Upstream response header values with folded CR/LF passed through verbatim | 1328 | Fixed |
+| F14 | Medium | `budget_cap_eur`/`monthly_budget_eur` were checked but never charged, so they never bit | `_request_cost_eur`, steps 2b and 7b of `handle_request`; `db.SqliteBoardStore.charge_resource_grant` | Fixed (declared flat cost) |
 
 ### F1: secret in tracebacks (High)
 
@@ -179,6 +180,31 @@ showed on Windows).
   (1382).
 - F13: forwarded response header values are collapsed onto one line, so no CR/LF reaches the worker (1328).
 
+### F14: budgets were never charged (Medium)
+
+`handle_request` refused a grant whose `spent_eur >= budget_cap_eur`, and `evaluate_policy` refused a resource whose
+`current_spend_eur` passed `monthly_budget_eur`. But nothing in the board ever added to either field, so a capped
+grant could make unlimited requests.
+
+Keyhole can't know what an arbitrary HTTP call really costs, because every provider reports usage differently. It
+can, however, charge a cost the owner declares. A resource may now set `meta.cost_per_request_eur`: a finite,
+non-negative number, checked when the resource is saved (`resources._validate_meta`). With it set, Keyhole:
+
+- refuses early when the next charge would pass the grant's cap (step 2b);
+- passes the cost to `evaluate_policy` as `proposed_spend_eur`, so the monthly-budget guardrail and the
+  `max_spend_eur`/`max_budget_eur` rule conditions see it;
+- after every gate and just before connecting, charges the grant's `spent_eur` and the resource's
+  `current_spend_eur` in one `BEGIN IMMEDIATE` transaction (`SqliteBoardStore.charge_resource_grant`, step 7b). The
+  charge is refused if it would pass either cap or the grant is no longer active, so concurrent requests can't
+  overshoot together.
+
+The charge is made for each forwarded attempt, including one that then fails upstream (fail closed: never under-count).
+Without `cost_per_request_eur` nothing is charged, and the caps stay inert as before.
+Tests: `test_keyhole_charges_the_declared_cost_and_stops_at_the_grant_cap`,
+`test_concurrent_requests_never_spend_past_the_cap_together` (20 parallel requests against a 5-request budget: exactly
+5 reach the upstream), `test_resource_monthly_budget_is_charged_and_enforced`,
+`test_atomic_charge_refuses_inactive_grants_and_overshoot`, `test_invalid_declared_cost_is_refused_when_the_resource_is_saved`.
+
 ## Checked and found sound
 
 - **Lease authentication** (781-822): the token is SHA-256 hashed (`resources.hash_lease_token`) and looked up by
@@ -220,8 +246,10 @@ showed on Windows).
   doesn't separate them: a worker that reads another's lease (environment, files, process listing) can use it within
   that grant's scope. Short `ttl_seconds`, per-thread grants and revocation when a thread ends keep the impact small.
   Binding leases to the caller's identity needs per-worker OS users or `SO_PEERCRED` checks; this is not done.
-- **Budget caps are not metered.** `budget_cap_eur` and `spent_eur` are checked, but Keyhole never increments
-  `spent_eur`, so a grant's cap holds only if something else records spend.
+- **Usage-based cost needs an external recorder.** Since F14, Keyhole charges the owner-declared flat
+  `cost_per_request_eur`. It doesn't parse provider usage (tokens, compute time, response size), so when the real cost
+  varies per call, either declare a conservative flat cost or have an external recorder add the actual spend. A
+  resource without `cost_per_request_eur` is not metered at all.
 - **Secret cache after rotation.** `akv://` values are cached in RAM for 300 s. A revoked *grant* is refused at once,
   but a rotated *secret* is picked up only after the TTL or `clear_cache()`.
 - **Custom Unix socket paths.** `KeyholeServer` chmods the socket's parent to 0700 (1478). With a shared custom
