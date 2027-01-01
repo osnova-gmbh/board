@@ -452,14 +452,18 @@ class BoardDispatchBackend:
             else:
                 t["localWhy"] = r["local_why"]
 
+        fields: dict[str, Any] = {"size": node["size"], **r["tuned"]}
+        if r["research"]:
+            fields["research"] = True
+        if r["notes"]:
+            fields["briefNotes"] = r["notes"]
         tid = threads.new_thread(
             node["title"], r["goal"], r["cwd"], first, None, own_folder=not r["cwd"],
             request={"requestedAt": time.time(), "requestedBy": "orchestrator", "entryChannel": "dag",
                      "dispatchedBy": "orchestrator"},
             engine=r["engine"], model=r["model"], on_created=made, cloud_launch=r["to_cloud"],
             start_when=conds, start_by=actor, start_otherwise="discard" if node["otherwise"] == "discard" else "",
-            size=node["size"], **r["tuned"], **({"research": True} if r["research"] else {}),
-            **({"briefNotes": r["notes"]} if r["notes"] else {}))
+            **fields)
         if not tid:
             raise DagError(f"node {node['id']}: the board refused to make its thread", status=409)
         return tid

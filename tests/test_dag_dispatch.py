@@ -24,16 +24,16 @@ sys.path.insert(0, str(ROOT))
 for _name in [n for n in sys.modules if n == "board" or n.startswith("board.")]:
     del sys.modules[_name]
 
-from board import config, dag_dispatch, federation, multi_orch, store, web  # noqa: E402
-from board.dag_dispatch import DagError, route_node_model, validate_and_plan  # noqa: E402
-from board.db import SqliteBoardStore  # noqa: E402
-from board.federation_crypto import generate_keypair  # noqa: E402
-from board.federation_transport import ChangesPage, PeerTarget, TransportResult, _outbox_command_body  # noqa: E402
+from board import config, dag_dispatch, federation, store, web
+from board.dag_dispatch import DagError, route_node_model, validate_and_plan
+from board.db import SqliteBoardStore
+from board.federation_crypto import generate_keypair
+from board.federation_transport import ChangesPage, PeerTarget, TransportResult, _outbox_command_body
 
 assert config.DATA == TMP, "tests must never touch the real data folder"
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-import real_post  # noqa: E402
+import real_post
 
 _post = real_post.poster(web)
 
