@@ -1255,9 +1255,8 @@ def _respond_raw(text: str, actor: str, *, fork: str) -> tuple[str, str]:
         return _route(text)
     if intent == "spawn":
         m = _SPAWN_RE.search(low)
-        assert m is not None
-        n = int(m.group(1) or 1)
-        cloud = (m.group(2) or "").lower() == "cloud"
+        n = int((m.group(1) if m else "") or 1)
+        cloud = ((m.group(2) if m else "") or "").lower() == "cloud"
         try:
             made = spawn_orchestrators(n, cloud=cloud, actor=actor, summary="spawned from Super chat")
         except (ValueError, multi_orch.OrchestratorCapError) as exc:
