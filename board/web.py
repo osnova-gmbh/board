@@ -2777,7 +2777,10 @@ class H(BaseHTTPRequestHandler):
                     store.log_decision({"thread": "BOARD", "decision": "resource-grant", "source": "user",
                                         "grant_id": grant["grant_id"], "resource_id": grant["resource_id"],
                                         "principal_id": grant["principal_id"]})
-                    return self._json(200, {"ok": True, "grant": grant, "lease_token": lease_token})
+                    response = {"ok": True, "grant": grant, "lease_token": lease_token}
+                    if "thread_proof" in grant:
+                        response["thread_proof"] = grant.pop("thread_proof")
+                    return self._json(200, response)
                 if action == "revoke_grant":
                     gid = str(body.get("grant_id") or "").strip()
                     if not gid or not resources.revoke_grant(repo_store, gid):

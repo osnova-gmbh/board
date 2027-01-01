@@ -26,3 +26,26 @@ def test_vault_rechecked_before_forwarding(tmp_path, capfd, failure):
     assert len(calls) == 2
     assert all("--vault-name" in call and "probe-vault" in call and "canary" in call for call in calls)
     assert all(token not in stream for stream in capfd.readouterr())
+
+
+def test_windows_cli_path_and_process_contract():
+    from pathlib import PureWindowsPath
+    from unittest.mock import patch
+
+    from board import fleet_secrets
+
+    wrapper = str(PureWindowsPath("C:/Program Files/CLI/az.cmd"))
+    token = secrets.token_hex(32)
+    payload = json.dumps([token, True, None, None]).encode() + b"\r\n"
+    with patch.object(fleet_secrets.sys, "platform", "win32"), \
+            patch.object(fleet_secrets.shutil, "which", return_value=wrapper) as which, \
+            patch.object(subprocess, "run", return_value=subprocess.CompletedProcess([], 0, payload, b"")) as run:
+        source = fleet_secrets.KeyVaultSource("probe-vault")
+        result = source.get_active("canary")
+        which.assert_called_once_with("az.cmd")
+        argv = run.call_args.args[0]
+        assert argv[:4] == [wrapper, "keyvault", "secret", "show"]
+        assert run.call_args.kwargs["capture_output"]
+        assert run.call_args.kwargs["timeout"] > 0
+        assert token not in repr(run.call_args)
+        assert secrets.compare_digest(result.reveal(), token)
