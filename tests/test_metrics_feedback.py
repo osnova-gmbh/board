@@ -21,7 +21,7 @@ sys.path.insert(0, str(HERE))
 for _name in [n for n in sys.modules if n == "board" or n.startswith("board.")]:
     del sys.modules[_name]
 
-from board import agents, app, config, db, federation_http, metrics_feedback as mf, runs, selfupdate, store, super_agent, threads, web
+from board import agents, app, config, db, federation_http, metrics_feedback as mf, runs, selfupdate, store, super_agent, web
 from board.federation_crypto import FederationKeyStore, generate_keypair
 from board.federation_transport import DirectHttpsTransport, PeerTarget
 
@@ -475,7 +475,7 @@ class PostReleaseTrigger(unittest.TestCase):
         t = store.state["threads"][tid]
         self.assertEqual((t.get("research"), t.get("size")), (True, "medium"))
         self.assertTrue(t["title"].startswith("Metrics evaluation: release"))
-        first = [m for m in store.state["messages"] if m.get("thread") == tid][0]["text"]
+        first = next(m for m in store.state["messages"] if m.get("thread") == tid)["text"]
         self.assertIn("Metrics Evaluation Agent (read-only research)", first)
         self.assertIn('"T20"', first)
         self.assertEqual([s[0] for s in started], [tid])
