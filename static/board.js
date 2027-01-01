@@ -3932,15 +3932,17 @@ ${note}${d.scorecard?"</details>":""}
         catch(err){ say(err.message,true); } finally{ making=false; go.disabled=false; } };
     } }
   // ---- deep app links: a button may carry deep_link "#app/<app>/<tab>" (board/processes.py). its click opens that canvas app
-  // (boards, threads, stats) and tab in place, with no pop-up and no reply sent, and acks the process's run, which settles
+  // (boards, threads, stats, settings) and tab in place, with no pop-up and no reply sent, and acks the process's run, which settles
   // its thread until the next run. the same link in the address opens it too (goHash). stats' "morning-report" is its
   // "morning" tab; a threads tab is one of its filters
   const APP_TAB_ALIAS={stats:{"morning-report":"morning"}};
   function openDeepLink(href){ const m=/^#app\/([a-z0-9][a-z0-9-]*)(?:\/([a-z0-9][a-z0-9-]*))?$/.exec(href||""); if(!m) return false;
     const app=m[1], tab=(APP_TAB_ALIAS[app]||{})[m[2]]||m[2]||"";
-    if(!["boards","threads","stats"].includes(app)){ status("this board has no app "+app,true); return false; }
+    if(!["boards","threads","stats","settings"].includes(app)){ status("this board has no app "+app,true); return false; }
+    if(app==="settings"&&tab&&!settingsPanels[tab]){ status("settings has no tab "+tab,true); return false; }
     setMainView(app);
-    if(app==="stats") dashTabSet(tab||"overview");
+    if(app==="settings") selectSettingsTab(tab||"general");
+    else if(app==="stats") dashTabSet(tab||"overview");
     else if(app==="threads"&&tab){ const t=document.querySelector(`.toolbar .threads-tabs .tab[data-f="${CSS.escape(tab)}"]`); if(t) t.click(); }
     history.replaceState(null,"",href); return true; }
   function followDeepLink(o){ if(!openDeepLink(o.deep_link)) return;
