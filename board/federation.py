@@ -1399,7 +1399,7 @@ def fleet_view(*, now: datetime | None = None) -> dict[str, Any]:
 
 
 def retire_placed(node: str, thread_id: str, why: str = "", *, attempt: int = 1) -> str:
-    """Take back a thread this master placed on a node (board/dag_dispatch.py rolls back a DAG): a thread.delete
+    """Take back a thread this master placed on a node (a caller rolling back a placement): a thread.delete
     through the outbox, tried at once. Returns the delivery's outcome: "acked" (gone on that board), "pending" or
     "retry" (not reached yet: the outbox keeps trying), or the node's refusal. attempt numbers the request, so a
     refused try can be made again later. Raises PlacementError when this board is not a master or the node is
@@ -1425,7 +1425,7 @@ def place_on_node(node: str, title: str, text: str, *, engine: str = "", thread_
     The thread runs in that board's cloud (thread.create carries cloud: true), and the node's own guard still holds
     any local run for its owner's click. Delivery is tried at once; a node that can't be reached gets the commands
     from the outbox loop later. Raises PlacementError when this board is not a master or the node is unknown.
-    thread_id: a caller's stable id (board/dag_dispatch.py): a retried placement is the same outbox request (its
+    thread_id: a caller's stable id: a retried placement is the same outbox request (its
     request_id repeats), so the node gets one thread, not two."""
     rt = active_runtime()
     if rt is None or not rt.cfg.runs_master:
