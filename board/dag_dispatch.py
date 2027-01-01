@@ -646,7 +646,7 @@ def _with_retries(what: str, call: Callable[[], Any], *, key: str,
         tries += 1
         try:
             return call(), tries
-        except Exception as exc:                  # noqa: BLE001 - classified right here
+        except Exception as exc:                  # classified right here: only a transient error is retried
             if not _transient(exc) or tries >= NODE_ATTEMPTS:
                 raise
             _sleep(backoff_delay(tries, key=key))
@@ -702,9 +702,10 @@ def _reserve(dag_id: str, given: bool, fp: str, actor: str, now_s: float) -> tup
                     and not rec.get("pending") and now_s - float(rec.get("created_s") or 0) < IDEMPOTENCY_WINDOW_S:
                 return str(rec["dag_id"]), _replay(rec), 0
         return dag_id, None, 1
-    rec = box.get(dag_id)
-    if rec is None:
+    found = box.get(dag_id)
+    if found is None:
         return dag_id, None, 1
+    rec = found
     if rec.get("pending"):
         raise DagError(f"DAG {dag_id} is being dispatched right now: wait for that answer", status=409)
     if rec.get("fingerprint") == fp and not rec.get("error"):
@@ -784,19 +785,24 @@ def dispatch_dag(raw_spec: Any, *, backend: DispatchBackend | None = None, actor
     by_target = {n["id"]: n["target"] for n in plan["nodes"]}
     try:
         for n in plan["nodes"]:                    # wave order: every dependency is made before the node waiting on it
+            key = f"{dag_id}:{n['id']}"
             if n["target"] == LOCAL:
                 conds = [{"thread": node_to_thread[d], "is": n["dep_condition"]} for d in n["waits_on"]]
-                tid, tries = _with_retries(
-                    f"node {n['id']}",
-                    lambda n=n, conds=conds: be.create_local_thread({**n, "_waves": total_waves}, dag_id=dag_id,
-                                                                    start_when=conds, actor=actor),
-                    key=f"{dag_id}:{n['id']}",
-                    recover=(lambda n=n: find(dag_id, n["id"])) if callable(find) else None)
+
+                def make(n: dict[str, Any] = n, conds: list[dict[str, Any]] = conds) -> Any:
+                    return be.create_local_thread({**n, "_waves": total_waves}, dag_id=dag_id, start_when=conds,
+                                                  actor=actor)
+
+                def again(n: dict[str, Any] = n) -> Any:     # the thread a failed try made after all
+                    return find(dag_id, n["id"]) if callable(find) else ""
+
+                tid, tries = _with_retries(f"node {n['id']}", make, key=key, recover=again)
                 node_to_thread[n["id"]] = str(tid)
             else:
-                placed, tries = _with_retries(
-                    f"node {n['id']}", lambda n=n: dict(be.place_remote_thread(n, dag_id=dag_id, actor=actor) or {}),
-                    key=f"{dag_id}:{n['id']}")
+                def place(n: dict[str, Any] = n) -> Any:
+                    return dict(be.place_remote_thread(n, dag_id=dag_id, actor=actor) or {})
+
+                placed, tries = _with_retries(f"node {n['id']}", place, key=key)
                 placed = dict(placed)
                 placed.setdefault("board", n["target"])
                 placed["node"] = n["id"]
@@ -956,18 +962,18 @@ def reconcile(now_s: float | None = None, *, backend: Any = None) -> dict[str, A
                 continue
             failed = sorted(nid for nid, v in views.items() if _failed_state(v))
             if failed:
-                waiting_tids = [str(info.get("thread")) for nid, info in (rec.get("nodes") or {}).items()
-                                if nid not in failed and startwhen.waiting(threads.get(str(info.get("thread") or "")))]
+                waiting_tids = [str(info.get("thread")) for info in (rec.get("nodes") or {}).values()
+                                if startwhen.waiting(threads.get(str(info.get("thread") or "")))]   # blocked too
                 rec["cancelled"] = {"at": store.now(), "because": failed, "threads": waiting_tids}
                 cancels[did] = (", ".join(failed), waiting_tids)
     done: dict[str, Any] = {"rolled_back": {}, "strays": [], "cancelled": {}}
     for did, tids in interrupted.items():
         gone = be.rollback(tids, f"DAG {did} was rolled back: its dispatch was cut off (a restart or a crash)")
         with store.lock:
-            rec = _dags().get(did)
-            if rec is not None and rec.get("pending"):
-                made = [str(i.get("thread") or "") for i in (rec.get("nodes") or {}).values()]
-                rec.update({"pending": False, "rolled_back": True, "failed_s": now_s, "rolled_back_threads": gone,
+            cut = _dags().get(did)
+            if cut is not None and cut.get("pending"):
+                made = [str(i.get("thread") or "") for i in (cut.get("nodes") or {}).values()]
+                cut.update({"pending": False, "rolled_back": True, "failed_s": now_s, "rolled_back_threads": gone,
                             "error": f"the dispatch was cut off after {len(made)} node(s) (a restart or a crash): "
                                      f"rolled back {len(gone)} thread(s)"})
         done["rolled_back"][did] = gone
