@@ -42,6 +42,7 @@ class FakeJev(BaseHTTPRequestHandler):
 
     seen: ClassVar[list[dict[str, Any]]] = []
     status: ClassVar[int] = 200
+    redirect: ClassVar[str] = ""
 
     def log_message(self, *a: Any) -> None:
         pass
@@ -49,6 +50,11 @@ class FakeJev(BaseHTTPRequestHandler):
     def do_POST(self) -> None:
         body = json.loads(self.rfile.read(int(self.headers.get("Content-Length") or 0)))
         type(self).seen.append({"path": self.path, "auth": self.headers.get("Authorization"), "body": body})
+        if type(self).redirect and self.path.endswith("/systemone"):
+            self.send_response(307)
+            self.send_header("Location", type(self).redirect)
+            self.end_headers()
+            return
         if type(self).status != 200:
             self.send_response(type(self).status)
             self.end_headers()
@@ -68,7 +74,7 @@ class FakeJev(BaseHTTPRequestHandler):
 
 
 def serve() -> tuple[ThreadingHTTPServer, str]:
-    FakeJev.seen, FakeJev.status = [], 200
+    FakeJev.seen, FakeJev.status, FakeJev.redirect = [], 200, ""
     srv = ThreadingHTTPServer(("127.0.0.1", 0), FakeJev)
     threading.Thread(target=srv.serve_forever, daemon=True).start()
     return srv, f"http://127.0.0.1:{srv.server_address[1]}/v1"
@@ -152,8 +158,27 @@ class JevProviderOverHttp(unittest.TestCase):
         self.assertNotIn(KEY, plain.error)
 
     def test_plain_http_is_refused_off_loopback(self):
-        with self.assertRaises(ValueError):
-            decision_models.JevHttpProvider(base_url="http://example.invalid/v1")
+        for url in ("http://example.invalid/v1", "http://localhost.example.invalid/v1", "http://127.0.0.1.example.invalid/v1",
+                    "http://localhost@example.invalid/v1", "ftp://127.0.0.1/v1"):
+            with self.subTest(url=url), self.assertRaises(ValueError):
+                decision_models.JevHttpProvider(base_url=url)
+        decision_models.JevHttpProvider(base_url="https://api.example.invalid/v1")
+
+    def test_a_redirect_is_not_followed_so_the_key_stays_with_the_configured_host(self):
+        FakeJev.redirect = self.url + "/elsewhere"
+        res = self.provider(consent=True).decide(decision_models.DecisionRequest(situation="x"))
+        self.assertEqual((res.choice, res.escalate, res.error), ("", True, "HTTP 307"))
+        self.assertEqual([s["path"] for s in FakeJev.seen], ["/v1/systemone"])     # nothing sent to the new location
+
+    def test_credentials_in_the_situation_are_redacted_before_sending(self):
+        token = "ghp_" + "a1B2" * 6
+        self.provider(consent=True).decide(decision_models.DecisionRequest(
+            situation={"agent_answer": f"pushed with {token}; api_key=abcdef123456 done"}))
+        sent = json.dumps(FakeJev.seen[0]["body"]["state"])
+        self.assertNotIn(token, sent)
+        self.assertNotIn("abcdef123456", sent)
+        self.assertIn("<secret>", sent)
+        self.assertIn("done", sent)
 
 
 class CogitAndSettings(unittest.TestCase):
@@ -234,6 +259,17 @@ class HistoricBacktest(unittest.TestCase):
         FakeJev.status = 500
         failed = json.loads(self.run_script().stdout.strip().splitlines()[-1])
         self.assertEqual(failed["verdict"], "invalid")
+
+    def test_the_settings_file_named_by_board_settings_configures_the_jev_arm(self):
+        settings = self.root / "board-settings.json"
+        settings.write_text(json.dumps({"decision_model": {"enabled": True, "backend": "jev", "consent": True,
+                                                           "secret_ref": f"env://{KEY_ENV}", "base_url": self.url}}),
+                            encoding="utf-8")
+        done = subprocess.run([sys.executable, "-I", str(SCRIPT), "--data", str(self.data), "--arms", "logged,jev"],
+                              capture_output=True, text=True, encoding="utf-8", timeout=120, cwd=str(self.root),
+                              env={**os.environ, KEY_ENV: KEY, "BOARD_SETTINGS": str(settings)})
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertEqual(json.loads(done.stdout.strip().splitlines()[-1])["jev_answered"], 6)
 
     def test_refuses_to_write_the_report_into_the_data_folder(self):
         before = digest(self.data)
