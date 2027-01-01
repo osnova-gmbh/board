@@ -1,0 +1,64 @@
+"""A recurring process's green button is a deep app link: run the morning report process on a live board, click
+"view report" on its thread under needs you, and the stats canvas opens on its morning report tab in place (no modal,
+no reply sent), the run is acked and the same thread settles into done; the next run reopens that same thread."""
+import os
+import sys
+from pathlib import Path
+
+from playwright.sync_api import expect, sync_playwright
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from test_ui_e2e import OUT, build, capture, server
+
+
+def _run(page, url):
+    r = page.request.post(url + "/api/processes/morning-report/run", data={}, headers={"Origin": url})
+    assert r.status == 200, r.text()
+    return r.json()["run"]
+
+
+def test_view_report_button_opens_the_stats_morning_report_tab_in_place(tmp_path):
+    OUT.mkdir(parents=True, exist_ok=True)
+    build(tmp_path)
+    with server(tmp_path, overrides={"BOARD_MORNING_GH": "0"}) as (url, _), sync_playwright() as pw:
+        browser = pw.chromium.launch(executable_path=os.getenv("BOARD_CHROMIUM"))
+        page = browser.new_page(viewport={"width": 1440, "height": 900})
+        page.goto(url)
+        expect(page.locator("#rows tr[data-t]").first).to_be_visible()
+        first = _run(page, url)
+        tid = first["thread"]
+        row = page.locator(f'#rows tr[data-t="{tid}"]')
+        expect(row).to_be_visible(timeout=15000)
+        button = row.locator("button[data-act-opt]", has_text="view report")
+        expect(button).to_have_class("act primary")
+        capture(page, [], "process-needs-you.png", "morning report process under needs you")
+
+        button.click()
+        expect(page.locator("#dash")).to_be_visible()
+        expect(page.locator('[data-dash-tab="morning-report"]')).to_have_attribute("aria-selected", "true")
+        assert page.evaluate("location.hash") == "#app/stats/morning-report"
+        report = page.locator("#dash-report #morning-report-view")
+        expect(report).to_be_visible()
+        expect(page.locator("#mr-sum")).not_to_have_text("loading the report…", timeout=15000)
+        assert page.evaluate("document.querySelector('#morning-report-view').matches(':modal')") is False
+        expect(page.locator("#dash-body")).to_be_hidden()
+        capture(page, [], "process-deep-link-report.png", "stats canvas, morning report tab")
+
+        # acked: the one thread is done, and no reply was sent to it
+        page.wait_for_function("() => fetch('/api/processes/morning-report').then(r => r.json())"
+                               ".then(j => j.process.lastRun.acked === true)", timeout=10000)
+        state = page.request.get(url + "/api/state").json()
+        assert state["threads"][tid]["status"] == "done"
+        assert not [m for m in state["messages"] if m.get("thread") == tid and m.get("text") == "view report"]
+
+        # back to the table: the report returns to its dialog, the overview tab is a click away
+        page.locator("#dash-open").click()
+        expect(page.locator("#dash")).to_be_hidden()
+        assert page.evaluate("document.querySelector('#morning-report-view').parentElement === document.body")
+
+        # the next run lands on the same thread, back under needs you; the address alone opens the tab too
+        assert _run(page, url)["thread"] == tid
+        expect(row.locator("button[data-act-opt]", has_text="view report")).to_be_visible(timeout=15000)
+        page.goto(url + "/#app/stats/morning-report")
+        expect(page.locator("#dash-report #morning-report-view")).to_be_visible()
+        browser.close()

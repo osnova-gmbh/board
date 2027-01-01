@@ -1673,6 +1673,16 @@ class Screens(unittest.TestCase):
         self.assertEqual(got, {"label": "a", "title": "do a", "primary": True, "off": False, "path": "/api/send",
                                "body": {"thread": "T1", "text": "do a", "by": "you", "via": "button"}})
 
+    def test_a_process_deep_link_button_is_live_and_carries_its_link_not_a_reply(self):
+        # a recurring process's thread (board/processes.py) is driven by the board's processes, not an agent: its
+        # deep-link button is still clickable, and it opens the app instead of sending its label as a message
+        got = self.ask(self.state() + "S.threads.T8={id:'T8',title:'morning report',status:'need',run:'idle',driver:'process',"
+                       "kind:'process',updated:'2026-01-01T18:00:00Z',needs:'0 decision points',options:[{label:'view report',"
+                       "text:'view report',rec:true,process:'morning-report',deep_link:'#app/stats/morning-report'}]};"
+                       "const a=scrOf(S.threads.T8).acts.find(x=>x.label==='view report');"
+                       "console.log(JSON.stringify([a.off,a.primary,a.deep&&a.deep.deep_link,a.deep&&a.deep.process]));")
+        self.assertEqual(got, [False, True, "#app/stats/morning-report", "morning-report"])
+
     def test_a_card_says_one_sentence_per_line_and_cuts_long_ones(self):
         got = self.ask("console.log(JSON.stringify([scrLine('One. Two.'), scrLine('no stop at all'), scrLine('x '.repeat(200)).length<=180, scrLine('')]));")
         self.assertEqual(got, ["One.", "no stop at all", True, ""])

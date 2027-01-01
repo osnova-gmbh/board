@@ -320,7 +320,7 @@ def _post_run(p: dict[str, Any], run: dict[str, Any], summary: str, detail: str)
     options = [{"label": label, "text": label, "rec": True, "process": p["id"]}]
     if p.get("deepLink"):
         options[0]["deep_link"] = p["deepLink"]
-    t.update(status="need", title=p["title"][:80], needs=summary, done=summary, left="", now="", options=options,
+    t.update(status="need", title=p["title"][:80], needs=summary, done="", left="", now="", options=options,
              complete=False, updated=store.now(), processRun=run["n"], outcome="open")
     t.pop("snoozeUntil", None)
     store.state["messages"].append({

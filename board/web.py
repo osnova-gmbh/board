@@ -2271,7 +2271,8 @@ class H(BaseHTTPRequestHandler):
         if path == "/api/processes":
             return self._json(200, {"processes": processes.list_processes()})
         m = _PROCESS_RE.match(path)
-        assert m is not None
+        if m is None:
+            return self._json(404, {"error": "unknown process"})
         pid, sub = m.group(1), m.group(2)
         if sub in ("run", "ack"):
             return self._json(405, {"error": f"POST /api/processes/{pid}/{sub}"})
@@ -2296,7 +2297,8 @@ class H(BaseHTTPRequestHandler):
                 if self.command != "POST":
                     return self._json(405, {"error": "POST /api/processes"})
                 return self._json(201, {"ok": True, "process": processes.create(body)})
-            assert m is not None
+            if m is None:
+                return self._json(404, {"error": "unknown process"})
             pid, sub = m.group(1), m.group(2)
             if self.command == "PATCH":
                 return self._json(200, {"ok": True, "process": processes.update(pid, body)})
