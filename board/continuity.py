@@ -168,7 +168,7 @@ def order(kind: str = "work") -> list[str]:
             raw = json.loads(config.SETTINGS_FILE.read_text(encoding="utf-8")).get("agents")
         except Exception:
             raw = None
-        if isinstance(raw, str) and raw in known:
+        if isinstance(raw, str) and raw in engines.names(work=True):
             result = [raw, *[e for e in result if e != raw]]
     return paid_last(result)
 

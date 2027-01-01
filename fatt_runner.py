@@ -1,0 +1,1 @@
+globals().update(__import__("runpy").run_path(str(__import__("pathlib").Path(__file__).resolve().parent / "board" / "runners" / "fatt_runner.py"), run_name=__name__))  # moved to board/runners/; this path stays for runs started before the move
