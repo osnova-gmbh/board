@@ -475,6 +475,38 @@ class H(BaseHTTPRequestHandler):
                 pass
         return self._json(code, {"error": why})
 
+    def _plugin_webhook(self, path_only):
+        """POST /api/plugins/webhook/<id>: an outside delivery, authenticated by the plugin's own signature check
+        (Plugin Host v2 webhook_hmac), never by the board's cookie. Credentials in the query string are refused."""
+        from urllib.parse import parse_qs
+        from . import cogit_plugins, plugins
+        query = self.path.split("?", 1)[1] if "?" in self.path else ""
+        if {k.lower() for k in parse_qs(query, keep_blank_values=True)} & {"token", "secret", "api_key", "apikey"}:
+            return self._refuse(400, "credentials in the query string are refused: sign the body instead")
+        try:
+            size = max(0, int(self.headers.get("Content-Length", 0) or 0))
+        except ValueError:
+            return self._refuse(400, "bad request")
+        if size > cogit_plugins.MAX_WEBHOOK_BODY_BYTES:
+            return self._refuse(413, "too large")
+        raw = self.rfile.read(size) if size else b""
+        pid = path_only[len("/api/plugins/webhook/"):]
+        try:
+            res = plugins.dispatch_webhook(pid, dict(self.headers.items()), raw)
+        except KeyError:
+            return self._json(404, {"error": "unknown plugin"})
+        except NotImplementedError as e:          # a RuntimeError subclass: caught first
+            return self._json(400, {"error": str(e)})
+        except RuntimeError as e:
+            return self._json(409, {"error": str(e)})
+        except PermissionError:
+            return self._json(401, {"error": "webhook signature refused"})
+        except ValueError as e:
+            return self._json(400, {"error": str(e)})
+        except Exception as e:
+            return self._json(500, {"error": f"plugin webhook failed: {type(e).__name__}"})
+        return self._json(200, res)
+
     def _json(self, code, obj):
         body = json.dumps(obj, separators=(",", ":")).encode()
         use_gzip = len(body) > 2048 and "gzip" in (self.headers.get("Accept-Encoding") or "").lower()
@@ -1242,6 +1274,20 @@ class H(BaseHTTPRequestHandler):
                 return self._json(404, {"error": f"unknown plugin: {pid}"})
             except Exception as e:
                 return self._json(500, {"error": f"couldn't inspect plugins: {type(e).__name__}"})
+        elif url.path == "/api/plugins/events":
+            from . import plugins
+            pq = parse_qs(url.query)
+            pid = (pq.get("id") or [""])[0].strip() or None
+            try:
+                limit = int((pq.get("limit") or ["50"])[0])
+            except ValueError:
+                return self._json(400, {"error": "limit must be an integer"})
+            try:
+                return self._json(200, {"events": plugins.recent_ingress_events(plugin_id=pid, limit=limit)})
+            except KeyError:
+                return self._json(404, {"error": f"unknown plugin: {pid}"})
+            except Exception as e:
+                return self._json(500, {"error": f"couldn't read plugin events: {type(e).__name__}"})
         elif url.path == "/api/state":
             # what the page shows (board/payload.py), not the whole state.json (?lazy=1 omits done and stubs waiting)
             lazy = (parse_qs(url.query).get("lazy") or [""])[0] == "1"
@@ -2142,6 +2188,8 @@ class H(BaseHTTPRequestHandler):
                 return self._json(*pr_recovery.webhook(raw, self.headers))
             code, resp = trunk_webhooks.handle_http(raw, self.headers)
             return self._json(code, resp)
+        if path_only.startswith("/api/plugins/webhook/"):
+            return self._plugin_webhook(path_only)
         # Who may ask is settled BEFORE the body is read: Host, Origin, then the session (callers without it may only
         # use AGENT_PATHS, with a smaller body). A refused request's body is never read; the connection closes.
         remote = not mobile_auth.is_loopback(getattr(self, "client_address", None))

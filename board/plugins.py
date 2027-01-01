@@ -263,6 +263,9 @@ class PluginManifest:
     min_board_version: str = ""
     permissions: tuple[str, ...] = ()
     settings_schema: dict[str, Any] | None = None
+    tier: str = "optional"                    # Plugin Host v2 metadata (optional, safe defaults)
+    webhook_auth: str = "none"
+    ui_slots: tuple[str, ...] = ()
 
     def __post_init__(self) -> None:
         if not valid_plugin_id(self.id):
@@ -287,6 +290,12 @@ class PluginManifest:
             out["permissions"] = list(self.permissions)
         if self.settings_schema is not None:
             out["settingsSchema"] = self.settings_schema
+        if self.tier != "optional":
+            out["tier"] = self.tier
+        if self.webhook_auth != "none":
+            out["webhookAuth"] = self.webhook_auth
+        if self.ui_slots:
+            out["uiSlots"] = list(self.ui_slots)
         return out
 
 
@@ -343,9 +352,13 @@ class PluginContext:
         mine = all_plugins.get(self.plugin_id)
         return dict(mine) if isinstance(mine, dict) else {}
 
-    def emit_event(self, kind: str, text: str, *, level: str = "soon", now_s: float | None = None) -> bool:
-        """Record a Board/ORCH event scoped to this plugin."""
-        return events.record_event("BOARD", f"plugin:{self.plugin_id}:{kind}", text, level=level, now_s=now_s)
+    def emit_event(self, kind: str, text: str, *, level: str = "soon", now_s: float | None = None,
+                   detail: str = "") -> bool:
+        """Record a Board/ORCH event scoped to this plugin (``detail``: longer lines sent below the event line)."""
+        name = f"plugin:{self.plugin_id}:{kind}"
+        if detail:                                # passed only when given, so older record_event stand-ins still fit
+            return events.record_event("BOARD", name, text, level=level, now_s=now_s, detail=detail)
+        return events.record_event("BOARD", name, text, level=level, now_s=now_s)
 
     def log_decision(self, decision: str, message: str, **extra: Any) -> None:
         """Write an entry to Board's decision log without crashing the plugin on I/O errors."""
@@ -692,6 +705,51 @@ class PluginRegistry:
             raise RuntimeError(f"plugin {plugin_id} is disabled")
         ctx = self._ctx(plugin_id)
         return plugin.handle_action(ctx, clean_action, dict(params or {}))
+
+    def dispatch_webhook(self, plugin_id: str, headers: Mapping[str, str], raw_body: bytes) -> dict[str, Any]:
+        """Deliver one inbound webhook to an enabled, running plugin that verifies it (Plugin Host v2).
+
+        Raises ``KeyError`` (unknown), ``RuntimeError`` (disabled or not running), ``ValueError`` (bad id or body too
+        large), ``NotImplementedError`` (no webhook handler) and ``PermissionError`` (no webhook authentication
+        declared, or the plugin refused the signature).
+        """
+        from .cogit_plugins import MAX_WEBHOOK_BODY_BYTES
+
+        if not isinstance(plugin_id, str) or not valid_plugin_id(plugin_id):
+            raise KeyError(plugin_id)
+        with self._lock:
+            rec = self._records.get(plugin_id)
+            if rec is None:
+                raise KeyError(plugin_id)
+            plugin, running = rec.plugin, rec.running
+        if not self.is_enabled(plugin_id) or not running:
+            raise RuntimeError(f"plugin {plugin_id} is disabled")
+        body = bytes(raw_body or b"")
+        if len(body) > MAX_WEBHOOK_BODY_BYTES:
+            raise ValueError("webhook body too large")
+        handler = getattr(plugin, "handle_webhook", None)
+        if not callable(handler):
+            raise NotImplementedError(f"plugin {plugin_id} does not accept webhooks")
+        if str(getattr(plugin.manifest, "webhook_auth", "none") or "none") == "none":
+            raise PermissionError(f"plugin {plugin_id} declares no webhook authentication")
+        result = handler(self._ctx(plugin_id), dict(headers or {}), body)
+        return result if isinstance(result, dict) else {"ok": True, "result": result}
+
+    def recent_ingress_events(self, *, plugin_id: str | None = None, limit: int = 50) -> list[dict[str, Any]]:
+        """Recent normalized ingress events kept by ingress plugins, newest last (for ``GET /api/plugins/events``)."""
+        limit = max(1, min(500, int(limit)))
+        with self._lock:
+            if plugin_id is not None and plugin_id not in self._records:
+                raise KeyError(plugin_id)
+            chosen = [(pid, rec.plugin) for pid, rec in sorted(self._records.items())
+                      if plugin_id is None or pid == plugin_id]
+        out: list[dict[str, Any]] = []
+        for pid, plugin in chosen:
+            reader = getattr(plugin, "recent_events", None)
+            if callable(reader):
+                out.extend(reader(self._ctx(pid), limit))
+        out.sort(key=lambda e: e.get("ingestedAt") or 0)
+        return out[-limit:]
 
     def describe_one(self, plugin_id: str) -> dict[str, Any]:
         with self._lock:
@@ -1112,8 +1170,11 @@ def discover_external(registry: PluginRegistry | None = None) -> dict[str, Any]:
     added: list[str] = []
     errors: dict[str, str] = {}
     with _discover_lock:
+        from .cogit_plugins import discover_cogit_entry_points   # imports plugins itself: loaded here, not at top
+
         sources = (
             _entry_point_plugins,
+            discover_cogit_entry_points,
             lambda: _directory_plugins(data_root),
             lambda: _local_plugins(data_root),
         )
@@ -1640,3 +1701,13 @@ def reload() -> dict[str, Any]:
 def run_action(plugin_id: str, action: str, params: Mapping[str, Any] | None = None) -> dict[str, Any]:
     ensure_builtins_registered()
     return REGISTRY.run_action(plugin_id, action, params)
+
+
+def dispatch_webhook(plugin_id: str, headers: Mapping[str, str], raw_body: bytes) -> dict[str, Any]:
+    ensure_builtins_registered()
+    return REGISTRY.dispatch_webhook(plugin_id, headers, raw_body)
+
+
+def recent_ingress_events(*, plugin_id: str | None = None, limit: int = 50) -> list[dict[str, Any]]:
+    ensure_builtins_registered()
+    return REGISTRY.recent_ingress_events(plugin_id=plugin_id, limit=limit)
