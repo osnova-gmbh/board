@@ -304,6 +304,14 @@ def normalize_event(raw: Any, *, plugin_id: str, source_kind: str) -> dict[str, 
     for name in _STR_FIELDS:
         if d.get(name) not in (None, ""):
             out[name] = _short(d[name])
+    if plugin_id == "github":
+        metadata = d.get("metadata") or {}
+        if _get(metadata, "is_pull_request") is True:
+            out["kind"] = "pull_request"
+        elif d.get("event_type") == "issue.updated":
+            out["kind"] = "issue"
+        if d.get("thread_key"):
+            out["thread_id"] = _short(d["thread_key"])
     body = d.get("body_text")
     if body is None:
         body = d.get("text") if isinstance(d.get("text"), str) else ""
