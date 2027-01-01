@@ -16,7 +16,7 @@ bridge, restarts), so they find the same context, profiles and threads folders a
 A checkout that still has its legacy <repo>/data keeps using it until prepare() has copied it into the root: the copy
 is non-destructive (the legacy folder is left in place, with a note saying where the data went), skipped while a board
 still holds the legacy folder's lock, and verified (file sizes, SQLite integrity) before layout.json is written.
-This module uses only the standard library: config imports it, so it imports nothing of the board's.
+config imports this module, so it imports nothing of the board at import time (board/db.py only inside the copy).
 """
 from __future__ import annotations
 
@@ -25,7 +25,6 @@ import json
 import os
 import pathlib
 import shutil
-import sqlite3
 import sys
 import tempfile
 from collections.abc import Mapping
@@ -217,18 +216,8 @@ def _is_sqlite(path: pathlib.Path) -> bool:
 
 
 def _copy_sqlite(src: pathlib.Path, dst: pathlib.Path) -> None:
-    """A consistent copy through SQLite's backup API (its WAL folded in), checked with integrity_check."""
-    dst.parent.mkdir(parents=True, exist_ok=True)
-    s = sqlite3.connect(f"file:{src.as_posix()}?mode=ro", uri=True)
-    d = sqlite3.connect(str(dst))
-    try:
-        s.backup(d)
-        ok = d.execute("PRAGMA integrity_check").fetchone()
-    finally:
-        d.close()
-        s.close()
-    if not ok or ok[0] != "ok":
-        raise OSError(f"the copy of {src.name} failed SQLite's integrity check")
+    from . import db                      # (SQLite itself is spoken only in board/db.py)
+    db.copy_database(src, dst)
 
 
 def _target(rel: pathlib.PurePath, root: pathlib.Path) -> pathlib.Path:
@@ -307,7 +296,7 @@ def prepare(repo: pathlib.Path, env: Mapping[str, str] | None = None, *,
         if not is_hybrid_root(root) and _has_content(legacy):
             try:
                 result = migrate(legacy, root)
-            except (OSError, sqlite3.Error) as ex:
+            except OSError as ex:
                 result = {"migrated": False, "reason": f"copy failed: {type(ex).__name__}: {ex}"}
             if result.get("migrated"):
                 print(f"board: copied the data folder {legacy} to {root} (the old folder is kept)", flush=True)

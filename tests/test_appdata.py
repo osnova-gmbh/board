@@ -86,21 +86,21 @@ class AppDataTest(unittest.TestCase):
 class PlatformRoots(AppDataTest):
     def test_linux_and_macos_root_is_dot_board_in_home(self):
         for platform in ("linux", "darwin"):
-            root = appdata.root_for(platform, {}, "/home/alice")
-            self.assertEqual(root.as_posix(), "/home/alice/.board")
-            self.assertEqual((root / "data" / "board.db").as_posix(), "/home/alice/.board/data/board.db")
+            root = appdata.root_for(platform, {}, "/home/person")
+            self.assertEqual(root.as_posix(), "/home/person/.board")
+            self.assertEqual((root / "data" / "board.db").as_posix(), "/home/person/.board/data/board.db")
 
     def test_windows_root_is_appdata_board(self):
-        root = appdata.root_for("win32", {"APPDATA": r"D:\Profiles\alice\AppData\Roaming"}, r"D:\Profiles\alice")
-        self.assertEqual(str(root), r"D:\Profiles\alice\AppData\Roaming\board")
-        self.assertEqual(str(root / "context" / "index.md"), r"D:\Profiles\alice\AppData\Roaming\board\context\index.md")
+        root = appdata.root_for("win32", {"APPDATA": r"D:\Profiles\person\AppData\Roaming"}, r"D:\Profiles\person")
+        self.assertEqual(str(root), r"D:\Profiles\person\AppData\Roaming\board")
+        self.assertEqual(str(root / "context" / "index.md"), r"D:\Profiles\person\AppData\Roaming\board\context\index.md")
 
     def test_windows_without_appdata_falls_back_to_roaming_under_home(self):
-        root = appdata.root_for("win32", {}, r"D:\Profiles\alice")
-        self.assertEqual(str(root), r"D:\Profiles\alice\AppData\Roaming\board")
+        root = appdata.root_for("win32", {}, r"D:\Profiles\person")
+        self.assertEqual(str(root), r"D:\Profiles\person\AppData\Roaming\board")
 
     def test_board_appdata_names_another_root_on_every_platform(self):
-        self.assertEqual(appdata.root_for("linux", {"BOARD_APPDATA": "/srv/b"}, "/home/x").as_posix(), "/srv/b")
+        self.assertEqual(appdata.root_for("linux", {"BOARD_APPDATA": "/srv/b"}, "/home/person").as_posix(), "/srv/b")
         self.assertEqual(str(appdata.root_for("win32", {"BOARD_APPDATA": r"E:\b", "APPDATA": r"C:\x"}, r"C:\h")), r"E:\b")
 
     def test_default_root_on_this_machine_uses_home(self):
