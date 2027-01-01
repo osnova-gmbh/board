@@ -1902,7 +1902,7 @@
         +(p.lastError?`<p class="plugin-err">${esc(p.lastError)}</p>`:"")
         +`</div>`;
     }).join("") : `<p class="who-note">${pluginsState.busy?"Loading plugins…":pluginsState.err?"":"No plugins registered."}</p>`;
-    box.innerHTML=`<article class="settings-card"><div class="handover-head"><h3>Installed plugins</h3><div class="handover-acts"><span class="panel-drawer-pill">${esc(sum.total||0)} total · ${esc(sum.enabled||0)} enabled · ${esc(sum.running||0)} running</span><button type="button" class="button" id="plugins-reload" data-plugin-reload${pluginsState.busy?" disabled":""}>Reload plugins</button></div></div>`
+    box.innerHTML=`<article class="settings-card"><div class="handover-head"><h3>Installed plugins</h3><a href="#plugin/routes">Routes</a><div class="handover-acts"><span class="panel-drawer-pill">${esc(sum.total||0)} total · ${esc(sum.enabled||0)} enabled · ${esc(sum.running||0)} running</span><button type="button" class="button" id="plugins-reload" data-plugin-reload${pluginsState.busy?" disabled":""}>Reload plugins</button></div></div>`
       +(pluginsState.err?`<p class="plugin-err" role="alert">${esc(pluginsState.err)}</p>`:"")
       +(pluginsState.status?`<p class="who-note" id="plugins-status" role="status">${esc(pluginsState.status)}</p>`:`<p class="who-note" id="plugins-status" role="status">Toggle built-in or discovered plugins. External plugins stay disabled until enabled here.</p>`)
       +`<div class="plugin-list">${rows}</div></article>`
@@ -2629,6 +2629,113 @@
   }
   function goHash(){ if(location.hash.startsWith("#app/")){ openDeepLink(location.hash); return; } const h=hashThread(); if(h&&(S.threads[h]||(/^(?:T\d+|[a-f0-9-]{36})$/i.test(h)&&S.tabCounts))){ selectThread(h); revealPhonePanel(); } }
   window.addEventListener("hashchange",goHash);
+  // Plugin canvases share hash navigation and the native modal focus boundary.
+  const canvases = new Map();
+  const canvas = document.createElement("dialog");
+  canvas.className = "plugin-canvas";
+  canvas.innerHTML = '<header><h2></h2><button class="button">Close</button></header><section></section>';
+  document.body.append(canvas);
+  canvas.querySelector("button").onclick = ()=>canvas.close();
+  canvas.onclose = ()=>{ if(location.hash.startsWith("#plugin/")) location.hash=""; };
+  function openCanvas(){
+    const [,plugin,id=""] = location.hash.split("/");
+    if(!location.hash.startsWith("#plugin/") || !canvases.has(plugin)){
+      if(canvas.open) canvas.close();
+      return;
+    }
+    const app = canvases.get(plugin);
+    canvas.querySelector("h2").textContent = app.name;
+    if(!canvas.open) canvas.showModal();
+    app.render(id);
+  }
+
+  const pane = canvas.querySelector("section");
+  const endpoint = "/api/plugins/routes";
+  let revision = 0;
+  let saving = false;
+  let snapshot = "";
+  let dirty = false;
+  pane.oninput = ()=>{ dirty = true; };
+  async function renderRoutes(id, action=null, refresh=false){
+    const request = ++revision;
+    if(action) saving = true;
+    try{
+      const data = action ? await post(endpoint,action) : await fetchWithin(endpoint,{cache:"no-store"},POST_WAIT).then(async response=>{
+        if(!response.ok) throw new Error("Cannot load routes");
+        return response.json();
+      });
+      if(request!==revision || !canvas.open) return;
+      const routes = data.routes;
+      const next = JSON.stringify([id,routes]);
+      if(refresh && (dirty || snapshot===next || pane.contains(document.activeElement))) return;
+      dirty = false;
+      snapshot = next;
+      const route = id ? routes.find(item=>item.id===id) : routes[0];
+      const links = routes.map(item=>`<a href="#plugin/routes/${encodeURIComponent(item.id)}"
+        aria-current="${item===route}">${esc(item.name)}<br><code>${esc(item.id)}</code> · ${item.paused?"Paused":"Active"}</a>`).join("");
+      const create = `<details ${routes.length?"":"open"}><summary>New route</summary>
+        <form data-action="create"><input required name="name" aria-label="Route name" placeholder="Route name" maxlength="120">
+        <textarea required name="stations" aria-label="Stations" placeholder="One station per line"></textarea>
+        <button class="button">Create route</button></form></details>`;
+      pane.innerHTML = `<nav aria-label="Routes">${links}${create}</nav><article></article>`;
+      const detail = pane.querySelector("article");
+      if(!route){
+        detail.textContent = id?"Route not found":"Create a route to start your first run.";
+        return;
+      }
+      const latest = route.runs[0];
+      const running = latest && !latest.finished;
+      const stations = route.stations.map((station,index)=>{
+        let state = "Waiting";
+        if(index<latest?.completed) state="Done";
+        if(index===latest?.completed) state=route.paused?"Paused":"Current";
+        return `<li data-state="${state}">${esc(station)} · ${state}</li>`;
+      });
+      const history = route.runs.map(run=>`<p>${esc(new Date(run.started*1000).toLocaleString())} ·
+        ${run.finished?"Complete":route.paused?"Paused":"Running"} · ${run.completed}/${route.stations.length}
+        <br><code>${esc(run.id)}</code><br>${esc(run.feedback)}</p>`);
+      detail.innerHTML = `<h3>${esc(route.name)}</h3><code>${esc(route.id)}</code>
+        <ol>${stations.join("")}</ol>
+        <button class="button" data-action="${route.paused?"resume":"pause"}">${route.paused?"Resume":"Pause"}</button>
+        <button class="button" data-action="${running?"advance":"trigger"}" ${route.paused?"disabled":""}>${running?"Complete station":"Trigger"}</button>
+        <form data-action="adapt"><label>Feedback for next run<textarea required maxlength="2000" name="feedback">${esc(route.feedback)}</textarea></label>
+        <button class="button">Adapt next run</button></form>
+        <h3>Run history</h3>${history.join("")||"No runs yet"}`;
+      pane.onclick = event=>{
+        const actionName = event.target.closest("button")?.dataset.action;
+        if(actionName && !saving) renderRoutes(route.id,{action:actionName,id:route.id,run:latest?.id,station:latest?.completed});
+      };
+    }catch(error){
+      if(request!==revision) return;
+      let alert = pane.querySelector('[role="alert"]');
+      if(!alert){
+        alert = document.createElement("p");
+        alert.role = "alert";
+        pane.prepend(alert);
+      }
+      alert.textContent = error.message;
+    }finally{
+      if(action) saving = false;
+    }
+  }
+  pane.onsubmit = event=>{
+    event.preventDefault();
+    if(saving) return;
+    const form = event.target;
+    const fields = Object.fromEntries(new FormData(form));
+    if(fields.stations) fields.stations = fields.stations.split("\n").filter(line=>line.trim());
+    const id = location.hash.split("/")[2] || pane.querySelector('[aria-current=true]')?.hash.split("/")[2];
+    renderRoutes(id,{action:form.dataset.action,id,...fields});
+  };
+  canvases.set("routes",{name:"Routes",render:renderRoutes});
+  window.addEventListener("hashchange",openCanvas);
+  openCanvas();
+  setInterval(()=>{
+    if(canvas.open && !document.hidden && !saving && !pane.contains(document.activeElement)
+      && !pane.querySelector("details[open]") && !dirty){
+      renderRoutes(location.hash.split("/")[2]||"",null,true);
+    }
+  },5000);
 
   document.addEventListener("click",e=>{ const g=e.target.closest("[data-goto]"); if(!g) return; e.preventDefault(); if(S.threads[g.dataset.goto]){ selectThread(g.dataset.goto); } });
   document.addEventListener("click",async e=>{
