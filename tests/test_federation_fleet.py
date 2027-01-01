@@ -402,3 +402,16 @@ def test_explicit_peer_dispatch_retry_and_force_stop(fleet, tmp_path):
     assert post(f"{path}/{tid}/force-stop", {"request_id": "explicit-stop"})[0] == 202
     assert _wait(lambda: mirrored()["stopped"])
     assert target.read_state()["threads"][tid]["hold"]["stop"]
+
+
+def test_failed_cloud_probe_is_visible_and_blocks_placement(fleet):
+    post, _ = fleet
+    _switch(post, "master")
+    runtime = federation.active_runtime()
+    assert runtime is not None
+    probe = {"healthy": False, "diagnostic": "Refresh OAuth"}
+    runtime.quota.ingest_peer_digest(NODE, {"cloud_claude": probe})
+    node = next(n for n in federation.fleet_view()["nodes"] if n["board"] == NODE)
+    assert node["quota"]["cloud_claude"] == probe
+    with pytest.raises(federation.PlacementError, match="Cloud Claude"):
+        federation.place_on_node(NODE, "report", "write a report")
