@@ -47,7 +47,7 @@ class ProjectTagsBrowser(RelayBoard):
                 page.locator('[data-f="all"]').click()
                 expect(page.locator('#rows tr[data-t="T5"]')).to_be_visible()
                 bar = page.locator("#filter-bar")
-                print(problems, "tagPills" in page.request.get(self.origin + "/static/board.js").text(), page.locator("#rows tr[data-t=T5] .row-meta").inner_html(), page.request.get(self.origin + "/api/state").json()["threads"]["T5"].get("tags")); expect(bar).to_be_visible()
+                expect(bar).to_be_visible()
                 self.assertEqual(self.shown(page), ["T5", "T6", "T7", "T8"])
                 expect(bar.locator('[data-tag-filter="web"] .n')).to_have_text("2")
                 self.no_overflow(page)
