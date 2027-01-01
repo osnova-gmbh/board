@@ -80,7 +80,7 @@ class WhereTheTitlesAre(unittest.TestCase):
         self.assertIn('<summary title="full answer${s.fullHead?": "+esc(s.fullHead):""}">', PAGE)
 
     def test_every_truncating_rule_is_covered(self):
-        css = (ROOT / "static" / "board.css").read_text(encoding="utf-8")
+        css = re.sub(r"/\*.*?\*/", "", (ROOT / "static" / "board.css").read_text(encoding="utf-8"), flags=re.S)  # comments aren't selectors
         cut = const("CUT")
         for rule in re.findall(r"([^{}]+)\{[^}]*(?:text-overflow:ellipsis|-webkit-line-clamp)[^}]*\}", css):
             for sel in rule.strip().split(","):
