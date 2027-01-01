@@ -1337,9 +1337,9 @@ body:not([data-main-view="settings"]) :is(.toolbar .settings-tabs,#who){display:
 .mr-pane{display:block;padding:18px 20px 12px;background:var(--paper);border:1px solid var(--line);border-radius:6px;overflow-wrap:anywhere}
 .mr-pane .who-head{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:8px}
 /* the settings app: drawn on the canvas under the same tab strip, never a pop-up */
-dialog.who.settings-app{position:static;inset:auto;margin:0;width:auto;max-width:none;max-height:none;border:1px solid var(--line);border-radius:6px;box-shadow:none;padding:18px 20px 12px;overflow:visible}
+#who.settings-app{position:static;inset:auto;top:auto;margin:0;width:auto;max-width:none;max-height:none;box-sizing:border-box;min-width:0;border:1px solid var(--line);border-radius:6px;box-shadow:none;padding:18px 20px 12px;overflow:visible}
 dialog.who.settings-app[open]{display:flex;flex-direction:column}
-.settings-app .settings-content{overflow:visible;padding:0}
+.settings-app .settings-content{flex:none;overflow:visible;padding:0}
 .settings-app section[data-part]::before{content:attr(data-part);display:block;font:600 11px var(--mono);letter-spacing:.6px;text-transform:uppercase;color:var(--muted);margin:14px 0 8px;padding-bottom:4px;border-bottom:1px solid var(--line)}
 .settings-app section[data-part]:first-child::before{margin-top:0}
 .settings-app section[hidden]{display:none}
@@ -1351,4 +1351,4 @@ dialog.who.settings-app[open]{display:flex;flex-direction:column}
 @media (hover:hover){.settings-theme #theme-toggle:hover{background:var(--btn-hover)}}
 .settings-fed{margin:6px 0;padding-left:18px;font-size:13px}
 .settings-footer .button[hidden]{display:none}
-@media (max-width:820px){dialog.who.settings-app{padding:14px 12px 10px}}
+@media (max-width:820px){#who.settings-app{padding:14px 12px 10px;width:auto;max-height:none}}
