@@ -25,7 +25,7 @@ import time
 import uuid
 from typing import Any, Literal
 
-from . import config, federation, fleet, holds, multi_orch, quota, result_cards, status, store, textrules
+from . import config, federation, fleet, holds, multi_orch, quota, result_cards, status, store, super_playbook, textrules
 
 MODES = ("shadow", "active")
 SuperMode = Literal["shadow", "active"]
@@ -1072,6 +1072,18 @@ def orchestrators_summary() -> dict[str, Any]:
 
 
 # ---- The primary channel: the user's direct conversation with Super.
+# Super follows its playbook (prompts/super-prompt.md, board/super_playbook.py): crisp replies with receipts, heavy
+# work delegated to ORCH, UI edits gated behind three sketches, conflict-free waves, proactive cleanup. Messages are
+# answered strictly in the order they arrived (a ticket queue), one reply per message, and a forked conversation is
+# its own branch: nothing said in a fork reaches the main channel or another fork.
+
+MAX_FORKS = 20
+FORK_ACTS = frozenset({"route", "steer", "spawn", "mode", "settle", "cleanup", "tick"})
+
+_queue_cond = threading.Condition()
+_queue_next = 0          # the next ticket handed out
+_queue_serving = 0       # the ticket being answered
+
 
 def _chat_turn(role: str, text: str, *, stamp: str = "", meta: dict[str, Any] | None = None) -> dict[str, Any]:
     turn: dict[str, Any] = {"id": f"sc_{uuid.uuid4().hex[:10]}", "at": stamp or store.now(), "role": role,
@@ -1081,31 +1093,104 @@ def _chat_turn(role: str, text: str, *, stamp: str = "", meta: dict[str, Any] | 
     return turn
 
 
-def get_chat(*, limit: int = 50) -> dict[str, Any]:
-    """The user's conversation with Super: direct turns and the critical Tier 2 alerts only; orchestrator chatter is
-    a count (noise_filtered), never a message."""
+def _forks_locked(box: dict[str, Any]) -> dict[str, dict[str, Any]]:
+    forks = box.get("forks")
+    if not isinstance(forks, dict):
+        forks = {}
+        box["forks"] = forks
+    return forks
+
+
+def _turns_locked(box: dict[str, Any], fork: str) -> list[dict[str, Any]]:
+    """The turn list of the main channel ("") or of one fork (KeyError for an unknown fork)."""
+    if not fork:
+        return box["chat"]
+    rec = _forks_locked(box).get(fork)
+    if not isinstance(rec, dict):
+        raise KeyError(fork)
+    if not isinstance(rec.get("chat"), list):
+        rec["chat"] = []
+    return rec["chat"]
+
+
+def _fork_summary(rec: dict[str, Any]) -> dict[str, Any]:
+    return {"id": str(rec.get("id") or ""), "label": str(rec.get("label") or ""), "at": str(rec.get("at") or ""),
+            "parent": str(rec.get("parent") or ""), "from_turn": str(rec.get("from_turn") or ""),
+            "turns": len(rec.get("chat") or [])}
+
+
+def get_chat(*, limit: int = 50, fork: str = "") -> dict[str, Any]:
+    """The user's conversation with Super (or one fork of it): direct turns and the critical Tier 2 alerts only;
+    orchestrator chatter is a count (noise_filtered), never a message."""
     bound = max(1, min(int(limit), MAX_CHAT_TURNS))
+    fork = str(fork or "").strip()
     with store.lock:
         box = _box_locked()
-        messages = [copy.deepcopy(m) for m in box["chat"] if isinstance(m, dict) and m.get("role") in ("user", "super")]
+        turns = _turns_locked(box, fork)
+        messages = [copy.deepcopy(m) for m in turns if isinstance(m, dict) and m.get("role") in ("user", "super")]
         alerts = [copy.deepcopy(i) for i in reversed(box["feed"]) if isinstance(i, dict) and _is_critical_item(i)][:5]
         out: dict[str, Any] = {
             "mode": str(box["mode"]),
+            "fork": fork,
             "messages": messages[-bound:],
             "critical_alerts": alerts,
             "noise_filtered": int(box.get("noiseFilteredTotal") or 0),
+            "forks": [_fork_summary(r) for r in _forks_locked(box).values() if isinstance(r, dict)],
+            "queue": {"waiting": max(0, _queue_next - _queue_serving - 1) if _queue_next else 0},
         }
     out["needs_you_triage"] = aggregate_state()["needs_you_triage"]
     out["orchestrators_summary"] = orchestrators_summary()
     return out
 
 
+def fork_chat(*, from_turn: str = "", parent: str = "", label: str = "", actor: str = "user") -> dict[str, Any]:
+    """Fork the main channel (or the fork `parent`) at `from_turn` (default: its last turn) into a new, isolated
+    branch. KeyError for an unknown parent or turn, ValueError past MAX_FORKS."""
+    t0 = time.perf_counter()
+    parent = str(parent or "").strip()
+    from_turn = str(from_turn or "").strip()
+    with store.lock:
+        box = _box_locked()
+        forks = _forks_locked(box)
+        if len(forks) >= MAX_FORKS:
+            raise ValueError(f"at most {MAX_FORKS} forks: drop one first")
+        source = _turns_locked(box, parent)
+        if from_turn:
+            idx = next((i for i, m in enumerate(source) if isinstance(m, dict) and m.get("id") == from_turn), None)
+            if idx is None:
+                raise KeyError(from_turn)
+            copied = source[:idx + 1]
+        else:
+            copied = list(source)
+        fid = f"fk_{uuid.uuid4().hex[:8]}"
+        rec = {"id": fid, "label": textrules.short(str(label or "").strip() or f"fork {len(forks) + 1}", 60),
+               "at": store.now(), "parent": parent, "from_turn": str(copied[-1].get("id") or "") if copied else "",
+               "by": actor, "chat": copy.deepcopy(copied[-MAX_CHAT_TURNS:])}
+        forks[fid] = rec
+        summary = _fork_summary(rec)
+    store.log_decision({"thread": "BOARD", "decision": "super-chat-fork", "source": actor, "fork": fid,
+                        "parent": parent or "main", "turns": summary["turns"]})
+    store.save_and_push()
+    return {"ok": True, "fork": summary, "ms": round((time.perf_counter() - t0) * 1000, 2)}
+
+
+def drop_fork(fork: str, *, actor: str = "user") -> bool:
+    with store.lock:
+        gone = _forks_locked(_box_locked()).pop(str(fork or ""), None) is not None
+    if gone:
+        store.log_decision({"thread": "BOARD", "decision": "super-chat-fork-dropped", "source": actor, "fork": fork})
+        store.save_and_push()
+    return gone
+
+
 _SPAWN_RE = re.compile(r"\b(?:spawn|spin up|launch|start|add)\s+(?:(\d{1,3})\s+|(?:an?|one)\s+)?(cloud|local)?\s*orch(?:estrator)?s?\b",
                        re.I)
 _MODE_VERB_RE = re.compile(r"\b(?:go|switch|mode|turn|set|back)\b", re.I)
 _ROUTE_RE = re.compile(r"^\s*(?:task|orch|route|tell orch|ask orch)\s*[:,-]\s*(.+)$", re.I | re.S)
-HELP_TEXT = ("I answer: status, go active / go shadow, spawn N local|cloud orchestrators, settle routine, tick, "
-             "and task: <what to do> (handed to ORCH).")
+_STEER_RE = re.compile(r"^\s*(?:steer|actually|correction|also)\s*[:,-]\s*(.+)$", re.I | re.S)
+_WAVE_RE = re.compile(r"^\s*waves?\s*[:,-]\s*(.+)$", re.I | re.S)
+HELP_TEXT = ("I answer: status, round, task: <work> (to ORCH), steer: <note>, wave: T1 a.py; T2 b.py, cleanup, "
+             "go active / go shadow, spawn N local|cloud orchestrators, rules.")
 
 
 def _status_line() -> str:
@@ -1115,71 +1200,192 @@ def _status_line() -> str:
     line = (f"{th['working']} working, {tri['real_escalations']} real escalation(s) in Needs You, {th['done']} done; "
             f"1 base + {summ['active_scoped']} scoped orchestrator(s) ({summ['cloud']} cloud).")
     if tri["routine_settleable"]:
-        line += f" {tri['routine_settleable']} routine item(s) can be settled."
+        line += f" {tri['routine_settleable']} routine item(s) can be settled: say cleanup."
     return line
 
 
-def _respond(text: str, actor: str) -> tuple[str, str]:
-    """Super's reply to one chat message and what it did (intent)."""
+def _route(task: str, *, steer: bool = False) -> tuple[str, str]:
+    from . import threads                          # late: threads imports modules that import this one
+    task = textrules.short(task.strip(), 4000)
+    text = (f"Steer from the user, via Super (a correction to the task you are on): {task}" if steer
+            else f"From the user, via Super: {task}")
+    intent = "steer" if steer else "route"
+    msg = threads.enqueue(multi_orch.BASE_THREAD, text, principal="user", by="you", via="super", entryChannel="super")
+    if msg is None:
+        return "ORCH didn't take it just now (it is held or busy); say it again in a moment.", f"{intent}-refused"
+    if steer:
+        return "Steer passed to ORCH for the task it is on. " + super_playbook.receipt("steer", ["ORCH"]), intent
+    return ("Handed to ORCH; it makes the thread(s). I'll only come back if it needs your decision. "
+            + super_playbook.receipt("delegated", ["ORCH"])), intent
+
+
+def _respond(text: str, actor: str, *, fork: str = "") -> tuple[str, str]:
+    """Super's reply to one chat message and what it did (intent). In a fork Super only plans: an action that would
+    change the board is named, not done, so the branch stays isolated."""
+    reply, intent = _respond_raw(text, actor, fork=fork)
+    return super_playbook.crisp(reply), intent
+
+
+def _respond_raw(text: str, actor: str, *, fork: str) -> tuple[str, str]:
     low = text.lower().strip()
-    if (m := _ROUTE_RE.match(text)) is not None:
-        from . import threads                      # late: threads imports modules that import this one
-        task = textrules.short(m.group(1).strip(), 4000)
-        msg = threads.enqueue(multi_orch.BASE_THREAD, f"From the user, via Super: {task}", principal="user", by="you",
-                              via="super", entryChannel="super")
-        if msg is None:
-            return "ORCH didn't take it just now (it is held or busy); say it again in a moment.", "route-refused"
-        return "Handed to ORCH. I'll only come back to you if it needs your decision.", "route"
-    if (m := _SPAWN_RE.search(low)) is not None:
-        n = int(m.group(1) or 1)
-        cloud = (m.group(2) or "").lower() == "cloud"
+    intent = _intent_of(text, low)
+    if fork and intent in FORK_ACTS:
+        return (f"In this fork I only plan ({intent}): say it in the main channel to act on it."), "fork-plan"
+    if intent == "route":
+        m = _ROUTE_RE.match(text)
+        return _route(m.group(1) if m else text)
+    if intent == "steer":
+        m = _STEER_RE.match(text)
+        return _route(m.group(1) if m else text, steer=True)
+    if intent == "wave":
+        m = _WAVE_RE.match(text)
+        try:
+            tasks = super_playbook.parse_wave_spec(m.group(1) if m else "")
+            waves = super_playbook.plan_waves(tasks)
+        except ValueError as exc:
+            return f"Couldn't plan the waves: {exc}.", "wave-refused"
+        if not tasks:
+            return "Give me tasks and files: wave: T1 a.py b.py; T2 c.py.", "wave-refused"
+        return (f"{len(waves)} wave(s), zero file conflicts: {super_playbook.format_waves(waves)}. "
+                "Say task: dispatch wave 1 to send it."), "wave"
+    if intent == "sketch-gate":
+        return ("UI change: sketch first. I'll ask ORCH for three options (SVG/HTML) and you pick one before any "
+                "production edit. Say \"go with option 1, 2 or 3\" once you've seen them."), "sketch-gate"
+    if intent == "delegate":
+        return _route(text)
+    if intent == "spawn":
+        m = _SPAWN_RE.search(low)
+        n = int((m.group(1) if m else "") or 1)
+        cloud = ((m.group(2) if m else "") or "").lower() == "cloud"
         try:
             made = spawn_orchestrators(n, cloud=cloud, actor=actor, summary="spawned from Super chat")
         except (ValueError, multi_orch.OrchestratorCapError) as exc:
             return f"Couldn't spawn: {exc}.", "spawn-refused"
         where = "cloud" if cloud else "local"
-        return f"Spawned {len(made)} {where} orchestrator(s): {', '.join(str(o['orch_id']) for o in made[:5])}" + \
-            ("…" if len(made) > 5 else "."), "spawn"
-    if re.search(r"\bactive\b", low) and _MODE_VERB_RE.search(low):
-        res = set_mode("active", actor=actor)
-        return "Active mode: I settle routine items myself and bring you only critical ones." if res["changed"] \
-            else "Already active.", "mode"
-    if re.search(r"\bshadow\b", low) and _MODE_VERB_RE.search(low):
+        ids = [str(o["orch_id"]) for o in made]
+        return (f"Spawned {len(made)} {where} orchestrator(s): {', '.join(ids[:5])}" + ("…" if len(made) > 5 else ".")
+                + " " + super_playbook.receipt("spawned", ids[:3])), "spawn"
+    if intent == "mode":
+        if re.search(r"\bactive\b", low):
+            res = set_mode("active", actor=actor)
+            return ("Active mode: I settle routine items myself and bring you only critical ones." if res["changed"]
+                    else "Already active."), "mode"
         res = set_mode("shadow", actor=actor)
-        return "Shadow mode: I only log what I would do." if res["changed"] else "Already in shadow mode.", "mode"
-    if "settle" in low:
+        return ("Shadow mode: I only log what I would do." if res["changed"] else "Already in shadow mode."), "mode"
+    if intent == "cleanup":
         done = settle_routine_needs_you(actor=actor)
-        return (f"Settled {len(done)} routine item(s): {', '.join(done[:8])}." if done
-                else "Nothing routine to settle: Needs You holds only real escalations."), "settle"
-    if low in ("tick", "run tick", "check") or low.startswith("tick"):
+        retired = multi_orch.watch()
+        if not done and not retired:
+            return "Nothing to clean up: Needs You holds only real escalations and no finished orchestrator is left.", \
+                "cleanup"
+        return (f"Cleaned up: settled {len(done)} routine item(s), retired {len(retired)} finished orchestrator(s). "
+                + super_playbook.receipt("cleanup", [*done[:4], *retired[:2]])), "cleanup"
+    if intent == "settle":
+        done = settle_routine_needs_you(actor=actor)
+        return ((f"Settled {len(done)} routine item(s): {', '.join(done[:8])}. " + super_playbook.receipt("settled", done[:4]))
+                if done else "Nothing routine to settle: Needs You holds only real escalations."), "settle"
+    if intent == "tick":
         res = tick(force_digest=True)
         return f"Checked the board ({res['mode']}): {len(res['executed'])} routine action(s) done. " + _status_line(), "tick"
-    if low in ("help", "?", "commands"):
+    if intent == "rules":
+        names = super_playbook.rule_names()
+        return ("My playbook: " + ", ".join(names) + "." if names else "My playbook file is missing."), "rules"
+    if intent == "help":
         return HELP_TEXT, "help"
-    if re.match(r"^(?:status|summary|report|how are we|what's up|whats up)\b", low):
+    if intent == "round":
+        return "Round: " + _status_line(), "round"
+    if intent == "status":
         return _status_line(), "status"
     return _status_line() + " " + HELP_TEXT, "status"
 
 
-def post_chat(text: str, *, actor: str = "user") -> dict[str, Any]:
-    """The user writes to Super: the message and Super's crisp reply are kept (board.db), the intent is acted on."""
+def _intent_of(text: str, low: str) -> str:
+    if _ROUTE_RE.match(text):
+        return "route"
+    if _STEER_RE.match(text):
+        return "steer"
+    if _WAVE_RE.match(text):
+        return "wave"
+    if _SPAWN_RE.search(low):
+        return "spawn"
+    if super_playbook.is_ui_change(text):
+        return "delegate" if super_playbook.sketch_chosen(text) else "sketch-gate"
+    if super_playbook.is_heavy(text):
+        return "delegate"
+    if _MODE_VERB_RE.search(low) and re.search(r"\b(?:active|shadow)\b", low):
+        return "mode"
+    if re.search(r"\bclean\s*-?\s*up\b|\btidy\b", low):
+        return "cleanup"
+    if "settle" in low:
+        return "settle"
+    if low in ("tick", "run tick", "check") or low.startswith("tick"):
+        return "tick"
+    if low in ("rules", "playbook", "your rules", "show rules"):
+        return "rules"
+    if low in ("help", "?", "commands"):
+        return "help"
+    if re.match(r"^(?:round|control round)\b", low):
+        return "round"
+    if re.match(r"^(?:status|summary|report|how are we|what's up|whats up)\b", low):
+        return "status"
+    return "other"
+
+
+def _take_ticket() -> int:
+    global _queue_next
+    with _queue_cond:
+        ticket = _queue_next
+        _queue_next += 1
+        return ticket
+
+
+def _wait_turn(ticket: int, timeout: float = 120.0) -> None:
+    with _queue_cond:
+        _queue_cond.wait_for(lambda: _queue_serving == ticket, timeout=timeout)
+
+
+def _done_turn(ticket: int) -> None:
+    global _queue_serving
+    with _queue_cond:
+        _queue_serving = max(_queue_serving, ticket + 1)
+        _queue_cond.notify_all()
+
+
+def post_chat(text: str, *, actor: str = "user", fork: str = "") -> dict[str, Any]:
+    """The user writes to Super: the message and Super's crisp reply are kept (board.db), the intent is acted on.
+    Messages are answered in arrival order: one sent while Super is still answering waits its turn (queued_ms), and
+    each reply names the message it answers (reply_to). KeyError for an unknown fork."""
     if not isinstance(text, str) or not text.strip():
         raise ValueError("text must be a non-empty string")
     clean = text.strip()
     if len(clean) > 4000:
         raise ValueError("text is at most 4000 characters")
+    fork = str(fork or "").strip()
     with store.lock:
-        box = _box_locked()
-        box["chat"].append(_chat_turn("user", clean, meta={"by": actor}))
-        if len(box["chat"]) > MAX_CHAT_TURNS:
-            del box["chat"][:-MAX_CHAT_TURNS]
-    reply, intent = _respond(clean, actor)
-    with store.lock:
-        box = _box_locked()
-        box["chat"].append(_chat_turn("super", reply, meta={"intent": intent}))
-        if len(box["chat"]) > MAX_CHAT_TURNS:
-            del box["chat"][:-MAX_CHAT_TURNS]
+        _turns_locked(_box_locked(), fork)         # an unknown fork is refused before it takes a ticket
+    ticket = _take_ticket()
+    t_in = time.perf_counter()
+    try:
+        _wait_turn(ticket)
+        t_start = time.perf_counter()
+        with store.lock:
+            turns = _turns_locked(_box_locked(), fork)
+            user_turn = _chat_turn("user", clean, meta={"by": actor, "seq": ticket})
+            turns.append(user_turn)
+            if len(turns) > MAX_CHAT_TURNS:
+                del turns[:-MAX_CHAT_TURNS]
+        reply, intent = _respond(clean, actor, fork=fork)
+        meta = {"intent": intent, "reply_to": user_turn["id"], "seq": ticket,
+                "queued_ms": round((t_start - t_in) * 1000, 2), "ms": round((time.perf_counter() - t_start) * 1000, 2)}
+        with store.lock:
+            turns = _turns_locked(_box_locked(), fork)
+            turns.append(_chat_turn("super", reply, meta=meta))
+            if len(turns) > MAX_CHAT_TURNS:
+                del turns[:-MAX_CHAT_TURNS]
+    finally:
+        _done_turn(ticket)
     store.log_decision({"thread": "BOARD", "decision": "super-chat", "source": actor, "intent": intent,
-                        "message": textrules.short(reply, 200)})
+                        **({"fork": fork} if fork else {}), "message": textrules.short(reply, 200)})
     store.save_and_push()
-    return {"ok": True, "reply": reply, "intent": intent, "chat": get_chat()}
+    return {"ok": True, "reply": reply, "intent": intent, "reply_to": user_turn["id"], "seq": ticket,
+            "queued_ms": meta["queued_ms"], "ms": meta["ms"], "chat": get_chat(fork=fork)}

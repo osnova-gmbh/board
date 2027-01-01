@@ -154,9 +154,14 @@
 <dialog class="who marked mr" id="morning-report-view" aria-labelledby="mr-h">
   <div class="who-head"><strong id="mr-h">morning report</strong><span class="mr-head-acts"><button type="button" class="button mr-refresh" id="mr-refresh" title="make a fresh report now">refresh</button><button type="button" class="qb" id="mr-close" aria-label="close" title="close">×</button></span></div>
   <p class="who-sum" id="mr-sum">loading the report…</p>
-  <div class="mr-kpis" id="mr-kpis" role="group" aria-label="report counts"></div>
-  <div class="filter-bar mr-tags" id="mr-tags" role="group" aria-label="filter the report by project tag" hidden></div>
-  <div class="who-body mr-body" id="mr-body" aria-live="polite"></div>
+  <div class="mr-kpis" id="mr-kpis" role="group" aria-label="fleet summary numbers against the previous period"></div>
+  <div class="who-body mr-body" id="mr-body" aria-live="polite">
+    <section class="mr-sec" data-mr-sec="features"><h3 class="who-h">what shipped <span class="n" id="mr-feats-n">0</span></h3><ul class="mr-feats" id="mr-feats"></ul></section>
+    <section class="mr-sec" data-mr-sec="incidents"><h3 class="who-h">bugs and incidents</h3><ul class="mr-incs" id="mr-inc"></ul></section>
+    <div class="filter-bar mr-tags" id="mr-tags" role="group" aria-label="filter the report by project tag" hidden></div>
+    <section class="mr-sec" data-mr-sec="boards"><h3 class="who-h">boards <span class="mr-hint">click a board for its threads, models, cost and open decisions</span></h3><ul class="mr-boards" id="mr-boards"></ul></section>
+    <p class="who-note" id="mr-pr-line"></p>
+  </div>
   <div class="who-foot" id="mr-foot"></div>
 </dialog>
 <dialog class="who marked nt" id="nt" aria-labelledby="nt-h">
