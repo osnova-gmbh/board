@@ -137,7 +137,7 @@ atexit.register(stop)
 
 _probe_lock = threading.Lock()
 _probe_until = 0.0
-_probe_reason = "Cloud Claude check pending"
+_probe_reason: str | None = None
 
 
 def _probe(cli: str) -> str:
@@ -184,4 +184,7 @@ def health() -> dict[str, object]:
                 threading.Thread(target=_refresh_probe, daemon=True).start()
             except RuntimeError:
                 _probe_until = now + 5
+        # Only a completed probe can disqualify a peer during startup.
+        if _probe_reason is None:
+            return {"healthy": None, "diagnostic": "Cloud Claude check pending"}
         return {"healthy": not _probe_reason, "diagnostic": _probe_reason}
