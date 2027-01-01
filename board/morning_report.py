@@ -439,9 +439,9 @@ def classify_items(threads_map: Mapping[str, Mapping[str, Any]], gh_prs: Mapping
 MAX_HIGHLIGHTS, MIN_HIGHLIGHTS = 7, 5
 _KPI_ORDER = (
     # key, label, direction (+1 more is better, -1 less is better, 0 neither)
-    ("boards", "running boards", 0), ("launched", "threads launched", 1), ("completed", "threads completed", 1),
-    ("decisionsPerThread", "owner decisions / thread", -1), ("threadsPerDay", "threads / day", 1),
-    ("tokens", "total tokens", 0), ("costUsd", "total cost (USD)", 0),
+    ("boards", "boards running", 0), ("launched", "threads launched", 1), ("completed", "threads completed", 1),
+    ("decisionsPerThread", "owner decisions per thread", -1), ("threadsPerDay", "threads per day", 1),
+    ("tokens", "total tokens", 0), ("costUsd", "total cost, USD", 0),
 )
 _PREFIX = re.compile(r"^\s*(?:\[[^\]]*\]\s*)?(?:\w+)(?:\([^)]*\))?!?:\s*")
 _SUFFIX = re.compile(r"\s*\(#\d+\)\s*$")
@@ -508,7 +508,7 @@ def kpi_strip(fleet: Mapping[str, Any]) -> list[dict[str, Any]]:
         return []
     cur, prior = _kpi_values(fleet["cur"]), _kpi_values(fleet.get("prior") or {})
     counts = (fleet["cur"].get("counts") or {})
-    sub = {"launched": f"{int(counts.get('runs') or 0)} runs", "completed": "closed by the owner's accept",
+    sub = {"launched": f"{int(counts.get('runs') or 0)} runs", "completed": "",
            "decisionsPerThread": f"{int(counts.get('work_decisions') or 0)} decisions in total",
            "boards": f"{len(fleet['cur'].get('unreachable') or [])} unreachable" if fleet["cur"].get("unreachable") else "all answered"}
     out = []

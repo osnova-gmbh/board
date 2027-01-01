@@ -3817,7 +3817,7 @@ ${note}${d.scorecard?"</details>":""}
     const mrUsd=v=>"$"+(+v||0).toLocaleString("en-US",{minimumFractionDigits:2,maximumFractionDigits:2});
     function mrKpi(k,win){
       const arrow=k.dir==="up"?"▲":k.dir==="down"?"▼":"•";
-      const move=k.verdict==="new"?"new":(k.pct==null&&k.dir==="flat"?"no change":`${arrow} ${k.pct==null?"":Math.abs(k.pct)+"%"}`.trim());
+      const move=k.verdict==="new"?"new":k.dir==="flat"?"flat":`${arrow} ${k.pct==null?"":Math.abs(k.pct)+"%"}`.trim();
       return `<div class="mr-kpi" data-kpi="${esc(k.key)}"><span class="mr-kpi-l">${esc(k.label)}</span><b>${esc(k.display)}</b>`
         +`<span class="mr-delta v-${esc(k.verdict)}" title="previous ${win} h: ${esc(k.priorDisplay)}">${esc(move)} <i>vs ${esc(k.priorDisplay)}</i></span>`
         +(k.sub?`<span class="mr-kpi-s">${esc(k.sub)}</span>`:"")+`</div>`;
