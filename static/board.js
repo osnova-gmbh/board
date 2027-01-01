@@ -2365,9 +2365,9 @@
   }
   document.addEventListener("click",e=>{ const x=e.target.closest("[data-att-x]"); if(!x) return; const list=pendingAtt[sel]||[]; list[+x.dataset.attX]?.remove(); renderTray(); });
   document.addEventListener("paste",e=>{ if(e.target.id!=="msg") return; const files=[...(e.clipboardData&&e.clipboardData.files||[])]; if(files.length){ e.preventDefault(); uploadFiles(files); } });
-  document.addEventListener("dragover",e=>{ if(e.target.closest&&e.target.closest(".panel,.rchat")&&[...(e.dataTransfer&&e.dataTransfer.types||[])].includes("Files")){ e.preventDefault(); document.querySelector(".composer").classList.add("drop"); } });
-  document.addEventListener("dragleave",e=>{ if(!e.relatedTarget) document.querySelector(".composer").classList.remove("drop"); });
-  document.addEventListener("drop",e=>{ document.querySelector(".composer").classList.remove("drop"); if(e.target.closest&&e.target.closest(".panel,.rchat")&&e.dataTransfer&&e.dataTransfer.files.length){ e.preventDefault(); uploadFiles([...e.dataTransfer.files]); } });
+  document.addEventListener("dragover",e=>{ if(e.target.closest&&e.target.closest(".panel,.rchat")&&[...(e.dataTransfer&&e.dataTransfer.types||[])].includes("Files")){ e.preventDefault(); $("composer").classList.add("drop"); } });
+  document.addEventListener("dragleave",e=>{ if(!e.relatedTarget) $("composer").classList.remove("drop"); });
+  document.addEventListener("drop",e=>{ $("composer").classList.remove("drop"); if(e.target.closest&&e.target.closest(".panel,.rchat")&&e.dataTransfer&&e.dataTransfer.files.length){ e.preventDefault(); uploadFiles([...e.dataTransfer.files]); } });
   // a next-step button (in a row or under an answer): its text goes to the thread. the button says "sending…" at once,
   // and after that what became of it ("queued ✓", "running ✓", "sent ✓": optMark), through every redraw; a refusal
   // or no answer says why under the panel's title and the button can be clicked again
