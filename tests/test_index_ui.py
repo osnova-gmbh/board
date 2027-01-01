@@ -130,10 +130,14 @@ class CleanTopBar(unittest.TestCase):
         self.assertEqual(HTML.count('id="accept-done"'), 1)
         self.assertIn('data-f="paused"', HTML)
         # the search and tags filter sit inline where the stats button was; stats and settings moved to the hairline bridge
-        self.assertRegex(HTML, r'(?s)id="toolbar-actions">.*id="accept-done".*id="finder".*id="thread-search".*id="filter-open".*id="new-thread".*</div>\s*<div class="board-menu">')
+        self.assertRegex(HTML, r'(?s)id="toolbar-actions">.*id="accept-done".*id="finder".*id="thread-search".*id="filter-open".*id="new-thread".*</div>')
         toolbar = HTML.split('<div class="toolbar">', 1)[1].split('<p class="tab-note"', 1)[0]
         self.assertNotIn('id="dash-open"', toolbar)
         self.assertNotIn('id="menu-btn"', toolbar)
+        # dark mode moved into the settings app: no moon or sun button is left in the top toolbar
+        self.assertNotIn('id="theme-toggle"', toolbar)
+        self.assertNotIn("theme-moon", toolbar)
+        self.assertRegex(HTML, r'(?s)id="settings-appearance".*?id="theme-toggle"')
         self.assertIn('post("/api/accept-done"', PAGE)
         self.assertIn('post("/api/resume-held"', PAGE)
         self.assertIn('post("/api/stop-all"', PAGE)
@@ -1115,8 +1119,9 @@ class WhoDecides(unittest.TestCase):
                         + "globalThis.fetch=(_url,opts)=>new Promise((_res,rej)=>{ opts.signal.addEventListener('abort',()=>rej(new DOMException('aborted','AbortError'))); });"
                         + "(async()=>{ try{ await whoLoad(); console.log(JSON.stringify('unexpected')); }catch(e){ console.log(JSON.stringify([e.message, !!e.timeout])); } })();")
         self.assertEqual(run(timeout_body), ["no answer in time", True])
-        # the menu item opens the panel only with the policy in hand; anything else is a line in the menu
-        self.assertIn("try{ await whoOpen(); shut(); }catch(err){ say(err.message); }", PAGE)
+        # entering the settings view loads the policy; a failure is a line in the settings status, never a hang
+        self.assertIn("try{ await whoOpen(); }", PAGE)
+        self.assertIn('st.textContent=err.message||String(err); st.classList.add("err");', PAGE)
         self.assertIn("whoPol=await settingsOpen();", PAGE)
 
     def test_usage_component_distinguishes_unknown_measurements(self):
@@ -1674,6 +1679,16 @@ class Screens(unittest.TestCase):
         got = self.ask(self.state() + "console.log(JSON.stringify(scrOf(S.threads.T1).acts[0]));")
         self.assertEqual(got, {"label": "a", "title": "do a", "primary": True, "off": False, "path": "/api/send",
                                "body": {"thread": "T1", "text": "do a", "by": "you", "via": "button"}})
+
+    def test_a_process_deep_link_button_is_live_and_carries_its_link_not_a_reply(self):
+        # a recurring process's thread (board/processes.py) is driven by the board's processes, not an agent: its
+        # deep-link button is still clickable, and it opens the app instead of sending its label as a message
+        got = self.ask(self.state() + "S.threads.T8={id:'T8',title:'morning report',status:'need',run:'idle',driver:'process',"
+                       "kind:'process',updated:'2026-01-01T18:00:00Z',needs:'0 decision points',options:[{label:'view report',"
+                       "text:'view report',rec:true,process:'morning-report',deep_link:'#app/stats/morning-report'}]};"
+                       "const a=scrOf(S.threads.T8).acts.find(x=>x.label==='view report');"
+                       "console.log(JSON.stringify([a.off,a.primary,a.deep&&a.deep.deep_link,a.deep&&a.deep.process]));")
+        self.assertEqual(got, [False, True, "#app/stats/morning-report", "morning-report"])
 
     def test_a_card_says_one_sentence_per_line_and_cuts_long_ones(self):
         got = self.ask("console.log(JSON.stringify([scrLine('One. Two.'), scrLine('no stop at all'), scrLine('x '.repeat(200)).length<=180, scrLine('')]));")
@@ -2297,6 +2312,14 @@ class AdditiveUiSurfacesAndDefectFixes(unittest.TestCase):
         self.assertIn('<svg class="sc-ico"', PAGE)
         self.assertIn('id="tab-plugins"', HTML)
         self.assertIn('id="settings-plugins"', HTML)
+
+    def test_settings_is_a_canvas_app_with_the_shared_tab_skeleton(self):
+        self.assertNotIn('<dialog class="who marked" id="who"', HTML)
+        self.assertRegex(HTML, r'<section class="canvas-app settings-app who" id="who" hidden')
+        tabs = re.findall(r'data-settings-tab="([a-z]+)"', HTML)
+        self.assertEqual(tabs, ["general", "engines", "federation", "plugins", "appearance"])
+        self.assertIn('data-view-go="settings"', HTML)
+        self.assertNotIn('role="menu"', HTML)
 
     def test_browser_additive_ui_surfaces_import_does_not_open_default_store(self):
         import sys

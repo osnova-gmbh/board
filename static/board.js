@@ -1,18 +1,16 @@
 (function(){
   const $=id=>document.getElementById(id);
 
-  // The head script applies the saved theme before paint; read the actual class, as Academy does.
+  // The head script applies the saved theme before paint; the dark-mode switch lives in the settings app (appearance tab).
   {
-    const button=$("theme-toggle"), root=document.documentElement;
-    function syncTheme(){
+    const sw=$("theme-toggle"), root=document.documentElement;
+    const syncTheme=()=>{
       const dark=root.classList.contains("dark");
-      const label=dark?"Switch to light version":"Switch to dark version";
-      button.setAttribute("aria-label",label);
-      button.title=label;
+      if(sw) sw.checked=dark;
       document.querySelector('meta[name="theme-color"]').content=dark?"#090b09":"#f4f2eb";
-    }
-    button.addEventListener("click",()=>{
-      const dark=root.classList.toggle("dark");
+    };
+    if(sw) sw.addEventListener("change",()=>{
+      const dark=root.classList.toggle("dark",sw.checked);
       try{localStorage.setItem("theme",dark?"dark":"light");}catch(e){/* blocked storage: this page still switches */}
       syncTheme();
     });
@@ -51,7 +49,7 @@
     });
   })();
   let S={threads:{},messages:[],permissions:[]}, threads=[], filter="need", tagFilter="", repoFilter="", sel=null, connected=false, dataAt=null, sending=false;
-  let mainView="threads";   // the workspace view the hairline bridge picks: boards, threads or stats (setMainView)
+  let mainView="threads";   // the workspace view the hairline bridge picks: boards, threads, stats or settings (setMainView)
   let fleet={role:"off",nodes:[],threads:[]};   // a master board's nodes and their threads (fleetRows, loadFleet)
   const loadedTabs=typeof Set!=="undefined"?new Set():{has:()=>false,add:()=>{},delete:()=>{},clear:()=>{}};
   const hydrating=typeof Set!=="undefined"?new Set():{has:()=>false,add:()=>{},delete:()=>{},clear:()=>{}};
@@ -511,7 +509,7 @@
     const rowOff = rowHide(t);   // the orchestrator's row: no button its latest answer closed or a thread's row asks
     // a button already sent (or on its way) says so and can't be sent twice, here as in the chat (optMark)
     const optBtns = (t.options||[]).map((o,i)=>{ if(dropOpt(t,o)||rowOff.has(i)) return ""; const mk=optMark(t.id,o.text||o.label);
-      return `<button class="act${o.rec&&!t.complete&&!mk?" primary":""}${o.review?" review":""}${mk?" sent":""}" data-act-opt="${i}" data-thread="${esc(t.id)}" title="${esc(o.text||o.label)}"${onBoard&&!mk?"":" disabled"}>${mk?esc(mk)+" ":""}${esc(o.label)}${o.grants&&o.grants.length?` <span class="grants">· ${esc(o.grants.join(", "))}</span>`:""}</button>`; }).join("");
+      return `<button class="act${o.rec&&!t.complete&&!mk?" primary":""}${o.review?" review":""}${mk?" sent":""}" data-act-opt="${i}" data-thread="${esc(t.id)}" title="${esc(o.text||o.label)}"${(onBoard||o.deep_link)&&!mk?"":" disabled"}>${mk?esc(mk)+" ":""}${esc(o.label)}${o.grants&&o.grants.length?` <span class="grants">· ${esc(o.grants.join(", "))}</span>`:""}</button>`; }).join("");
     const doneBtn = `<button class="act${t.complete?" primary accept-button":""}" data-act-status="done" data-thread="${esc(t.id)}" title="${t.complete?"the goal is reached; accept it (the other buttons are optional extras)":"close this thread"}">${t.complete?"accept":"move to done"}</button>`;
     const acts = perms.length
       ? `<button class="act primary" data-act-perm="${esc(perms[0].id)}" data-allow="1">allow</button><button class="act" data-act-perm="${esc(perms[0].id)}" data-allow="0">deny</button>`
@@ -1107,7 +1105,7 @@
     const fixedWait=tabOf(t)==="waiting"&&waitFixed(t);
     const qBtns=doneQ+(fixedWait?[]:t.options||[]).map((o,i)=>{ if(dropOpt(t,o)||hideOpt.has(i)) return ""; const u=optMark(t.id,o.text||o.label,all);
       const idx=qSlot<OPT_KEYS.length?qSlot++:-1, hint=idx>=0&&!u&&onBoard?OPT_KEYS[idx]:"";
-      return `<button class="button${o.rec&&!u&&!doneQ?" primary":""}${o.review?" review":""}${u?" sent":""}" data-i="${i}" title="${esc(o.text||o.label)}"${idx>=0?` data-kbd-idx="${idx}" data-kbd="${esc(OPT_KEYS[idx])}"`:""} ${u||!onBoard?"disabled":""}>${hint?`<kbd class="kbd-hint" aria-hidden="true">${esc(hint)}</kbd>`:""}${u?esc(u)+" ":""}${esc(o.label)}${o.grants&&o.grants.length?` <span class="grants">· ${esc(o.grants.join(", "))}</span>`:""}</button>`; }).join("")
+      return `<button class="button${o.rec&&!u&&!doneQ?" primary":""}${o.review?" review":""}${u?" sent":""}" data-i="${i}" title="${esc(o.text||o.label)}"${idx>=0?` data-kbd-idx="${idx}" data-kbd="${esc(OPT_KEYS[idx])}"`:""} ${u||!(onBoard||o.deep_link)?"disabled":""}>${hint?`<kbd class="kbd-hint" aria-hidden="true">${esc(hint)}</kbd>`:""}${u?esc(u)+" ":""}${esc(o.label)}${o.grants&&o.grants.length?` <span class="grants">· ${esc(o.grants.join(", "))}</span>`:""}</button>`; }).join("")
       +(redecidable(t)?againBtn(t.id):"");   // where its row has it: "decide again", quietly, after the thread's own buttons
     // the orchestrator's buttons can be hidden when you dealt with them elsewhere
     const notNow=orchT&&ansRec>=0 ? `<button class="qb" data-dismiss="${esc(all[ansRec].id)}" title="hide these buttons: you've dealt with it">not now ✕</button>` : "";
@@ -1281,13 +1279,16 @@
   const MAIN_VIEW_KEY="board.mainView";
   function syncView(){
     document.body.dataset.mainView=mainView;
+    if(location.hash.startsWith("#app/")&&!location.hash.startsWith("#app/"+mainView)) history.replaceState(null,"",sel?"#"+sel:location.pathname+location.search);
     document.querySelectorAll("#bridge [data-view-go]").forEach(b=>b.setAttribute("aria-pressed",String(b.dataset.viewGo===mainView)));
     if(mainView==="boards") renderBoards();
+    const app=$("who"); if(app){ const was=!app.hidden; app.hidden=mainView!=="settings";
+      if(mainView==="settings"&&!was) settingsEnter(); }
   }
   function setMainView(v){
-    if(!["boards","threads","stats"].includes(v)) v="threads";
+    if(!["boards","threads","stats","settings"].includes(v)) v="threads";
     mainView=v;
-    try{ localStorage.setItem(MAIN_VIEW_KEY,v==="stats"?"threads":v); }catch(_){}   // the stats keep their own memory (dashKeep)
+    try{ localStorage.setItem(MAIN_VIEW_KEY,v==="stats"||v==="settings"?"threads":v); }catch(_){}   // the stats keep their own memory (dashKeep)
     if(typeof dashShow==="function"&&(v==="stats")!==!!dashOn){ dashShow(v==="stats"); return; }   // dashShow syncs the view
     syncView();
   }
@@ -1724,24 +1725,10 @@
     return !c.on ? "review round: off (settings menu)" : `review round every ${c.every} min · `+(l?`last ${hm(l.at)}: ${l.result}`:"none yet"); }
   function roundsLabel(){ const c=roundsCfg(); return c.on?`review round: every ${c.every} min`:"review round: off"; }
 
-  // settings menu (top right): who decides what, the review round, restart the board, stop every running agent
-  { const btn=$("menu-btn"), menu=$("board-menu"), note=$("menu-note");
-    const shut=()=>{ menu.hidden=true; btn.setAttribute("aria-expanded","false"); note.hidden=true; };
+  // board actions (settings app, general tab): restart the board, update and restart
+  { const menu=$("board-menu"), note=$("menu-note");
     const say=t=>{ note.textContent=t; note.hidden=false; };
-    btn.addEventListener("click",e=>{ e.stopPropagation(); const open=menu.hidden; shut(); if(open){ menu.hidden=false; btn.setAttribute("aria-expanded","true"); } });
-    document.addEventListener("click",e=>{ if(!menu.hidden&&!e.target.closest(".bridge-settings")) shut(); });
-    document.addEventListener("keydown",e=>{ if(e.key==="Escape"&&!menu.hidden){ shut(); btn.focus(); } });
     menu.addEventListener("click",async e=>{ const it=e.target.closest("[data-menu]"); if(!it) return; e.stopPropagation();
-      if(it.dataset.menu==="settings"){
-        // the panel opens only with the policy in hand: an older server (no /api/policy) gets a note here instead
-        say("opening…"); try{ await whoOpen(); shut(); }catch(err){ say(err.message); }
-        return; }
-      if(it.dataset.menu==="stop-all"){
-        const n=Object.values(S.threads).filter(t=>t.run==="running").length;
-        if(!n){ say("no agent is running."); return; }
-        if(!confirm(`Stop all ${n} running agent${n>1?"s":""}?`)) return;
-        try{ const j=await post("/api/stop-all",{},SLOW_WAIT); const stopped=j.stopped||[], held=stopped.filter(id=>id!=="ORCH"); stopped.forEach(id=>markStopping(id)); render(); say(`stopping: ${stopped.join(", ")||"none"}.${held.length?" work threads stay on hold until you write to them.":""}${stopped.includes("ORCH")?" ORCH stays ready for your next message.":""}`); }catch(err){ say(err.message); }
-        return; }
       if(it.dataset.menu==="update"){
         // the board's folder takes main now (a fast-forward) and restarts when Python code changed
         say("updating…");
@@ -1760,7 +1747,6 @@
         await new Promise(r=>{setTimeout(r,1000);}); }
       say("the board didn't come back within a minute: start it with start-board.cmd.");
     }
-    btn.addEventListener("click",()=>{ if(!menu.hidden) loadUpdate(); });
   }
 
   // keeping the board current (board/selfupdate.py): only show pending/held/disabled update state (never running commit SHA)
@@ -1784,7 +1770,10 @@
     ["pointerdown","keydown","wheel"].forEach(ev=>document.addEventListener(ev,seen,{capture:true,passive:true})); }
 
   let settingsData=null;
-  const settingsPanels={"Runs":"settings-runs","Reviews":"settings-reviews","Limits & Safety":"settings-limits","Decisions":"settings-decisions","Plugins":"settings-plugins"};
+  // the settings app's tabs (the shared canvas tab skeleton) and where each server group of settings is drawn
+  const settingsPanels={general:"settings-general",engines:"settings-engines",federation:"settings-federation",plugins:"settings-plugins",appearance:"settings-appearance"};
+  const settingsGroups={"Runs":"settings-runs","Reviews":"settings-reviews","Limits & Safety":"settings-limits"};
+  const settingsOn=()=>mainView==="settings";
   const engineOptions=(value)=>["codex","claude","antigravity","pi"].map(e=>`<option${e===value?" selected":""}>${e}</option>`).join("");
   function routeRow(from="codex",to="claude") { return `<div class="settings-route"><select aria-label="From engine">${engineOptions(from)}</select><span>→</span><select aria-label="To engine">${engineOptions(to)}</select><button type="button" class="qb" data-remove-route aria-label="Remove route">×</button></div>`; }
   function envOverrideHtml(it){
@@ -1989,11 +1978,12 @@
     if(!r.ok) throw new Error("Could not load Settings");
     if(!u.ok) throw new Error("Could not load usage ledger");
     settingsData=await r.json();
-    for(const [name,id] of Object.entries(settingsPanels)){
-      if(name==="Decisions"||name==="Plugins") continue;
-      const fields=settingsData.groups.filter(g=>g.name===name).flatMap(g=>g.items).map(settingField).join("");
+    const isFed=it=>String(it.key).startsWith("federation.");
+    for(const [name,id] of Object.entries(settingsGroups)){
+      const fields=settingsData.groups.filter(g=>g.name===name).flatMap(g=>g.items).filter(it=>!isFed(it)).map(settingField).join("");
       $(id).innerHTML=fields;
     }
+    drawFederation(settingsData.groups.flatMap(g=>g.items).filter(isFed));
     renderDecisionSettings();
     $("settings-runs").insertAdjacentHTML("afterbegin",`<p id="settings-local-count">${settingsData.local_running} active local runs on this PC</p><p class="who-note" id="settings-runs-note"></p>`);
     const syncRunsSummary=()=>{
@@ -2036,16 +2026,30 @@
       finally{ btn.disabled=false; }
     };
     $("settings-update").onclick=async()=>{try{const d=await post("/api/update-now",{},SLOW_WAIT);$("settings-status").textContent=d.why||d.state;if(d.state==="restarting")setTimeout(()=>location.reload(),3000);}catch(e){$("settings-status").textContent=e.message;}};
-    selectSettingsTab("Runs");
     return pol;
   }
-  setInterval(async()=>{if(!$("who").open)return;try{const r=await fetchWithin("/api/run-settings",{cache:"no-store"},5000);if(r.ok){const d=await r.json();$("settings-local-count").textContent=`${d.local_running} active local runs on this PC`;}}catch(_){}},5000);
-  function selectSettingsTab(name){ for(const [n,id] of Object.entries(settingsPanels)) $(id).hidden=n!==name;
+  setInterval(async()=>{if(!settingsOn())return;try{const r=await fetchWithin("/api/run-settings",{cache:"no-store"},5000);if(r.ok){const d=await r.json();const lc=$("settings-local-count"); if(lc) lc.textContent=`${d.local_running} active local runs on this PC`;}}catch(_){}},5000);
+  // federation tab: this board's role (a setting) and the boards it is federated with (the fleet, as loadFleet keeps it)
+  function drawFederation(items){
+    const box=$("settings-federation"); if(!box) return;
+    const nodes=Array.isArray(fleet.nodes)?fleet.nodes:[];
+    const list=nodes.length?nodes.map(n=>`<li class="fed-node"><b>${esc(n.board||"board")}</b> <span class="who-note">${n.self?"this board":"peer"} · ${n.healthy===false?"unreachable":"connected"}</span></li>`).join(""):`<li class="who-note">No federated boards. Federation is ${esc(fleet.role||"off")} on this board.</li>`;
+    box.innerHTML=`<article class="settings-card"><h3>Fleet federation</h3>`+items.map(settingField).join("")+`</article><article class="settings-card"><h3>Boards</h3><ul class="fed-list">${list}</ul></article>`;
+  }
+  function selectSettingsTab(name){ if(!settingsPanels[name]) name="general";
+    for(const [n,id] of Object.entries(settingsPanels)) $(id).hidden=n!==name;
     document.querySelectorAll("[data-settings-tab]").forEach(b=>{b.setAttribute("aria-selected",String(b.dataset.settingsTab===name)); b.tabIndex=b.dataset.settingsTab===name?0:-1;});
     $("settings-status").classList.remove("err");
-    if(name==="Decisions"&&whoPol) whoFoot();
-    else if(name==="Plugins"){ $("settings-status").textContent="Plugin changes apply immediately."; loadPlugins(); }
+    if(name==="general"&&whoPol) whoFoot();
+    else if(name==="plugins"){ $("settings-status").textContent="Plugin changes apply immediately."; loadPlugins(); }
+    else if(name==="appearance") $("settings-status").textContent="Appearance applies at once and is saved in this browser.";
     else $("settings-status").textContent="Changes apply to the next run.";
+  }
+  // entering the settings view loads the settings (never blocks the page: a failure is said in the status line)
+  async function settingsEnter(){
+    selectSettingsTab(document.querySelector('[data-settings-tab][aria-selected="true"]')?.dataset.settingsTab||"general");
+    try{ await whoOpen(); }
+    catch(err){ const st=$("settings-status"); st.textContent=err.message||String(err); st.classList.add("err"); }
   }
   document.querySelectorAll("[data-settings-tab]").forEach(b=>{
     b.addEventListener("click",()=>selectSettingsTab(b.dataset.settingsTab));
@@ -2204,14 +2208,14 @@
   }
   async function whoOpen(){ const dlg=$("who"), body=$("who-body"); if(!dlg||!body) return;
     whoPol=await settingsOpen(); whoAsk=null; whoLooked=null; whoNote={again:[]};
-    body.innerHTML=""; whoDraw(); if(!dlg.open) dlg.showModal(); body.scrollTop=0; }
+    body.innerHTML=""; whoDraw(); }
   // the line at the bottom always says whether what you see is saved: a request on its way, a change the server
   // refused, a number or a name typed and not entered yet, or everything saved (with the time of the last save)
   const whoState=(saving,note,typing)=>saving ? ["","saving…"] : note.err ? ["err","not saved: "+note.err] : typing ? ["err","not saved yet: press enter"]
     : note.at ? ["ok","saved ✓ "+hm(note.at)] : ["","saved · every change here saves at once"];
   function whoFoot(){ const f=$("who-foot"), body=$("who-body"); if(!f||!body) return;
     const [cls,line]=whoState(whoSaving,whoNote,!!body.querySelector("[data-dirty]")), again=whoSaving?"":whoAgain(whoNote.again);
-    if($("tab-decisions").getAttribute("aria-selected")==="true"){
+    if($("tab-general").getAttribute("aria-selected")==="true"){
       $("settings-status").textContent=line; $("settings-status").classList.toggle("err",cls==="err");
     }
     f.className="who-foot"; f.innerHTML=again?`<span class="who-again">${esc(again)}</span>`:""; }
@@ -2254,12 +2258,7 @@
   { const dlg=$("who"), body=$("who-body");
     if(dlg&&body){
       const cls=(p,id)=>whoAll(p).find(c=>c.id===id)||{};
-      const beside=e=>{ const r=dlg.getBoundingClientRect(); return e.target===dlg&&(e.clientX<r.left||e.clientX>r.right||e.clientY<r.top||e.clientY>r.bottom); };
-      let downBeside=false;
-      dlg.addEventListener("pointerdown",e=>{ downBeside=beside(e); });
-      dlg.addEventListener("close",()=>{ whoAsk=null; const b=$("menu-btn"); if(b) b.focus(); });
       dlg.addEventListener("click",e=>{
-        if(e.target.closest("#who-x")||(downBeside&&beside(e))){ dlg.close(); return; }   // ✕, or a click beside the panel
         const el=e.target.closest("button"), d=el&&el.dataset; if(!el||!body.contains(el)||!whoPol) return;
         whoNote.err=""; whoFoot();                       // an entry that was refused is said until the next thing you do here
         if(d.whoLook!=null) whoLook(el);
@@ -2628,7 +2627,7 @@
     if(!matchMedia("(max-width:820px)").matches) return;
     const pane=$("rchat"); (pane&&!pane.hidden?pane:document.querySelector(".panel")).scrollIntoView({block:"start",behavior});
   }
-  function goHash(){ const h=hashThread(); if(h&&(S.threads[h]||(/^(?:T\d+|[a-f0-9-]{36})$/i.test(h)&&S.tabCounts))){ selectThread(h); revealPhonePanel(); } }
+  function goHash(){ if(location.hash.startsWith("#app/")){ openDeepLink(location.hash); return; } const h=hashThread(); if(h&&(S.threads[h]||(/^(?:T\d+|[a-f0-9-]{36})$/i.test(h)&&S.tabCounts))){ selectThread(h); revealPhonePanel(); } }
   window.addEventListener("hashchange",goHash);
 
   document.addEventListener("click",e=>{ const g=e.target.closest("[data-goto]"); if(!g) return; e.preventDefault(); if(S.threads[g.dataset.goto]){ selectThread(g.dataset.goto); } });
@@ -2656,6 +2655,7 @@
       try{ await scrPost(tid,"/api/stop",{thread:tid},SLOW_WAIT); status(tid+": stopping. it ends its turn first."); }catch(err){ stopAsked.delete(tid); renderTable(); status(err.message,true); } return; }
     const ap=e.target.closest("[data-act-perm]"); if(ap){ e.stopPropagation(); ap.disabled=true; try{ await scrPost(ap.closest("[data-t]")?.dataset.t,"/api/permission",{id:ap.dataset.actPerm,allow:ap.dataset.allow==="1",always:false}); }catch(err){ ap.disabled=false; status(err.message,true); } return; }
     const ao=e.target.closest("[data-act-opt]"); if(ao){ e.stopPropagation(); const t=S.threads[ao.dataset.thread]; const o=t&&(t.options||[])[+ao.dataset.actOpt]; if(!o) return;
+      if(o.deep_link){ followDeepLink(o); return; }
       if(sel!==t.id){ selectThread(t.id); } sendOpt(t.id,o.text||o.label); return; }
     // "decide again" on a waiting row or under an open thread's answer; an older server has no /api/redecide (404)
     const rd=e.target.closest("[data-redecide]"); if(rd){ e.stopPropagation(); const id=rd.dataset.redecide; rd.disabled=true;
@@ -2674,6 +2674,7 @@
     const qb=e.target.closest(".quick .button"); if(qb&&(qb.dataset.i!=null||qb.dataset.oi!=null)){ const t=S.threads[sel]; if(!t) return;
       const m=qb.dataset.oi!=null&&msgById(qb.dataset.mid);
       const o=qb.dataset.oi!=null ? m&&(m.options||[])[+qb.dataset.oi] : (t.options||[])[+qb.dataset.i];
+      if(o&&o.deep_link){ followDeepLink(o); return; }
       if(o) sendOpt(t.id,o.text||o.label); return; }
     const ol=e.target.closest("[data-older]"); if(ol){ loadOlder(ol.dataset.older,ol); return; }
     const dx=e.target.closest("[data-dismiss]"); if(dx){ dismissed.add(dx.dataset.dismiss); saveDismissed(); renderPanel(); return; }
@@ -3069,7 +3070,7 @@
       // message on the card and is never preselected: its short label alone could hide what it sends
       (t.options||[]).forEach((o,i)=>{ if(dropOpt(t,o)||hide.has(i)) return; const mk=optMark(t.id,o.text||o.label);
         const risky=DESTRUCTIVE.test((o.label||"")+" "+(o.text||"")); if((risky||o.gen)&&!mk) warn.push(`“${o.label}” sends: ${o.text||o.label}`);
-        acts.push({grants:o.grants, label:(mk?mk+" ":"")+o.label, title:o.text||o.label, primary:!!o.rec&&!t.complete&&!mk&&!risky&&!o.gen, off:!onBoard||!!mk, path:"/api/send", body:{thread:t.id,text:o.text||o.label,by:"you",via:"button"}}); });
+        acts.push({grants:o.grants, label:(mk?mk+" ":"")+o.label, title:o.text||o.label, primary:!!o.rec&&!t.complete&&!mk&&!risky&&!o.gen, off:!(onBoard||o.deep_link)||!!mk, path:"/api/send", body:{thread:t.id,text:o.text||o.label,by:"you",via:"button"}, ...(o.deep_link?{deep:o}:{})}); });
       // a cloud task's question: no "continue" (the server refuses it), the chat takes the written answer
       if(!acts.length&&onBoard&&!base.orch&&!t.startWhen&&!t.held&&!cloudAsks(t)&&(tab!=="waiting"||(!onHold(t)&&!t.complete))) acts.push({label:"continue", primary:tab!=="waiting", path:"/api/continue", body:{thread:t.id}}); }
     // "open the chat" only when the card has no other button: the thread's id at the card's top already opens it
@@ -3262,6 +3263,7 @@
     const s=scrList.find(x=>x.key===key); if(!s) return false;
     const a=k>=0 ? s.acts[k] : {path:"/api/send",body:{thread:s.tid,text,by:"you",via:"typed"}}; if(!a||a.off) return false;
     if(a.local==="chat"){ selectThread(s.tid); setView("chat"); return true; }
+    if(a.deep){ followDeepLink(a.deep); return true; }
     if(s.state!=="open") return false;
     if(scrPending.has(key)) return false;
     scrPending.add(key); scrActions(scrIndex());
@@ -3832,6 +3834,7 @@ ${note}${d.scorecard?"</details>":""}
     document.querySelectorAll(".stats-tabs [data-stab-go]").forEach(b=>b.setAttribute("aria-selected",String(b.dataset.stabGo===t)));
     const m=$("dash-morning"); if(m) m.hidden=t!=="morning";
     const b=$("dash-body"); if(b) b.hidden=t==="morning";
+    if(dashOn&&location.hash.startsWith("#app/stats")) history.replaceState(null,"","#app/stats/"+(t==="morning"?"morning-report":t));
     dashKeep();
     if(s&&dashOn) s.dispatchEvent(new CustomEvent("dash-tab",{detail:t})); }
   const DASH_REFRESH_MS=700, DASH_REFRESH_MAX=10;
@@ -3919,7 +3922,7 @@ ${note}${d.scorecard?"</details>":""}
       if(ctx||document.querySelector("dialog[open]")) return;
       const go={"1":"boards","2":"threads","3":"stats"}[e.key];
       if(go){ e.preventDefault(); setMainView(go); peek(); return; }
-      if(e.key===","){ const mb=$("menu-btn"); if(!mb) return; e.preventDefault(); mb.click(); mb.focus(); }
+      if(e.key===","){ const mb=$("menu-btn"); if(!mb) return; e.preventDefault(); setMainView(mainView==="settings"?"threads":"settings"); peek(); mb.focus(); }
     });
     let saved=""; try{ saved=localStorage.getItem(MAIN_VIEW_KEY)||""; }catch(_){}
     if(saved==="boards"&&!dashOn) setMainView("boards"); else syncView();
@@ -3948,6 +3951,20 @@ ${note}${d.scorecard?"</details>":""}
           status(`board "${name}": setup thread ${j.thread||j.id||""} started`.trim(),false); }
         catch(err){ say(err.message,true); } finally{ making=false; go.disabled=false; } };
     } }
+  // ---- deep app links: a button may carry deep_link "#app/<app>/<tab>" (board/processes.py). its click opens that canvas app
+  // (boards, threads, stats) and tab in place, with no pop-up and no reply sent, and acks the process's run, which settles
+  // its thread until the next run. the same link in the address opens it too (goHash). stats' "morning-report" is its
+  // "morning" tab; a threads tab is one of its filters
+  const APP_TAB_ALIAS={stats:{"morning-report":"morning"}};
+  function openDeepLink(href){ const m=/^#app\/([a-z0-9][a-z0-9-]*)(?:\/([a-z0-9][a-z0-9-]*))?$/.exec(href||""); if(!m) return false;
+    const app=m[1], tab=(APP_TAB_ALIAS[app]||{})[m[2]]||m[2]||"";
+    if(!["boards","threads","stats"].includes(app)){ status("this board has no app "+app,true); return false; }
+    setMainView(app);
+    if(app==="stats") dashTabSet(tab||"overview");
+    else if(app==="threads"&&tab){ const t=document.querySelector(`.toolbar .threads-tabs .tab[data-f="${CSS.escape(tab)}"]`); if(t) t.click(); }
+    history.replaceState(null,"",href); return true; }
+  function followDeepLink(o){ if(!openDeepLink(o.deep_link)) return;
+    if(o.process) post("/api/processes/"+encodeURIComponent(o.process)+"/ack",{}).catch(err=>status(err.message,true)); }
   // the board page reloads itself when static/index.html, board.js or board.css changes, so an open tab never runs old code.
   // it waits while you're typing, editing a waiting message, selecting text, using the right-click menu or the "who decides" panel.
   let pageSig=null, noPageSig=false;
@@ -3967,7 +3984,7 @@ ${note}${d.scorecard?"</details>":""}
         sig=texts.map(sigOf).join("|"); }
       if(pageSig===null){ pageSig=sig; return; }
       if(sig===pageSig) return;
-      const busy=$("msg").value.trim()||$("q-edit")||ctx||selInConv()||($("who")||{}).open||($("nt")||{}).open;
+      const busy=$("msg").value.trim()||$("q-edit")||ctx||selInConv()||($("who")||{}).hidden===false||($("nt")||{}).open;
       if(busy||(typeof pendingAtt!=="undefined"&&Object.values(pendingAtt).some(list=>list.length))
           ||(typeof sending!=="undefined"&&sending)||(typeof optOnWay!=="undefined"&&optOnWay.size)) return;
       if(sel) history.replaceState(null,"","#"+sel);   // come back to the same thread
@@ -4089,5 +4106,6 @@ ${note}${d.scorecard?"</details>":""}
   let checkPageBusy=false;
   checkPage(); setInterval(checkPage,4000);
   const newsTimer=setInterval(()=>{ if(connected) showNews(); },3000);
+  if(location.hash.startsWith("#app/")) openDeepLink(location.hash);
   connect(); tick();
 })();

@@ -323,6 +323,43 @@ def test_a_node_seeds_its_existing_threads_as_changes_once(tmp_path, monkeypatch
         rt.stop()
 
 
+def test_role_switch_reloads_directory_and_excludes_self(fleet):
+    post, _ = fleet
+    path = "/api/federation/role"
+    raw = json.loads(config.SETTINGS_FILE.read_text())
+    section = raw["federation"]
+    section["board_id"] = "other"
+    section["peers"]["other"] = section["peers"].pop(NODE)
+    config.SETTINGS_FILE.write_text(json.dumps(raw))
+    assert post(path, {"role": "master"})[0] == 400
+    assert post(path, {"role": "invalid"})[0] == 400
+    assert post(path, {"role": "master"}, agent="T5")[0] == 403
+    assert federation.active_runtime() is None
+    section["peers"][NODE] = section["peers"]["other"]
+    config.SETTINGS_FILE.write_text(json.dumps(raw))
+    assert post(path, {"role": "master"}) == (200, {"role": "master"})
+    rt = federation.active_runtime()
+    assert rt.cfg.board_id == "other" and set(rt.cfg.peers) == {NODE}
+    assert post(path, {"role": "peer"}) == (200, {"role": "node"})
+    assert federation.active_runtime().cfg.emits_changes
+    assert federation.load_config().role == "node"
+    assert post("/api/threads/place", {"board": NODE, "first_message": "x"})[0] == 409
+
+
+def test_role_rejects_bad_port_without_replacing_master(fleet):
+    post, _ = fleet
+    path = "/api/federation/role"
+    assert post(path, {"role": "master"})[0] == 200
+    rt = federation.active_runtime()
+    assert post(path, {"role": "master"})[0] == 200
+    assert federation.active_runtime() is rt
+    raw = json.loads(config.SETTINGS_FILE.read_text())
+    raw["federation"]["remote_port"] = 65536
+    config.SETTINGS_FILE.write_text(json.dumps(raw))
+    assert post(path, {"role": "peer"})[0] == 400
+    assert federation.active_runtime() is rt
+    assert federation.load_config().runs_master
+
 @pytest.mark.parametrize("fleet", [[NODE, "node-b"]], indirect=True)
 def test_signed_dispatch_retry_load_steer_and_cancel(fleet, tmp_path):
     post, first = fleet
@@ -375,3 +412,43 @@ def test_signed_dispatch_retry_load_steer_and_cancel(fleet, tmp_path):
     assert row["status"] == "need" and row["stopped"]
     assert _node_db(first).read_state()["threads"][tid]["hold"]["stop"]
     assert not any(m["state"] == "queued" for m in messages())
+
+
+@pytest.mark.parametrize("fleet", [[NODE, "node-b"]], indirect=True)
+def test_explicit_peer_dispatch_retry_and_force_stop(fleet, tmp_path):
+    post, first = fleet
+    _switch(post, "master")
+    assert _wait(lambda: _fleet_view(post)["summary"]["boards_healthy"] == 3)
+    path = "/api/federation/peers/node-b/threads"
+    task = {"request_id": "explicit", "text": "inspect the build"}
+    code, placed = post(path, task)
+    assert code == 202 and placed["board"] == "node-b"
+    tid = placed["thread"]
+    code, retry = post(path, task)
+    assert code == 202 and retry["delivery_id"] == placed["delivery_id"]
+    assert retry["thread"] == tid
+
+    def mirrored():
+        return next((r for r in post.request(path)[1]["threads"] if r["thread"] == tid), None)
+
+    assert _wait(mirrored)["status"] == "open"
+    target = _node_db(tmp_path / "node-b")
+    state = target.read_state()
+    assert [m["text"] for m in state["messages"] if m["thread"] == tid] == [task["text"]]
+    assert tid not in _node_db(first).read_state()["threads"]
+    assert post(f"{path}/{tid}/force-stop", {"request_id": "explicit-stop"})[0] == 202
+    assert _wait(lambda: mirrored()["stopped"])
+    assert target.read_state()["threads"][tid]["hold"]["stop"]
+
+
+def test_failed_cloud_probe_is_visible_and_blocks_placement(fleet):
+    post, _ = fleet
+    _switch(post, "master")
+    runtime = federation.active_runtime()
+    assert runtime is not None
+    probe = {"healthy": False, "diagnostic": "Refresh OAuth"}
+    runtime.quota.ingest_peer_digest(NODE, {"cloud_claude": probe})
+    node = next(n for n in federation.fleet_view()["nodes"] if n["board"] == NODE)
+    assert node["quota"]["cloud_claude"] == probe
+    with pytest.raises(federation.PlacementError, match="Cloud Claude"):
+        federation.place_on_node(NODE, "report", "write a report")
