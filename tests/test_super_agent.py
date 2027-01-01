@@ -315,3 +315,205 @@ class TestSuperFederatedRollup(unittest.TestCase):
         roll = super_agent._safe_fleet_rollup()
         self.assertNotIn("federated_role", roll)
         self.assertEqual(set(roll) & {"total", "healthy", "unhealthy"}, {"total", "healthy", "unhealthy"})
+
+
+class TestSuperPrimaryChannel(unittest.TestCase):
+    """Orchestrator-only intake, critical-only user feed, 1..N spawning, routine Needs You settlement and the durable
+    user <-> Super chat, over real HTTP and the real SQLite store."""
+
+    def setUp(self):
+        TestSuperAgent.setUp(self)
+
+    # -- 1. orchestrator-only inbox
+    def test_inbox_takes_orchestrators_and_refuses_worker_threads(self):
+        scoped = multi_orch.spawn_scoped([], summary="pool", allow_empty_scope=True)
+        oid = scoped["orch_id"]
+        before = store.state["superAgent"].get("noiseFilteredTotal", 0)
+
+        code, out = _post("/api/super/inbox", {"message": "batch 3 of 5 green", "kind": "progress"}, agent="ORCH", cookie=False)
+        self.assertEqual(code, 200, out)
+        self.assertEqual(out["sender"], "ORCH")
+        self.assertFalse(out["escalated"])
+
+        code, out = _post("/api/super/inbox", {"message": "scope is idle", "severity": "warning"}, agent=oid, cookie=False)
+        self.assertEqual(code, 200, out)
+        self.assertEqual(out["sender"], oid)
+
+        code, out = _post("/api/super/inbox", {"message": "let me talk to Super"}, agent="T03", cookie=False)
+        self.assertEqual(code, 403, out)
+        self.assertIn("never directly from worker threads", out["error"])
+        # ORCH cannot launder a worker thread's message either, and the page cannot name a worker as sender.
+        code, _ = _post("/api/super/inbox", {"sender": "T03", "message": "relayed"}, agent="ORCH", cookie=False)
+        self.assertEqual(code, 403)
+        code, _ = _post("/api/super/inbox", {"sender": "T42", "message": "from the page"})
+        self.assertEqual(code, 403)
+        with self.assertRaises(PermissionError):
+            super_agent.ingest_orchestrator_message("T01", "direct")
+
+        box = store.state["superAgent"]
+        self.assertEqual(box["noiseFilteredTotal"], before + 2, "routine reports only count as noise")
+        self.assertEqual([i["sender"] for i in box["orchInbox"]], ["ORCH", oid])
+        self.assertFalse(any(i.get("kind") == "escalation" for i in box["feed"]), "routine reports never reach the user")
+
+        code, out = _post("/api/super/inbox", {"sender": oid, "message": "production deploy failed twice",
+                                               "kind": "deploy_failed", "severity": "critical", "refs": {"thread_id": "T03"}})
+        self.assertEqual(code, 200, out)
+        self.assertTrue(out["escalated"])
+        esc = [i for i in store.state["superAgent"]["feed"] if i["kind"] == "escalation"]
+        self.assertEqual(len(esc), 1)
+        self.assertEqual(esc[0]["tier"], 2)
+        self.assertIn("production deploy failed twice", esc[0]["message"])
+
+        # the inbox is kept in board.db
+        store.save_and_push()
+        reloaded = store.board_store().read_state()
+        self.assertEqual(len(reloaded["superAgent"]["orchInbox"]), 3)
+
+    # -- 2. critical-only feed
+    def test_feed_critical_only_returns_only_tier2_escalations(self):
+        super_agent.tick(force_digest=True)
+        super_agent.ingest_orchestrator_message("ORCH", "quota exhausted on every engine", severity="critical")
+        super_agent.ingest_orchestrator_message("ORCH", "routine progress", severity="info")
+        code, full, _ = _post.request("/api/super/feed?limit=50")
+        self.assertEqual(code, 200)
+        self.assertTrue(any(i["kind"] == "digest" for i in full["feed"]))
+        self.assertIn("needs_you_triage", full)
+        self.assertGreaterEqual(full["critical_count"], 1)
+        code, crit, _ = _post.request("/api/super/feed?critical_only=1&limit=50")
+        self.assertEqual(code, 200, crit)
+        self.assertTrue(crit["feed"])
+        for item in crit["feed"]:
+            self.assertEqual(item["tier"], 2)
+            self.assertNotEqual(item["kind"], "digest")
+        self.assertEqual(crit["critical_count"], len(crit["feed"]))
+
+    # -- 3. spawning 50 orchestrators, local and cloud
+    def test_spawning_fifty_orchestrators_local_and_cloud(self):
+        self.assertGreaterEqual(multi_orch.MAX_ACTIVE_SCOPED, 64)
+        code, out = _post("/api/super/orchestrators/spawn", {"count": 25, "cloud": True, "engine": "claude",
+                                                             "tags": ["Fleet", "wave-1"], "capability_profile": "code"})
+        self.assertEqual(code, 200, out)
+        code2, out2 = _post("/api/super/orchestrators/spawn", {"count": 25, "cloud": False, "capability_profile": "review",
+                                                               "summary": "local review pool"})
+        self.assertEqual(code2, 200, out2)
+        made = out["orchestrators"] + out2["orchestrators"]
+        self.assertEqual(len(made), 50)
+        self.assertEqual(len({o["orch_id"] for o in made}), 50)
+        for o in out["orchestrators"]:
+            self.assertEqual((o["where"], o["cloud"], o["engine"], o["tags"], o["capability_profile"]),
+                             ("cloud", True, "claude", ["fleet", "wave-1"], "code"))
+        for o in out2["orchestrators"]:
+            self.assertEqual((o["where"], o["cloud"], o["capability_profile"]), ("local", False, "review"))
+        self.assertEqual(out2["summary"]["active_scoped"], 50)
+        self.assertEqual(out2["summary"]["cloud"], 25)
+        listed = multi_orch.list_orchestrators(include_retired=False)
+        self.assertEqual(sum(1 for o in listed if o["role"] == "batch"), 50)
+        # a batch that would pass the cap is refused whole; a bad profile is a 400
+        code3, out3 = _post("/api/super/orchestrators/spawn", {"count": multi_orch.active_cap() - 49})
+        self.assertEqual(code3, 409, out3)
+        self.assertEqual(multi_orch.active_scoped_count(), 50)
+        code4, _ = _post("/api/super/orchestrators/spawn", {"count": 1, "capability_profile": "root"})
+        self.assertEqual(code4, 400)
+        # the older route takes the new fields too, and a worker thread may not use Super's spawn
+        code5, out5 = _post("/api/orchestrators/spawn", {"scope_thread_ids": [], "allow_empty_scope": True, "cloud": True,
+                                                         "model": "claude-sonnet", "tags": "a,b"})
+        self.assertEqual(code5, 200, out5)
+        self.assertEqual((out5["orchestrator"]["where"], out5["orchestrator"]["tags"]), ("cloud", ["a", "b"]))
+        code6, _ = _post("/api/super/orchestrators/spawn", {"count": 1}, agent="T03", cookie=False)
+        self.assertEqual(code6, 403)
+
+    # -- 4. routine Needs You settlement
+    def _needs_you_board(self):
+        now = store.now()
+        repo = store.board_store()
+        with store.lock:
+            th = store.state["threads"]
+            base = {"status": "need", "run": "idle", "needs": "", "options": [], "complete": True, "kind": "work"}
+            th["T10"] = {**base, "id": "T10", "title": "routine finished A"}
+            th["T11"] = {**base, "id": "T11", "title": "waits on a permission"}
+            th["T12"] = {**base, "id": "T12", "title": "asks the user", "needs": "Which database should I use?",
+                         "lastDecision": {"kind": "ask-user", "at": now}}
+            th["T13"] = {**base, "id": "T13", "title": "has an escalation card"}
+            th["T14"] = {**base, "id": "T14", "title": "routine finished B"}
+            for tid in ("T10", "T11", "T12", "T13", "T14"):
+                store.state["messages"].append({"id": f"m_{tid}", "thread": tid, "state": "answered", "text": "go",
+                                                "answer": "DONE: finished.", "summary": "finished", "at": now})
+            store.state["permissions"].append({"id": "perm_t11", "thread": "T11", "state": "waiting", "tool": "Bash",
+                                               "rule": "deploy"})
+        repo.upsert_result_card({"card_id": "rc-t13", "thread_id": "T13", "turn_id": "turn-1", "kind": "escalation",
+                                 "title": "needs a human", "summary": "x", "status": "open", "artifacts": [],
+                                 "actions": [], "created_at": now})
+        card = result_cards.record_turn_card("T10", store.state["threads"]["T10"],
+                                             {"id": "m_T10", "thread": "T10", "state": "answered", "answer": "finished"})
+        return card
+
+    def test_routine_needs_you_is_a_counterfactual_in_shadow_and_settled_in_active(self):
+        card = self._needs_you_board()
+        tri = super_agent.aggregate_state()["needs_you_triage"]
+        self.assertEqual(tri["routine_ids"], ["T10", "T14"])
+        self.assertEqual(tri["total_need"], 6)                     # T03 + T10..T14
+        self.assertEqual(tri["real_escalations"], 4)
+
+        res = super_agent.tick()
+        self.assertEqual(res["mode"], "shadow")
+        cf = [c for c in res["counterfactuals"] if c["action"] == "settle_routine_needs_you"]
+        self.assertEqual(sorted(c["target"] for c in cf), ["T10", "T14"])
+        self.assertTrue(all(c["would_execute"] and c["would_suppress_from_needs_you"] for c in cf))
+        self.assertEqual(store.state["threads"]["T10"]["status"], "need", "shadow mode closes nothing")
+
+        super_agent.set_mode("active")
+        res = super_agent.tick()
+        settled = sorted(e["target"] for e in res["executed"] if e["action"] == "settle_routine_needs_you")
+        self.assertEqual(settled, ["T10", "T14"])
+        for tid in ("T10", "T14"):
+            t = store.state["threads"][tid]
+            self.assertEqual((t["status"], t["outcome"], t["doneBy"]), ("done", "accepted", "super"))
+        for tid in ("T03", "T11", "T12", "T13"):
+            self.assertEqual(store.state["threads"][tid]["status"], "need", f"{tid} is a real escalation")
+        self.assertIsNotNone(card)
+        self.assertEqual(card["kind"], "turn_result")
+        self.assertEqual(result_cards.get_card(card["card_id"])["status"], "settled")
+        self.assertEqual(result_cards.get_card("rc-t13")["status"], "open")
+        self.assertEqual(store.state["superAgent"]["settledNeedsYouTotal"], 2)
+        self.assertTrue(any(d.get("decision") == "super-settle-needs-you" for d in store.recent_decisions("T10", 20)))
+        code, feed, _ = _post.request("/api/super/feed")
+        self.assertEqual(feed["needs_you_triage"]["routine_settleable"], 0)
+        self.assertEqual(feed["needs_you_triage"]["settled_by_super_total"], 2)
+
+    # -- 5. durable chat
+    def test_chat_is_durable_and_hides_orchestrator_chatter(self):
+        store.log_decision({"thread": "ORCH", "decision": "events", "source": "rule", "message": "Events (board, 10:00)"})
+        super_agent.ingest_orchestrator_message("ORCH", "Review round 4 started", kind="review-round")
+        code, out = _post("/api/super/chat", {"text": "status"})
+        self.assertEqual(code, 200, out)
+        self.assertTrue(out["ok"])
+        self.assertIn("working", out["reply"])
+        code, out = _post("/api/super/chat", {"text": "spawn 2 cloud orchestrators"})
+        self.assertEqual(code, 200, out)
+        self.assertIn("Spawned 2 cloud", out["reply"])
+        self.assertEqual(out["chat"]["orchestrators_summary"]["cloud"], 2)
+        code, out = _post("/api/super/chat", {"text": "go active"})
+        self.assertEqual(super_agent.get_mode(), "active")
+        code, bad = _post("/api/super/chat", {"text": "   "})
+        self.assertEqual(code, 400)
+        code, _ = _post("/api/super/chat", {"text": "hi"}, agent="T03", cookie=False)
+        self.assertEqual(code, 403)
+
+        # reload from SQLite: the conversation comes back
+        store.save_and_push()
+        reloaded = store.board_store().read_state()
+        with store.lock:
+            store.state["superAgent"] = reloaded["superAgent"]
+        code, chat, _ = _post.request("/api/super/chat")
+        self.assertEqual(code, 200, chat)
+        texts = [m["text"] for m in chat["messages"]]
+        self.assertEqual([m["role"] for m in chat["messages"]], ["user", "super"] * 3)
+        self.assertEqual(texts[0], "status")
+        self.assertEqual(chat["mode"], "active")
+        self.assertGreaterEqual(chat["noise_filtered"], 1)
+        joined = " ".join(texts).lower()
+        for chatter in ("events (board", "review round 4"):
+            self.assertNotIn(chatter, joined)
+        for key in ("critical_alerts", "needs_you_triage", "orchestrators_summary"):
+            self.assertIn(key, chat)
+        self.assertLessEqual(len(super_agent.get_chat(limit=1000)["messages"]), super_agent.MAX_CHAT_TURNS)

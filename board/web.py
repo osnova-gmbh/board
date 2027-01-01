@@ -176,7 +176,7 @@ AGENT_PATHS = {"/api/orch/view", "/api/send", "/api/threads/new", "/api/threads/
                "/api/threads/hold", "/api/threads/release", "/api/policy/repo-rules", "/api/threads/start-when",
                "/api/threads/wait", "/api/threads/cloud", "/api/threads/engine", "/api/threads/batch", "/api/threads/review-limit",
                "/api/threads/discard", "/api/stats/baseline", "/api/threads/follow-ups", "/api/threads/covered", "/api/control",
-               "/api/orchestrators/spawn", "/api/threads/tags",
+               "/api/orchestrators/spawn", "/api/threads/tags", "/api/super/inbox",
                "/api/metrics/feedback/evaluate"}
 _THREAD_CARDS_RE = re.compile(r"^/api/threads/([^/]+)/cards$")
 _THREAD_TAGS_RE = re.compile(r"^/api/threads/([^/]+)/tags$")
@@ -203,6 +203,9 @@ RELAY_ACTIONS = frozenset({
     "/api/threads/tags",                               # set, add or remove a thread's project tags
     "/api/super/tick",                                 # run a Super supervisor cycle
     "/api/super/mode",                                 # switch Super supervisor mode (shadow/active)
+    "/api/super/inbox",                                # report to Super as an orchestrator (or the board)
+    "/api/super/chat",                                 # write to Super in the primary channel
+    "/api/super/orchestrators/spawn",                  # have Super spawn 1..N local or cloud orchestrators
     "/api/supervisor/handover/check",                  # evaluate supervisor handover readiness
     "/api/supervisor/handover/trigger",                # trigger supervisor handover and acquire lock
     "/api/metrics/feedback/evaluate",                  # run the post-release metrics evaluation
@@ -811,6 +814,35 @@ class H(BaseHTTPRequestHandler):
         self._relayed = via
         return ""
 
+    def _super_inbox(self, body: dict[str, Any]) -> None:
+        """POST /api/super/inbox {"sender", "message", "kind", "severity", "refs"}: an orchestrator reports to Super.
+        The page and a signed relay name the sender; ORCH's own run may report as ORCH or for a scoped orchestrator
+        (which has no loop of its own yet); a scoped orchestrator's run only as itself. A worker thread gets 403."""
+        named = str(body.get("sender") or body.get("sender_id") or "").strip()
+        if self._page_or_supervisor():
+            sender = named or "BOARD"
+        else:
+            who = self._agent()
+            if who == "ORCH":
+                sender = named or "ORCH"
+            elif who and super_agent.orchestrator_sender(who) == who and who not in ("ORCH", "BOARD"):
+                sender = who
+                if named and named != who:
+                    return self._json(403, {"error": super_agent.INBOX_REFUSAL})
+            else:
+                self._agent_refused(who or "", ("a worker thread" if who else "a caller the board can't name")
+                                    + " tried to report to Super at")
+                return self._json(403, {"error": super_agent.INBOX_REFUSAL})
+        try:
+            res = super_agent.ingest_orchestrator_message(
+                sender, body.get("message"), kind=str(body.get("kind") or "report"),
+                severity=str(body.get("severity") or "info"), refs=body.get("refs"))
+        except PermissionError as exc:
+            return self._json(403, {"error": str(exc)})
+        except ValueError as exc:
+            return self._json(400, {"error": str(exc)})
+        return self._json(200, {"ok": True, **res})
+
     def _agent_refused(self, tid: str, what: str) -> None:
         msg = textrules.short(f"{what} {self.path.split('?', 1)[0]}", 160)
         # the same caller refused for the same thing again is one entry an hour (a stale process asked 219 times)
@@ -1318,7 +1350,16 @@ class H(BaseHTTPRequestHandler):
                 if tier_val not in (0, 1, 2):
                     return self._json(400, {"error": "tier must be 0, 1, or 2"})
             inc_cf = (pq.get("include_counterfactuals") or ["1"])[0].lower() not in ("0", "false", "no")
-            self._json(200, super_agent.get_feed(limit=limit, tier=tier_val, include_counterfactuals=inc_cf))
+            critical_only = (pq.get("critical_only") or ["0"])[0].lower() in ("1", "true", "yes")
+            self._json(200, super_agent.get_feed(limit=limit, tier=tier_val, include_counterfactuals=inc_cf,
+                                                 critical_only=critical_only))
+        elif url.path == "/api/super/chat":
+            pq = parse_qs(url.query)
+            try:
+                limit = int((pq.get("limit") or ["50"])[0])
+            except ValueError:
+                return self._json(400, {"error": "limit must be an integer"})
+            self._json(200, super_agent.get_chat(limit=limit))
         elif url.path == "/api/supervisor/handover":
             pq = parse_qs(url.query)
             engine = (pq.get("engine") or [""])[0].strip()
@@ -4005,6 +4046,12 @@ class H(BaseHTTPRequestHandler):
                     scope_repos=body.get("scope_repos"),
                     orch_id=str(body.get("orch_id") or ""),
                     actor=self._creator(),
+                    cloud=body.get("cloud", False),
+                    engine=body.get("engine") or "",
+                    model=body.get("model") or "",
+                    tags=body.get("tags"),
+                    capability_profile=body.get("capability_profile") or "",
+                    allow_empty_scope=body.get("allow_empty_scope") is True,
                 )
             except multi_orch.ScopeConflictError as exc:
                 return self._json(409, {"error": str(exc), "conflicts": exc.conflicts})
@@ -4025,6 +4072,35 @@ class H(BaseHTTPRequestHandler):
             except ValueError as exc:
                 return self._json(400, {"error": str(exc)})
             return self._json(200, {"ok": True, "orchestrator": retired})
+        if self.path == "/api/super/inbox":
+            return self._super_inbox(body)
+        if self.path == "/api/super/chat":
+            if not self._page_or_supervisor():
+                return self._json(403, {"error": "only the board page or a signed supervisor writes to Super"})
+            try:
+                return self._json(200, super_agent.post_chat(body.get("text"), actor=self._creator()))
+            except ValueError as exc:
+                return self._json(400, {"error": str(exc)})
+        if self.path == "/api/super/orchestrators/spawn":
+            if not self._page_or_supervisor():
+                return self._json(403, {"error": "only the board page or a signed supervisor has Super spawn orchestrators"})
+            raw_count = body.get("count", 1)
+            if isinstance(raw_count, bool) or not isinstance(raw_count, int):
+                return self._json(400, {"error": "count must be an integer"})
+            try:
+                made = super_agent.spawn_orchestrators(
+                    raw_count, specs=body.get("specs"), cloud=body.get("cloud", False),
+                    engine=body.get("engine") or "", model=body.get("model") or "",
+                    summary=str(body.get("summary") or ""), tags=body.get("tags"),
+                    capability_profile=body.get("capability_profile") or "", actor=self._creator())
+            except multi_orch.ScopeConflictError as exc:
+                return self._json(409, {"error": str(exc), "conflicts": exc.conflicts})
+            except multi_orch.OrchestratorCapError as exc:
+                return self._json(409, {"error": str(exc)})
+            except ValueError as exc:
+                return self._json(400, {"error": str(exc)})
+            return self._json(200, {"ok": True, "count": len(made), "orchestrators": made,
+                                    "summary": super_agent.orchestrators_summary()})
         if self.path == "/api/super/tick":
             if not self._page_or_supervisor():
                 return self._json(403, {"error": "only the board page or a signed supervisor triggers Super ticks"})
