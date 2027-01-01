@@ -902,7 +902,7 @@ def test_settings_four_tabs_persist(tmp_path, viewport_width):
             boxes = []
             for tab, slug in (("engines", "limits"), ("general", "decisions"), ("federation", "federation"), ("appearance", "appearance")):
                 page.get_by_role("tab", name=tab, exact=True).click()
-                page.locator(".settings-content").evaluate("el => el.scrollTop = 0")
+                page.evaluate("window.scrollTo(0, 0)")
                 assert page.locator("#who").evaluate("el => el.scrollWidth <= el.clientWidth")
                 box = page.locator("#who").bounding_box()
                 assert box is not None
@@ -987,6 +987,7 @@ def test_settings_trunk_reconcile_env_override_hint(tmp_path, viewport_width):
         page.goto(url)
         page.locator("#menu-btn").click()
         expect(page.get_by_role("dialog", name="Settings", exact=True)).to_be_visible(timeout=5000)
+        page.get_by_role("tab", name="engines", exact=True).click()
 
         reconcile_input = page.get_by_label("Trunk reconcile interval (minutes; 0 = off)", exact=True)
         expect(reconcile_input).to_have_value("15")
@@ -1491,8 +1492,8 @@ def test_theme_surfaces_and_persistence(tmp_path, tmp_path_factory, width, heigh
         assert page.locator(".panel").evaluate("el=>getComputedStyle(el).backgroundColor") == "rgb(251, 250, 245)"
         # the theme lives in the settings app's appearance tab: no moon or sun on the toolbar
         expect(page.locator(".toolbar #theme-toggle")).to_have_count(0)
-        open_appearance(page)
         for theme in ("light", "dark"):
+            open_appearance(page)
             if theme == "dark":
                 page.get_by_role("button", name="Switch to dark version", exact=True).click()
             label = f"Switch to {'dark' if theme == 'light' else 'light'} version"
@@ -1531,6 +1532,7 @@ def test_theme_surfaces_and_persistence(tmp_path, tmp_path_factory, width, heigh
                 if theme == "dark":
                     contrasts.extend(theme_contrast(page, selector, minimum))
 
+            page.locator("#view-threads").click()
             for tab in ("working", "paused", "waiting", "done", "all", "need"):
                 page.locator(f'[data-f="{tab}"]').click()
                 expect(page.locator(f'[data-f="{tab}"]')).to_have_attribute("aria-selected", "true")
@@ -2975,7 +2977,7 @@ def test_panel_engine_switch_control(tmp_path):
         capture(page, [], "panel-engine-switch-dark.png", "rail dark")
 
         # Screens view keeps #scr-feed focus outline clean.
-        page.locator("#theme-toggle").click()
+        toggle_theme(page)
         page.locator("#panel-view").click()
         expect(page.locator("#scr-feed")).to_be_visible()
         page.locator("#scr-feed").focus()
@@ -3134,14 +3136,14 @@ def test_waiting_tab_release_hold_and_warned_run_all(tmp_path):
         expect(page.locator('#rows tr[data-t="T_WAIT_FOR"]')).to_have_count(1)
 
         # Dark theme check on Run All confirmation dialog (cancel again leaves untouched).
-        page.locator("#theme-toggle").click()
+        toggle_theme(page)
         run_btn.click()
         expect(dlg).to_be_visible()
         capture(page, screenshots, "waiting-run-all-confirm-dark.png", "waiting confirm dark")
         page.locator("#run-all-cancel").click()
         expect(dlg).to_be_hidden()
         assert run_all_requests == []
-        page.locator("#theme-toggle").click()
+        toggle_theme(page)
 
         # 3. Run All -> Confirm: sends confirmed request and force-starts startWhen and waitFor threads.
         run_btn.click()

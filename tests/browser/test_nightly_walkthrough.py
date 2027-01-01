@@ -136,10 +136,10 @@ def test_nightly_low_res_full_app_walkthrough(tmp_path: Path) -> None:
             dialog = page.locator("#who")
             expect(dialog).to_be_visible()
             for tab_id, panel_id in (
-                ("tab-runs", "settings-runs"),
-                ("tab-reviews", "settings-reviews"),
-                ("tab-limits", "settings-limits"),
-                ("tab-decisions", "settings-decisions"),
+                ("tab-engines", "settings-runs"),
+                ("tab-general", "settings-decisions"),
+                ("tab-federation", "settings-federation"),
+                ("tab-appearance", "settings-appearance"),
             ):
                 page.locator(f"#{tab_id}").click()
                 expect(page.locator(f"#{tab_id}")).to_have_attribute("aria-selected", "true")
