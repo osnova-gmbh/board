@@ -67,6 +67,7 @@ _STRIP_REQUEST_HEADERS = _HOP_BY_HOP_HEADERS | frozenset({
     "authorization",
     "host",
     "x-keyhole-lease",
+    "x-keyhole-thread",
     "x-keyhole-target",
 })
 _STRIP_RESPONSE_HEADERS = _HOP_BY_HOP_HEADERS | frozenset({
@@ -445,6 +446,8 @@ class SecretResolver:
                 source = self._vault_factory(vault_name)
                 self._vaults[vault_name] = source
         try:
+            if isinstance(source, fleet_secrets.KeyVaultSource):
+                return source.get_active(secret_name)
             return source.get(secret_name)
         except fleet_secrets.FleetSecretsError as exc:
             raise SecretResolutionError(f"vault resolution failed for akv://{vault_name}/{secret_name}: {exc}") from None
@@ -674,7 +677,7 @@ class KeyholeProxy:
         host_resolver: HostResolver | None = None,
     ) -> None:
         self.store = store
-        self.resolver = resolver or SecretResolver()
+        self.resolver = resolver or SecretResolver(cache_ttl_s=0)
         self.audit_log_path = audit_log_path
         self.upstream_timeout_s = max(0.5, float(upstream_timeout_s))
         self.ssl_context = ssl_context
@@ -819,6 +822,10 @@ class KeyholeProxy:
         principal_id = str(grant["principal_id"])
         grant_id = str(grant["grant_id"])
         resource_id = str(grant["resource_id"])
+
+        claimed = lowered_headers.get("x-keyhole-thread")
+        if claimed is not None and claimed != principal_id:
+            return self._json_error(403, "thread_mismatch", "lease belongs to another thread")
 
         if grant.get("status") != "active" or grant.get("revoked_at"):
             self._audit(
@@ -1138,7 +1145,7 @@ class KeyholeProxy:
         # 7. Resolve secret ONLY after all authorization & allowlist gates pass.
         try:
             secret = self.resolver.resolve(str(resource["secret_ref"]))
-        except (SecretResolutionError, resources.ResourceValidationError) as exc:
+        except (SecretResolutionError, resources.ResourceValidationError):
             self._audit(
                 req_id=req_id,
                 principal_id=principal_id,
@@ -1148,7 +1155,7 @@ class KeyholeProxy:
                 method=upper_method,
                 path_template=target_path,
                 decision="error",
-                deny_reason=f"secret_resolution_failed: {exc}",
+                deny_reason="secret_resolution_failed",
                 policy_rule_id=decision.rule_id,
                 latency_ms=(time.perf_counter() - started) * 1000,
             )
@@ -1566,7 +1573,7 @@ def start_if_enabled() -> KeyholeServer | None:
             port = cfg.get("port")
             port = port if isinstance(port, int) and not isinstance(port, bool) and 0 < port < 65536 else 0
             audit = config.DATA / "runtime" / "keyhole-audit.jsonl"
-            proxy = KeyholeProxy(repo, SecretResolver(), audit_log_path=audit)
+            proxy = KeyholeProxy(repo, audit_log_path=audit)
             if port or _ThreadingUnixKeyholeServer is None:
                 host = str(cfg.get("host") or "127.0.0.1")
                 server = KeyholeServer(proxy, host=host, port=port)
