@@ -944,6 +944,18 @@ class H(BaseHTTPRequestHandler):
                             "via": "mobile:" + identity, "message": method})
         return True
 
+    def _routes(self, body: dict[str, Any] | None = None):
+        import sqlite3
+        from . import routes
+        try:
+            return self._json(200, routes.view(body))
+        except KeyError:
+            return self._json(404, {"error": "Route not found"})
+        except ValueError as exc:
+            return self._json(400, {"error": str(exc)})
+        except sqlite3.Error:
+            return self._json(503, {"error": "Routes unavailable. Try again."})
+
     def do_GET(self):
         self._received = time.perf_counter()
         if quiet.RESTARTING.is_set():
@@ -1321,6 +1333,8 @@ class H(BaseHTTPRequestHandler):
         elif url.path == "/api/session-attach":
             # Attach to a session that runs (or ran) without a window: the page's and mobile's only (never AGENT_READS)
             return self._session_attach_get(url)
+        elif url.path == "/api/plugins/routes":
+            return self._routes()
         elif url.path == "/api/plugins":
             from . import plugins
             pq = parse_qs(url.query)
@@ -2486,6 +2500,8 @@ class H(BaseHTTPRequestHandler):
             except Exception as e:
                 return self._json(500, {"error": f"storage cleanup failed: {type(e).__name__}"})
             return self._json(200, report)
+        if self.path == "/api/plugins/routes":
+            return self._routes(body)
         if self.path == "/api/plugins/toggle":
             from . import plugins
             pid = body.get("id")
