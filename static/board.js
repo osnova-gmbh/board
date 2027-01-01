@@ -2735,19 +2735,27 @@
     if(!force&&key===convDrawn&&conv.childElementCount) return;
     convDrawn=key; conv.innerHTML=html; conv.scrollTop=conv.scrollHeight;
   }
+  // Messages written while Super is still answering queue up here and go out one by one, in the order typed:
+  // the box clears at once, so the user keeps typing short follow-ups without waiting or losing any.
+  const superQueue=[];
   async function sendSuper(text,fromBox){
     text=(text||"").trim();
     if(!text){ status("type a message for Super first",true); return; }
-    if(sending){ status("still sending your last message: a moment.",true); return; }
-    const typed=fromBox?$("msg").value:null;
-    sending=true; $("orb").dataset.state="sending"; status("sending to Super…");
+    if(fromBox){ const ta=$("msg"); if(ta.value.trim()===text){ ta.value=""; delete drafts.SUPER; saveDrafts(); } }
+    if(sending){ superQueue.push(text); status("queued ("+superQueue.length+"): Super answers in order."); return; }
+    sending=true;
     try{
-      const j=await post("/api/super/chat",{text},20000);
-      if(j&&j.chat){ superChat=j.chat; superChatAt=Date.now(); if(j.chat.mode==="shadow"||j.chat.mode==="active"){ superMode=j.chat.mode; updateSuperPill(); } }
-      const ta=$("msg"); if(fromBox&&ta.value===typed){ ta.value=""; delete drafts.SUPER; saveDrafts(); }
+      for(let next=text; next!==undefined; next=superQueue.shift()){
+        $("orb").dataset.state="sending"; status("sending to Super…"+(superQueue.length?" ("+superQueue.length+" queued)":""));
+        try{
+          const j=await post("/api/super/chat",{text:next},20000);
+          if(j&&j.chat){ superChat=j.chat; superChatAt=Date.now(); if(j.chat.mode==="shadow"||j.chat.mode==="active"){ superMode=j.chat.mode; updateSuperPill(); } }
+          convDrawn=""; renderPanel();
+        }catch(e){ status(e.message||String(e),true); superQueue.length=0; $("orb").dataset.state="idle"; return; }
+      }
       $("orb").dataset.state="sent"; status("Super answered.");
       setTimeout(()=>{ $("orb").dataset.state="idle"; },1500);
-    }catch(e){ $("orb").dataset.state="idle"; status(e.message||String(e),true); }
+    }
     finally{ sending=false; convDrawn=""; renderPanel(); }
   }
   async function spawnFromDrawer(btn){

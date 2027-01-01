@@ -212,6 +212,7 @@ RELAY_ACTIONS = frozenset({
     "/api/super/mode",                                 # switch Super supervisor mode (shadow/active)
     "/api/super/inbox",                                # report to Super as an orchestrator (or the board)
     "/api/super/chat",                                 # write to Super in the primary channel
+    "/api/super/chat/fork",                            # fork the Super conversation into an isolated branch
     "/api/super/orchestrators/spawn",                  # have Super spawn 1..N local or cloud orchestrators
     "/api/supervisor/handover/check",                  # evaluate supervisor handover readiness
     "/api/supervisor/handover/trigger",                # trigger supervisor handover and acquire lock
@@ -1455,7 +1456,10 @@ class H(BaseHTTPRequestHandler):
                 limit = int((pq.get("limit") or ["50"])[0])
             except ValueError:
                 return self._json(400, {"error": "limit must be an integer"})
-            self._json(200, super_agent.get_chat(limit=limit))
+            try:
+                self._json(200, super_agent.get_chat(limit=limit, fork=(pq.get("fork") or [""])[0]))
+            except KeyError:
+                return self._json(404, {"error": "no such fork"})
         elif url.path == "/api/supervisor/handover":
             pq = parse_qs(url.query)
             engine = (pq.get("engine") or [""])[0].strip()
@@ -4258,7 +4262,24 @@ class H(BaseHTTPRequestHandler):
             if not self._page_or_supervisor():
                 return self._json(403, {"error": "only the board page or a signed supervisor writes to Super"})
             try:
-                return self._json(200, super_agent.post_chat(body.get("text"), actor=self._creator()))
+                return self._json(200, super_agent.post_chat(body.get("text"), actor=self._creator(),
+                                                             fork=str(body.get("fork") or "")))
+            except KeyError:
+                return self._json(404, {"error": "no such fork"})
+            except ValueError as exc:
+                return self._json(400, {"error": str(exc)})
+        if self.path == "/api/super/chat/fork":
+            if not self._page_or_supervisor():
+                return self._json(403, {"error": "only the board page or a signed supervisor forks the Super conversation"})
+            if body.get("drop"):
+                gone = super_agent.drop_fork(str(body.get("drop")), actor=self._creator())
+                return self._json(200 if gone else 404, {"ok": gone} if gone else {"error": "no such fork"})
+            try:
+                return self._json(200, super_agent.fork_chat(from_turn=str(body.get("from_turn") or ""),
+                                                             parent=str(body.get("parent") or ""),
+                                                             label=str(body.get("label") or ""), actor=self._creator()))
+            except KeyError:
+                return self._json(404, {"error": "no such fork or turn"})
             except ValueError as exc:
                 return self._json(400, {"error": str(exc)})
         if self.path == "/api/super/orchestrators/spawn":
