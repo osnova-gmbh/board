@@ -449,6 +449,26 @@ def resume_answers():
 _TAB_WORDS = {"need": "needs you", "working": "working", "paused": "paused", "waiting": "waiting", "done": "done"}
 
 
+AGENT_HEADER = "X-Board-Agent-Token"
+_AGENT_READS: dict[bytes, tuple[str, str, float]] = {}
+
+
+def issue_agent_read_token(tid: str) -> str:
+    """Trusted run setup only. Grants expire after five minutes or on restart."""
+    token = secrets.token_urlsafe(32)
+    with store.lock:
+        thread = store.state["threads"][tid]
+        profile = capabilities.profile_of(thread)
+        if "read:own_thread" not in capabilities.BUILTIN_PROFILES.get(profile, {}).get("agent_reads", ()):
+            raise PermissionError("thread read disabled")
+        now = time.monotonic()
+        for key, grant in list(_AGENT_READS.items()):
+            if grant[2] <= now:
+                del _AGENT_READS[key]
+        _AGENT_READS[hashlib.sha256(token.encode()).digest()] = (tid, profile, now + 300)
+    return token
+
+
 class H(BaseHTTPRequestHandler):
     def log_message(self, *a):
         pass
@@ -942,12 +962,49 @@ class H(BaseHTTPRequestHandler):
                             "via": "mobile:" + identity, "message": method})
         return True
 
+    def _agent_context(self):
+        tokens = self.headers.get_all(AGENT_HEADER, [])
+        if len(tokens) != 1 or not self._host_ok() or mobile_auth.presented(self.headers):
+            return self._json(401, {"error": "invalid agent credentials"})
+        from urllib.parse import parse_qs, urlsplit
+        url = urlsplit(self.path)
+        query = parse_qs(url.query, keep_blank_values=True)
+        result: dict[str, Any]
+        code, result = 401, {"error": "invalid agent credentials"}
+        with store.lock:
+            grant = _AGENT_READS.get(hashlib.sha256(tokens[0].encode()).digest())
+            if grant and grant[2] > time.monotonic():
+                tid, profile, _ = grant
+                thread = store.state["threads"].get(tid)
+                code, result = 403, {"error": "outside agent scope"}
+                if (thread and capabilities.profile_of(thread) == profile
+                        and "read:own_thread" in capabilities.BUILTIN_PROFILES.get(profile, {}).get("agent_reads", ())
+                        and url.path == "/api/agent/context" and query in ({}, {"thread": [tid]})):
+                    messages = [m for m in store.state["messages"] if m.get("thread") == tid]
+                    code = 200
+                    result = {"thread": tid, "profile": profile, "status": thread.get("status", ""),
+                              "route": {k: thread[k] for k in ("engine", "model") if k in thread},
+                              "messages": [{k: m[k] for k in ("id", "text", "answer", "at", "state") if k in m}
+                                           for m in messages[-100:]],
+                              "artifacts": []}
+        if code == 200:
+            cards = result_cards.list_cards(thread_id=tid)
+            result["artifacts"] = [{"card": card["card_id"], "kind": artifact["kind"],
+                                    "label": artifact["label"]}
+                                   for card in cards if card["thread_id"] == tid
+                                   for artifact in card["artifacts"]]
+        store.log_decision({"thread": grant[0] if grant else "BOARD", "decision": "agent-context",
+                            "message": str(code)})
+        return self._json(code, result)
+
     def do_GET(self):
         self._received = time.perf_counter()
         if quiet.RESTARTING.is_set():
             return self._json(503, {"error": "restarting"})
         if store.CANARY and self.path.split("?", 1)[0] not in {"/", "/api/state", "/api/stats", "/api/events", "/api/health", *STATIC}:
             return self._json(403, {"error": "read-only canary"})
+        if AGENT_HEADER in self.headers or self.path.split("?", 1)[0] == "/api/agent/context":
+            return self._agent_context()
         remote = not mobile_auth.is_loopback(getattr(self, "client_address", None))
         native = remote or mobile_auth.presented(self.headers)
         if native and not self._mobile_request("GET", remote=remote):
@@ -2302,6 +2359,8 @@ class H(BaseHTTPRequestHandler):
         # Who may ask is settled BEFORE the body is read: Host, Origin, then the session (callers without it may only
         # use AGENT_PATHS, with a smaller body). A refused request's body is never read; the connection closes.
         remote = not mobile_auth.is_loopback(getattr(self, "client_address", None))
+        if AGENT_HEADER in self.headers:
+            return self._refuse(403, "read only")
         if remote or mobile_auth.presented(self.headers):
             if self.headers.get(relay.HEADER):
                 return self._refuse(403, "send a single credential")
