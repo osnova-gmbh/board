@@ -144,7 +144,7 @@ def _depth(nodes: list[dict[str, Any]]) -> dict[str, int]:
 
 class WavePlanningProperties(unittest.TestCase):
     def test_random_dags_plan_into_waves_that_respect_every_edge(self):
-        rng = random.Random(20270101)
+        rng = random.Random(20270101)  # noqa: S311 - seeded for reproducible property tests
         for case in range(300):
             nodes = _random_dag(rng, rng.randint(1, 30), rng.choice([0.0, 0.05, 0.15, 0.4]))
             if any(len(x["depends_on"]) > startwhen.MAX_CONDS for x in nodes):
@@ -159,7 +159,7 @@ class WavePlanningProperties(unittest.TestCase):
             self.assertEqual(wave, _depth(nodes), case)                         # no cap: the wave is the longest path
 
     def test_a_wave_width_cap_never_lets_a_wave_exceed_it_and_gates_each_chunk(self):
-        rng = random.Random(7)
+        rng = random.Random(7)  # noqa: S311 - seeded for reproducible property tests
         for case in range(150):
             width = rng.randint(1, 5)
             nodes = _random_dag(rng, rng.randint(2, 24), 0.1)
@@ -175,7 +175,7 @@ class WavePlanningProperties(unittest.TestCase):
                     self.assertLess(by[d]["wave"], x["wave"], case)
 
     def test_random_cycles_are_always_refused_naming_only_the_nodes_in_or_behind_the_cycle(self):
-        rng = random.Random(11)
+        rng = random.Random(11)  # noqa: S311 - seeded for reproducible property tests
         for case in range(200):
             n = rng.randint(2, 20)
             nodes = [_node(f"n{i}", [f"n{i - 1}"] if i else []) for i in range(n)]
@@ -562,7 +562,7 @@ class RestartReconciliation(_Env):
 
 class ExperimentRepoPassthrough(unittest.TestCase):
     def test_each_tasks_repo_reaches_its_cloud_node_and_a_task_folder_wins(self):
-        from board.experiments.adapters import build_dag_payload
+        from board.experiments.adapters import AdapterError, build_dag_payload
         from board.experiments.spec import spec_from_dict
         spec = spec_from_dict({
             "id": "E-501", "title": "repo passthrough", "hypothesis": "cloud nodes carry their repository",
@@ -585,7 +585,7 @@ class ExperimentRepoPassthrough(unittest.TestCase):
         plan = validate_and_plan(payload)
         self.assertEqual({n["task_id"]: n["repo"] for n in plan["nodes"]},
                          {"t1": "acme/one", "t2": "acme/default", "t3": ""})
-        with self.assertRaises(Exception):
+        with self.assertRaises(AdapterError):
             build_dag_payload(spec, "cloud", spec.arms["cloud"], [{"id": "x", "prompt": "p", "repos": "acme/x"}])
 
 
