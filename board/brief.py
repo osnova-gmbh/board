@@ -44,6 +44,7 @@ FIELDS: dict[str, tuple[Any, bool, tuple[str, ...] | None, str]] = {
     "otherwise": (str, False, ("ask", "discard"), "ask or discard"),
     "where": (str, False, None, "where, in plain words"),
     "via": (str, False, None, "how the message came in"),
+    "tags": (list, False, None, "project tags (list of short lowercase strings)"),
     "parent_orch_conversation_id": (str, False, None, "the orchestrator conversation that makes this thread"),
     "parent_orch_turn_id": (str, False, None, "the turn of that conversation that makes it"),
 }
