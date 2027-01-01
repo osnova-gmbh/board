@@ -179,7 +179,7 @@ def test_hairline_bridge_desktop(tmp_path):
             expect(page.locator("#view-boards")).to_have_attribute("aria-pressed", "true")
             expect(page.locator(".boards-tabs")).to_be_visible()
             expect(page.locator(".boards-tabs .tab")).to_have_count(1)
-            expect(page.locator(".boards-tabs .tab")).to_contain_text("boards")
+            expect(page.locator(".boards-tabs .tab")).to_have_text("all boards1")
             expect(page.locator(".threads-tabs")).to_be_hidden()
             assert page.locator(".boards-tabs .tab").evaluate("el=>el.className") == page.locator(".threads-tabs .tab").first.evaluate("el=>el.className")
             assert page.locator(".boards-tabs .tab").evaluate("el=>getComputedStyle(el).backgroundColor") == \
@@ -206,6 +206,15 @@ def test_hairline_bridge_desktop(tmp_path):
             expect(page.locator("#nb-h")).to_have_text("new board")
             expect(page.locator("#nb-go")).to_have_text("create board")
             page.screenshot(path=OUT / "bridge-new-board-1440.png", animations="disabled")
+            expect(page.locator("#nb-backend")).to_have_value("vps")
+            expect(page.locator("#nb-size")).to_be_visible()
+            expect(page.locator("#nb-sandbox")).to_be_hidden()
+            page.locator("#nb-backend").select_option("sandbox")
+            expect(page.locator("#nb-sandbox")).to_be_visible()
+            expect(page.locator("#nb-size")).to_be_hidden()
+            page.screenshot(path=OUT / "bridge-new-board-sandbox-1440.png", animations="disabled")
+            page.locator("#nb-backend").select_option("vps")
+            page.locator("#nb-size").select_option("medium")
             page.locator("#nb-name").fill("research")
             page.locator("#nb-cwd").fill(str(tmp_path / "work"))
             page.locator("#nb-notes").fill("a second board for long studies")
@@ -214,7 +223,8 @@ def test_hairline_bridge_desktop(tmp_path):
             assert made.value.ok, made.value.text()
             assert made.value.json()["tags"] == ["boards"], made.value.json()
             sent = made.value.request.post_data_json
-            assert 'a new board named "research"' in sent["first_message"] and "standalone" in sent["first_message"], sent
+            assert sent["provision"] == {"name": "research", "backend": "vps", "role": "standalone", "cwd": str(tmp_path / "work"),
+                                         "notes": "a second board for long studies", "size": "medium"}, sent
             expect(page.locator("#nb")).to_be_hidden()
 
             # 2: threads again, with the search box and the tags filter inline in the action bar

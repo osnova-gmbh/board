@@ -338,6 +338,12 @@ def check_threads(page, zombie, screenshots):
     expect(orphan).not_to_contain_text("running since")
 
 
+def stats_tab(page, name):
+    """The stats keep each section on its own tab (overview, performance, quality, latency)."""
+    page.locator(".stats-tabs").get_by_role("tab", name=name).click()
+    expect(page.locator("#dash")).to_have_attribute("data-tab", name)
+
+
 def check_controls(page, screenshots):
     page.locator("#dash-open").click()
     cards = page.locator(".sc-grid > details")
@@ -348,6 +354,7 @@ def check_controls(page, screenshots):
     expect(cards.nth(1)).to_contain_text("/day")
     cost, green = cards.nth(2), cards.nth(3)
     expect(green.locator("strong")).to_have_text("80%")
+    stats_tab(page, "performance")
     engines = page.locator('section.sc-engines[data-evidence="tokens"]')
     expect(engines).to_be_visible()
     expect(engines.locator("tbody tr").last).to_contain_text("Total")
@@ -365,6 +372,7 @@ def check_controls(page, screenshots):
     expect(engines.locator("tbody tr").last).to_contain_text("Total")
     expect(page.locator(".sc details[open]")).to_have_count(0)
     capture(page, screenshots, "04_desktop_1440_stats.png", "stats")
+    stats_tab(page, "overview")
     cost.locator("summary").press("Enter")
     expect(cost.locator("p").first).to_contain_text("API-equivalent")
     expect(cost).to_contain_text("known USD $2.00", use_inner_text=True)
@@ -373,15 +381,18 @@ def check_controls(page, screenshots):
     page.locator('[data-dash-period="day"]').click()
     expect(page.locator('[data-dash-period="day"]')).to_have_attribute("aria-pressed", "true")
     expect(cost).to_have_attribute("open", "")
+    stats_tab(page, "quality")
     page.locator('[data-evidence="leading"] > summary').click()
     expect(page.locator('[data-evidence="leading"] tbody tr')).to_have_count(9)
     expect(page.locator('[data-evidence="leading"]')).to_contain_text("-2 min vs previous")
+    stats_tab(page, "overview")
     desktop = page.viewport_size
     page.set_viewport_size({"width":390,"height":844})
     page.locator(".sc").evaluate("el=>el.scrollIntoView({block:'start',behavior:'instant'})")
     expect(cards.first).to_be_in_viewport()
     expect(cost).to_contain_text("API-equivalent", use_inner_text=True)
     assert page.locator(".sc").evaluate("el=>el.scrollWidth<=el.clientWidth")
+    stats_tab(page, "performance")
     # the narrow-screen rule that hides the thread list's third column leaves the token table's Input column alone
     input_th = engines.locator("thead th").nth(2)
     expect(input_th).to_have_text("Input")
@@ -394,7 +405,9 @@ def check_controls(page, screenshots):
     assert measures.evaluate("el=>el.scrollWidth<=el.clientWidth+1")
     capture(page, screenshots, "04_mobile_390_measures.png", "stats measures")
     page.set_viewport_size(desktop)
+    stats_tab(page, "overview")
     expect(green.locator("strong")).to_have_text("70%")
+    stats_tab(page, "latency")
     page.locator('[data-evidence="cycle"] > summary').click()
     quota = page.locator('[data-evidence="quota"]')
     quota.locator("summary").click()
@@ -404,13 +417,18 @@ def check_controls(page, screenshots):
     expect(quota.locator("tbody tr").last).to_contain_text("Unavailable")
     quota.evaluate("el=>el.scrollIntoView({block:'center',behavior:'instant'})")
     capture(page, screenshots, "04_desktop_1440_quota.png", "quota comparison")
+    stats_tab(page, "overview")
     page.locator("[data-sc-baseline]").select_option("legacy")
+    stats_tab(page, "latency")
     expect(cells.nth(2)).to_have_text("Unavailable")
+    stats_tab(page, "overview")
     expect(green).to_contain_text("Not comparable")
     page.locator('[data-dash-period="week"]').click()
     expect(page.locator('[data-dash-period="week"]')).to_have_attribute("aria-pressed", "true")
+    stats_tab(page, "latency")
     expect(cells.nth(1)).to_contain_text("16.67 pp/day")
     page.locator('[data-evidence="cycle"] > summary').click()
+    stats_tab(page, "overview")
     page.locator('[data-evidence="filters"] > summary').click()
     engine = page.locator('[data-dash-f="engine"]')
     engine.select_option(index=1)
@@ -420,9 +438,11 @@ def check_controls(page, screenshots):
     expect(page.locator(".sc > p")).not_to_contain_text("filtered")
     page.locator("[data-sc-baseline]").select_option("")
     expect(green).not_to_contain_text("Not comparable")
+    stats_tab(page, "latency")
     for name in ("cycle", "wip"):
         page.locator(f'[data-evidence="{name}"] > summary').click()
     expect(page.locator('[data-evidence="tokens"] h3')).to_have_count(1)
+    stats_tab(page, "performance")
     page.locator('[data-evidence="runs"] > summary').click()
     grid = page.locator(".st-row")
     expect(grid).to_be_visible()
