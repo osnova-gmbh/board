@@ -97,18 +97,37 @@ def run_answers(data: pathlib.Path, ids: Iterable[str]) -> dict[str, str]:
         with closing(sqlite3.connect(f"{db.resolve().as_uri()}?mode=ro", uri=True, timeout=5)) as con:
             for start in range(0, len(wanted), 500):
                 chunk = wanted[start:start + 500]
-                rows = con.execute(f"SELECT id, body_json FROM messages WHERE id IN ({','.join('?' * len(chunk))})",  # noqa: S608 - placeholders only
-                                   chunk).fetchall()
+                marks = ",".join("?" * len(chunk))
+                # the row key is a UUID5 on current boards and the 10-char hex messageId on old ones: the body's own
+                # "id" carries the logged id either way, so match both
+                rows = con.execute(f"SELECT id, body_json FROM messages WHERE id IN ({marks}) "  # noqa: S608 - placeholders only
+                                   f"OR json_extract(body_json, '$.id') IN ({marks})", [*chunk, *chunk]).fetchall()
                 for mid, body in rows:
                     try:
                         msg = json.loads(body)
                     except (TypeError, ValueError):
                         continue
                     if isinstance(msg, dict):
-                        out[str(mid)] = str(msg.get("answer") or "")[-ANSWER_CHARS:]
+                        text = str(msg.get("answer") or "")[-ANSWER_CHARS:]
+                        for key in {str(mid), str(msg.get("id") or "")} & set(chunk):
+                            out[key] = text
     except sqlite3.Error:
         return out
     return out
+
+
+def override_of(entry: Mapping[str, Any]) -> str:
+    """Which deterministic post-brake rule changed the engine's own pick, or "" when the logged decision is its pick.
+
+    The decision log keeps the engine's pick as ``proposed`` only when the board did something else with it."""
+    proposed = norm_kind(entry.get("proposed"))
+    if not proposed or proposed == norm_kind(entry.get("decision")):
+        return ""
+    if entry.get("taint_downgraded"):
+        return "taint"                    # the taint flow rule: a tainted run may not send a high-impact step on
+    if "guarded auto-accept refused" in str(entry.get("reason") or ""):
+        return "accept-guard"             # the checks before accept as done (LEFT, unverified, unmerged PR)
+    return "other"
 
 
 def load_cases(data: pathlib.Path, last: int = DEFAULT_LAST) -> list[dict[str, Any]]:
@@ -147,7 +166,8 @@ def load_cases(data: pathlib.Path, last: int = DEFAULT_LAST) -> list[dict[str, A
             situation["agent_answer"] = answers[run]
         cases.append({
             "id": str(e.get("id") or f"{tid}@{e.get('at')}"), "thread": tid, "at": str(e.get("at") or ""),
-            "truth": norm_kind(e.get("decision")), "outcome": outcome, "situation": situation,
+            "truth": norm_kind(e.get("decision")), "truth_pre": norm_kind(e.get("proposed")) or norm_kind(e.get("decision")),
+            "override": override_of(e), "outcome": outcome, "situation": situation,
             "logged_secs": e.get("engine_secs") if isinstance(e.get("engine_secs"), (int, float)) else None,
             "logged_usd": e.get("cost_usd") if isinstance(e.get("cost_usd"), (int, float)) else None,
         })
@@ -223,8 +243,22 @@ def score(cases: list[dict[str, Any]], results: list[dict[str, Any]], escalation
     for c, r in zip(cases, results, strict=True):
         row = confusion.setdefault(c["truth"], {})
         row[r.get("choice") or "(none)"] = row.get(r.get("choice") or "(none)", 0) + 1
+    pre_agree = sum(1 for c, r in answered if r["choice"] == c.get("truth_pre", c["truth"]))
+    over = [(c, r) for c, r in zip(cases, results, strict=True) if c.get("override")]
+    brake: dict[str, dict[str, Any]] = {}
+    for c, r in over:
+        b = brake.setdefault(c["override"], {"cases": 0, "agree_pre": 0, "agree_post": 0})
+        b["cases"] += 1
+        b["agree_pre"] += r.get("choice") == c["truth_pre"]
+        b["agree_post"] += r.get("choice") == c["truth"]
     return {
         "cases": n, "answered": len(answered), "errors": n - len(answered),
+        # pre-brake: the arm against the engine's own pick; post-brake (`agreement`): against what the board then did
+        "agreement_pre_brake": _r(pre_agree / n if n else None),
+        "brake": {"overridden": len(over),
+                  "agreement_pre_brake": _r(sum(v["agree_pre"] for v in brake.values()) / len(over) if over else None),
+                  "agreement_post_brake": _r(sum(v["agree_post"] for v in brake.values()) / len(over) if over else None),
+                  "by_rule": brake},
         "agreement": _r(agree / n if n else None), "agreement_answered": _r(agree / len(answered) if answered else None),
         "agreement_stood": _r(stood_agree / len(stood) if stood else None), "stood_cases": len(stood),
         "escalation_accuracy": _r(esc_ok / n if n else None),
@@ -321,7 +355,15 @@ def markdown(report: dict[str, Any]) -> str:
                      f"{_fmt(m['latency_s']['p50'])} | {_fmt(m['latency_s']['p95'])} | {_fmt(m['latency_s']['mean'])} | "
                      f"{_fmt(m['usd']['per_decision'])} | {_fmt(c.get('cost_ratio')) + 'x' if c.get('cost_ratio') else '-'} | "
                      f"{_fmt(c.get('speedup')) + 'x' if c.get('speedup') else '-'} |")
-    lines += ["", "Cost ratio = baseline $/decision / arm $/decision (n/a when an arm has no price: pass --jev-usd-per-call).",
+    lines += ["", "| arm | pre-brake agreement | overridden cases | pre-brake on overridden | post-brake on overridden |",
+              "|---|---|---|---|---|"]
+    for name, body in report["arms"].items():
+        m = body["metrics"]
+        lines.append(f"| {name} | {_fmt(m['agreement_pre_brake'], True)} | {m['brake']['overridden']} | "
+                     f"{_fmt(m['brake']['agreement_pre_brake'], True)} | {_fmt(m['brake']['agreement_post_brake'], True)} |")
+    lines += ["", "Pre-brake = the arm against the engine's own pick; post-brake (the table above) = against what the board did "
+              "after its deterministic rules (taint flow, checks before accept as done). Overridden cases are where they differ.",
+              "", "Cost ratio = baseline $/decision / arm $/decision (n/a when an arm has no price: pass --jev-usd-per-call).",
               "Agreement = the arm chose the logged engine kind; errors count as disagreement.", ""]
     for name, body in report["arms"].items():
         if body["metrics"]["error_kinds"]:
@@ -335,7 +377,7 @@ def build_report(cases: list[dict[str, Any]], arms: dict[str, dict[str, Any]], b
     comp = compare(arms, baseline)
     return {
         "generated_at": datetime.datetime.now(datetime.UTC).strftime("%Y-%m-%dT%H:%M:%SZ"),
-        "cases": len(cases), "stood_cases": sum(1 for c in cases if c["outcome"] == "stood"),
+        "cases": len(cases), "overridden_cases": sum(1 for c in cases if c.get("override")), "stood_cases": sum(1 for c in cases if c["outcome"] == "stood"),
         "range": {"from": cases[0]["at"] if cases else "", "to": cases[-1]["at"] if cases else ""},
         "truth_mix": _count(c["truth"] for c in cases), "baseline": baseline,
         "targets": {"agreement": target_agreement, "escalation": target_escalation},

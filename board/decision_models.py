@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import dataclasses
 import importlib.metadata
+import inspect
 import json
 import os
 import re
@@ -42,6 +43,7 @@ MAX_SITUATION_CHARS = 6000
 MAX_OPTIONS = 255
 DEFAULT_MIN_CONFIDENCE = 0.55
 DEFAULT_TIMEOUT_S = 20.0
+JEV_USD_PER_MILLION_INPUT_TOKENS = 0.042      # TypeSafe's published input price: exact cost = input_tokens x this / 1e6
 
 LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
 # Credentials an agent's answer may quote: redacted before any situation leaves the process (same shapes as
@@ -176,6 +178,26 @@ def finish(provider: str, request: DecisionRequest, choice: Any, probabilities: 
                           model=model, escalate=low or choice in ESCALATIONS)
 
 
+def _number(v: Any) -> float | None:
+    return float(v) if isinstance(v, (int, float)) and not isinstance(v, bool) and v >= 0 else None
+
+
+def jev_usd(data: Any, fallback: float | None) -> float | None:
+    """What one Jev call cost: the API's own ``cost_usd`` when it sends one, else the exact price of the TypeSafe
+    ``usage.input_tokens`` ($0.042 per million), else the configured flat per-call price (None: unpriced)."""
+    if isinstance(data, Mapping):
+        usage = data.get("usage")
+        exact = _number(data.get("cost_usd"))
+        if exact is None and isinstance(usage, Mapping):
+            exact = _number(usage.get("cost_usd"))
+        if exact is not None:
+            return exact
+        tokens = _number(usage.get("input_tokens")) if isinstance(usage, Mapping) else None
+        if tokens is not None:
+            return tokens * JEV_USD_PER_MILLION_INPUT_TOKENS / 1_000_000
+    return fallback
+
+
 def consent_given(cfg: Mapping[str, Any], environ: Mapping[str, str] | None = None) -> bool:
     """Sending a situation off this machine needs the owner's explicit yes: settings ``consent: true`` or the env flag."""
     env = os.environ if environ is None else environ
@@ -264,13 +286,15 @@ class JevHttpProvider:
         if not isinstance(answer, Mapping):
             return failed(self.name, "invalid response", started, self.model)
         return finish(self.name, request, answer.get("choice"), answer.get("probabilities"), answer.get("confidence"),
-                      started, usd=self.usd_per_call, model=str(returned or self.model), min_confidence=self.min_confidence)
+                      started, usd=jev_usd(data, self.usd_per_call), model=str(returned or self.model), min_confidence=self.min_confidence)
 
 
 class CogitPluginProvider:
     """A ``cogit.plugins`` decision package: its object's ``decide(request)`` or ``predict(request)``, duck-typed.
 
-    The plugin gets a plain dict (``state``, ``questions``) and may answer with a mapping or an object carrying
+    A plugin shaped like cogit-decisions' ``DecisionsPlugin.decide(situation, options, instructions=..., ...)`` is called
+    with those separate arguments (only the keywords its signature accepts); any other callable, such as a legacy
+    custom ``decide(wire)``, gets one plain dict (``state``, ``questions``). It may answer with a mapping or an object carrying
     ``choice``, ``probabilities`` and ``confidence`` (top level or under ``answers[question_id]``)."""
 
     def __init__(self, plugin: Any, *, name: str = "cogit", usd_per_call: float | None = None,
@@ -282,12 +306,23 @@ class CogitPluginProvider:
         self.usd_per_call, self.min_confidence = usd_per_call, min_confidence
         self.model = str(getattr(plugin, "model", "") or getattr(plugin, "name", "") or name)
 
+    def _invoke(self, request: DecisionRequest) -> Any:
+        try:
+            params: Mapping[str, inspect.Parameter] = inspect.signature(self._call).parameters
+        except (TypeError, ValueError):
+            params = {}
+        if "situation" in params or "options" in params:
+            extra = {"instructions": request.instructions, "question_id": request.question_id}
+            takes_any = any(p.kind is inspect.Parameter.VAR_KEYWORD for p in params.values())
+            kw = {k: v for k, v in extra.items() if takes_any or k in params}
+            return self._call(request.state(), dict(request.options), **kw)
+        return self._call({"state": request.state(), "questions": {request.question_id: {
+            "type": "choice", "instructions": request.instructions, "criteria": dict(request.options)}}})
+
     def decide(self, request: DecisionRequest) -> DecisionResult:
         started = time.perf_counter()
-        wire = {"state": request.state(), "questions": {request.question_id: {
-            "type": "choice", "instructions": request.instructions, "criteria": dict(request.options)}}}
         try:
-            raw = self._call(wire)
+            raw = self._invoke(request)
         except Exception as exc:
             return failed(self.name, f"plugin failed ({type(exc).__name__})", started, self.model)
 

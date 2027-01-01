@@ -200,6 +200,27 @@ class CogitAndSettings(unittest.TestCase):
         bad = decision_models.CogitPluginProvider(Wrong()).decide(decision_models.DecisionRequest(situation="x"))
         self.assertEqual((bad.choice, bad.escalate), ("", True))
 
+    def test_cogit_decisions_plugin_gets_separate_arguments_and_legacy_callables_the_dict(self):
+        calls: list[tuple[Any, ...]] = []
+
+        class DecisionsPlugin:
+            def decide(self, situation: Any, options: dict[str, str], instructions: str = "", **_: Any) -> dict[str, Any]:
+                calls.append((situation, options, instructions))
+                return {"choice": "review", "confidence": 0.9}
+
+        res = decision_models.CogitPluginProvider(DecisionsPlugin()).decide(
+            decision_models.DecisionRequest(situation={"done": "work"}, instructions="pick one"))
+        self.assertEqual((res.choice, res.error), ("review", ""))
+        self.assertEqual(calls[0][0], {"done": "work"})
+        self.assertIn("continue", calls[0][1])
+        self.assertEqual(calls[0][2], "pick one")
+
+    def test_jev_cost_comes_from_input_tokens_when_the_api_sends_no_price(self):
+        self.assertAlmostEqual(decision_models.jev_usd({"usage": {"input_tokens": 1_000_000}}, 0.5), 0.042)
+        self.assertEqual(decision_models.jev_usd({"usage": {"input_tokens": 10}, "cost_usd": 0.01}, 0.5), 0.01)
+        self.assertEqual(decision_models.jev_usd({}, 0.5), 0.5)
+        self.assertIsNone(decision_models.jev_usd({"usage": {"input_tokens": True}}, None))
+
     def test_engine_stays_the_default_and_the_provider_is_opt_in(self):
         self.assertIsNone(decisions.decision_model({}))
         self.assertIsNone(decisions.decision_model({"decision_model": {"backend": "jev"}}))
@@ -251,6 +272,46 @@ class HistoricBacktest(unittest.TestCase):
         self.assertIn("deploy needs owner approval", sent)                # the run answer from board.db
         self.assertNotIn("LOGGED-REASON", sent)                          # never the label or its explanation
         self.assertNotIn("LOGGED-MESSAGE", sent)
+
+    def test_answers_are_found_by_uuid5_row_id_and_by_the_bodys_own_id(self):
+        import uuid
+        data = self.root / "uuid-data"
+        data.mkdir()
+        mids = ["abcdef0123", "0123456789"]
+        rows = [json.dumps({"thread": f"T{i}", "decision": "continue", "source": "engine", "id": f"D{i}", "at": f"2026-12-0{i + 1}T10:00:00Z",
+                            "messageId": m, "inputs": {"run": m}}) for i, m in enumerate(mids)]
+        (data / "decisions.jsonl").write_text("\n".join(rows) + "\n", encoding="utf-8")
+        with closing(sqlite3.connect(data / "board.db")) as con, con:
+            con.execute("CREATE TABLE messages (id TEXT PRIMARY KEY, thread_id TEXT, seq INTEGER NOT NULL, state TEXT, "
+                        "created_at TEXT, body_json TEXT NOT NULL)")
+            for seq, m in enumerate(mids):
+                con.execute("INSERT INTO messages VALUES (?,?,?,?,?,?)", (str(uuid.uuid5(uuid.NAMESPACE_URL, m)), f"T{seq}", seq,
+                            "answered", "2026-12-01", json.dumps({"id": m, "answer": f"answer {m}"})))
+        import importlib.util
+        spec_ = importlib.util.spec_from_file_location("backtest_decisions", SCRIPT)
+        assert spec_ and spec_.loader
+        mod = importlib.util.module_from_spec(spec_)
+        spec_.loader.exec_module(mod)
+        self.assertEqual(mod.run_answers(data, mids), {m: f"answer {m}" for m in mids})
+
+    def test_pre_brake_and_post_brake_agreement_are_scored_separately(self):
+        import importlib.util
+        spec_ = importlib.util.spec_from_file_location("backtest_decisions", SCRIPT)
+        assert spec_ and spec_.loader
+        mod = importlib.util.module_from_spec(spec_)
+        spec_.loader.exec_module(mod)
+        tainted = {"decision": "ask-user", "proposed": "continue", "taint_downgraded": {"classes": ["x"]}}
+        self.assertEqual(mod.override_of(tainted), "taint")
+        self.assertEqual(mod.override_of({"decision": "continue", "proposed": "complete",
+                                          "reason": "guarded auto-accept refused (left): LEFT"}), "accept-guard")
+        self.assertEqual(mod.override_of({"decision": "continue"}), "")
+        cases = [{"truth": "ask-user", "truth_pre": "continue", "override": "taint", "outcome": "stood"},
+                 {"truth": "complete", "truth_pre": "complete", "override": "", "outcome": "stood"}]
+        m = mod.score(cases, [{"choice": "continue"}, {"choice": "complete"}], frozenset({"ask-user"}))
+        self.assertEqual((m["agreement"], m["agreement_pre_brake"]), (0.5, 1.0))
+        self.assertEqual((m["brake"]["overridden"], m["brake"]["agreement_pre_brake"], m["brake"]["agreement_post_brake"]),
+                         (1, 1.0, 0.0))
+        self.assertEqual(m["brake"]["by_rule"]["taint"]["cases"], 1)
 
     def test_last_n_limits_the_cases_and_a_silent_candidate_is_invalid(self):
         done = self.run_script("--last", "2")
