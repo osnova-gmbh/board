@@ -1,5 +1,6 @@
 """ORCH, the orchestrator thread: batched events to it, and keeping its question in step with the threads it names."""
 import json
+import os
 import re
 import threading
 import time
@@ -211,8 +212,28 @@ def watch_health() -> dict[str, dict[str, Any]]:
     return out
 
 
+def _external_orchestrator_round() -> bool:
+    """BOARD_SPLIT_DAEMONS=1 and board-orchestrator owns the sweeps: run only the server-side watches this round.
+    Unset or 0: False at once, before any import or database read."""
+    if os.environ.get("BOARD_SPLIT_DAEMONS") != "1":
+        return False
+    from .daemons import orchestrator as split_orch
+    try:
+        # BOARD_ORCHESTRATOR_DAEMON=1 decides without a database read; otherwise a live orchestrator lease does
+        if not (split_orch.orchestrator_daemon_enabled() or split_orch.should_skip_inprocess_orch(store.board_store())):
+            return False
+    except Exception as e:
+        print("split orchestrator:", type(e).__name__, e, flush=True)
+        return False
+    dispatch_watches(split_orch.server_watches(WATCHES))   # board-watchdog's run rows still reach the page
+    return True
+
+
 def events_loop() -> None:
     while True:
+        if _external_orchestrator_round():
+            time.sleep(10)
+            continue
         try:
             orch_recheck()
         except Exception as e:
