@@ -184,7 +184,7 @@ AGENT_PATHS = {"/api/orch/view", "/api/send", "/api/threads/new", "/api/threads/
                "/api/metrics/feedback/evaluate"}
 _THREAD_CARDS_RE = re.compile(r"^/api/threads/([^/]+)/cards$")
 _THREAD_TAGS_RE = re.compile(r"^/api/threads/([^/]+)/tags$")
-_PROCESS_RE = re.compile(r"^/api/processes/([a-z0-9][a-z0-9-]{0,39})(?:/(run|ack|report))?$")
+_PROCESS_RE = re.compile(r"^/api/processes/([a-z0-9][a-z0-9-]{0,39})(?:/(run|ack|report|runs))?$")
 _CARD_SETTLE_RE = re.compile(r"^/api/cards/([^/]+)/settle$")
 _ORCH_RETIRE_RE = re.compile(r"^/api/orchestrators/([^/]+)/retire$")
 AGENT_ONLY = ("agents use /api/send, /api/threads/new, /api/threads/rename, /api/threads/follow-ups and /api/cards/answer (the orchestrator also "
@@ -2293,7 +2293,8 @@ class H(BaseHTTPRequestHandler):
 
     def _processes_get(self, path: str):
         """GET /api/processes (every process), /api/processes/<id> (one, with its latest snapshot) and
-        /api/processes/<id>/report (the latest snapshot alone: the stats app's morning report tab)."""
+        /api/processes/<id>/report (the latest snapshot alone) and /api/processes/<id>/runs (every run kept, each with
+        its stations, and the route's adaptations and KPIs)."""
         from . import processes
         if path == "/api/processes":
             return self._json(200, {"processes": processes.list_processes()})
@@ -2307,6 +2308,8 @@ class H(BaseHTTPRequestHandler):
             one = processes.get(pid)
         except KeyError:
             return self._json(404, {"error": f"unknown process: {pid}"})
+        if sub == "runs":
+            return self._json(200, processes.history(pid))
         snap = processes.snapshot(pid)
         if sub == "report":
             return self._json(200, {"process": pid, "title": one["title"], "snapshot": snap})

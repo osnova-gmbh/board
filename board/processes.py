@@ -30,7 +30,10 @@ from typing import Any
 from . import config, store
 
 FILE_NAME = "processes.json"
-RUNS_KEPT = 30
+RUNS_KEPT = 60
+ADAPTATIONS_KEPT = 50
+RETRY_S = 15 * 60            # a failed scheduled run is tried again after 15 min, then 30, then 60 (MAX_RETRIES)
+MAX_RETRIES = 3
 MORNING = "morning-report"
 MORNING_LINK = "#app/stats/morning-report"
 DEEP_LINK = re.compile(r"^#app/[a-z0-9][a-z0-9-]{0,39}(?:/[a-z0-9][a-z0-9-]{0,59})?$")
@@ -165,7 +168,8 @@ def _file():
 def _builtin_morning(now_s: float) -> dict[str, Any]:
     from . import morning_report           # the report's own hour setting (local time), as the morning report plugin
     schedule = {"daily": f"{morning_report.report_hour():02d}:00", "tz": "local"}
-    return {"id": MORNING, "title": "morning report", "handler": MORNING, "builtin": True, "enabled": True,
+    return {"id": MORNING, "routeId": route_id(MORNING), "title": "morning report", "handler": MORNING, "builtin": True,
+            "enabled": True,
             "schedule": schedule, "deepLink": MORNING_LINK, "thread": "", "runs": [], "runCount": 0,
             "created": _stamp(now_s), "nextRunAt": _stamp(next_run(schedule, now_s)), "lastSlot": ""}
 
@@ -183,7 +187,43 @@ def _read() -> dict[str, Any]:
         data["processes"] = {}
     if MORNING not in data["processes"]:
         data["processes"][MORNING] = _builtin_morning(time.time())
+    for pid, p in data["processes"].items():       # a route from before routes had ids keeps its id for good
+        p.setdefault("routeId", route_id(pid))
+        p.setdefault("adaptations", [])
     return data
+
+
+def route_id(pid: str) -> str:
+    """The permanent route id of a process: R-<process id>. It never changes, whatever its title or schedule."""
+    return f"R-{pid}"
+
+
+def stations_of(p: dict[str, Any]) -> list[dict[str, str]]:
+    """The route's ordered stations: its handler's own, then dispatch (to the route's thread) and deliver (opened)."""
+    own = [{"id": sid, "label": label} for sid, label, _ in HANDLERS[p.get("handler") or MORNING]]
+    return [*own, {"id": "dispatch", "label": "post the run to the route's thread"},
+            {"id": "deliver", "label": "the owner opens it (deep link)"}]
+
+
+def kpis(runs: list[dict[str, Any]]) -> dict[str, Any]:
+    """The route's feedback loop: how its runs went (success, duration, delivery) over the runs kept."""
+    done = [r for r in runs if isinstance(r, dict)]
+    ok = [r for r in done if r.get("status", "ok") == "ok"]
+    acked = [r for r in ok if r.get("acked")]
+    ms = [int(r["ms"]) for r in done if isinstance(r.get("ms"), int)]
+    ack_s = [store.ts(r.get("ackedAt")) - store.ts(r.get("at")) for r in acked if r.get("ackedAt") and r.get("at")]
+    station_ms: dict[str, list[int]] = {}
+    for r in done:
+        for st in r.get("stations") or []:
+            if st.get("status") == "ok" and isinstance(st.get("ms"), int) and st.get("id") != "deliver":
+                station_ms.setdefault(st["id"], []).append(st["ms"])
+    return {"runs": len(done), "ok": len(ok), "failed": len(done) - len(ok),
+            "successRate": round(len(ok) / len(done), 3) if done else None,
+            "meanMs": round(sum(ms) / len(ms)) if ms else None,
+            "ackRate": round(len(acked) / len(ok), 3) if ok else None,
+            "meanAckS": round(sum(ack_s) / len(ack_s)) if ack_s else None,
+            "stationMeanMs": {k: round(sum(v) / len(v)) for k, v in station_ms.items()},
+            "lastOkAt": ok[-1]["at"] if ok else None}
 
 
 def _write(data: dict[str, Any]) -> None:
@@ -195,11 +235,25 @@ def _write(data: dict[str, Any]) -> None:
 
 
 def _view(p: dict[str, Any]) -> dict[str, Any]:
-    out = {k: v for k, v in p.items() if k != "runs"}
+    runs = list(p.get("runs") or [])
+    out = {k: v for k, v in p.items() if k not in ("runs", "adaptations")}
     out["schedulePlain"] = plain_schedule(p["schedule"])
-    out["lastRun"] = (p.get("runs") or [None])[-1]
-    out["runs"] = list(p.get("runs") or [])[-10:]
+    out["stations"] = stations_of(p)
+    out["lastRun"] = runs[-1] if runs else None
+    out["runs"] = runs[-10:]
+    out["kpis"] = kpis(runs)
+    out["adaptations"] = list(p.get("adaptations") or [])[-10:]
     return out
+
+
+def history(pid: str) -> dict[str, Any]:
+    """GET /api/processes/<id>/runs: every run kept (newest last) with its stations, and the adaptations."""
+    with _lock:
+        p = _read()["processes"].get(pid)
+    if not p:
+        raise KeyError(pid)
+    return {"process": pid, "routeId": p["routeId"], "stations": stations_of(p), "runs": list(p.get("runs") or []),
+            "adaptations": list(p.get("adaptations") or []), "kpis": kpis(list(p.get("runs") or []))}
 
 
 def list_processes() -> list[dict[str, Any]]:
@@ -244,7 +298,7 @@ def create(body: dict[str, Any]) -> dict[str, Any]:
         data = _read()
         if pid in data["processes"]:
             raise FileExistsError(pid)
-        data["processes"][pid] = {"id": pid, "title": title, "handler": handler, "builtin": False, "enabled": enabled,
+        data["processes"][pid] = {"id": pid, "routeId": route_id(pid), "adaptations": [], "title": title, "handler": handler, "builtin": False, "enabled": enabled,
                                   "schedule": schedule, "deepLink": link, "thread": "", "runs": [], "runCount": 0,
                                   "created": _stamp(now_s), "nextRunAt": _stamp(next_run(schedule, now_s)),
                                   "lastSlot": ""}
@@ -290,50 +344,91 @@ def snapshot(pid: str = MORNING) -> dict[str, Any] | None:
 
 # ---- the persistent thread -------------------------------------------------------------------------------------
 
+def _adapt(p: dict[str, Any], kind: str, why: str, run: int | None = None) -> None:
+    """One live adaptation of the route, kept with it: a retry, a reused report, a thread made again."""
+    p["adaptations"] = [*list(p.get("adaptations") or []),
+                        {"at": store.now(), "kind": kind, "why": why, **({"run": run} if run else {})}][-ADAPTATIONS_KEPT:]
+
+
 def _ensure_thread(p: dict[str, Any]) -> str:
-    """The process's one thread: made once (a T code like any thread), made again only if it was removed. Under
+    """The route's one thread: made once (a T code like any thread), made again only if it was removed. Under
     store.lock."""
     tid = p.get("thread") or ""
     if tid and tid in store.state["threads"]:
         return tid
+    if tid:
+        _adapt(p, "thread-recreated", f"{tid} was removed: the route gets a new thread")
     nums = [int(k[1:]) for k in store.allocated_codes() if k[:1] == "T" and k[1:].isdigit()]
     width = 1 if os.getenv("BOARD_THREAD_CODES") == "compact" else 2
     tid = f"T{max(nums or [0]) + 1:0{width}d}"
     where = str(config.DATA)
     store.state["threads"][tid] = {
         "id": tid, "displayId": tid, "uuid": str(uuid.uuid4()), "title": p["title"][:80],
-        "goal": f"recurring process {p['id']}: {plain_schedule(p['schedule'])}", "where": where,
+        "goal": f"recurring process {p['id']} (route {p['routeId']}): {plain_schedule(p['schedule'])}", "where": where,
         "whereShort": "processes", "status": "need", "done": "", "left": "", "needs": "", "now": "", "options": [],
         "ccid": "", "cwd": where, "driver": "process", "driverNote": "", "run": "idle", "updated": store.now(),
         "mode": "default", "allowed": [], "engine": "", "model": "", "effort": "", "steering": False,
-        "created": store.now(), "kind": "process", "processId": p["id"], "outcome": "open",
+        "created": store.now(), "kind": "process", "processId": p["id"], "routeId": p["routeId"], "outcome": "open",
     }
     p["thread"] = tid
     return tid
 
 
+ROUTES_LINK = "#app/stats/processes"
+
+
 def _post_run(p: dict[str, Any], run: dict[str, Any], summary: str, detail: str) -> str:
-    """The run lands on the process's thread: an answered message, needs you, the (deep-link) button. Under store.lock."""
+    """The run lands on the route's thread: an answered message, needs you, the (deep-link) button. A failed run
+    says where it stopped and links to the route's page instead. Under store.lock."""
     tid = _ensure_thread(p)
     t = store.state["threads"][tid]
-    label = "view report" if p.get("handler") == MORNING else "open"
-    options = [{"label": label, "text": label, "rec": True, "process": p["id"]}]
-    if p.get("deepLink"):
-        options[0]["deep_link"] = p["deepLink"]
+    if run["status"] == "ok":
+        label = "view report" if p.get("handler") == MORNING else "open"
+        options = [{"label": label, "text": label, "rec": True, "process": p["id"]}]
+        if p.get("deepLink"):
+            options[0]["deep_link"] = p["deepLink"]
+    else:
+        options = [{"label": "open route", "text": "open route", "rec": True, "process": p["id"],
+                    "deep_link": ROUTES_LINK}]
     t.update(status="need", title=p["title"][:80], needs=summary, done="", left="", now="", options=options,
-             complete=False, updated=store.now(), processRun=run["n"], outcome="open")
+             complete=False, updated=store.now(), processRun=run["n"], routeId=p["routeId"], outcome="open")
     t.pop("snoozeUntil", None)
     store.state["messages"].append({
         "id": uuid.uuid4().hex[:10], "thread": tid, "at": store.now(), "answeredAt": store.now(),
         "text": f"{p['title']} · run {run['n']} ({run['trigger']})", "answer": detail, "summary": summary,
         "state": "answered", "principal": "board", "answerPrincipal": "board:process", "processRun": run["n"],
-        "process": p["id"], "lifecycleEpisode": tid})
+        "process": p["id"], "routeId": p["routeId"], "lifecycleEpisode": tid})
     return tid
 
 
+def _stations(p: dict[str, Any], now_s: float, trigger: str) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+    """The handler's stations in order, outside every lock. A station that raises stops the run there: it is failed,
+    the ones after it skipped. Returns the station records and the context they filled."""
+    ctx: dict[str, Any] = {"now": now_s, "trigger": trigger, "adaptations": []}
+    out: list[dict[str, Any]] = []
+    failed = False
+    for sid, label, fn in HANDLERS[p.get("handler") or MORNING]:
+        if failed:
+            out.append({"id": sid, "label": label, "status": "skipped"})
+            continue
+        t0 = time.monotonic()
+        try:
+            note = fn(ctx)
+            out.append({"id": sid, "label": label, "status": "ok", "ms": int((time.monotonic() - t0) * 1000),
+                        "note": str(note or "")[:200]})
+        except Exception as e:
+            failed = True
+            ctx["error"] = {"station": sid, "why": f"{type(e).__name__}: {e}"[:240]}
+            out.append({"id": sid, "label": label, "status": "failed", "ms": int((time.monotonic() - t0) * 1000),
+                        "note": ctx["error"]["why"]})
+    return out, ctx
+
+
 def run(pid: str, trigger: str = "manual", *, now_s: float | None = None, slot: str = "") -> dict[str, Any]:
-    """One run of a process now ("run now", or its scheduled slot). Returns the run record. The handler runs outside
-    every lock (the morning report may ask GitHub and the peers); a slot already run, or running, is not run again."""
+    """One run of a route now ("run now", its scheduled slot, or a retry). Returns the run record: its status, its
+    stations in order with their timings, and its thread. The handler's stations run outside every lock (the morning
+    report may ask GitHub and the peers); a slot already run, or running, is not run again. A failed scheduled run
+    adapts: it is tried again after RETRY_S, doubling, at most MAX_RETRIES times."""
     now_s = time.time() if now_s is None else now_s
     with _lock:
         p = _read()["processes"].get(pid)
@@ -342,33 +437,62 @@ def run(pid: str, trigger: str = "manual", *, now_s: float | None = None, slot: 
         if slot and (p.get("lastSlot") == slot or (pid, slot) in _running):
             return {"skipped": True, "slot": slot}
         _running.add((pid, slot))
-        handler = HANDLERS[p.get("handler") or MORNING]
+    t0 = time.monotonic()
     try:
-        snap = handler(now_s, trigger)
+        stations, ctx = _stations(p, now_s, trigger)
+        ok = "error" not in ctx
+        if ok:
+            summary, detail = ctx["summary"], ctx["detail"]
+        else:
+            err = ctx["error"]
+            summary = f"run stopped at {err['station']}: {err['why']}"[:240]
+            detail = f"{p['title']}: the run stopped at the {err['station']} station.\n- {err['why']}"
         with _lock:
             data = _read()
             p = data["processes"].get(pid)
             if not p:
                 raise KeyError(pid)
             n = int(p.get("runCount") or 0) + 1
-            record = {"n": n, "at": _stamp(now_s), "trigger": trigger, "summary": snap["summary"], "acked": False}
+            record: dict[str, Any] = {"n": n, "at": _stamp(now_s), "trigger": trigger, "status": "ok" if ok else "failed",
+                                      "summary": summary, "acked": False, "stations": stations}
+            for a in ctx["adaptations"]:
+                _adapt(p, a["kind"], a["why"], n)
+            t1 = time.monotonic()
+            with store.lock:
+                tid = _post_run(p, record, summary, detail)
+            stations.append({"id": "dispatch", "label": "post the run to the route's thread", "status": "ok",
+                             "ms": int((time.monotonic() - t1) * 1000), "note": tid})
+            stations.append({"id": "deliver", "label": "the owner opens it (deep link)", "status": "waiting"})
+            record["thread"] = tid
+            record["ms"] = int((time.monotonic() - t0) * 1000)
             if slot:
                 record["slot"] = slot
                 p["lastSlot"] = slot
-            with store.lock:
-                tid = _post_run(p, record, snap["summary"], snap["detail"])
-            record["thread"] = tid
             p["runCount"] = n
             p["runs"] = [*list(p.get("runs") or []), record][-RUNS_KEPT:]
             p["lastRunAt"] = record["at"]
             p["nextRunAt"] = _stamp(next_run(p["schedule"], max(now_s, store.ts(slot) if slot else now_s)))
-            data["snapshots"][pid] = {**snap, "run": n, "thread": tid, "process": pid}
+            retries = int(p.get("retries") or 0)
+            if ok:
+                p["retries"] = 0
+            elif trigger in ("schedule", "retry") and retries < MAX_RETRIES:
+                wait = RETRY_S * (2 ** retries)
+                p["retries"] = retries + 1
+                p["nextRunAt"] = _stamp(now_s + wait)
+                _adapt(p, "retry-scheduled", f"run {n} failed at {ctx['error']['station']}: "
+                                             f"try {retries + 1} of {MAX_RETRIES} in {wait // 60} min", n)
+            elif trigger in ("schedule", "retry"):
+                p["retries"] = 0
+                _adapt(p, "retries-exhausted", f"run {n} failed {MAX_RETRIES + 1} times: back to the schedule", n)
+            if ok:
+                data["snapshots"][pid] = {**ctx.get("snapshot", {}), "summary": summary, "run": n, "thread": tid,
+                                          "process": pid, "routeId": p["routeId"]}
             _write(data)
     finally:
         with _lock:
             _running.discard((pid, slot))
     store.log_decision({"thread": tid, "decision": "process-run", "source": "board", "process": pid, "run": n,
-                        "trigger": trigger})
+                        "trigger": trigger, "status": record["status"], "route": p["routeId"]})
     store.save_and_push()
     return record
 
@@ -377,7 +501,8 @@ _running: set[tuple[str, str]] = set()
 
 
 def ack(pid: str) -> dict[str, Any]:
-    """The report was opened (the deep-link button): the latest run is acked and the thread settles into done."""
+    """The run was opened (the deep-link button): the deliver station is done, the latest run acked, and the thread
+    settles into done until the next run."""
     with _lock:
         data = _read()
         p = data["processes"].get(pid)
@@ -386,8 +511,13 @@ def ack(pid: str) -> dict[str, Any]:
         runs = p.get("runs") or []
         if not runs:
             raise ProcessError("this process has not run yet")
-        runs[-1]["acked"] = True
-        runs[-1]["ackedAt"] = store.now()
+        last = runs[-1]
+        last["acked"] = True
+        last["ackedAt"] = store.now()
+        for st in last.get("stations") or []:
+            if st.get("id") == "deliver":
+                st.update(status="ok", ms=max(0, store.ts(last["ackedAt"]) - store.ts(last.get("at"))) * 1000,
+                          note="opened")
         tid = p.get("thread") or ""
         with store.lock:
             t = store.state["threads"].get(tid)
@@ -395,47 +525,54 @@ def ack(pid: str) -> dict[str, Any]:
                 t.update(status="done", needs="", options=[], updated=store.now(), outcome="done")
         _write(data)
     store.save_and_push()
-    return {"ok": True, "process": pid, "thread": tid, "run": runs[-1]["n"]}
+    return {"ok": True, "process": pid, "thread": tid, "run": last["n"]}
 
 
 def tick(now_s: float | None = None, *, background: bool = True) -> list[str]:
-    """The watch (orch.WATCHES, every round of the events loop): every enabled process whose next slot is due runs
-    once for it, on its own thread so the events loop never waits on a report. Returns the processes started."""
+    """The watch (orch.WATCHES, every round of the events loop): every enabled route whose next slot (or retry) is
+    due runs once for it, on its own thread so the events loop never waits on a report. Returns the routes started."""
     now_s = time.time() if now_s is None else now_s
     with _lock:
-        due = [(pid, p["nextRunAt"]) for pid, p in _read()["processes"].items()
+        due = [(pid, p["nextRunAt"], "retry" if p.get("retries") else "schedule")
+               for pid, p in _read()["processes"].items()
                if p.get("enabled") and p.get("nextRunAt") and store.ts(p["nextRunAt"]) <= now_s
                and (pid, p["nextRunAt"]) not in _running and p.get("lastSlot") != p["nextRunAt"]]
-    for pid, slot in due:
+    for pid, slot, trigger in due:
         if background:
-            threading.Thread(target=_scheduled, args=(pid, slot, now_s), daemon=True, name=f"process-{pid}").start()
+            threading.Thread(target=_scheduled, args=(pid, slot, now_s, trigger), daemon=True,
+                             name=f"process-{pid}").start()
         else:
-            _scheduled(pid, slot, now_s)
-    return [pid for pid, _ in due]
+            _scheduled(pid, slot, now_s, trigger)
+    return [pid for pid, _, _ in due]
 
 
-def _scheduled(pid: str, slot: str, now_s: float) -> None:
+def _scheduled(pid: str, slot: str, now_s: float, trigger: str = "schedule") -> None:
     try:
-        run(pid, "schedule", now_s=now_s, slot=slot)
-    except Exception as e:               # one broken process never stops the others (or the events loop)
+        run(pid, trigger, now_s=now_s, slot=slot)
+    except Exception as e:               # one broken route never stops the others (or the events loop)
         print(f"process {pid} failed: {type(e).__name__}: {e}", flush=True)
 
 
-# ---- the morning report ----------------------------------------------------------------------------------------
+# ---- the morning report route: refresh -> summarize (-> dispatch -> deliver) -----------------------------------
 
 REUSE_S = 600          # a report the morning report plugin made minutes ago is the scheduled run's, not made twice
 
 
-def morning_report(now_s: float, trigger: str = "manual") -> dict[str, Any]:
-    """Refresh the multi-layer morning report (board/morning_report.py: the executive KPI strip, highlights and
-    incidents; per board the threads and open decision points) and return the run's summary of it."""
+def _morning_refresh(ctx: dict[str, Any]) -> str:
+    """Station 1: make the multi-layer morning report (board/morning_report.py), or take the plugin's from minutes
+    ago on a scheduled run (an adaptation, kept with the route)."""
     from . import morning_report as mr
+    now_s, trigger = ctx["now"], ctx["trigger"]
     rep: dict[str, Any] | None = None
     if trigger == "schedule":
         with mr._lock:
             kept = mr.load_data().get("latest")
-        if isinstance(kept, dict) and abs(now_s - store.ts(str(kept.get("generatedAt") or ""))) < REUSE_S:
+        age = abs(now_s - store.ts(str((kept or {}).get("generatedAt") or ""))) if isinstance(kept, dict) else None
+        if age is not None and age < REUSE_S:
             rep = kept
+            ctx["adaptations"].append({"kind": "reused-report",
+                                       "why": f"the plugin made the report {int(age)} s before: not made twice"})
+    note = "reused the plugin's report" if rep is not None else "made a fresh report"
     if rep is None:
         rep = mr.generate(now=now_s, scheduled=trigger == "schedule")
     if trigger == "schedule":            # the plugin's own daily report is this one: it is not made again today
@@ -443,6 +580,13 @@ def morning_report(now_s: float, trigger: str = "manual") -> dict[str, Any]:
             data = mr.load_data()
             data["last_report_date"] = str(rep.get("date") or "")
             mr.save_data(data)
+    ctx["report"] = rep
+    return note
+
+
+def _morning_summarize(ctx: dict[str, Any]) -> str:
+    """Station 2: the run's crisp summary, its detail and the snapshot the route keeps."""
+    rep, now_s = ctx["report"], ctx["now"]
     c = rep.get("counts") or {}
     ex = rep.get("executive") or {}
     incidents = [x for x in ex.get("incidents") or [] if isinstance(x, dict)]
@@ -451,14 +595,21 @@ def morning_report(now_s: float, trigger: str = "manual") -> dict[str, Any]:
                f"{c.get('retried_merged', 0)} merged after retries · {c.get('not_merged', 0)} open · "
                f"{c.get('stale', 0)} stale · {len(incidents)} incident{'' if len(incidents) == 1 else 's'}")
     highlights = [str(h.get("text") or "") for h in ex.get("highlights") or [] if isinstance(h, dict)][:7]
-    detail = "\n".join([f"Morning report for {rep.get('date') or ''}: {summary}.",
-                        *(f"- {h}" for h in highlights if h),
-                        *(f"- incident: {x.get('text') or x.get('kind')}" for x in incidents[:5])])
-    return {"at": _stamp(now_s), "date": rep.get("date") or "", "generatedAt": rep.get("generatedAt") or "",
-            "summary": summary, "detail": detail, "counts": dict(c), "highlights": highlights,
-            "incidents": len(incidents), "kpis": [{"key": k.get("key"), "label": k.get("label"), "display": k.get("display")}
-                                                  for k in ex.get("kpis") or [] if isinstance(k, dict)]}
+    ctx["summary"] = summary
+    ctx["detail"] = "\n".join([f"Morning report for {rep.get('date') or ''}: {summary}.",
+                               *(f"- {h}" for h in highlights if h),
+                               *(f"- incident: {x.get('text') or x.get('kind')}" for x in incidents[:5])])
+    ctx["snapshot"] = {"at": _stamp(now_s), "date": rep.get("date") or "", "generatedAt": rep.get("generatedAt") or "",
+                       "counts": dict(c), "highlights": highlights, "incidents": len(incidents),
+                       "kpis": [{"key": k.get("key"), "label": k.get("label"), "display": k.get("display")}
+                                for k in ex.get("kpis") or [] if isinstance(k, dict)]}
+    return summary
 
 
-HANDLERS: dict[str, Callable[[float, str], dict[str, Any]]] = {MORNING: morning_report}   # handler -> its run
-HANDLER_LINKS: dict[str, str] = {MORNING: MORNING_LINK}                                       # handler -> its default link
+Station = tuple[str, str, Callable[[dict[str, Any]], str]]
+# handler -> its own ordered stations (dispatch and deliver follow every route)
+HANDLERS: dict[str, list[Station]] = {MORNING: [
+    ("refresh", "make the multi-layer morning report", _morning_refresh),
+    ("summarize", "summarize it for the route's thread", _morning_summarize),
+]}
+HANDLER_LINKS: dict[str, str] = {MORNING: MORNING_LINK}                  # handler -> its default deep link

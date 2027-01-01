@@ -3808,7 +3808,7 @@ ${note}${d.scorecard?"</details>":""}
   function dashKept(){ try{ const k=JSON.parse(sessionStorage.getItem(DASH_KEY)||"null"); return k&&typeof k==="object"?k:null; }catch(_){ return null; } }
   // the stats' own tabs (the shared .tabs skeleton in the toolbar): each stats section carries data-stab; the morning report
   // is its own panel, drawn in place (no pop-up)
-  const DASH_TABS=["overview","performance","quality","latency","morning"];
+  const DASH_TABS=["overview","performance","quality","latency","morning","processes"];
   let dashTab="overview";
   const DASH_EVIDENCE_TAB={measures:"performance",tokens:"performance",delivery:"performance",leading:"quality",cycle:"latency"};
   function dashTag(){ const box=$("dash-body"); if(!box) return;
@@ -3818,7 +3818,8 @@ ${note}${d.scorecard?"</details>":""}
     const s=$("dash"); if(s) s.dataset.tab=t;
     document.querySelectorAll(".stats-tabs [data-stab-go]").forEach(b=>b.setAttribute("aria-selected",String(b.dataset.stabGo===t)));
     const m=$("dash-morning"); if(m) m.hidden=t!=="morning";
-    const b=$("dash-body"); if(b) b.hidden=t==="morning";
+    const pp=$("dash-processes"); if(pp) pp.hidden=t!=="processes";
+    const b=$("dash-body"); if(b) b.hidden=t==="morning"||t==="processes";
     if(dashOn&&location.hash.startsWith("#app/stats")) history.replaceState(null,"","#app/stats/"+(t==="morning"?"morning-report":t));
     dashKeep();
     if(s&&dashOn) s.dispatchEvent(new CustomEvent("dash-tab",{detail:t})); }
@@ -3945,6 +3946,37 @@ ${note}${d.scorecard?"</details>":""}
     if(app==="stats") dashTabSet(tab||"overview");
     else if(app==="threads"&&tab){ const t=document.querySelector(`.toolbar .threads-tabs .tab[data-f="${CSS.escape(tab)}"]`); if(t) t.click(); }
     history.replaceState(null,"",href); return true; }
+  // ---- processes (board/processes.py): every recurring route as a first-class card, its permanent route id, its
+  // ordered stations with the last run's status and timings, its KPI feedback, its runs and its live adaptations.
+  // GET /api/processes, POST /api/processes/<id>/run. the stats app's "processes" tab (#app/stats/processes)
+  const prMs=v=>v==null?"—":v<1000?v+" ms":(v/1000).toFixed(1)+" s";
+  const prPct=v=>v==null?"—":Math.round(v*100)+"%";
+  const prDur=v=>v==null?"—":v<90?v+" s":v<5400?Math.round(v/60)+" min":(v/3600).toFixed(1)+" h";
+  function prRoute(p){
+    const last=p.lastRun||{}, byId={}; for(const st of (last.stations||[])) byId[st.id]=st;
+    const stations=(p.stations||[]).map((st,i)=>{ const r=byId[st.id]||{}; const s=r.status||"idle";
+      return `<li class="pr-st s-${esc(s)}" data-station="${esc(st.id)}" title="${esc(st.label)}${r.note?" · "+esc(r.note):""}">${i+1}. ${esc(st.id)} <i>${esc(s)}${r.ms!=null&&s==="ok"?" · "+prMs(r.ms):""}</i></li>`; }).join("");
+    const k=p.kpis||{};
+    const kpi=(label,v,key)=>`<div class="pr-kpi" data-kpi="${key}"><span>${esc(label)}</span><b>${esc(String(v))}</b></div>`;
+    const runs=(p.runs||[]).slice().reverse().map(r=>`<tr data-run="${r.n}"><td>#${r.n}</td><td>${esc(String(r.at||"").replace("T"," ").slice(0,16))}</td><td>${esc(r.trigger||"")}</td><td class="s-${esc(r.status||"ok")}">${esc(r.status||"ok")}</td><td>${prMs(r.ms)}</td><td>${r.acked?"opened":"—"}</td><td>${esc(clip(r.summary||"",90))}</td></tr>`).join("");
+    const adapt=(p.adaptations||[]).slice().reverse().map(a=>`<li data-adapt="${esc(a.kind)}">${esc(String(a.at||"").replace("T"," ").slice(0,16))} · ${esc(a.kind)}: ${esc(a.why||"")}</li>`).join("");
+    return `<article class="pr-route" data-route="${esc(p.routeId)}"><div class="pr-head"><h3>${esc(p.title)}</h3><span class="pr-id">${esc(p.routeId)}</span>`
+      +`<span class="pr-meta">${esc(p.schedulePlain||"")} · ${p.enabled?"next "+esc(String(p.nextRunAt||"").replace("T"," ").slice(0,16))+" utc":"paused"}${p.thread?` · thread <a href="#" data-goto="${esc(p.thread)}">${esc(p.thread)}</a>`:""}${p.deepLink?` · <a href="${esc(p.deepLink)}">${esc(p.deepLink)}</a>`:""}</span>`
+      +`<button type="button" class="button" data-pr-run="${esc(p.id)}">run now</button></div>`
+      +`<ol class="pr-stations" aria-label="stations in order">${stations}</ol>`
+      +`<div class="pr-kpis">${kpi("runs",k.runs||0,"runs")}${kpi("success",prPct(k.successRate),"success")}${kpi("mean run",prMs(k.meanMs),"meanMs")}${kpi("opened",prPct(k.ackRate),"ack")}${kpi("time to open",prDur(k.meanAckS),"ackS")}</div>`
+      +(runs?`<table class="pr-runs"><thead><tr><th>run</th><th>at (utc)</th><th>trigger</th><th>status</th><th>took</th><th>delivery</th><th>summary</th></tr></thead><tbody>${runs}</tbody></table>`:`<p class="who-note">no runs yet.</p>`)
+      +(adapt?`<ul class="pr-adapt" aria-label="adaptations">${adapt}</ul>`:"")+`</article>`; }
+  async function prLoad(){ const box=$("dash-processes"); if(!box) return;
+    try{ const r=await fetch("/api/processes",{cache:"no-store"}); const j=await r.json().catch(()=>({}));
+      if(!r.ok) throw new Error(r.status===404?"this board has no processes yet: restart it from the menu":(j.error||"no answer"));
+      box.innerHTML=(j.processes||[]).map(prRoute).join("")||`<p class="who-note">no recurring processes.</p>`; }
+    catch(e){ box.innerHTML=`<div class="empty"><strong>couldn't load the processes</strong><p>${esc(e.message||String(e))}</p></div>`; } }
+  { const d=$("dash"), box=$("dash-processes");
+    if(d) d.addEventListener("dash-tab",e=>{ if(e.detail==="processes") prLoad(); });
+    if(box) box.addEventListener("click",async e=>{ const b=e.target.closest("[data-pr-run]"); if(!b) return; b.disabled=true;
+      try{ await post("/api/processes/"+encodeURIComponent(b.dataset.prRun)+"/run",{},SLOW_WAIT); }catch(err){ status(err.message,true); }
+      await prLoad(); }); }
   function followDeepLink(o){ if(!openDeepLink(o.deep_link)) return;
     if(o.process) post("/api/processes/"+encodeURIComponent(o.process)+"/ack",{}).catch(err=>status(err.message,true)); }
   // the board page reloads itself when static/index.html, board.js or board.css changes, so an open tab never runs old code.

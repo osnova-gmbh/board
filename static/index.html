@@ -100,6 +100,7 @@
         <button class="tab" role="tab" id="stab-quality" data-stab-go="quality" aria-selected="false">quality</button>
         <button class="tab" role="tab" id="stab-latency" data-stab-go="latency" aria-selected="false">latency</button>
         <button class="tab" role="tab" id="stab-morning" data-stab-go="morning" aria-selected="false">morning report</button>
+        <button class="tab" role="tab" id="stab-processes" data-stab-go="processes" aria-selected="false">processes</button>
       </div>
       <div class="toolbar-actions" id="toolbar-actions">
         <span class="confirm-inline" id="stop-confirm" hidden><span id="stop-confirm-msg"></span><button type="button" class="confirm-stop" id="stop-confirm-go">confirm stop</button><button type="button" class="confirm-cancel" id="stop-confirm-no">cancel</button></span>
@@ -130,6 +131,8 @@
     <!-- stats: threads per day, their size, the decisions that reached the user, in place of the table (static/board.js, "stats") -->
     <section class="dash" id="dash" data-tab="overview" hidden aria-label="stats"><div class="dash-body" id="dash-body" aria-live="polite" role="tabpanel"></div>
       <!-- the morning report tab: the two-layer executive report in place (static/board.js, "morning report") -->
+      <!-- the processes tab: every recurring route, its stations, runs, adaptations and KPIs (static/board.js, "processes") -->
+      <div class="dash-processes" id="dash-processes" role="tabpanel" aria-labelledby="stab-processes" hidden aria-live="polite"></div>
       <div class="dash-morning mr" id="dash-morning" role="tabpanel" aria-labelledby="stab-morning" hidden>
         <div class="mr-head"><p class="who-sum" id="mr-sum">loading the report…</p><button type="button" class="button mr-refresh" id="mr-refresh" title="make a fresh report now">refresh</button></div>
         <div class="mr-kpis" id="mr-kpis" role="group" aria-label="fleet summary numbers against the previous period"></div>

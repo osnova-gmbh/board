@@ -166,6 +166,116 @@ class PersistentThread(Isolated):
         self.assertEqual(morning_report.maybe_generate_scheduled(utc(2027, 1, 1, 9))["generated"], False)
 
 
+class Route(Isolated):
+    """A process is a route: a permanent id, ordered stations, and per-run dispatch, delivery and KPI feedback."""
+
+    def test_route_id_and_stations_are_first_class_and_permanent(self) -> None:
+        view = processes.get(processes.MORNING)
+        self.assertEqual(view["routeId"], "R-morning-report")
+        self.assertEqual([st["id"] for st in view["stations"]], ["refresh", "summarize", "dispatch", "deliver"])
+        processes.update(processes.MORNING, {"title": "daily digest", "schedule": {"cron": "0 6 * * 1-5"}})
+        self.assertEqual(processes.get(processes.MORNING)["routeId"], "R-morning-report", "the id outlives a rename")
+        self.assertEqual(processes.create({"id": "night-check"})["routeId"], "R-night-check")
+
+    def test_a_run_records_every_station_in_order_and_the_open_closes_delivery(self) -> None:
+        rec = processes.run(processes.MORNING, "manual", now_s=utc(2027, 1, 1, 8))
+        self.assertEqual(rec["status"], "ok")
+        self.assertEqual([(st["id"], st["status"]) for st in rec["stations"]],
+                         [("refresh", "ok"), ("summarize", "ok"), ("dispatch", "ok"), ("deliver", "waiting")])
+        self.assertEqual(rec["stations"][0]["note"], "made a fresh report")
+        self.assertEqual(rec["stations"][2]["note"], rec["thread"])
+        self.assertTrue(all(isinstance(st["ms"], int) for st in rec["stations"][:3]))
+        with store.lock:
+            self.assertEqual(store.state["threads"][rec["thread"]]["routeId"], "R-morning-report")
+        k = processes.get(processes.MORNING)["kpis"]
+        self.assertEqual((k["runs"], k["ok"], k["failed"], k["successRate"], k["ackRate"]), (1, 1, 0, 1.0, 0.0))
+        processes.ack(processes.MORNING)
+        last = processes.history(processes.MORNING)["runs"][-1]
+        self.assertEqual(last["stations"][-1]["status"], "ok")
+        k = processes.get(processes.MORNING)["kpis"]
+        self.assertEqual(k["ackRate"], 1.0)
+        self.assertIsInstance(k["meanAckS"], int)
+        self.assertEqual(set(k["stationMeanMs"]), {"refresh", "summarize", "dispatch"})
+
+    def test_a_failed_station_stops_the_run_and_a_scheduled_failure_adapts_with_retries(self) -> None:
+        def broken(ctx: dict[str, Any]) -> str:
+            raise ConnectionError("the ledger did not answer")
+        kept = processes.HANDLERS[processes.MORNING]
+        processes.HANDLERS[processes.MORNING] = [("refresh", kept[0][1], broken), kept[1]]
+        self.addCleanup(processes.HANDLERS.__setitem__, processes.MORNING, kept)
+        processes.update(processes.MORNING, {"schedule": {"daily": "08:00", "tz": "utc"}})
+        with processes._lock:
+            data = processes._read()
+            data["processes"][processes.MORNING]["nextRunAt"] = "2027-01-01T08:00:00Z"
+            processes._write(data)
+        self.assertEqual(processes.tick(utc(2027, 1, 1, 8, 0), background=False), [processes.MORNING])
+        view = processes.get(processes.MORNING)
+        last = view["lastRun"]
+        self.assertEqual(last["status"], "failed")
+        self.assertEqual([(st["id"], st["status"]) for st in last["stations"]],
+                         [("refresh", "failed"), ("summarize", "skipped"), ("dispatch", "ok"), ("deliver", "waiting")])
+        self.assertIn("ConnectionError: the ledger did not answer", last["stations"][0]["note"])
+        with store.lock:
+            t = dict(store.state["threads"][last["thread"]])
+        self.assertEqual(t["status"], "need")
+        self.assertTrue(t["needs"].startswith("run stopped at refresh"))
+        self.assertEqual(t["options"][0]["deep_link"], "#app/stats/processes")
+        # adaptation: tried again after 15 min, then 30, then 60; then back to the schedule
+        self.assertEqual(view["nextRunAt"], "2027-01-01T08:15:00Z")
+        self.assertEqual(view["adaptations"][-1]["kind"], "retry-scheduled")
+        self.assertEqual(processes.tick(utc(2027, 1, 1, 8, 15), background=False), [processes.MORNING])
+        self.assertEqual(processes.get(processes.MORNING)["lastRun"]["trigger"], "retry")
+        self.assertEqual(processes.get(processes.MORNING)["nextRunAt"], "2027-01-01T08:45:00Z")
+        processes.HANDLERS[processes.MORNING] = kept                 # the ledger is back: the retry succeeds
+        self.assertEqual(processes.tick(utc(2027, 1, 1, 8, 46), background=False), [processes.MORNING])
+        view = processes.get(processes.MORNING)
+        self.assertEqual((view["lastRun"]["status"], view["lastRun"]["trigger"], view["retries"]), ("ok", "retry", 0))
+        self.assertEqual(view["nextRunAt"], "2027-01-02T08:00:00Z")
+        self.assertEqual(view["kpis"]["successRate"], round(1 / 3, 3))
+        self.assertEqual(view["lastRun"]["thread"], last["thread"], "failures and the recovery share the route's thread")
+
+    def test_retries_are_bounded(self) -> None:
+        def broken(ctx: dict[str, Any]) -> str:
+            raise RuntimeError("down")
+        kept = processes.HANDLERS[processes.MORNING]
+        processes.HANDLERS[processes.MORNING] = [("refresh", "x", broken)]
+        self.addCleanup(processes.HANDLERS.__setitem__, processes.MORNING, kept)
+        now = utc(2027, 1, 1, 8)
+        for _ in range(processes.MAX_RETRIES + 1):
+            processes.run(processes.MORNING, "retry" if processes.get(processes.MORNING).get("retries") else "schedule",
+                          now_s=now)
+            now += 7200
+        view = processes.get(processes.MORNING)
+        self.assertEqual([a["kind"] for a in view["adaptations"]],
+                         ["retry-scheduled"] * processes.MAX_RETRIES + ["retries-exhausted"])
+        self.assertEqual(view["retries"], 0)
+        self.assertEqual(view["kpis"]["failed"], processes.MAX_RETRIES + 1)
+
+    def test_a_manual_failure_does_not_schedule_retries(self) -> None:
+        def broken(ctx: dict[str, Any]) -> str:
+            raise RuntimeError("down")
+        kept = processes.HANDLERS[processes.MORNING]
+        processes.HANDLERS[processes.MORNING] = [("refresh", "x", broken)]
+        self.addCleanup(processes.HANDLERS.__setitem__, processes.MORNING, kept)
+        before = processes.get(processes.MORNING)["nextRunAt"]
+        self.assertEqual(processes.run(processes.MORNING, "manual")["status"], "failed")
+        view = processes.get(processes.MORNING)
+        self.assertEqual((view["adaptations"], view.get("retries", 0)), ([], 0))
+        self.assertEqual(view["nextRunAt"], before)
+
+    def test_reuse_and_a_recreated_thread_are_recorded_as_adaptations(self) -> None:
+        from board import morning_report
+        morning_report.generate(now=utc(2027, 1, 1, 8, 0), scheduled=True)
+        tid = processes.run(processes.MORNING, "schedule", now_s=utc(2027, 1, 1, 8, 1))["thread"]
+        with store.lock:
+            del store.state["threads"][tid]
+        processes.run(processes.MORNING, "manual", now_s=utc(2027, 1, 1, 9))
+        kinds = [a["kind"] for a in processes.history(processes.MORNING)["adaptations"]]
+        self.assertEqual(kinds, ["reused-report", "thread-recreated"])
+        self.assertEqual(processes.history(processes.MORNING)["runs"][0]["stations"][0]["note"],
+                         "reused the plugin's report")
+
+
 class Scheduler(Isolated):
     def test_a_due_slot_runs_once_and_a_missed_stretch_catches_up_once(self) -> None:
         start = utc(2027, 1, 1, 7, 0)
@@ -281,6 +391,12 @@ class Api(Isolated):
 
         st, got = _http(self.port, "POST", "/api/processes/morning-report/ack", {})
         self.assertEqual((st, got["thread"]), (200, tid))
+        st, hist = _http(self.port, "GET", "/api/processes/morning-report/runs")
+        self.assertEqual((st, hist["routeId"], [r["n"] for r in hist["runs"]]), (200, "R-morning-report", [1, 2]))
+        self.assertEqual(hist["runs"][-1]["stations"][-1], {**hist["runs"][-1]["stations"][-1], "status": "ok"})
+        self.assertEqual(hist["kpis"]["ackRate"], 0.5)
+        st, got = _http(self.port, "GET", "/api/processes")
+        self.assertEqual([x["id"] for x in got["processes"][0]["stations"]], ["refresh", "summarize", "dispatch", "deliver"])
         with store.lock:
             self.assertEqual(store.state["threads"][tid]["status"], "done")
 

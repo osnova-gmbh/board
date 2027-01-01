@@ -1140,7 +1140,28 @@ button.pill.tag-pill:hover{color:var(--green);border-color:var(--green)}
 body.in-dash .stats-tabs{display:flex}
 body.in-dash .threads-tabs{display:none}
 #dash[data-tab="overview"] [data-stab]:not([data-stab="overview"]),#dash[data-tab="performance"] [data-stab]:not([data-stab="performance"]),#dash[data-tab="quality"] [data-stab]:not([data-stab="quality"]),#dash[data-tab="latency"] [data-stab]:not([data-stab="latency"]){display:none}
-#dash[data-tab="morning"] #dash-body{display:none}
+#dash[data-tab="morning"] #dash-body,#dash[data-tab="processes"] #dash-body{display:none}
+.dash-processes[hidden]{display:none}
+.pr-route{border:1px solid var(--line);border-radius:5px 4px 6px 3px;background:var(--field);padding:10px 12px;margin:0 0 12px}
+.pr-head{display:flex;flex-wrap:wrap;align-items:baseline;gap:8px 14px}
+.pr-head h3{margin:0;font:600 15px var(--brandf);color:var(--ink)}
+.pr-id,.pr-meta{font:400 11px var(--mono);color:var(--muted)}
+.pr-head .button{margin-left:auto;padding:4px 10px}
+.pr-stations{display:flex;flex-wrap:wrap;align-items:center;gap:4px;margin:10px 0;padding:0;list-style:none}
+.pr-st{display:inline-flex;align-items:center;gap:6px;padding:3px 8px;border:1px solid var(--line);border-radius:4px;font:400 11px var(--mono);color:var(--ink);background:var(--paper)}
+.pr-st+.pr-st::before{content:"→";margin:0 6px 0 -8px;color:var(--muted)}
+.pr-st i{font-style:normal;color:var(--muted)}
+.pr-st.s-ok{border-color:var(--green)}
+.pr-st.s-failed{border-color:#a4452c;color:#a4452c}
+.pr-st.s-waiting{border-style:dashed}
+.pr-kpis{display:grid;grid-template-columns:repeat(auto-fit,minmax(104px,1fr));gap:8px;margin:0 0 10px}
+.pr-kpi{display:flex;flex-direction:column;gap:2px;padding:6px 8px;border:1px solid var(--line);border-radius:4px;background:var(--paper)}
+.pr-kpi span{font:400 10px var(--mono);color:var(--muted)}
+.pr-kpi b{font:600 18px/1.1 var(--brandf);color:var(--ink)}
+.pr-runs{width:100%;border-collapse:collapse;font:400 11px var(--mono)}
+.pr-runs th,.pr-runs td{text-align:left;padding:3px 6px;border-top:1px solid var(--line)}
+.pr-runs .s-failed{color:#a4452c}
+.pr-adapt{margin:8px 0 0;padding-left:18px;font:400 11px var(--mono);color:var(--muted)}
 .dash-morning[hidden]{display:none}
 .mr-head{display:flex;align-items:center;justify-content:space-between;gap:12px}
 .mr-head .who-sum{margin:0;min-width:0}
