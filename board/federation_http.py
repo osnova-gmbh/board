@@ -174,7 +174,7 @@ class RemoteFederationServer(ThreadingHTTPServer):
         self.max_concurrent = max(1, int(max_concurrent))
         self.request_timeout_s = max(0.2, float(request_timeout_s))
         self._conn_slots = threading.BoundedSemaphore(self.max_concurrent)
-        self.replay_cache = ReplayCache()
+        self.replay_cache = ReplayCache(repository)
         self.started_at = time.time() if enforce_start_time else None
         self.mutation_hook = mutation_hook
         self.thread_defaults = thread_defaults

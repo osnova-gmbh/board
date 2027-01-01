@@ -16,6 +16,7 @@ from pathlib import Path
 import re
 import sqlite3
 import tempfile
+import threading
 from typing import Any, Protocol, TypeAlias
 import uuid
 
@@ -598,8 +599,16 @@ class SqliteBoardStore:
         "BEGIN SELECT RAISE(ABORT, 'immutable'); END",
     )
 
+    _FEDERATION_REPLAY_DDL = (
+        """CREATE TABLE IF NOT EXISTS federation_replay_cache (
+            sender_id TEXT NOT NULL, msg_id TEXT NOT NULL, expires_at REAL NOT NULL,
+            PRIMARY KEY (sender_id, msg_id))""",
+        "CREATE INDEX IF NOT EXISTS federation_replay_cache_expires ON federation_replay_cache(expires_at)",
+    )
+
     def __init__(self, path: Path):
         self.path = path
+        self._replay_local = threading.local()
         self.path.parent.mkdir(parents=True, exist_ok=True)
         with self._connection() as con:
             if str(con.execute("PRAGMA journal_mode").fetchone()[0]).lower() != "wal":
@@ -612,6 +621,8 @@ class SqliteBoardStore:
                     con.execute("BEGIN IMMEDIATE")
                     for statement in self._LIFECYCLE_DDL:
                         con.execute(statement)
+            for statement in self._FEDERATION_REPLAY_DDL:
+                con.execute(statement)
             if version == 0:
                 con.execute("BEGIN IMMEDIATE")
                 if con.execute("PRAGMA user_version").fetchone()[0] == 0:
@@ -800,6 +811,57 @@ class SqliteBoardStore:
     def thread_ids(self) -> dict[str, str]:
         with self._connection() as con:
             return self._ids(con)
+
+    def claim_federation_replay(self, sender_id: str, msg_id: str, now: float, ttl: float) -> bool:
+        """Atomically record (sender_id, msg_id) until now+ttl; False if a live entry already exists.
+
+        One WAL-backed upsert decides the winner, so concurrent threads and restarts cannot both
+        accept the same message. An expired row is reclaimed in place, so correctness never depends
+        on pruning having run.
+        """
+        con = self._replay_connection()
+        try:
+            cur = con.execute(
+                "INSERT INTO federation_replay_cache(sender_id, msg_id, expires_at) VALUES (?, ?, ?) "
+                "ON CONFLICT(sender_id, msg_id) DO UPDATE SET expires_at = excluded.expires_at "
+                "WHERE federation_replay_cache.expires_at <= ?",
+                (sender_id, msg_id, now + ttl, now),
+            )
+            con.commit()
+            return cur.rowcount == 1
+        except sqlite3.OperationalError as exc:
+            con.close()
+            self._replay_local.con = None
+            raise OSError(str(exc)) from exc
+
+    def _replay_connection(self) -> sqlite3.Connection:
+        """A per-thread autocommit-off connection: reopening SQLite per request caps throughput."""
+        con = getattr(self._replay_local, "con", None)
+        if con is None:
+            try:
+                con = sqlite3.connect(self.path, timeout=5)
+                con.execute("PRAGMA busy_timeout=5000")
+                con.execute("PRAGMA synchronous=NORMAL")
+            except sqlite3.OperationalError as exc:
+                raise OSError(str(exc)) from exc
+            self._replay_local.con = con
+        return con
+
+    def prune_federation_replay(self, now: float, batch: int = 500) -> int:
+        """Delete expired replay rows in small batches so writers are never blocked for long."""
+        removed = 0
+        while True:
+            with self._connection() as con:
+                cur = con.execute(
+                    "DELETE FROM federation_replay_cache WHERE rowid IN "
+                    "(SELECT rowid FROM federation_replay_cache WHERE expires_at <= ? LIMIT ?)",
+                    (now, batch),
+                )
+                con.commit()
+                count = cur.rowcount
+            removed += count
+            if count < batch:
+                return removed
 
     @contextmanager
     def _connection(self) -> Iterator[sqlite3.Connection]:
