@@ -476,6 +476,37 @@ def _sync_continuity_order(raw: dict[str, Any], primary: str) -> None:
                 order[kind] = [primary, *rest]
 
 
+def _save_role(raw: dict[str, Any], setting: dict[str, Any], value: Any, reset: bool) -> str:
+    """Serialize persistence and runtime replacement under _save_lock, outside store.lock."""
+    section = raw.get("federation", {})
+    if not isinstance(section, dict):
+        return "invalid federation configuration"
+    candidate = {**raw, "federation": dict(section)}
+    _apply_key(candidate, setting, value, reset=reset)
+    try:
+        cfg = federation.load_config(candidate.get("federation", {}))
+    except (TypeError, ValueError, AttributeError):
+        return "invalid federation configuration"
+    if cfg.runs_master and not cfg.peers:
+        return "master requires a configured remote peer"
+    if cfg.enabled and not 0 <= cfg.remote_port <= 65535:
+        return "invalid federation port"
+    current_runtime = federation.active_runtime()
+    if current_runtime and current_runtime.cfg == cfg:
+        _write(candidate)
+        return ""
+    _write(candidate)
+    try:
+        runtime = federation.restart()
+        if cfg.enabled and runtime is None:
+            raise RuntimeError("federation unavailable")
+    except Exception:
+        _write(raw)
+        federation.restart()
+        return "could not start federation"
+    return ""
+
+
 def save(key: Any, value: Any = None, reset: bool = False) -> str:
     """Change one setting (reset: back to its default). '' or why not."""
     s = by_key(str(key or ""))
@@ -503,6 +534,8 @@ def save(key: Any, value: Any = None, reset: bool = False) -> str:
         raw, why = _read()                           # without a file of its own yet: the example, in force until now
         if why:
             return why
+        if s["key"] == "federation.mode":
+            return _save_role(raw, s, value, reset)
         _apply_key(raw, s, value, reset=reset)
         if s["key"] in ("continuity.yellow", "continuity.red"):
             limits = {item["key"]: current(raw, item)[0] for item in catalog()
@@ -531,8 +564,6 @@ def save(key: Any, value: Any = None, reset: bool = False) -> str:
         if s["key"] == "agents":
             _sync_continuity_order(raw, str(s["default"] if reset else value))
         _write(raw)
-    if s["key"] == "federation.mode":
-        federation.restart()                         # the switch takes effect now, not at the next start
     return ""
 
 
