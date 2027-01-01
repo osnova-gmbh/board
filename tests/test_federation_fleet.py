@@ -63,7 +63,7 @@ def _listening(port: int) -> bool:
         return False
 
 
-def _start_node(data: Path, master_kid: str, master_pub: str, node_priv: str, node=NODE):
+def _start_node(data: Path, master_kid: str, master_pub: str, node_priv: str, node=NODE, *, entry="server.py"):
     """A whole board in its own process, switched to "node" in its settings file, its signing key in runtime/."""
     data.mkdir(parents=True)
     if node == "node-b":
@@ -87,7 +87,7 @@ def _start_node(data: Path, master_kid: str, master_pub: str, node_priv: str, no
                BOARD_AUTHORITY=str(data / "authority.md"), BOARD_SELF_UPDATE="0", BOARD_CLEANUP="0",
                BOARD_NO_BROWSER="1", BOARD_POLICY=str(data / "policy.json"), BOARD_SWEEP_AFTER_S="3600")
     log = (data / "stderr.log").open("wb")
-    proc = subprocess.Popen([sys.executable, "-I", "server.py"], cwd=ROOT, env=env, stderr=log)
+    proc = subprocess.Popen([sys.executable, "-I", entry], cwd=ROOT, env=env, stderr=log)
 
     def healthy():
         if proc.poll() is not None:
@@ -125,7 +125,7 @@ def fleet(tmp_path, monkeypatch, request):
         for node in nodes:
             _, node_priv, node_pub = generate_keypair(issuer=node)
             data = tmp_path / node
-            proc, log, port = _start_node(data, mk, mpub, node_priv, node)
+            proc, log, port = _start_node(data, mk, mpub, node_priv, node, entry=getattr(request.module, "NODE_ENTRY", "server.py"))
             running.append((proc, log, data))
             peers[node] = {"url": f"http://127.0.0.1:{port}", "key_id": mk,
                            "peer_public_key_b64": node_pub, "timeout_s": 3}

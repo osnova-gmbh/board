@@ -1,7 +1,7 @@
 """Run on the Master with BOARD_COOKIE set to its signed-in Cookie header.
 
 python scripts/verify_federation_master_dispatch_live.py --port 7820
-Requires two idle, eligible peers with cloud runners enabled.
+Requires two idle, eligible peers running scripts/federation_proof_peer.py in isolated Board data directories.
 """
 
 import argparse
@@ -56,21 +56,39 @@ def prove(request, peers, receipt, timeout=180):
             state = "working"
         if state in ("working", "done", "stopped") and state not in job["states"]:
             job["states"].append(state)
-        return state == target
+        if state != target:
+            return False
+        prefix = job["token"] + ":"
+        if not row["title"].startswith(prefix):
+            return False
+        count, _, result = row["title"].removeprefix(prefix).partition(":")
+        if count != "1":
+            raise ValueError("duplicate execution")
+        job["executions"] = 1
+        if target == "working":
+            return result == "5050"
+        if target == "done":
+            if result != challenge + ":5151":
+                raise ValueError("steer was not applied")
+            job["evidence"] = "steered"
+        elif result == "cancelled":
+            job["evidence"] = "cancelled"
+        else:
+            return False
+        job["result"] = result
+        return True
 
     try:
         for index in range(2):
             token = receipt["id"] + str(index)
-            task = dict(request_id=token, peer="auto", text=(
-                f"Read-only federation exercise {token}. Run python -c \"import time; "
-                f"time.sleep({30 if index else 15}); print(sum(range(101)))\" once. "
-                "Report the result and finish as done. No edits or other actions."
-            ))
+            task = dict(request_id=token, peer="auto", text=f"Federation sum {token}")
             placed = request(API + "/dispatch", task)
-            if placed["board"] not in peers or not re.fullmatch(r"[a-zA-Z0-9_.:-]+", placed["thread"]):
+            if (placed["board"] not in peers or not re.fullmatch(r"[a-zA-Z0-9_.:-]+", placed["delivery_id"])
+                    or not re.fullmatch(r"[a-zA-Z0-9_.:-]+", placed["thread"])):
                 raise ValueError
             job = {key: placed[key] for key in ("board", "thread", "delivery_id")}
             job["states"] = []
+            job["token"] = token
             jobs.append(job)
             if len({j["board"] for j in jobs}) != len(jobs):
                 raise ValueError
@@ -78,10 +96,21 @@ def prove(request, peers, receipt, timeout=180):
             if any(retry[k] != job[k] for k in ("board", "thread", "delivery_id")):
                 raise ValueError
             wait(lambda job=job: observe(job, "working"))
-        control(jobs[0], "steer", text="Include the number of terms in your final answer.")
+        challenge = uuid.uuid4().hex
+        control(jobs[0], "steer", text=f"Use exclusive upper bound 102 {challenge}")
         control(jobs[1], "cancel")
         wait(lambda: observe(jobs[1], "stopped"))
         wait(lambda: observe(jobs[0], "done"))
+        # Check both mirrors again after settlement, including unexpected placements.
+        for peer in peers:
+            rows = request(f"{API}/peers/{peer}/threads", None)["threads"]
+            for job in jobs:
+                records = [row for row in rows if row["title"].startswith(job["token"] + ":")]
+                expected = [job["thread"]] if job["board"] == peer else []
+                if [row["thread"] for row in records] != expected:
+                    raise ValueError("unexpected execution placement")
+                if records and records[0]["title"] != f"{job['token']}:1:{job['result']}":
+                    raise ValueError("inconsistent execution record")
         receipt["passed"] = True
     finally:
         for job in jobs:

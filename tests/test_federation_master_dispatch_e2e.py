@@ -1,11 +1,14 @@
 """Signed three-board transport with a bounded worker in place of paid cloud engines."""
 
+import uuid
+
 import pytest
-from test_federation_fleet import NODE, _fleet_view, _node_db, _switch, _wait
+from test_federation_fleet import NODE, _fleet_view, _switch, _wait
 
 
 from scripts.verify_federation_master_dispatch_live import prove
 
+NODE_ENTRY = "scripts/federation_proof_peer.py"
 pytest_plugins = ["test_federation_fleet"]
 
 
@@ -14,38 +17,20 @@ def test_balanced_execution(fleet, tmp_path):
     post, _ = fleet
     _switch(post, "master")
     assert _wait(lambda: _fleet_view(post)["summary"]["boards_healthy"] == 3)
-    receipt = {"id": "bounded", "jobs": []}
-    executions = {}
+    receipt = {"id": uuid.uuid4().hex, "jobs": []}
 
     def request(path, body):
-        if body is not None:
-            code, reply = post(path, body)
-            assert code == 202, reply
-            return reply
-        job = next(j for j in receipt["jobs"] if j["board"] == path.split("/")[4])
-        db = _node_db(tmp_path / job["board"])
-        state = db.read_state()
-        tid = job["thread"]
-        messages = [m for m in state["messages"] if m["thread"] == tid]
-        thread = state["threads"][tid]
-        if not job["states"] and thread["run"] == "idle":
-            assert len(messages) == 1
-            if tid not in executions:
-                executions[tid] = messages[0]["text"]
-                thread["result"] = sum(range(101))
-            thread.update(status="working", run="running")
-            db.write_state(state)
-            db.sync_changes_from_state(state, None, job["board"])
-        elif job.get("steer") and thread["status"] != "done":
-            assert len(messages) == 2 and "number of terms" in messages[1]["text"]
-            thread.update(status="done", run="idle")
-            db.write_state(state)
-            db.sync_changes_from_state(state, None, job["board"])
-        return post.request(path)[1]
+        if body is None:
+            return post.request(path)[1]
+        code, reply = post(path, body)
+        assert code == 202, reply
+        return reply
 
     prove(request, [NODE, "node-b"], receipt, 25)
     assert receipt["passed"]
-    for job in receipt["jobs"]:
-        messages = _node_db(tmp_path / job["board"]).read_state()["messages"]
-        assert sum(m["text"] == executions[job["thread"]] for m in messages) == 1
-    assert len(executions) == len(set(executions.values())) == 2
+    assert [job["evidence"] for job in receipt["jobs"]] == ["steered", "cancelled"]
+    for index in range(2):
+        records = [path for peer in (NODE, "node-b")
+                   for path in (tmp_path / peer / "proof-records").glob(receipt["id"] + str(index) + "-*")
+                   if not path.suffix]
+        assert len(records) == 1
