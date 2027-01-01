@@ -10,7 +10,7 @@ the board writes one decision-log line that it ignored the field (ignored())."""
 import re
 from typing import Any
 
-from . import engines
+from . import capabilities, engines
 
 SIZES = ("tiny", "small", "medium", "large", "hierarchical")
 EFFORTS = ("low", "medium", "high", "xhigh", "max")
@@ -44,6 +44,8 @@ FIELDS: dict[str, tuple[Any, bool, tuple[str, ...] | None, str]] = {
     "otherwise": (str, False, ("ask", "discard"), "ask or discard"),
     "where": (str, False, None, "where, in plain words"),
     "via": (str, False, None, "how the message came in"),
+    "capability_profile": (str, False, capabilities.PROFILE_NAMES,
+                           "agent capability profile (minimal, code, review, ops, web, comms)"),
 }
 REQUIRED = tuple(k for k, v in FIELDS.items() if v[1])
 

@@ -45,6 +45,7 @@ _WAITING_STUB_KEYS = frozenset({
     "where", "cwd", "engine", "model", "cloud", "cloudUrl", "cloudProvider", "localWhy",
     "runModel", "runEffort", "cloudModel", "cloudEffort", "effort", "ultracode", "size",
     "driver", "olderCount", "autoAllowed", "localWorktreePending", "cloudPaused", "redecidable",
+    "capability_profile",
 })
 BACKLOG = 200            # a stalled page reconnects for a fresh snapshot after this many updates
 

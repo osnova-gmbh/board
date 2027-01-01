@@ -344,6 +344,12 @@ def main() -> None:
     relay.key()                                   # the user's relay key (board/relay.py): made now, so scripts/relay.py finds it
     for name in config.copy_examples():           # first start: the user's own copies of the example files
         print(f"made {name} from its example: edit it freely, it stays out of git", flush=True)
+    try:                                          # the private context index's folder (board/context_layer.py)
+        from . import context_layer
+        if context_layer.index_path() == context_layer.default_path():
+            context_layer.ensure_template()
+    except OSError as ex:
+        print(f"could not prepare the context index folder: {ex}", flush=True)
     if threads.ensure_orch():                     # a fresh board: the orchestrator's row, where the first task goes
         print("made the orchestrator's row", flush=True)
     multi_orch.ensure_base()                      # base orchestrator registry entry (1..N ORCHs)

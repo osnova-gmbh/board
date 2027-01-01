@@ -9,7 +9,7 @@ import time
 import uuid
 from typing import Any
 from collections.abc import Callable
-from . import agents, config, engines, events, grants, holds, orders, runs, senders, startwhen, status, store, textrules
+from . import agents, capabilities, config, engines, events, grants, holds, orders, runs, senders, startwhen, status, store, textrules
 from .shapes import Message, Thread
 
 SETTING_MODES = config.SETTING_MODES
@@ -52,6 +52,21 @@ def apply_settings(tid: str, mode: str | None = None, allow: str | None = None, 
 
 
 ENGINE_SID = engines.sid_fields()   # each engine's own conversation id (engines/caps.py)
+
+
+def change_profile(tid: str, profile: str, source: str = "user") -> str:
+    """The user's or orchestrator's capability profile for an idle thread (board/capabilities.py), from its next run on.
+    Returns '' when changed, else why not. Under the lock (the caller logs the decision once the lock is released)."""
+    t = store.state["threads"].get(tid)
+    if not t:
+        return "unknown thread"
+    if tid == "ORCH":
+        return "the orchestrator's own runs keep the board's launch: profiles are for its threads"
+    if tid in store.procs or tid in runs._starting or t.get("run") == "running":
+        return "it's working; change its capability profile when this run has finished"
+    t["capability_profile"] = profile
+    t["capabilityProfileBy"] = source
+    return ""
 
 
 def change_engine(tid: str, engine: str, model: str, source: str = "user") -> str:
@@ -820,6 +835,9 @@ def new_thread(title: str, goal: str, cwd: str, first: str | Callable[[str], str
                 extra["cloudProvider"] = engine
     if model is None:
         model = ""                       # a Codex thread's model follows its size (config.codex_pick) until one is set
+    # every thread carries its capability profile: the one asked for, else the default (board/capabilities.py)
+    extra["capability_profile"] = capabilities.normalize_profile(extra.get("capability_profile")) \
+        if extra.get("capability_profile") else capabilities.profile_of(extra)
     with store.lock:
         if eligible and not eligible():
             return ""
