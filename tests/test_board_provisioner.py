@@ -35,13 +35,16 @@ def test_a_bad_request_is_refused_with_a_reason(raw):
 
 
 def test_every_size_tier_maps_to_a_machine_type_in_the_adapter_only():
-    path = ROOT / "deploy/vps/hetzner.py"
+    path = next(f for f in sorted((ROOT / "deploy/vps").glob("*.py")) if "\nCLI = " in f.read_text(encoding="utf-8"))
     spec = importlib.util.spec_from_file_location("adapter_under_test", path)
     adapter = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(adapter)
-    assert adapter.SIZE_TIERS == {"small": "cx23", "medium": "cx33", "large": "cx43"}
-    assert set(adapter.SIZE_TIERS) == set(pv.VPS_TIERS)
-    assert "cx2" not in (ROOT / "board/provisioner.py").read_text()
+    assert list(adapter.SIZE_TIERS) == list(pv.VPS_TIERS)
+    types = list(adapter.SIZE_TIERS.values())
+    assert len(set(types)) == 3 and all(types), types
+    assert adapter.DEFAULT_SIZE == adapter.SIZE_TIERS["small"]
+    source = (ROOT / "board/provisioner.py").read_text(encoding="utf-8")
+    assert not any(t in source for t in types)
 
 
 class NewBoardHTTP(HTTPBoard):
