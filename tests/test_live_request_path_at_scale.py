@@ -38,6 +38,10 @@ sys.path.insert(0, str(ROOT / "scripts"))
 import bench_live_board as bench
 
 HEALTH_MS = 50.0          # what a health probe may add to the same moment's round trip of a request that does no work
+# Wall-clock margin only: Windows CI xdist scheduling jitter on 2 vCPUs can add ~80 ms to a few samples. The server's
+# own CPU (own["max"]) stays strictly under HEALTH_MS on every OS, and a probe blocked on git takes >= 400 ms
+# (GIT_START_S), so 150 ms still fails any git-blocking regression.
+HEALTH_WALL_MS = 150.0 if sys.platform == "win32" else HEALTH_MS
 PAGE_MS = 500.0           # the server's own CPU time for a page request
 GIT_START_S = 0.4
 GIT_CACHE_AGE_S = 5.0
@@ -139,8 +143,8 @@ class LiveRequestPathAtScale(unittest.TestCase):
             wall, base, own = r[f"health_{sample}"], r[f"baseline_{sample}"], r[f"health_{sample}_cpu"]
             self.assertEqual(own["n"], wall["n"], own)
             self.assertLess(own["max"], HEALTH_MS, (own, wall, base))
-            self.assertLess(wall["median"], base["median"] + HEALTH_MS, (wall, base))
-        self.assertLess(r["health_idle"]["p95"], r["baseline_idle"]["max"] + HEALTH_MS,
+            self.assertLess(wall["median"], base["median"] + HEALTH_WALL_MS, (wall, base))
+        self.assertLess(r["health_idle"]["p95"], r["baseline_idle"]["max"] + HEALTH_WALL_MS,
                         (r["health_idle"], r["baseline_idle"]))
         if self.shim:
             status_reads = self.git_calls_since_ready("status")

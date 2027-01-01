@@ -1,7 +1,8 @@
 """Build the two rolling scorecards once for each immutable snapshot."""
 
-import time
+import datetime
 from bisect import bisect_left
+from itertools import accumulate, pairwise
 from collections import Counter
 from typing import Any
 
@@ -9,36 +10,96 @@ from . import cycle, measurements as m, periods, stats, statsview, tokenstats, u
 from .measurements import Row
 
 
-def _sig(facts: Row, name: str) -> tuple[int, int]:
-    """Which list of the facts a memo was made from, and how long it was (a caller that appends to it gets a new one)."""
-    value = facts.get(name) or ()
-    return id(value), len(value)
-
-
-def _memo(facts: Row, key: Any, build: Any) -> Any:
-    """What every window of one snapshot reads the same way, worked out once per snapshot (the facts never change)."""
+def _memo(facts: Row, key: Any, build: Any, source: Any) -> Any:
+    """What every window of one snapshot reads the same way, worked out once from `source` (a list of the facts). An
+    entry counts only while it was made from that very list at that length: a caller that appends to the list, or a new
+    snapshot that holds another list, gets a new one; a new snapshot that holds the same list keeps it (carry_memo)."""
     cache = facts.setdefault("_memo", {})
-    if key not in cache:
-        cache[key] = build()
-    return cache[key]
+    entry = cache.get(key)
+    if entry is None or entry[0] is not source or entry[1] != len(source):
+        entry = cache[key] = (source, len(source), build())
+    return entry[2]
+
+
+def carry_memo(old: Row | None, new: Row) -> None:
+    """Hand a new snapshot what the last one worked out from lists the new one still holds (unchanged inputs)."""
+    if not old or not old.get("_memo"):
+        return
+    held: dict[int, Any] = {id(v): v for v in (*new.values(), *(new.get("stats") or {}).values()) if isinstance(v, list)}
+    kept = {}
+    for key, entry in old["_memo"].items():
+        source = entry[0]
+        if isinstance(source, list) and entry[1] == len(source) and held.get(id(source)) is source:
+            kept[key] = entry
+    new["_memo"] = kept
 
 
 def _decisions_of(facts: Row, *kinds: str) -> list[Row]:
     """The decision lines of these kinds, in the log's order."""
-    return _memo(facts, ("decisions", kinds, _sig(facts, "decisions")), lambda: [d for d in facts.get("decisions") or [] if d.get("decision") in kinds])
+    lines = facts.get("decisions") or []
+    return _memo(facts, ("decisions", kinds), lambda: [d for d in lines if d.get("decision") in kinds], lines)
 
 
 def _timed(facts: Row, key: str) -> tuple[list[float], list[Row]]:
     """A list of decision lines sorted by time, with their times, for reading one window by bisection."""
+    lines = facts.get(key) or []
+
     def build() -> tuple[list[float], list[Row]]:
-        pairs = sorted(((periods._at(d), i, d) for i, d in enumerate(facts.get(key) or [])), key=lambda x: (x[0], x[1]))
-        return [a for a, _, _ in pairs], [d for _, _, d in pairs]
-    return _memo(facts, ("timed", key, _sig(facts, key)), build)
+        stamps = [periods._at(d) for d in lines]
+        order = sorted(range(len(lines)), key=stamps.__getitem__)          # stable: equal times keep the log's order
+        return [stamps[i] for i in order], [lines[i] for i in order]
+    return _memo(facts, ("timed", key), build, lines)
 
 
-def _between(facts: Row, key: str, lo: float, hi: float) -> list[Row]:
-    times, lines = _timed(facts, key)
-    return lines[bisect_left(times, lo):bisect_left(times, hi)]
+def _in_time_order(facts: Row, key: str) -> bool:
+    """Whether a list of the facts is in time order (the snapshot keeps its runs and measurements so)."""
+    rows = facts.get(key) or []
+    return _memo(facts, ("ordered", key), lambda: all(a["at"] <= b["at"] for a, b in pairwise(rows)), rows)
+
+
+def _stat_window(facts: Row, key: str, lo: float, hi: float) -> list[Row]:
+    """The items of facts["stats"][key] (events, answers, owner actions) in [lo, hi), from one time-ordered copy."""
+    items = facts.get("stats", {}).get(key) or []
+
+    def build() -> tuple[list[float], list[Row]]:
+        timed = [e for e in items if isinstance(e.get("at"), (int, float))]
+        stamps = [e["at"] for e in timed]
+        order = sorted(range(len(timed)), key=stamps.__getitem__)
+        return [stamps[i] for i in order], [timed[i] for i in order]
+    times, rows = _memo(facts, ("stat", key), build, items)
+    return rows[bisect_left(times, lo):bisect_left(times, hi)]
+
+
+def _split_kind(d: Row) -> tuple[bool, bool, bool, bool]:
+    """(an engine decision, a supervisor's act, an orchestrator decision, a refusal) for one split line."""
+    source = d.get("source")
+    decision = d.get("decision")
+    supervisor = source != "engine" and str(source or d.get("by") or "").startswith("supervisor:") and decision != "relayed"
+    refused = (str(decision or "").endswith("-refused") or decision == "queue-gave-up"
+               or (decision == "step" and d.get("verdict") == "deny"))
+    return source == "engine", supervisor, source == "orchestrator", refused
+
+
+def _split_totals(facts: Row) -> list[list[int]]:
+    """Running totals of each kind over the split lines in time order: an unfiltered window is two look-ups."""
+    def build() -> list[list[int]]:
+        kinds = [_split_kind(d) for d in _timed(facts, "splitLines")[1]]
+        return [list(accumulate((k[i] for k in kinds), initial=0)) for i in range(4)]
+    return _memo(facts, ("splitTotals",), build, facts.get("splitLines") or [])
+
+
+def _split_counts(facts: Row, lo: float, hi: float, keep: Any, filters: dict[str, list[str]]) -> list[int]:
+    """How many split lines of [lo, hi) are (engine, supervisor, orchestrator, refused), kept threads only."""
+    times, lines = _timed(facts, "splitLines")
+    a, b = bisect_left(times, lo), bisect_left(times, hi)
+    if not filters:
+        return [column[b] - column[a] for column in _split_totals(facts)]
+    counts = [0, 0, 0, 0]
+    for d in lines[a:b]:
+        if keep(d.get("thread")):
+            for i, hit in enumerate(_split_kind(d)):
+                counts[i] += hit
+    return counts
 
 
 def reviews(facts: Row, lo: float, hi: float, work: set[str], filters: dict[str, list[str]]) -> dict[str, Row]:
@@ -49,10 +110,10 @@ def reviews(facts: Row, lo: float, hi: float, work: set[str], filters: dict[str,
     for run in facts["runList"]:
         if run.get("kind") == "review":
             starts.setdefault(run.get("thread"), []).append(run["at"])
-    times, lines = _memo(facts, ("reviewLines", _sig(facts, "decisions")), lambda: (
+    times, lines = _memo(facts, ("reviewLines",), lambda: (
         lambda pairs: ([a for a, _ in pairs], [d for _, d in pairs]))(
         sorted(((periods._at(d), d) for d in _decisions_of(facts, "review-thread", "review-fixed", "review-findings")),
-               key=lambda x: x[0])))
+               key=lambda x: x[0])), facts.get("decisions") or [])
     for at, d in zip(times[:bisect_left(times, hi)], lines, strict=False):
         k, tid, rid = d.get("decision"), d.get("thread"), d.get("from")
         if k == "review-thread":
@@ -103,7 +164,9 @@ def _power_of_swarm(facts: Row, rows: list[Row], lo: float, hi: float, work: set
     index = by_metric if by_metric is not None else m.group_by_metric(rows)
     days = max((hi - lo) / m.DAY, 1e-9)
     sizes = facts.get("stats", {}).get("sizes") or {}
-    thread_kind = {str(r.get("thread")): str(r.get("kind") or "work") for r in facts.get("runList") or [] if r.get("thread")}
+    run_list = facts.get("runList") or []
+    thread_kind = _memo(facts, ("threadKind",), lambda: {
+        str(r.get("thread")): str(r.get("kind") or "work") for r in run_list if r.get("thread")}, run_list)
 
     def is_work_tid(tid: str) -> bool:
         if not tid or tid == "ORCH":
@@ -229,17 +292,9 @@ def _deciders(facts: Row, lo: float, hi: float, owner: int, work: set[str], filt
     def keep(tid: Any) -> bool:
         return not filters or str(tid or "") in work
 
-    engine = supervisor = 0
-    inside = _between(facts, "splitLines", lo, hi)
-    for d in inside:
-        if not keep(d.get("thread")):
-            continue
-        if d.get("source") == "engine":
-            engine += 1
-        elif str(d.get("source") or d.get("by") or "").startswith("supervisor:") and d.get("decision") != "relayed":
-            supervisor += 1       # a relayed call is the same act as the message or hold it made
+    # a relayed call is the same act as the message or hold it made: not a supervisor's act of its own
+    engine, supervisor, orchestrator, _ = _split_counts(facts, lo, hi, keep, filters)
     supervisor += sum(1 for x in facts.get("stats", {}).get("supervisorMessages") or [] if lo <= x["at"] < hi and keep(x["thread"]))
-    orchestrator = sum(1 for d in inside if d.get("source") == "orchestrator" and keep(d.get("thread")))
     counts = {"engine": engine, "orchestrator": orchestrator, "supervisor": supervisor, "owner": owner}
     total = sum(counts.values())
     shares = {k: (round(100 * v / total, 2) if total else None) for k, v in counts.items()}
@@ -254,13 +309,11 @@ def _refusals(facts: Row, lo: float, hi: float, work: set[str], filters: dict[st
     def keep(tid: Any) -> bool:
         return not filters or str(tid or "") in work
 
-    refused = sum(
-        1 for d in _between(facts, "splitLines", lo, hi)
-        if keep(d.get("thread"))
-        and (str(d.get("decision") or "").endswith("-refused") or d.get("decision") == "queue-gave-up"
-             or (d.get("decision") == "step" and d.get("verdict") == "deny"))
-    )
-    starts = sum(1 for r in facts.get("runList") or [] if lo <= r["at"] < hi and keep(r.get("thread")))
+    refused = _split_counts(facts, lo, hi, keep, filters)[3]
+    if filters or "runTimes" not in facts:
+        starts = sum(1 for r in facts.get("runList") or [] if lo <= r["at"] < hi and keep(r.get("thread")))
+    else:
+        starts = bisect_left(facts["runTimes"], hi) - bisect_left(facts["runTimes"], lo)
     return m.rate(lo, hi, "decision log", refused, starts, unit="/start", refusals=refused, starts=starts)
 
 
@@ -294,21 +347,20 @@ def window(facts: Row, lo: float, hi: float, filters: dict[str, list[str]] | Non
         runs = statsview.matching(runs, filters)
     everything = _quality_index(facts)
     index = m.group_by_metric(rows) if filters else everything
-    metrics = m.audit(rows, lo, hi, by_metric=index)
-    cost_index = None if filters else _memo(facts, ("costIndex", _sig(facts, "quality")), lambda: m.build_cost_index(everything.get("allocation") or []))
+    ordered = _in_time_order(facts, "quality")              # a filter keeps the order
+    metrics = m.audit(rows, lo, hi, by_metric=index, ordered=ordered)
+    cost_index = None if filters else _memo(facts, ("costIndex",), lambda: m.build_cost_index(everything.get("allocation") or []), facts["quality"])
     metrics.update(m.delivery(rows, lo, hi, facts["at"], by_metric=index, cost_index=cost_index))
     metrics.update(reviews(facts, lo, hi, work, filters))
-    all_events = [e for e in facts["stats"]["events"] if lo <= e["at"] < hi and (not filters or e["thread"] in work)]
+    all_events = [e for e in _stat_window(facts, "events", lo, hi) if not filters or e["thread"] in work]
     work_events = [e for e in all_events if e["thread"] in work]
     orch_events = [e for e in all_events if e["thread"] == "ORCH"]
     stale_events = [e for e in all_events if e["thread"] not in work and e["thread"] != "ORCH"]
     decisions_by = {k: sum(1 for e in all_events if e.get("why") == k) for k in stats.REASONS}
     decisions_scope = {"work": len(work_events), "orch": len(orch_events), "stale": len(stale_events)}
     days = max((hi - lo) / m.DAY, 1e-9)
-    agent_hours = sum(
-        max(0.0, min(float(r.get("end") or r["at"]), hi) - r["at"])
-        for r in runs if lo <= r["at"] < hi
-    ) / 3600
+    inside = m.window_of(runs, lo, hi, _in_time_order(facts, "runList"))
+    agent_hours = sum(max(0.0, min(float(r.get("end") or r["at"]), hi) - r["at"]) for r in inside) / 3600
     metrics["decisionsPerThread"] = m.rate(
         lo, hi, "active work", len(work_events), len(work), unit="/thread",
         decisionsBy={k: sum(1 for e in work_events if e.get("why") == k) for k in stats.REASONS},
@@ -323,18 +375,18 @@ def window(facts: Row, lo: float, hi: float, filters: dict[str, list[str]] | Non
     )
     metrics["powerOfSwarm"] = _power_of_swarm(facts, rows, lo, hi, work, filters, by_metric=index)
     metrics["threadsPerDay"] = m.rate(lo, hi, "active work", len(work), round(days, 2), unit="/day")
-    owner = sum(1 for a in facts["stats"].get("ownerActions", []) if lo <= a["at"] < hi and (not filters or a["thread"] in work))
+    owner = sum(1 for a in _stat_window(facts, "ownerActions", lo, hi) if not filters or a["thread"] in work)
     metrics["deciderSplit"] = _deciders(facts, lo, hi, owner, work, filters)
     metrics["refusalsPerStart"] = _refusals(facts, lo, hi, work, filters)
     metrics["cardWaitMinutes"] = _card_wait(facts, lo, hi, work, filters)
-    via = Counter(e["via"] for e in facts["stats"]["answers"] if lo <= e["at"] < hi and (not filters or e["thread"] in work))
-    generations = Counter(r.get("gen") or "unknown" for r in runs if lo <= r["at"] < hi)
+    via = Counter(e["via"] for e in _stat_window(facts, "answers", lo, hi) if not filters or e["thread"] in work)
+    generations = Counter(r.get("gen") or "unknown" for r in inside)
     scope = sorted(generations)
     clocks = cycle.clocks([e for e in history if not e["reopened"]], rows, lo, hi, by_metric=index)
     reopened = cycle.clocks([e for e in history if e["reopened"]], [], lo, hi)
     metrics.update(clocks["metrics"])
     for key in ("githubReviewMs", "githubReviewExecutionMs"):
-        values = [r["value"] for r in index.get(key) or () if lo <= r["at"] < hi and m.number(r.get("value"))]
+        values = [r["value"] for r in m.window_of(index.get(key) or [], lo, hi, ordered) if m.number(r.get("value"))]
         metrics[key] = m.metric(lo, hi, "ms", "GitHub reviews", len(values), m.percentile(values, 0.5), p90=m.percentile(values, 0.9))
     for value in [*metrics.values(), *reopened["metrics"].values()]:
         value.update(generationScope=scope)
@@ -365,9 +417,14 @@ def _quality_index(facts: Row) -> dict[str, list[Row]]:
 TREND_BUCKETS = {7: (m.DAY, 14), 1: (2 * 3600, 12)}
 
 
+_EPOCH_UTC = datetime.datetime(1970, 1, 1, tzinfo=datetime.UTC)
+
+
 def _trend_label(at: float, step: float) -> str:
-    when = time.gmtime(at)
-    return time.strftime("%b %d", when).replace(" 0", " ") if step >= m.DAY else time.strftime("%H:%M", when)
+    when = _EPOCH_UTC + datetime.timedelta(seconds=at)
+    if step >= m.DAY:
+        return f"{when.strftime('%b')} {when.day}"
+    return when.strftime("%H:%M")
 
 
 def decisions_trend(facts: Row, days: int, filters: dict[str, list[str]] | None = None) -> Row:

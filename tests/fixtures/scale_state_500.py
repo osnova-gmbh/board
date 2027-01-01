@@ -3,7 +3,7 @@ import json
 import time
 
 PARENT = "Reconcile invoice totals after partial refunds"
-INTERNAL = ("reviewSeen", "reviewFix", "reviewRecheck", "reviewOk", "compactions")
+INTERNAL = ("reviewSeen", "reviewFix", "reviewRecheck", "reviewOk")
 
 
 def stamp(epoch):

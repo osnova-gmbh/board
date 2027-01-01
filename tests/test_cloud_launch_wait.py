@@ -182,9 +182,10 @@ class WaitingForTheLaunchSlot(Base):
         p = self.spawn([sys.executable, "-I", str(HERE / "board" / "runners" / "cloud_runner.py"), str(self.dir / "run.json")], log)
         reader = threading.Thread(target=self.board_reads, args=(msg, p, log))
         reader.start()
-        deadline = time.time() + 20
+        deadline = time.time() + 60                                        # a loaded Windows xdist worker starts slowly
         while time.time() < deadline and "board.waiting" not in log.read_text(encoding="utf-8"):
             time.sleep(0.2)
+        self.assertIn("board.waiting", log.read_text(encoding="utf-8"), "the run never reached its wait for a slot")
         self.assertEqual(len(json.loads(LAUNCHES.read_text(encoding="utf-8"))["slots"]), 2)   # its own claim and the other's
         runs.kill_tree(p)                                                  # the board's stop
         reader.join(60)

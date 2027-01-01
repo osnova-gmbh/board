@@ -117,7 +117,7 @@ def _stats_payload(period: str, by: str, filters: dict[str, list[str]], facts=No
             return hit[1]
         if facts is None:
             out = usage.stats(period, by, filters)
-            out.update(metrics=stats.report(period, filters), usage=usage.summary(), cleanup=cleanup.totals())
+            out.update(metrics=stats.report(period, filters), usage=usage.summary_with_compaction(), cleanup=cleanup.totals())
         else:
             data = facts["stats"]
             if facts["inSig"][0] != payload.feed.stats_version:
@@ -196,7 +196,6 @@ RELAY_ACTIONS = frozenset({
     "/api/orchestrators/spawn",                        # spawn a scoped batch orchestrator
     "/api/super/tick",                                 # run a Super supervisor cycle
     "/api/super/mode",                                 # switch Super supervisor mode (shadow/active)
-    "/api/reconciler/run",                             # inspect (dry run) or run a zombie reconciler sweep
     "/api/supervisor/handover/check",                  # evaluate supervisor handover readiness
     "/api/supervisor/handover/trigger",                # trigger supervisor handover and acquire lock
 })
@@ -949,7 +948,7 @@ class H(BaseHTTPRequestHandler):
             from . import federation
             self._json(200, federation.fleet_view())
         elif self.path == "/api/usage":
-            self._json(200, {**usage.summary(), "compaction": usage.compaction_summary()})
+            self._json(200, usage.summary_with_compaction())
         elif url.path == "/api/file":
             # a file link in an answer, read in the board's own reader: only from the thread's folder or repositories,
             # never a secret (board/filelinks.py)
@@ -1325,7 +1324,7 @@ class H(BaseHTTPRequestHandler):
                 grants.closed(t)
                 closed.append(tid)
         if closed:
-            store.save_and_push()
+            store.save_and_push(tids=closed)
             for tid in closed:
                 cloudend.end(tid)
                 orch.user_answered(tid, "moved it to done")
@@ -1407,7 +1406,7 @@ class H(BaseHTTPRequestHandler):
         if dismiss_guard is not None:
             from . import delivery
             delivery.release_dismissed_guard(*dismiss_guard, require_done=True)
-        store.save_and_push()
+        store.save_and_push(tids=(tid, str(t.get("spawned_by") or "")) if parent else (tid,))
         if go_on and parent:
             threads.enqueue(str(t.get("spawned_by")), go_on, by_orch=True, orch_kind="continue",
                             orch_reason=f"probe {tid} was closed without a result")
@@ -1771,7 +1770,7 @@ class H(BaseHTTPRequestHandler):
                 running = tid in store.procs or t.get("run") == "running"
         if not on:
             holds.log(tid, "hold-released", h, by)
-            store.save_and_push()
+            store.save_and_push(tids=(tid,))
             if tid == "ORCH" and queued_to_wake is not None:
                 _after_send("ORCH", queued_to_wake)
             return self._json(200, {"ok": True, "released": True})
@@ -1781,7 +1780,7 @@ class H(BaseHTTPRequestHandler):
         elif loose:                      # no run going: a cloud session that outlived the last one gets the stop
             cloudend.start_send(tid, loose, by)
         holds.log(tid, "hold", h, by, stopped=stopped, dropped=dropped)
-        store.save_and_push()
+        store.save_and_push(tids=(tid,))
         return self._json(200, {"ok": True, "hold": h, "stopped": stopped, "dropped": dropped})
 
     def _hold_group(self, body, on, stop, why, by):
@@ -2379,7 +2378,7 @@ class H(BaseHTTPRequestHandler):
                                       env=body.get("env"), skill_list=body.get("skills"))
             if why:
                 return self._json(409, {"error": why})
-            store.save_and_push()
+            store.save_and_push(tids=(str(body.get("thread") or ""),))
             return self._json(200, {"ok": True})
         if self.path == "/api/threads/win-verify":
             if not self._may_orchestrate("run Windows staging verification at"):
@@ -2423,7 +2422,7 @@ class H(BaseHTTPRequestHandler):
                 why = threads.change_engine(tid, engine, model, source=source)
             if why:
                 return self._json(409, {"error": why})
-            store.save_and_push()
+            store.save_and_push(tids=(tid,))
             return self._json(200, {"ok": True, "engine": engine, "model": model})
         if self.path == "/api/policy":
             # who decides what changes only here, by the user on the page (never an agent: see AGENT_PATHS)
@@ -2599,7 +2598,7 @@ class H(BaseHTTPRequestHandler):
                     t["pinned"] = store.now()
                 else:
                     t.pop("pinned", None)
-            store.save_and_push()
+            store.save_and_push(tids=(tid,))
             return self._json(200, {"ok": True, "pinned": bool(t.get("pinned"))})
         if self.path == "/api/snooze":
             # hide a thread from "needs you" for a while; hours 0 or missing wakes it now
@@ -2616,7 +2615,7 @@ class H(BaseHTTPRequestHandler):
                     t["snoozeUntil"] = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() + min(hours, 24 * 62) * 3600))
                 else:
                     t.pop("snoozeUntil", None)
-            store.save_and_push()
+            store.save_and_push(tids=(tid,))
             return self._json(200, {"ok": True, "until": t.get("snoozeUntil")})
         if self.path == "/api/clear":
             # clean the thread's history: board messages go to data/archive, the next message starts a fresh
@@ -2772,7 +2771,7 @@ class H(BaseHTTPRequestHandler):
                 else:
                     released = False
             if released:                             # it still waits to start; nothing runs
-                store.save_and_push()
+                store.save_and_push(tids=(tid,))
                 return (200, {"ok": True, "released": True})
             if sw:                                   # the row's "start now" / "discard it" (only the user sends these)
                 if text == startwhen.DISCARD_TEXT:
@@ -2811,7 +2810,7 @@ class H(BaseHTTPRequestHandler):
                         first["state"] = "queued"
                         store.log_decision({"thread": tid, "decision": "start-held", "source": "user"})
             if was_held:
-                store.save_and_push()
+                store.save_and_push(tids=(tid,))
                 if first:
                     runs.start_run(tid, first)
                 return (200, {"ok": True, "started": bool(first)})
@@ -2834,7 +2833,7 @@ class H(BaseHTTPRequestHandler):
                     return (409, {"error": f"the user already holds {tid}: nothing is sent to it", "hold": h})
                 why = " ".join(str(body.get("why") or "").split()) or "stopped on order: " + textrules.short(" ".join(text.split()), 120)
                 got = self._stop_thread(tid, why, self._creator())
-                store.save_and_push()
+                store.save_and_push(tids=(tid,))
                 return (200, {"ok": True, "stopped": got["stopped"], "dropped": got["dropped"], "hold": got["hold"]})
             compact = runs.COMPACT_RE.match(text)
             caller = None if self._page_or_supervisor() else self._agent()
@@ -2940,7 +2939,7 @@ class H(BaseHTTPRequestHandler):
                                         {"label": "ask it read-only", "text": "Read-only: " + text, "rec": False}]
                         held = True
                     if held:
-                        store.save_and_push()
+                        store.save_and_push(tids=(tid,))
                         return (200, {"ok": True, "held": True})
                     # one decider at a time (board/orders.py): the orchestrator's main run and its intake run, like the
                     # decision engine, leave a thread alone while another's order to it is open
@@ -3118,7 +3117,7 @@ class H(BaseHTTPRequestHandler):
                     store.log_decision({"thread": tid, "decision": "message-sent", "source": "orchestrator",
                                         "pointId": msg["ref"], "messageId": msg["id"]})
                 payload.feed.publish_thread(store.state, tid)
-                store.persist()
+                store.persist((tid,))
                 snap_msg = copy.deepcopy(msg)
                 snap_thread = {"id": tid, "status": t.get("status"), "needs": t.get("needs", ""),
                                "updated": t.get("updated", ""), "hold": copy.deepcopy(t.get("hold")),
@@ -3425,9 +3424,11 @@ class H(BaseHTTPRequestHandler):
                 if not t or tid == "ORCH":
                     return self._json(400, {"error": "unknown thread"})
                 old, t["title"] = t.get("title", ""), title
+                shown_in = [tid, *(k for k, c in store.state["threads"].items()
+                                   if isinstance(c, dict) and str(c.get("reviewOf") or c.get("parent") or "") == tid)]
             store.log_decision({"thread": tid, "decision": "renamed", "source": self._creator() if self._page_or_supervisor() else "agent",
                                 "message": textrules.short(f"{old} -> {title}", 160)})
-            store.save_and_push()
+            store.save_and_push(tids=shown_in)
             return self._json(200, {"ok": True})
         if self.path in ("/api/threads/hold", "/api/threads/release"):
             return self._hold(body, self.path.endswith("/hold"))
@@ -3620,7 +3621,7 @@ class H(BaseHTTPRequestHandler):
             by = self._creator() if self._relayed else "user"
             force = bool(body.get("force"))
             self._stop_thread(thread_id, "stopped by you" if by == "user" else f"stopped by {by}", by, force=force)
-            store.save_and_push()
+            store.save_and_push(tids=(thread_id,))
             return self._json(200, {"ok": True})
         if self.path == "/api/stop-all":           # Settings -> Stop all agents, or Working tab bulk Stop
             wanted = body.get("threads")
@@ -3745,7 +3746,7 @@ class H(BaseHTTPRequestHandler):
                 for tid in resume_ids or ():
                     if tid not in store.state["threads"]:
                         resume_skipped[tid] = "there is no such thread"
-            store.save_and_push()
+            store.save_and_push(tids=[tid for tid, _, _ in to_resume] + (["ORCH"] if orch_released else []))
             resumed: list[str] = ["ORCH"] if orch_released else []
             errors: list[str] = []
             for tid, prompt, queued_msg in to_resume:
@@ -3891,19 +3892,6 @@ class H(BaseHTTPRequestHandler):
                 return self._json(403, {"error": "only the board page or a signed supervisor triggers Super ticks"})
             force_digest = bool(body.get("force_digest", False))
             res = super_agent.tick(force_digest=force_digest)
-            return self._json(200, {"ok": True, **res})
-        if self.path == "/api/reconciler/run":
-            if not self._page_or_supervisor():
-                return self._json(403, {"error": "only the board page or a signed supervisor runs the zombie reconciler"})
-            from . import reconciler
-            dry_run, force = body.get("dry_run", True), body.get("force", True)
-            if not isinstance(dry_run, bool) or not isinstance(force, bool):
-                return self._json(400, {"error": "dry_run and force must be true or false"})
-            res = reconciler.run(dry_run=dry_run, force=force)
-            if not dry_run and res.get("ran"):
-                store.log_decision({"thread": "BOARD", "decision": "zombie-reconciler-run", "source": self._creator(),
-                                    "closed": res["closed"], "continued": res["continued"],
-                                    "escalated": res["escalated"]})
             return self._json(200, {"ok": True, **res})
         if self.path == "/api/super/mode":
             if not self._page_or_supervisor():

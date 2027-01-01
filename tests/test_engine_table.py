@@ -431,6 +431,8 @@ class CommandLines(unittest.TestCase):
         args = engines.get("claude").compact_args("T1", {"ccid": "c1", "effort": "high", "cwd": str(HERE)}, "keep the plan")
         self.assertEqual(args[:3], [config.CLAUDE, "-p", "/compact keep the plan"])
         self.assertEqual(args[args.index("--resume") + 1], "c1")
+        i = args.index("--output-format")        # json omits compact_boundary and model_usage_since_last_result
+        self.assertEqual(args[i:i + 3], ["--output-format", "stream-json", "--verbose"])
 
     def test_the_codex_exec_line_is_the_boards_own(self):
         t = {"id": "T1", "cwd": str(HERE), "effort": "high"}

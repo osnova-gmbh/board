@@ -383,6 +383,15 @@ def trend_facts(now, before=3, after=1):
                 stats=dict(events=events, answers=[]))
 
 
+def test_trend_labels_before_epoch():
+    assert scorecard._trend_label(-86400.0, 86400) == "Dec 31"
+    assert scorecard._trend_label(-60, 7200) == "23:59"
+    facts = trend_facts(5 * 86400)
+    scorecard.prepare(facts, {}, [], [])
+    trend = scorecard.decisions_trend(facts, 7)
+    assert trend["points"][0]["label"] == "Dec 23"
+
+
 def test_the_week_trend_has_fourteen_daily_points_and_shows_the_fall():
     now = 30 * m.DAY + 13 * 3600
     facts = trend_facts(now)
@@ -447,3 +456,49 @@ def test_windows_read_from_the_snapshot_memo_equal_a_fresh_reading():
         fresh = scorecard.window(dict(plain), lo, hi)
         assert cached == fresh
     assert facts["_memo"]                      # the windows did read from the memo
+
+
+def test_each_run_s_own_share_is_worked_again_only_for_the_streams_that_changed():
+    rng = random.Random(9)  # noqa: S311 - a reproducible fixture, not a secret
+    inputs = statscache.Inputs()
+
+    def line(i):
+        tid = f"T{rng.randrange(6)}"
+        use = {"opus": {"in": rng.randrange(1, 900), "cw": 1, "out": rng.randrange(1, 90), "cr": 5}}
+        kind = rng.choice([{"cum": True}, {}, {"suspect": True}, {"session": f"s{rng.randrange(3)}"}])
+        return [dict(ev="start", run=f"r{i}", thread=tid, engine=rng.choice(["claude", "codex"]), at=1000.0 + i, **kind),
+                dict(ev="end", run=f"r{i}", end=1010.0 + i, use=use, tokens=rng.randrange(1, 9000))]
+
+    lines = []
+    for round_ in range(5):
+        for i in range(len(lines), len(lines) + 40):
+            lines.extend(line(i))
+        rng.shuffle(lines[-30:])                       # a run's end may come before another run's start
+        usage.LEDGER.write_text("".join(json.dumps(r) + "\n" for r in lines))
+        inputs.update()
+        timed = {rid: r for rid, r in inputs.runs.items() if isinstance(r.get("at"), (int, float))}
+        assert inputs.own_runs() == usage.resolve_own_runs(timed), round_
+    started = time.perf_counter()
+    assert inputs.own_runs() == usage.resolve_own_runs({rid: r for rid, r in inputs.runs.items() if "at" in r})
+    assert time.perf_counter() - started < 1.0 and not inputs.own_dirty
+
+
+def test_a_new_snapshot_keeps_the_last_one_s_work_only_for_lists_it_still_holds():
+    now = 30 * m.DAY + 13 * 3600
+    old = trend_facts(now)
+    old["splitLines"] = [dict(source="engine", decision="step", thread="D13-0", _at=now - 100)]
+    scorecard.prepare(old, {}, [], [])
+    first = scorecard.window(old, now - m.DAY, now)["metrics"]["deciderSplit"]["counts"]["engine"]
+    same = dict(old, _memo=None, splitLines=old["splitLines"])
+    same.pop("_memo")
+    scorecard.carry_memo(old, same)
+    assert any(key[0] == "splitTotals" for key in same["_memo"])
+    grown = dict(old, splitLines=[*old["splitLines"], dict(source="engine", decision="step", thread="D13-0", _at=now - 50)])
+    grown.pop("_memo")
+    scorecard.carry_memo(old, grown)
+    assert not any(key[0] == "splitTotals" for key in grown["_memo"])          # another list: nothing carried for it
+    assert scorecard.window(grown, now - m.DAY, now)["metrics"]["deciderSplit"]["counts"]["engine"] == first + 1
+    old["splitLines"].append(dict(source="engine", decision="step", thread="D13-0", _at=now - 10))   # appended in place
+    assert scorecard.window(old, now - m.DAY, now)["metrics"]["deciderSplit"]["counts"]["engine"] == first + 1
+    filtered = scorecard.window(old, now - m.DAY, now, {"model": ["opus"]})["metrics"]["deciderSplit"]["counts"]["engine"]
+    assert filtered == first + 1                                                # D13-0 runs on opus: kept by the filter

@@ -7,6 +7,7 @@ import re
 import threading
 import time
 import uuid
+from bisect import bisect_left
 from collections import Counter, OrderedDict, defaultdict
 from collections.abc import Iterable
 from pathlib import Path
@@ -876,12 +877,25 @@ def rate(lo: float, hi: float, source: str, num: float, den: float, missing: flo
     return metric(lo, hi, unit, source, den, num / den if den else None, num, den, missing, **extra)
 
 
-def audit(rows: list[Row], lo: float, hi: float, by_metric: dict[str, list[Row]] | None = None) -> dict[str, Row]:
-    """by_metric: the same rows grouped by metric (group_by_metric()), when the caller already has them."""
+def _at(r: Row) -> Any:
+    return r["at"]
+
+
+def window_of(group: list[Row], lo: float, hi: float, ordered: bool = False) -> list[Row]:
+    """The rows of [lo, hi): by bisection when the group is in time order, else by a scan."""
+    if ordered:
+        return group[bisect_left(group, lo, key=_at):bisect_left(group, hi, key=_at)]
+    return [r for r in group if lo <= r["at"] < hi]
+
+
+def audit(rows: list[Row], lo: float, hi: float, by_metric: dict[str, list[Row]] | None = None,
+          ordered: bool = False) -> dict[str, Row]:
+    """by_metric: the same rows grouped by metric (group_by_metric()), when the caller already has them; ordered: the
+    rows are in time order (measurements.unique sorts them), so a window is read by bisection."""
     index = by_metric if by_metric is not None else group_by_metric(rows)
     result = {}
     for key in (*RATES, *SAMPLES):
-        batch = [r for r in index.get(key) or () if lo <= r["at"] < hi]
+        batch = window_of(index.get(key) or [], lo, hi, ordered)
         ok = [r for r in batch if r.get("eligible") and r.get("status", "complete") == "complete"]
         if key in RATES:
             counts = [(r.get("numerator"), r.get("denominator")) for r in ok]
@@ -949,8 +963,10 @@ def _costs_by_pr(costs: list[Row]) -> dict[Any, list[Row]]:
 
 
 def _cost_cohort(rows: list[Row], costs: list[Row], weights: Counter[str], merges: dict[tuple[str, int], Row],
-                 now: float, by_pr: dict[Any, list[Row]] | None = None) -> dict[str, Any]:
-    """rows: the measurements (only the hotfix rows are read); by_pr: costs grouped by _costs_by_pr, when at hand."""
+                 now: float, by_pr: dict[Any, list[Row]] | None = None, checked: dict[int, bool] | None = None) -> dict[str, Any]:
+    """rows: the measurements (only the hotfix rows are read); by_pr: costs grouped by _costs_by_pr, when at hand;
+    checked: whether each allocation (by id) is a valid priced share, kept by the caller across windows (it depends
+    only on the allocation and the weights, never on the window)."""
     by_pr = _costs_by_pr(costs) if by_pr is None else by_pr
     mature = {k: r for k, r in merges.items() if r["at"] + DAY <= now}
     covered = {k: r for k, r in mature.items()
@@ -974,7 +990,15 @@ def _cost_cohort(rows: list[Row], costs: list[Row], weights: Counter[str], merge
     fallback = 0.0
     clean_known = 0.0
 
+    seen_valid = checked if checked is not None else {}
+
     def valid(r: Row) -> bool:
+        hit = seen_valid.get(id(r))
+        if hit is None:
+            hit = seen_valid[id(r)] = check(r)
+        return hit
+
+    def check(r: Row) -> bool:
         return (bool(r.get("callId")) and number(r.get("usd")) and number(r.get("weight")) and r["weight"] > 0
                 and math.isclose(weights[r["callId"]], 1) and r.get("basis") == "api" and bool(r.get("priceSource"))
                 and "fallback" not in r["priceSource"] and pricing.FALLBACK_SOURCE not in r["priceSource"]
@@ -1032,17 +1056,18 @@ def _cost_cohort(rows: list[Row], costs: list[Row], weights: Counter[str], merge
     }
 
 
-def build_cost_index(costs: list[Row]) -> tuple[Counter[str], dict[Any, list[Row]]]:
-    """(the weight allocated to each call, the allocations by (repo, pr)): the same for every window of a snapshot."""
+def build_cost_index(costs: list[Row]) -> tuple[Counter[str], dict[Any, list[Row]], dict[int, bool]]:
+    """(the weight allocated to each call, the allocations by (repo, pr), each allocation's validity once checked): the
+    same for every window of a snapshot."""
     weights: Counter[str] = Counter()
     for r in costs:
         if r.get("callId") and number(r.get("weight")):
             weights[r["callId"]] += r["weight"]
-    return weights, _costs_by_pr(costs)
+    return weights, _costs_by_pr(costs), {}
 
 
 def delivery(rows: list[Row], lo: float, hi: float, now: float, by_metric: dict[str, list[Row]] | None = None,
-             cost_index: tuple[Counter[str], dict[Any, list[Row]]] | None = None) -> dict[str, Row]:
+             cost_index: tuple[Counter[str], dict[Any, list[Row]], dict[int, bool]] | None = None) -> dict[str, Row]:
     """Impact is attributed to the original merge. A complete observation horizon is explicit.
     by_metric: the same rows grouped by metric (group_by_metric()), when the caller already has them."""
     result = {}
@@ -1067,8 +1092,8 @@ def delivery(rows: list[Row], lo: float, hi: float, now: float, by_metric: dict[
         )
     costs = _metric_rows(rows, by_metric, "allocation")
     hotfixes = _metric_rows(rows, by_metric, "hotfix")
-    weights, by_pr = cost_index if cost_index is not None else build_cost_index(costs)
-    cohort = _cost_cohort(hotfixes, costs, weights, merges, now, by_pr)
+    weights, by_pr, checked = cost_index if cost_index is not None else build_cost_index(costs)
+    cohort = _cost_cohort(hotfixes, costs, weights, merges, now, by_pr, checked)
     clean = cohort["clean"]
     known = cohort["known"]
     missing = cohort["missing"]
@@ -1100,7 +1125,7 @@ def delivery(rows: list[Row], lo: float, hi: float, now: float, by_metric: dict[
             if r.get("repo") and type(r.get("pr")) is int and shift_lo <= r["at"] < shift_hi
         }
         if shifted_merges:
-            sc = _cost_cohort(hotfixes, costs, weights, shifted_merges, now, by_pr)
+            sc = _cost_cohort(hotfixes, costs, weights, shifted_merges, now, by_pr, checked)
             extra.update(
                 matureCohortFrom=shift_lo,
                 matureCohortTo=shift_hi,

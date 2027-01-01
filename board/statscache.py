@@ -17,6 +17,7 @@ phase and progress instead, so the page can show them.
 """
 from __future__ import annotations
 
+import gc
 import json
 import os
 import threading
@@ -24,7 +25,7 @@ import time
 from pathlib import Path
 from typing import Any
 
-from . import cleanup, config, periods, stats, store, usage, measurements, generations, quality
+from . import cleanup, config, engines, periods, stats, store, usage, measurements, generations, quality
 
 # the lines of the decision log the stats read: the metrics' (stats.py) and the period numbers' (periods.py)
 DECISION_MARKS = ('"ask-user"', '"pause"', '"park"', '"complete"', '"failover"', '"not-repeated"', '"review-',
@@ -102,15 +103,33 @@ class Inputs:
         self.files: dict[str, tuple[Tail, list[dict[str, Any]]]] = {}      # a decision log file -> its tail and its lines
         self.split: dict[str, list[dict[str, Any]]] = {}                    # a decision log file -> its lines for the split
         self.runs: dict[str, dict[str, Any]] = {}
+        # each timed run's own share (usage.resolve_own_runs), kept between builds: a run's share depends only on the
+        # runs of its stream (engine, session or thread), so only the streams a new ledger line touched are worked again
+        self.own: dict[str, Any] = {}
+        self.own_stream: dict[str, tuple[str, str]] = {}
+        self.own_members: dict[tuple[str, str], set[str]] = {}
+        self.own_dirty: set[str] = set()
+        self.own_all = True
         self.changed = 0                  # bumped whenever either got something new
+        self.decisions_version = 0        # bumped whenever a decision log file changed
+        self.ledger_version = 0           # bumped whenever the run ledger changed
+        self._split_memo: tuple[int, list[dict[str, Any]]] = (-1, [])
+        self._lines_memo: tuple[int, list[dict[str, Any]]] = (-1, [])
 
     @property
     def split_lines(self) -> list[dict[str, Any]]:
-        return [d for ls in self.split.values() for d in ls]
+        """Every file's lines for the split, as one list: the same list object until a decision log file changes, so a
+        build after one that read the same log keeps what it worked out from it (scorecard.carry_memo)."""
+        if self._split_memo[0] != self.decisions_version:
+            self._split_memo = (self.decisions_version, [d for ls in self.split.values() for d in ls])
+        return self._split_memo[1]
 
     @property
     def lines(self) -> list[dict[str, Any]]:
-        return [d for _t, ls in self.files.values() for d in ls]
+        """Every file's metric lines, as one list, kept the same way as split_lines."""
+        if self._lines_memo[0] != self.decisions_version:
+            self._lines_memo = (self.decisions_version, [d for _t, ls in self.files.values() for d in ls])
+        return self._lines_memo[1]
 
     def observations(self, ledger: Path, paths: list[Path] | None = None) -> list[dict[str, Any]]:
         if paths is None:
@@ -178,6 +197,53 @@ class Inputs:
         self.quality_memo = (key, rows)
         return rows
 
+    @staticmethod
+    def _stream(rid: str, r: dict[str, Any]) -> tuple[str, str]:
+        """The stream resolve_own_runs differences a run within; a run it never differences is a stream of its own."""
+        if r.get("suspect") or usage.codex_unreported(r):
+            return "", rid
+        return str(r.get("engine") or engines.CLAUDE), str(r.get("session") or r.get("thread") or rid)
+
+    def own_runs(self) -> dict[str, Any]:
+        """usage.resolve_own_runs over the timed runs, working again only the streams of runs changed since the last call."""
+        def timed(r: dict[str, Any] | None) -> bool:
+            return r is not None and isinstance(r.get("at"), (int, float))
+
+        if self.own_all:
+            runs = {rid: r for rid, r in self.runs.items() if timed(r)}
+            affected: set[str] = set(self.own)
+            self.own, self.own_stream, self.own_members = {}, {}, {}
+        else:
+            streams = set()
+            for rid in self.own_dirty:
+                if rid in self.own_stream:
+                    streams.add(self.own_stream[rid])
+                r = self.runs.get(rid)
+                if timed(r):
+                    streams.add(self._stream(rid, r))           # type: ignore[arg-type]
+            affected = set(self.own_dirty)
+            for stream in streams:
+                affected |= self.own_members.get(stream, set())
+            runs = {rid: self.runs[rid] for rid in affected if timed(self.runs.get(rid))}
+        for rid in affected:
+            self.own.pop(rid, None)
+            old = self.own_stream.pop(rid, None)
+            if old is not None:
+                members = self.own_members.get(old)
+                if members is not None:
+                    members.discard(rid)
+                    if not members:
+                        del self.own_members[old]
+        if runs:
+            self.own.update(usage.resolve_own_runs(runs))
+            for rid, r in runs.items():
+                stream = self._stream(rid, r)
+                self.own_stream[rid] = stream
+                self.own_members.setdefault(stream, set()).add(rid)
+        self.own_dirty.clear()
+        self.own_all = False
+        return dict(self.own)
+
     def update(self, progress: Any = None) -> bool:
         """Read what is new; True when something was."""
         if progress:
@@ -186,6 +252,7 @@ class Inputs:
         if again:
             self.calls.clear()
             self.runs = {}
+            self.own_all = True
         touched = set()
         for line in new:
             try:
@@ -200,14 +267,18 @@ class Inputs:
         for rid in touched:
             if rid in self.runs:
                 usage.settle(self.runs[rid])
+        self.own_dirty |= touched
         if progress:
             progress(1)
         moved = bool(new or again)
+        if moved:
+            self.ledger_version += 1
         paths = [str(p) for p in store.log_files(config.DATA)]
         for gone in [p for p in self.files if p not in paths]:        # a file that was renamed (the month turned)
             del self.files[gone]
             self.split.pop(gone, None)
             moved = True
+            self.decisions_version += 1
         for p in paths:
             tail, lines = self.files.setdefault(p, (Tail(lambda p=p: p), []))
             new_d, again_d = tail.read()
@@ -231,6 +302,8 @@ class Inputs:
                 if any(m in line for m in DECISION_MARKS):
                     lines.append(d)
             moved = moved or bool(new_d or again_d)
+            if new_d or again_d:
+                self.decisions_version += 1
         if progress:
             progress(2)
         if moved:
@@ -296,9 +369,15 @@ def build(force: bool = False) -> dict[str, Any]:
         if cur is not None and not force and cur["msgSig"] == sig and cur["inSig"] == insig:
             return cur                    # nothing it is built from changed: the snapshot is current, however old
         _building = True
+        # the build makes millions of short-lived containers next to millions of long-lived ones: the cyclic collector
+        # would walk the long-lived ones again and again (a third of the build). Reference counting still frees them.
+        collecting = gc.isenabled()
+        gc.disable()
         try:
             return _build(cur, sig, insig)
         finally:
+            if collecting:
+                gc.enable()
             _building = False
 
 
@@ -307,30 +386,35 @@ def _build(cur: dict[str, Any] | None, sig: Any, insig: Any) -> dict[str, Any]:
     _inputs.update(lambda i: _set_progress(i))
     t0 = time.time()
     _set_progress(2)
-    runs = {rid: dict(r) for rid, r in _inputs.runs.items()}      # the facts never change after a build
-    lines = list(_inputs.lines)
+    if cur is not None and cur.get("ledgerVersion") == (id(_inputs), _inputs.ledger_version):
+        runs, run_list = cur["runs"], cur["runList"]                  # the ledger did not change: the same runs
+    else:
+        runs = {rid: dict(r) for rid, r in _inputs.runs.items()}      # the facts never change after a build
+        run_list = sorted((r for r in runs.values() if isinstance(r.get("at"), (int, float))), key=lambda r: r["at"])
+    lines = _inputs.lines
     split_lines = _inputs.split_lines
     snap = stats.snapshot()
     snap["messages"] = stats._messages(snap)         # the cleared messages too (data/archive): a cleared thread's
     _set_progress(3)                                  # decisions and reviews still count
-    timed = {rid: r for rid, r in runs.items() if isinstance(r.get("at"), (int, float))}
-    own = usage.resolve_own_runs(timed)              # each run's own share, once for the whole build
+    own = _inputs.own_runs()                         # each run's own share: only the streams that changed are worked again
     data = stats.gather(snap, runs, lines, resolved=own)
     facts: dict[str, Any] = {
         "at": time.time(), "tookMs": 0, "msgSig": sig, "inSig": insig, "baselines": periods.read_baselines(), "version": (cur["version"] + 1) if cur else 1,
         "runs": runs, "stats": data, "decisions": lines, "splitLines": split_lines, "ownRuns": own,
-        "runList": sorted((r for r in runs.values() if isinstance(r.get("at"), (int, float))), key=lambda r: r["at"]),
+        "runList": run_list, "ledgerVersion": (id(_inputs), _inputs.ledger_version),
         "idx": {},                   # what the views derive from these (statsview), cleared with them
     }
     from . import scorecard
     live = measurements.live_files(quality.LEDGER, facts["at"])
     facts["quality"] = _inputs.quality(quality.LEDGER, live)
-    facts["qualityByMetric"] = measurements.group_by_metric(facts["quality"])
+    facts["qualityByMetric"] = (cur["qualityByMetric"] if cur is not None and cur.get("quality") is facts["quality"]
+                                else measurements.group_by_metric(facts["quality"]))
     facts["gens"] = {r["gen"]: {k: r.get(k) for k in ("commit","dirty","policy_sig","prompts_hash","skills_verified")}
                      for r in _inputs.observations(generations.LEDGER) if isinstance(r.get("gen"), str)}
     facts["legacy"] = quality.summary()
-    facts["usage"] = usage.summary()
+    facts["usage"] = usage.summary_with_compaction()
     facts["cleanup"] = cleanup.totals()
+    scorecard.carry_memo(cur, facts)          # what the last build worked out from lists this one still holds
     scorecard.prepare(facts, snap["threads"], [r for r in _inputs.calls if r["ev"] in ("call", "call-end")],
                       [r for r in _inputs.calls if r["ev"] == "call-use"])
     facts["tookMs"] = int((time.time() - t0) * 1000)

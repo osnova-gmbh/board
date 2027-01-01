@@ -307,7 +307,7 @@ class Watch(unittest.TestCase):
                 self.sent.append((tid, text, kw))
 
         ciwatch.threads.enqueue = capture
-        store.save_and_push = lambda: None
+        store.save_and_push = lambda *a, **k: None
         store.log_decision = lambda d: None
         self.now = time.time()
 

@@ -1204,6 +1204,11 @@ def _build_summary(ledger: dict[str, dict[str, Any]], calls: list[dict[str, Any]
     return {"engines": rows, "note": "API list-price estimates; missing measurements are unknown, not zero spend. Subscription fees are separate."}
 
 
+def summary_with_compaction() -> dict[str, Any]:
+    """The /api/usage payload: the ledger summary plus the compaction summary; /api/stats carries the same."""
+    return {**summary(), "compaction": compaction_summary()}
+
+
 def summary() -> dict[str, Any]:
     """Measured ledger values; estimated API spend is not a subscription invoice."""
     _, _, _, cached_summary = _sync_ledger(LEDGER, want_runs=False, want_calls=False, want_summary=True)

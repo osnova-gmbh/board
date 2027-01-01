@@ -25,6 +25,7 @@ import pathlib
 import secrets
 import sys
 import threading
+import time
 from typing import Any
 from . import config
 
@@ -387,8 +388,8 @@ def detach_for_restart() -> None:
                 raise ctypes.WinError(ctypes.get_last_error())
 
 
-def terminate_job(pid: int) -> bool:
-    """Stop our runner's Windows job, including detached descendants."""
+def terminate_job(pid: int, wait_s: float = 5.0) -> bool:
+    """Stop our runner's Windows job, including detached descendants, and wait until none of it is alive."""
     if sys.platform != "win32":
         return False
     import ctypes
@@ -400,7 +401,14 @@ def terminate_job(pid: int) -> bool:
         k32 = ctypes.WinDLL("kernel32", use_last_error=True)
         handle = wintypes.HANDLE(job)
         try:
-            return bool(k32.TerminateJobObject(handle, 1))
+            if not k32.TerminateJobObject(handle, 1):
+                return False
+            end = time.monotonic() + wait_s                              # termination is asynchronous
+            acct = (ctypes.c_byte * 64)()                                # ActiveProcesses at byte 40
+            while time.monotonic() < end and k32.QueryInformationJobObject(handle, 1, acct, 64, None) and \
+                    int.from_bytes(bytes(acct[40:44]), "little"):
+                time.sleep(0.01)
+            return True
         finally:
             k32.CloseHandle(handle)
             _jobs.pop(job, None)

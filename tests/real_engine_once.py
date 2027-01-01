@@ -27,7 +27,7 @@ for _name in [n for n in sys.modules if n == "board" or n.startswith("board.")]:
 from board import decisions, runs, store, textrules
 sent = []
 runs.start_run = lambda _tid, msg: sent.append(msg["text"])
-store.save_and_push = lambda: None
+store.save_and_push = lambda *a, **k: None
 last = next(m for m in reversed(store.state["messages"]) if m.get("state") == "answered" and m.get("answer"))
 summ = textrules.parse_summary(last["answer"])
 th = store.state["threads"][tid]
