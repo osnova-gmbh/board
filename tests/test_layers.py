@@ -127,7 +127,7 @@ class Layers(unittest.TestCase):
     def test_experiments_package_stays_below_orchestration_and_surface(self):
         pkg = BOARD / "experiments"
         self.assertTrue(pkg.is_dir(), "missing board/experiments package")
-        expected = {"__init__", "budget", "fleet", "preflight", "runner", "spec"}
+        expected = {"__init__", "adapters", "budget", "fleet", "preflight", "runner", "spec"}
         actual = {p.stem for p in pkg.glob("*.py")}
         self.assertEqual(actual, expected, "register new board/experiments modules in tests/test_layers.py")
         for p in sorted(pkg.glob("*.py")):

@@ -45,6 +45,8 @@ FIELDS: dict[str, tuple[Any, bool, tuple[str, ...] | None, str]] = {
     "where": (str, False, None, "where, in plain words"),
     "via": (str, False, None, "how the message came in"),
     "tags": (list, False, None, "project tags (list of short lowercase strings)"),
+    "parent_orch_conversation_id": (str, False, None, "the orchestrator conversation that makes this thread"),
+    "parent_orch_turn_id": (str, False, None, "the turn of that conversation that makes it"),
 }
 REQUIRED = tuple(k for k, v in FIELDS.items() if v[1])
 

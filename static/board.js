@@ -544,10 +544,10 @@
   function fleetOptions(){ const box=$("nt-runs"); if(!box) return;
     box.querySelectorAll("option[data-node]").forEach(o=>o.remove());
     if(fleet.role!=="master"&&fleet.role!=="hybrid") return;
-    fleet.nodes.forEach(n=>{ const o=document.createElement("option"); o.value="board:"+n.board; o.dataset.node=n.board;
+    fleet.nodes.forEach(n=>{ if(n.self) return; const o=document.createElement("option"); o.value="board:"+n.board; o.dataset.node=n.board;
       o.textContent=`board ${n.board} · its cloud`+(n.healthy?"":" (not reached yet)"); box.appendChild(o); }); }
   async function loadFleet(){ try{ const r=await fetchWithin("/api/fleet/threads",{cache:"no-store"},5000); if(!r.ok) return;
-      const was=JSON.stringify(fleet); fleet=await r.json(); if(JSON.stringify(fleet)!==was){ fleetOptions(); renderTable(); } }catch(_){} }
+      const was=JSON.stringify(fleet); fleet=await r.json(); if(JSON.stringify(fleet)!==was){ fleetOptions(); renderTable(); if(typeof fcRender==="function") fcRender(); } }catch(_){} }
   function renderTable(){ const _y=window.scrollY, _tc=document.querySelector(".table-container"), _ty=_tc?_tc.scrollTop:0, _tx=_tc?_tc.scrollLeft:0; try{ renderTable0(); } finally { if(_tc){ _tc.scrollTop=_ty; _tc.scrollLeft=_tx; } if(Math.abs(window.scrollY-_y)>1) window.scrollTo(window.scrollX,_y); } }
   function renderTable0(){
     const c={need:0,working:0,paused:0,waiting:0,done:0};
@@ -1308,28 +1308,43 @@
       +(size==="x1"?"":`<span class="fc-tile-n">${esc(x.name)}</span>`)
       +(Array.isArray(x.dots)&&x.dots.length?`<span class="fc-matrix" aria-hidden="true">${x.dots.map(fcDot).join("")}</span>`:"")+`</button>`;
   }
+  // federated boards as a calm read-only strip under the tiles (not tiles: they open no inspector)
+  function fcPeerBand(){
+    if(typeof fleet!=="object"||!fleet||(fleet.role!=="master"&&fleet.role!=="hybrid")||!Array.isArray(fleet.nodes)) return "";
+    const peers=fleet.nodes.filter(n=>!n.self); if(!peers.length) return "";
+    return `<div class="fc-band fc-bandpeers" aria-label="federated boards">`+peers.map(n=>`<span class="fc-peer" data-fc-peer="${esc(n.board)}" data-tone="${n.healthy?"ok":"err"}" title="${esc("board "+n.board+" · "+(n.carrier||""))}">${fcDot(n.healthy?"ok":"err")}<b>${esc(n.board)}</b> <span>${esc(`${n.threads||0} threads · ${n.working||0} working`)}</span></span>`).join("")+`</div>`; }
   function fcTilesHtml(){
     const t=fcTiles();
     if(!t.four.length&&!t.two.length&&!t.one.length) return `<div class="fc-tiles" id="fc-tiles"><p class="fc-empty">no boards or threads yet</p></div>`;
     return `<div class="fc-tiles" id="fc-tiles" aria-label="fleet tiles">`
       +`<div class="fc-band fc-band4">${t.four.map(x=>fcTile(x,"x4")).join("")}</div>`
       +(t.two.length?`<div class="fc-band fc-band2">${t.two.map(x=>fcTile(x,"x2")).join("")}</div>`:"")
-      +(t.one.length?`<div class="fc-band fc-band1">${t.one.map(x=>fcTile(x,"x1")).join("")}</div>`:"")+`</div>`;
+      +(t.one.length?`<div class="fc-band fc-band1">${t.one.map(x=>fcTile(x,"x1")).join("")}</div>`:"")+fcPeerBand()+`</div>`;
   }
   // a message as one calm line (no streaming details): the answer's first sentence, or what was asked
   const fcLine=m=>{ const s=String((m&&(m.answer||m.text))||"").replace(/\s+/g," ").trim(); return s.length>220?s.slice(0,219).replace(/\s+\S*$/,"")+"…":s; };
   function fcColumns(){
     const cols=[], orch=Object.values(S.threads||{}).find(isOrch);
-    if(orch) cols.push({id:"base",title:"base orch",tone:fcTone(orch),kind:"base"});
+    const isFed=typeof fleet==="object"&&fleet&&(fleet.role==="master"||fleet.role==="hybrid")&&Array.isArray(fleet.nodes);
+    const me=isFed?fleet.nodes.find(n=>n.self):null;
+    if(orch) cols.push({id:"base",title:isFed?"master "+String((me&&me.board)||fleet.board||"")+" · self":"base orch",tone:fcTone(orch),kind:"base",n:me||null});
     for(const o of fcActiveOrchs()) cols.push({id:String(o.orch_id),title:String(o.orch_id),tone:o.status==="active"?"ok":"warn",kind:"scoped",o});
-    if(typeof fleet==="object"&&fleet&&(fleet.role==="master"||fleet.role==="hybrid")&&Array.isArray(fleet.nodes))
-      for(const n of fleet.nodes.slice(0,4)) cols.push({id:"peer:"+String(n.board),title:"peer "+String(n.board),tone:n.healthy?"ok":"err",kind:"peer",n});
+    if(isFed)
+      for(const n of fleet.nodes.filter(x=>!x.self).slice(0,4)) cols.push({id:"peer:"+String(n.board),title:"peer "+String(n.board),tone:n.healthy?"ok":"err",kind:"peer",n});
     return cols;
   }
+  // compact health line of a board: mirror age, thread/working counts and the quota throttle state when it has one
+  function fcMeta(n){ if(!n) return "";
+    const q=n.quota&&typeof n.quota==="object"?n.quota:null, thr=q&&(q.throttle_state||q.throttle||q.state);
+    const bits=[n.self?"live":ageText(n.mirror_age_s), `${n.threads||0} threads`, `${n.working||0} working`];
+    if(n.need) bits.push(`${n.need} need`);
+    if(thr&&thr!==false&&thr!=="ok"&&thr!=="green") bits.push("quota "+(thr===true?"throttled":String(thr)));
+    if(!n.healthy&&n.error) bits.push(String(n.error).slice(0,60));
+    return `<p class="fc-meta">${bits.map(esc).join(" · ")}</p>`; }
   function fcColBody(c){
     if(c.kind==="base"){
       const msgs=threadMsgs("ORCH").filter(m=>!m.compact).slice(-6);
-      return msgs.length?msgs.map(m=>`<p class="fc-msg${m.by==="you"?" fc-you":""}">${esc(fcLine(m))}</p>`).join(""):`<p class="fc-empty">quiet</p>`;
+      return fcMeta(c.n)+(msgs.length?msgs.map(m=>`<p class="fc-msg${m.by==="you"?" fc-you":""}">${esc(fcLine(m))}</p>`).join(""):`<p class="fc-empty">quiet</p>`);
     }
     if(c.kind==="scoped"){
       const scope=Array.isArray(c.o.scope_thread_ids)?c.o.scope_thread_ids:[];
@@ -1337,7 +1352,7 @@
         +scope.map(tid=>{ const t=S.threads[tid]; return `<button type="button" class="fc-chip" data-fc-tile="${esc(tid)}" data-fc-kind="thread">${fcDot(fcTone(t))}<b>${esc(tid)}</b><span>${esc(t?fcName(t,40):"")}</span></button>`; }).join("");
     }
     const rows=(fleet.threads||[]).filter(r=>String(r.board)===String(c.n.board)).slice(0,8);
-    return rows.length?rows.map(r=>`<p class="fc-msg"><b>${esc(r.thread)}</b> ${esc(r.title||"")}</p>`).join(""):`<p class="fc-empty">quiet</p>`;
+    return fcMeta(c.n)+(rows.length?rows.map(r=>`<p class="fc-msg"><b>${esc(r.thread)}</b> ${esc(r.title||"")}</p>`).join(""):`<p class="fc-empty">quiet</p>`);
   }
   function fcColumnsHtml(){
     const cols=fcColumns();
