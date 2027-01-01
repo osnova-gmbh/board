@@ -3038,11 +3038,26 @@ def _child_pids(pid: int) -> list[int]:
 
 def _descendant_pids(root: int) -> list[int]:
     """Every live descendant of root (breadth first), whatever session or group it moved to."""
+    # Some Linux kernels omit task/*/children. Take one parent snapshot per sweep on
+    # those hosts, without spawning ps for each process in a runner's tree.
+    children: dict[int, list[int]] | None = None
+    if sys.platform.startswith("linux") and not pathlib.Path(f"/proc/{root}/task/{root}/children").is_file():
+        children = {}
+        try:
+            for entry in pathlib.Path("/proc").iterdir():
+                if entry.name.isdecimal():
+                    pid = int(entry.name)
+                    info = peers._linux_parent(pid)
+                    if info:
+                        children.setdefault(info[0], []).append(pid)
+        except OSError:
+            pass
     seen: set[int] = {root}
     order: list[int] = []
     queue = [root]
     while queue:
-        for kid in _child_pids(queue.pop(0)):
+        parent = queue.pop(0)
+        for kid in children.get(parent, []) if children is not None else _child_pids(parent):
             if kid not in seen:
                 seen.add(kid)
                 order.append(kid)
