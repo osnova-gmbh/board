@@ -15,7 +15,7 @@ import time
 import uuid
 from typing import Any, Literal
 
-from . import batches, events, store, textrules
+from . import batches, conv_links, events, store, textrules
 
 BASE_ID = "base"
 BASE_THREAD = "ORCH"
@@ -278,7 +278,7 @@ def spawn_scoped(
         "batch_id": view["batch_id"],
         "message": view["summary"],
     })
-    store.save_and_push()
+    conv_links.record_orch_turn(view["orch_id"], view["summary"], principal=actor, meta={"kind": "spawn"})   # saves
     return view
 
 
