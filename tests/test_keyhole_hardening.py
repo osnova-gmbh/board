@@ -110,7 +110,7 @@ def _call(port: int, path: str, headers: dict[str, str]) -> tuple[int, dict[str,
     ("resolved", "expect_code"),
     [
         (["169.254.169.254"], "ssrf_blocked_address"),        # cloud instance metadata
-        (["0.0.0.0"], "ssrf_blocked_address"),
+        (["0.0.0.0"], "ssrf_blocked_address"),  # noqa: S104 - an unspecified answer Keyhole must refuse
         (["10.0.0.7"], "ssrf_blocked_address"),               # RFC 1918
         (["100.101.102.103"], "ssrf_blocked_address"),        # Tailscale / CGNAT
         (["::ffff:127.0.0.1"], "ssrf_blocked_address"),       # IPv4-mapped loopback
