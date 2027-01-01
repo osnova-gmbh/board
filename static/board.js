@@ -3794,11 +3794,11 @@ ${note}${d.scorecard?"</details>":""}
       location.reload();
     }catch(e){} finally{ checkPageBusy=false; }
   }
-  // morning report: the daily PR management card (board/morning_report.py): counts, project-tag slices, decision points
-  // with quick actions (POST /api/morning-report/action), then what merged after retries and what merged cleanly
+  // morning report (board/morning_report.py), two layers: the executive summary (KPI strip with the change against the
+  // previous period, 5 to 7 feature bullets, incidents) and the drill-down (click a bullet for its PRs, a board for its threads,
+  // models, tokens, cost and open decision points with quick actions: POST /api/morning-report/action)
   { const dlg=$("morning-report-view"), open=$("morning-report-btn");
     let mrTag="", mrRep=null, mrBusy=false;
-    const MR_KPI=[["merged","merged"],["retried_merged","retried & merged"],["not_merged","not merged"],["stale","stale work"]];
     const MR_LABEL={merge:"merge",retry:"retry",close:"close",snooze:"snooze"};
     const mrSay=(text,ok)=>{ const f=$("mr-foot"); f.textContent=text||""; f.className="who-foot"+(text?(ok?" ok":" err"):""); };
     function mrRow(i,decide){
@@ -3812,22 +3812,58 @@ ${note}${d.scorecard?"</details>":""}
         +`<div class="mr-meta"><span class="mr-status s-${esc(i.status)}">${esc(String(i.status).replace("_"," "))}</span><span class="mr-reason">${esc(i.reason||"")}</span>${tagsHtml}</div>`
         +(acts||settled?`<div class="mr-acts">${acts}${settled}</div>`:"")+`</li>`;
     }
+    const mrOpen=new Set();
+    const mrTok=v=>{ v=+v||0; for(const [d,u] of [[1e9,"B"],[1e6,"M"],[1e3,"k"]]) if(Math.abs(v)>=d) return (v/d).toFixed(1)+u; return String(Math.round(v)); };
+    const mrUsd=v=>"$"+(+v||0).toLocaleString("en-US",{minimumFractionDigits:2,maximumFractionDigits:2});
+    function mrKpi(k,win){
+      const arrow=k.dir==="up"?"▲":k.dir==="down"?"▼":"•";
+      const move=k.verdict==="new"?"new":(k.pct==null&&k.dir==="flat"?"no change":`${arrow} ${k.pct==null?"":Math.abs(k.pct)+"%"}`.trim());
+      return `<div class="mr-kpi" data-kpi="${esc(k.key)}"><span class="mr-kpi-l">${esc(k.label)}</span><b>${esc(k.display)}</b>`
+        +`<span class="mr-delta v-${esc(k.verdict)}" title="previous ${win} h: ${esc(k.priorDisplay)}">${esc(move)} <i>vs ${esc(k.priorDisplay)}</i></span>`
+        +(k.sub?`<span class="mr-kpi-s">${esc(k.sub)}</span>`:"")+`</div>`;
+    }
+    function mrFeat(h){
+      const id="feat:"+h.id, open=mrOpen.has(id);
+      const refs=(h.refs||[]).map(r=>{
+        const link=r.url?`<a class="mr-ref" href="${esc(r.url)}" target="_blank" rel="noopener noreferrer">${esc(r.ref)}</a>`:`<span class="mr-ref">${esc(r.ref)}</span>`;
+        return `<li>${link}<span class="mr-title">${esc(r.title)}</span>${r.thread&&r.kind==="pr"?`<span class="mr-thread">thread ${esc(r.thread)}</span>`:""}</li>`;
+      }).join("");
+      return `<li class="mr-feat" data-mr-feat="${esc(h.id)}"><button type="button" class="mr-feat-btn" data-mr-toggle="${esc(id)}" aria-expanded="${open}"><span class="mr-caret" aria-hidden="true"></span><span class="mr-feat-t">${esc(h.text)}</span><span class="n">${h.count}</span></button>`
+        +`<ul class="mr-refs" ${open?"":"hidden"}>${refs}</ul></li>`;
+    }
+    function mrBoard(b,byId){
+      const id="board:"+b.id, open=mrOpen.has(id);
+      const rows=(b.itemIds||[]).map(x=>byId[x]).filter(Boolean);
+      const models=(b.models||[]).length?b.models.map(m=>`<span class="pill mr-model" title="${m.runs} runs · ${m.threads} threads">${esc(m.model)} · ${mrTok(m.tokens)} · ${mrUsd(m.spend_usd)}</span>`).join(""):`<span class="who-note">${b.unreachable?"no answer":"no model data"}</span>`;
+      const body=`<dl class="mr-facts"><div><dt>threads run</dt><dd data-f="threads">${b.threads}</dd></div><div><dt>completed</dt><dd>${b.completed}</dd></div>`
+        +`<div><dt>owner decisions</dt><dd>${b.decisions}</dd></div><div><dt>tokens</dt><dd data-f="tokens">${mrTok(b.tokens)}</dd></div><div><dt>cost</dt><dd data-f="cost">${mrUsd(b.costUsd)}</dd></div></dl>`
+        +`<div class="mr-models"><span class="mr-sub">models used</span>${models}</div>`
+        +(b.note?`<p class="who-note">${esc(b.note)}</p>`:"")
+        +(b.local||rows.length?`<div class="mr-sub">open pull requests and decision points <span class="n">${rows.length}</span></div>`
+          +(rows.length?`<ul class="mr-list">${rows.map(i=>mrRow(i,true)).join("")}</ul>`:`<p class="who-note">nothing open needs a decision.</p>`):"");
+      return `<li class="mr-board" data-mr-board="${esc(b.id)}"><button type="button" class="mr-board-btn" data-mr-toggle="${esc(id)}" aria-expanded="${open}"><span class="mr-caret" aria-hidden="true"></span>`
+        +`<span class="mr-board-n">${esc(b.id)}${b.local?" <i>(this board)</i>":""}</span><span class="mr-board-s">${b.threads} threads · ${mrTok(b.tokens)} tokens · ${mrUsd(b.costUsd)}</span></button>`
+        +`<div class="mr-board-d" ${open?"":"hidden"}>${body}</div></li>`;
+    }
     function mrDraw(){
       const r=mrRep; if(!r) return;
-      const c=r.counts||{};
-      $("mr-sum").textContent=`${r.date||""} · last ${Math.round(r.windowHours||24)} h · ${c.decision_points||0} decision point${c.decision_points===1?"":"s"}`+(mrTag?` · tag ${mrTag}`:"")+(r.generatedAt?` · made ${String(r.generatedAt).slice(11,16)} utc`:"");
-      $("mr-kpis").innerHTML=MR_KPI.map(([k,l])=>`<div class="mr-kpi" data-kpi="${k}"><b>${c[k]||0}</b><span>${l}</span></div>`).join("");
+      const c=r.counts||{}, ex=r.executive||{}, win=Math.round(r.windowHours||24);
+      $("mr-sum").textContent=`${r.date||""} · last ${win} h vs the ${win} h before · ${c.decision_points||0} decision point${c.decision_points===1?"":"s"}`+(mrTag?` · tag ${mrTag}`:"")+(r.generatedAt?` · made ${String(r.generatedAt).slice(11,16)} utc`:"");
+      $("mr-kpis").innerHTML=(ex.kpis||[]).length?ex.kpis.map(k=>mrKpi(k,win)).join(""):`<p class="who-note">${esc(ex.metricsError?"the fleet numbers could not be read.":"no fleet numbers yet.")}</p>`;
+      const feats=ex.highlights||[];
+      $("mr-feats").innerHTML=feats.length?feats.map(mrFeat).join(""):`<li class="who-note">nothing shipped in this window.</li>`;
+      $("mr-feats-n").textContent=String(feats.length);
+      const inc=ex.incidents||[];
+      $("mr-inc").innerHTML=inc.length?inc.map(x=>`<li class="mr-inc s-${esc(x.severity)}" data-mr-inc="${esc(x.kind)}"><span class="mr-status s-${x.severity==="high"?"ci_red":"stale"}">${esc(x.kind)}</span>${x.url?`<a class="mr-title" href="${esc(x.url)}" target="_blank" rel="noopener noreferrer">${esc(x.text)}</a>`:`<span class="mr-title">${esc(x.text)}</span>`}</li>`).join("")
+        :`<li class="mr-inc none" data-mr-inc="none"><span class="mr-status s-merged">clean</span><span class="mr-title">none: no failing checks, conflicts, escalations or missing boards.</span></li>`;
       const bar=$("mr-tags"), tl=r.tags||[];
       bar.hidden=!tl.length;
       bar.innerHTML=tl.map(x=>`<button type="button" class="pill tag-pill" data-mr-tag="${esc(x.tag)}" aria-pressed="${mrTag===x.tag}">${esc(x.tag)}<span class="n">${x.count}</span></button>`).join("")
         +(mrTag?`<button type="button" class="pill tag-pill" data-mr-tag="" title="show every tag">all ×</button>`:"");
-      const items=r.items||[], of=cat=>items.filter(i=>i.category===cat);
-      const sec=(key,title,list,decide,empty)=>`<section class="mr-sec" data-mr-sec="${key}"><h3 class="who-h">${title} <span class="n">${list.length}</span></h3>`
-        +(list.length?`<ul class="mr-list">${list.map(i=>mrRow(i,decide)).join("")}</ul>`:`<p class="who-note">${empty}</p>`)+`</section>`;
-      $("mr-body").innerHTML=sec("not_merged","decision points · not merged",of("not_merged"),true,"nothing open needs a decision.")
-        +sec("stale","decision points · stale work",of("stale"),true,"no stale work.")
-        +sec("retried_merged","retried &amp; merged",of("retried_merged"),false,"nothing merged after retries.")
-        +sec("merged","merged",of("merged"),false,"nothing merged in this window.");
+      const byId={}; for(const i of (r.items||[])) byId[i.id]=i;
+      const boards=ex.boards||[];
+      $("mr-boards").innerHTML=boards.length?boards.map(b=>mrBoard(b,byId)).join(""):`<li class="who-note">no board answered.</li>`;
+      $("mr-pr-line").textContent=`pull requests: ${c.merged||0} merged · ${c.retried_merged||0} merged after retries · ${c.not_merged||0} open · ${c.stale||0} stale`;
     }
     async function mrLoad(refresh){
       if(mrBusy) return; mrBusy=true; $("mr-refresh").disabled=true;
@@ -3845,10 +3881,15 @@ ${note}${d.scorecard?"</details>":""}
       $("mr-close").addEventListener("click",()=>dlg.close());
       $("mr-refresh").addEventListener("click",()=>mrLoad(true));
       dlg.addEventListener("click",async e=>{
+        const tv=e.target.closest("[data-mr-toggle]");
+        if(tv){ const id=tv.dataset.mrToggle, on=!mrOpen.has(id); if(on) mrOpen.add(id); else mrOpen.delete(id);
+          tv.setAttribute("aria-expanded",String(on)); const box=tv.nextElementSibling; if(box) box.hidden=!on; return; }
         const tg=e.target.closest("[data-mr-tag]");
         if(tg){ const x=tg.dataset.mrTag; mrTag=(x&&mrTag!==x)?x:""; mrLoad(false); return; }
         const b=e.target.closest("[data-mr-act]"); if(!b) return;
         const li=b.closest(".mr-item"), act=b.dataset.mrAct, id=b.dataset.mrItem;
+        const known=((mrRep.items||[]).find(i=>i.id===id)||{}).actions||[];
+        if(!MR_LABEL[act]||!known.includes(act)){ mrSay("that action is not offered for this item.",false); return; }   // fail closed
         li.querySelectorAll("[data-mr-act]").forEach(x=>{ x.disabled=true; });
         b.classList.add("pending"); b.textContent=act+"…";
         try{

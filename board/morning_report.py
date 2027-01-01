@@ -566,12 +566,13 @@ def highlights(items: list[dict[str, Any]], extra: list[dict[str, Any]]) -> list
                 groups[str(i.get("group") or "general")].append(i)
     fixed_only = [i for i in fixes if str(i.get("group") or "general") not in groups] if features else []
     chunks: list[tuple[str, list[dict[str, Any]]]] = sorted(groups.items(), key=lambda kv: (-len(kv[1]), kv[0]))
-    while len(chunks) < MIN_HIGHLIGHTS:
+    while len(chunks) < MIN_HIGHLIGHTS:                 # peel single changes off the biggest group until there are 5 bullets
         big = max(range(len(chunks)), key=lambda n: len(chunks[n][1]), default=-1) if chunks else -1
         if big < 0 or len(chunks[big][1]) < 2:
             break
-        name, rows = chunks.pop(big)
-        chunks.extend((name, [r]) for r in rows)
+        name, rows = chunks[big]
+        chunks[big] = (name, rows[:-1])
+        chunks.append((name, [rows[-1]]))
     chunks.sort(key=lambda kv: (-len(kv[1]), kv[0]))
     if fixed_only:
         chunks.append(("fixes", fixed_only))
