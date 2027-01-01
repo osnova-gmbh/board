@@ -496,12 +496,6 @@ def go_on_option(reason: str, then: str = "") -> dict[str, Any]:
     return {"label": "continue anyway", "rec": False, "text": text + (" " + then if then else "")}
 
 
-def stuck_options(reason: str) -> list[dict[str, Any]]:
-    """No progress: an independent look at the approach, or go on doing something different."""
-    return [dict(reviews.review_option("approach"), rec=False),
-            go_on_option(reason, "First say in one line what you will do differently.")]
-
-
 def settle_idle(tid: str, t: Thread) -> bool:
     """After a decision, whatever its end (decided, superseded, the engine busy, broken or hung up and given up): a
     thread with nothing going (no run, nothing queued, no decision, no summary or probe or review it waits for) is not
@@ -3490,8 +3484,8 @@ def _surface_finished(act: dict[str, Any]) -> bool:
 
 def _escalate_finished(act: dict[str, Any]) -> bool:
     """Surface the blocker in Super's executive feed. Returns whether it was new (deduplicated by fingerprint)."""
-    from . import super_agent
-    return super_agent.record_escalation(act["thread"], act["title"], act["reason"], act["phase"], act["fingerprint"])
+    from . import supervisor
+    return supervisor.record_escalation(act["thread"], act["title"], act["reason"], act["phase"], act["fingerprint"])
 
 
 _FINISHED_STEPS = {"close": (_close_finished, "closed"), "accept": (_accept_finished, "closed"),

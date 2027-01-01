@@ -1236,9 +1236,9 @@ def trigger_post_release_eval(data_dir: Any = None, *, repo_dir: Any = None, mod
         tmp.replace(path)
         report["path"] = str(path)
     if notify_super:
-        from . import super_agent
+        from . import supervisor
         p = report["periods"]["current"]
-        report["super_new"] = super_agent.record_metrics_feedback(
+        report["super_new"] = supervisor.record_metrics_feedback(
             report["id"], f"Release metrics {_iso(p['from'])[:10]}..{_iso(p['to'])[:10]}", _summary(report),
             report["recommendations"], report["fingerprint"])
     if mode == "agent":

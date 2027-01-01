@@ -487,7 +487,7 @@ def _orphan_handoffs(now_s: float, listed: set[str], continues: list[dict[str, A
     restart) used to rot in "waiting" for good. A stale one is continued by the decision engine (at most
     MAX_ORPHAN_HANDOFF_CONTINUES times; only when the caller takes continuations, `continues`), and a blocked or
     capped one is moved to "needs you" with recovery options and escalated to Super. Under the lock."""
-    from . import super_agent
+    from . import supervisor
     busy = {str(m.get("thread")) for m in store.state["messages"]
             if isinstance(m, dict) and m.get("state") in _BUSY_MSG_STATES}
     busy.update(str(p.get("thread")) for p in store.state.get("permissions") or []
@@ -524,7 +524,7 @@ def _orphan_handoffs(now_s: float, listed: set[str], continues: list[dict[str, A
         t["lastDecision"] = {"kind": "ask-user", "source": "rule", "at": store.now(), "reason": t["needs"]}
         t["updated"] = store.now()
         store.log_decision({"thread": tid, "decision": "ask-user", "source": "rule", "reason": t["needs"]})
-        super_agent.record_escalation(tid, textrules.short(str(t.get("title") or tid), 100), reason, "handoff",
+        supervisor.record_escalation(tid, textrules.short(str(t.get("title") or tid), 100), reason, "handoff",
                                       f"handoff:{tid}:{n}:{item}")
         changed = True
     return changed

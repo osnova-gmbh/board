@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from .morning_report import MorningReportPlugin
+from .orchestration import OrchestrationPlugin
 from .storage_manager import StorageBackend, StorageManagerPlugin, resolve_storage_backend
 
-__all__ = ["MorningReportPlugin", "StorageBackend", "StorageManagerPlugin", "resolve_storage_backend"]
+__all__ = ["MorningReportPlugin", "OrchestrationPlugin", "StorageBackend", "StorageManagerPlugin", "resolve_storage_backend"]

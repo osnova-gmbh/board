@@ -41,7 +41,7 @@ PLUGIN_ID_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,63}$")
 ENTRY_POINT_GROUP = "board.plugins"
 LOCAL_DIR_SETTING = "discover_local_dir"          # settings "plugins": {"discover_local_dir": true} turns folder discovery on
 RESERVED_IDS = frozenset({LOCAL_DIR_SETTING, "ext"})  # keys/subfolders under plugins that are not plugin ids
-BUILTIN_PLUGIN_IDS = frozenset({"storage-manager", "morning-pr-report"})
+BUILTIN_PLUGIN_IDS = frozenset({"storage-manager", "morning-pr-report", "orchestration"})
 LOCAL_FILE_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,63}\.py$")
 PLUGIN_MANIFEST_FILENAME = "plugin.json"
 SEMVER_RE = re.compile(
@@ -1647,12 +1647,15 @@ def ensure_builtins_registered(registry: PluginRegistry | None = None) -> list[s
         if target is REGISTRY and _builtins_loaded:
             return target.list_ids()
         from .plugins_builtin.morning_report import MorningReportPlugin
+        from .plugins_builtin.orchestration import OrchestrationPlugin
         from .plugins_builtin.storage_manager import StorageManagerPlugin
 
         if target.get(StorageManagerPlugin.manifest.id) is None:
             target.register(StorageManagerPlugin())
         if target.get(MorningReportPlugin.manifest.id) is None:
             target.register(MorningReportPlugin())
+        if target.get(OrchestrationPlugin.manifest.id) is None:
+            target.register(OrchestrationPlugin())     # the core orchestration boundary (orch, multi_orch, rounds, decisions)
         if target is REGISTRY:
             _builtins_loaded = True
             try:

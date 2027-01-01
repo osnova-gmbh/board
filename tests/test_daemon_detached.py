@@ -119,13 +119,11 @@ def test_partial_record_and_byte_budget(tmp_path):
 
 def test_daemon_templates():
     units = ROOT / "deploy/linux/daemons"
-    target, supervisor, watchdog = [
-        (units / name).read_text(encoding="utf-8")
-        for name in ("board.target", "board-supervisor.service", "board-watchdog@.service")
-    ]
-    assert "board-supervisor.service" in target
+    assert sorted(p.name for p in units.iterdir()) == ["board-watchdog@.service", "board.target"]   # one OS daemon
+    target, watchdog = [(units / name).read_text(encoding="utf-8") for name in ("board.target", "board-watchdog@.service")]
+    assert "board-supervisor" not in target
     assert all(f"board-watchdog@{n}.service" in target for n in (1, 2))
-    assert "Environment=BOARD_SUPERVISOR_MODE=observe" in supervisor.splitlines()
     assert "KillMode=process" in watchdog.splitlines()
     assert "board.daemons.watchdog --shard %i" in watchdog
-    assert "board-" + "watcher" not in target + supervisor + watchdog
+    assert "board-" + "watcher" not in target + watchdog
+    assert not (ROOT / "board" / "daemons" / "supervisor.py").exists()

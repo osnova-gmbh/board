@@ -1,6 +1,6 @@
-"""Native `Super` Executive Supervisor Agent v1 (super-agent-architecture.md).
+"""The Supervisor: the board's executive AI layer above its orchestrators.
 
-`Super` sits above 1..N orchestrators (base + scoped batch orchestrators),
+The Supervisor (shown as `Super` on the page and under /api/super/*) sits above 1..N orchestrators (base + scoped batch orchestrators),
 aggregates compact structured telemetry across orchestrators, threads, open
 Result Cards, quota windows, and fleet health (strict upward isolation: zero
 raw agent transcripts), filters out high-frequency ORCH chatter, and emits few
@@ -25,10 +25,10 @@ import time
 import uuid
 from typing import Any, Literal
 
-from . import config, federation, fleet, holds, multi_orch, quota, result_cards, status, store, super_playbook, textrules
+from . import config, federation, fleet, holds, multi_orch, quota, result_cards, status, store, supervisor_playbook, textrules
 
 MODES = ("shadow", "active")
-SuperMode = Literal["shadow", "active"]
+SupervisorMode = Literal["shadow", "active"]
 
 MAX_FEED_ITEMS = 100
 MAX_COUNTERFACTUALS = 500
@@ -52,11 +52,19 @@ ORCH_NOISE_DECISIONS = frozenset({
 _last_periodic_mono = 0.0
 
 
+STATE_KEY = "supervisor"
+LEGACY_STATE_KEYS = ("superAgent",)      # what older boards called it: moved over once, on first use
+
+
 def _box_locked() -> dict[str, Any]:
-    box = store.state.setdefault("superAgent", {})
+    for old in LEGACY_STATE_KEYS:
+        legacy = store.state.pop(old, None)
+        if isinstance(legacy, dict) and not isinstance(store.state.get(STATE_KEY), dict):
+            store.state[STATE_KEY] = legacy
+    box = store.state.setdefault(STATE_KEY, {})
     if not isinstance(box, dict):
         box = {}
-        store.state["superAgent"] = box
+        store.state[STATE_KEY] = box
     if box.get("mode") not in MODES:
         box["mode"] = "shadow"
     box.setdefault("modeChangedAt", store.now())
@@ -77,7 +85,7 @@ def _box_locked() -> dict[str, Any]:
     return box
 
 
-def get_mode() -> SuperMode:
+def get_mode() -> SupervisorMode:
     with store.lock:
         mode = str(_box_locked().get("mode") or "shadow")
         return "active" if mode == "active" else "shadow"
@@ -862,11 +870,18 @@ def retire_watch() -> list[str]:
     return multi_orch.watch()
 
 
+def wake() -> None:
+    """Have the next periodic_tick run at once instead of waiting out PERIODIC_INTERVAL_S: board-watchdog's run rows
+    changed (a detached run finished or was taken over), so the Supervisor looks at the board again promptly."""
+    global _last_periodic_mono
+    _last_periodic_mono = 0.0
+
+
 def periodic_tick() -> dict[str, Any] | None:
-    """Rate-limited watch hook for Board's events_loop (runs calmly every PERIODIC_INTERVAL_S)."""
+    """Rate-limited watch hook for Board's events_loop (runs calmly every PERIODIC_INTERVAL_S, or at once after wake)."""
     global _last_periodic_mono
     now_mono = time.monotonic()
-    if now_mono - _last_periodic_mono < PERIODIC_INTERVAL_S:
+    if _last_periodic_mono and now_mono - _last_periodic_mono < PERIODIC_INTERVAL_S:
         return None
     _last_periodic_mono = now_mono
     return tick()
@@ -1072,7 +1087,7 @@ def orchestrators_summary() -> dict[str, Any]:
 
 
 # ---- The primary channel: the user's direct conversation with Super.
-# Super follows its playbook (prompts/super-prompt.md, board/super_playbook.py): crisp replies with receipts, heavy
+# Super follows its playbook (prompts/supervisor-prompt.md, board/supervisor_playbook.py): crisp replies with receipts, heavy
 # work delegated to ORCH, UI edits gated behind three sketches, conflict-free waves, proactive cleanup. Messages are
 # answered strictly in the order they arrived (a ticket queue), one reply per message, and a forked conversation is
 # its own branch: nothing said in a fork reaches the main channel or another fork.
@@ -1215,16 +1230,16 @@ def _route(task: str, *, steer: bool = False) -> tuple[str, str]:
     if msg is None:
         return "ORCH didn't take it just now (it is held or busy); say it again in a moment.", f"{intent}-refused"
     if steer:
-        return "Steer passed to ORCH for the task it is on. " + super_playbook.receipt("steer", ["ORCH"]), intent
+        return "Steer passed to ORCH for the task it is on. " + supervisor_playbook.receipt("steer", ["ORCH"]), intent
     return ("Handed to ORCH; it makes the thread(s). I'll only come back if it needs your decision. "
-            + super_playbook.receipt("delegated", ["ORCH"])), intent
+            + supervisor_playbook.receipt("delegated", ["ORCH"])), intent
 
 
 def _respond(text: str, actor: str, *, fork: str = "") -> tuple[str, str]:
     """Super's reply to one chat message and what it did (intent). In a fork Super only plans: an action that would
     change the board is named, not done, so the branch stays isolated."""
     reply, intent = _respond_raw(text, actor, fork=fork)
-    return super_playbook.crisp(reply), intent
+    return supervisor_playbook.crisp(reply), intent
 
 
 def _respond_raw(text: str, actor: str, *, fork: str) -> tuple[str, str]:
@@ -1241,13 +1256,13 @@ def _respond_raw(text: str, actor: str, *, fork: str) -> tuple[str, str]:
     if intent == "wave":
         m = _WAVE_RE.match(text)
         try:
-            tasks = super_playbook.parse_wave_spec(m.group(1) if m else "")
-            waves = super_playbook.plan_waves(tasks)
+            tasks = supervisor_playbook.parse_wave_spec(m.group(1) if m else "")
+            waves = supervisor_playbook.plan_waves(tasks)
         except ValueError as exc:
             return f"Couldn't plan the waves: {exc}.", "wave-refused"
         if not tasks:
             return "Give me tasks and files: wave: T1 a.py b.py; T2 c.py.", "wave-refused"
-        return (f"{len(waves)} wave(s), zero file conflicts: {super_playbook.format_waves(waves)}. "
+        return (f"{len(waves)} wave(s), zero file conflicts: {supervisor_playbook.format_waves(waves)}. "
                 "Say task: dispatch wave 1 to send it."), "wave"
     if intent == "sketch-gate":
         return ("UI change: sketch first. I'll ask ORCH for three options (SVG/HTML) and you pick one before any "
@@ -1265,7 +1280,7 @@ def _respond_raw(text: str, actor: str, *, fork: str) -> tuple[str, str]:
         where = "cloud" if cloud else "local"
         ids = [str(o["orch_id"]) for o in made]
         return (f"Spawned {len(made)} {where} orchestrator(s): {', '.join(ids[:5])}" + ("…" if len(made) > 5 else ".")
-                + " " + super_playbook.receipt("spawned", ids[:3])), "spawn"
+                + " " + supervisor_playbook.receipt("spawned", ids[:3])), "spawn"
     if intent == "mode":
         if re.search(r"\bactive\b", low):
             res = set_mode("active", actor=actor)
@@ -1280,16 +1295,16 @@ def _respond_raw(text: str, actor: str, *, fork: str) -> tuple[str, str]:
             return "Nothing to clean up: Needs You holds only real escalations and no finished orchestrator is left.", \
                 "cleanup"
         return (f"Cleaned up: settled {len(done)} routine item(s), retired {len(retired)} finished orchestrator(s). "
-                + super_playbook.receipt("cleanup", [*done[:4], *retired[:2]])), "cleanup"
+                + supervisor_playbook.receipt("cleanup", [*done[:4], *retired[:2]])), "cleanup"
     if intent == "settle":
         done = settle_routine_needs_you(actor=actor)
-        return ((f"Settled {len(done)} routine item(s): {', '.join(done[:8])}. " + super_playbook.receipt("settled", done[:4]))
+        return ((f"Settled {len(done)} routine item(s): {', '.join(done[:8])}. " + supervisor_playbook.receipt("settled", done[:4]))
                 if done else "Nothing routine to settle: Needs You holds only real escalations."), "settle"
     if intent == "tick":
         res = tick(force_digest=True)
         return f"Checked the board ({res['mode']}): {len(res['executed'])} routine action(s) done. " + _status_line(), "tick"
     if intent == "rules":
-        names = super_playbook.rule_names()
+        names = supervisor_playbook.rule_names()
         return ("My playbook: " + ", ".join(names) + "." if names else "My playbook file is missing."), "rules"
     if intent == "help":
         return HELP_TEXT, "help"
@@ -1309,9 +1324,9 @@ def _intent_of(text: str, low: str) -> str:
         return "wave"
     if _SPAWN_RE.search(low):
         return "spawn"
-    if super_playbook.is_ui_change(text):
-        return "delegate" if super_playbook.sketch_chosen(text) else "sketch-gate"
-    if super_playbook.is_heavy(text):
+    if supervisor_playbook.is_ui_change(text):
+        return "delegate" if supervisor_playbook.sketch_chosen(text) else "sketch-gate"
+    if supervisor_playbook.is_heavy(text):
         return "delegate"
     if _MODE_VERB_RE.search(low) and re.search(r"\b(?:active|shadow)\b", low):
         return "mode"

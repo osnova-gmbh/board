@@ -12,7 +12,7 @@ import webbrowser
 from http.server import ThreadingHTTPServer
 from typing import IO, Any
 from . import retries
-from . import agents, ciwatch, cleanup, cloudturns, holds, intake, config, continuity, decisions, grants, limits, multi_orch, orch, pagefiles, payload, permissions, plugins, quiet, relay, rounds, runs, selfupdate, startwhen, status, steps, store, summaries, super_agent, textrules, threads, trunk_webhooks, waits, web
+from . import agents, ciwatch, cleanup, cloudturns, holds, intake, config, continuity, decisions, grants, limits, multi_orch, orch, pagefiles, payload, permissions, plugins, quiet, relay, rounds, runs, selfupdate, startwhen, status, steps, store, summaries, supervisor, textrules, threads, trunk_webhooks, waits, web
 
 
 class Server(ThreadingHTTPServer):
@@ -280,6 +280,7 @@ def sync_watchdog_runs() -> bool:
         changed = split.apply_run_lease_view(view, store.state, store.CUT_OFF_ANSWER).changed
     if changed:
         store.save_and_push()
+        supervisor.wake()                        # a detached run moved: the Supervisor looks again on the next round
     return changed
 
 
@@ -495,8 +496,8 @@ def main() -> None:
         orch.WATCHES.append(watchdog.tick)
         orch.WATCHES.append(cleanup.disk_pressure_tick)
         orch.WATCHES.append(plugins.tick)
-        orch.WATCHES.append(super_agent.retire_watch)  # auto-retire completed scoped batch orchestrators (not in shadow mode)
-        orch.WATCHES.append(super_agent.periodic_tick) # calm executive supervisor tick (shadow by default)
+        orch.WATCHES.append(supervisor.retire_watch)  # auto-retire completed scoped batch orchestrators (not in shadow mode)
+        orch.WATCHES.append(supervisor.periodic_tick) # calm executive supervisor tick (shadow by default)
     from .daemons.watchdog import split_daemons_enabled
     if split_daemons_enabled():
         orch.WATCHES.append(sync_watchdog_runs)     # BOARD_SPLIT_DAEMONS=1: board-watchdog's runs reach the page

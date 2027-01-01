@@ -35,7 +35,7 @@ from . import (
     stats,
     status,
     store,
-    super_agent,
+    supervisor,
     threadcontrol,
     threads,
     usage,
@@ -693,7 +693,7 @@ class RemoteFederationHandler(BaseHTTPRequestHandler):
         inc_cf = envelope.get("include_counterfactuals", True)
         if not isinstance(inc_cf, bool):
             return 400, {"error": "include_counterfactuals must be a boolean"}
-        feed = super_agent.get_feed(limit=limit, tier=tier_val, include_counterfactuals=inc_cf)
+        feed = supervisor.get_feed(limit=limit, tier=tier_val, include_counterfactuals=inc_cf)
         return 200, {"board_id": self.server.board_id, **feed}
 
     def _gateway_stats_summary(self, envelope: dict[str, Any]) -> tuple[int, dict[str, Any]]:

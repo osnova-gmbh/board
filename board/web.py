@@ -25,7 +25,7 @@ from . import capabilities, local_worktree, session_attach
 from . import cloudend
 from . import federation_guard
 from . import cycle, measurements, scorecard, statscache, threadcontrol
-from . import agents, batches, brief, cleanup, cloud, config, conv_links, decisions, discard, events, followups, grants, holds, intake, multi_orch, openwork, orch, orders, payload, peers, periods, relay, result_cards, runsettings, permissions, policy, probes, reviewgate, rounds, runs, scratch, selfupdate, startwhen, status, steer, stats, store, super_agent, tags, tailnet, taint, textrules, threads, trunk_webhooks, usage, waits
+from . import agents, batches, brief, cleanup, cloud, config, conv_links, decisions, discard, events, followups, grants, holds, intake, multi_orch, openwork, orch, orders, payload, peers, periods, relay, result_cards, runsettings, permissions, policy, probes, reviewgate, rounds, runs, scratch, selfupdate, startwhen, status, steer, stats, store, supervisor, tags, tailnet, taint, textrules, threads, trunk_webhooks, usage, waits
 from .engines.caps import ANTIGRAVITY, CLAUDE, CODEX, FIXTURE, PI
 
 SENDER_LIMIT = 64
@@ -868,16 +868,16 @@ class H(BaseHTTPRequestHandler):
             who = self._agent()
             if who == "ORCH":
                 sender = named or "ORCH"
-            elif who and super_agent.orchestrator_sender(who) == who and who not in ("ORCH", "BOARD"):
+            elif who and supervisor.orchestrator_sender(who) == who and who not in ("ORCH", "BOARD"):
                 sender = who
                 if named and named != who:
-                    return self._json(403, {"error": super_agent.INBOX_REFUSAL})
+                    return self._json(403, {"error": supervisor.INBOX_REFUSAL})
             else:
                 self._agent_refused(who or "", ("a worker thread" if who else "a caller the board can't name")
                                     + " tried to report to Super at")
-                return self._json(403, {"error": super_agent.INBOX_REFUSAL})
+                return self._json(403, {"error": supervisor.INBOX_REFUSAL})
         try:
-            res = super_agent.ingest_orchestrator_message(
+            res = supervisor.ingest_orchestrator_message(
                 sender, str(body.get("message") or ""), kind=str(body.get("kind") or "report"),
                 severity=str(body.get("severity") or "info"), refs=body.get("refs"))
         except PermissionError as exc:
@@ -1448,7 +1448,7 @@ class H(BaseHTTPRequestHandler):
                     return self._json(400, {"error": "tier must be 0, 1, or 2"})
             inc_cf = (pq.get("include_counterfactuals") or ["1"])[0].lower() not in ("0", "false", "no")
             critical_only = (pq.get("critical_only") or ["0"])[0].lower() in ("1", "true", "yes")
-            self._json(200, super_agent.get_feed(limit=limit, tier=tier_val, include_counterfactuals=inc_cf,
+            self._json(200, supervisor.get_feed(limit=limit, tier=tier_val, include_counterfactuals=inc_cf,
                                                  critical_only=critical_only))
         elif url.path == "/api/super/chat":
             pq = parse_qs(url.query)
@@ -1457,7 +1457,7 @@ class H(BaseHTTPRequestHandler):
             except ValueError:
                 return self._json(400, {"error": "limit must be an integer"})
             try:
-                self._json(200, super_agent.get_chat(limit=limit, fork=(pq.get("fork") or [""])[0]))
+                self._json(200, supervisor.get_chat(limit=limit, fork=(pq.get("fork") or [""])[0]))
             except KeyError:
                 return self._json(404, {"error": "no such fork"})
         elif url.path == "/api/supervisor/handover":
@@ -4262,7 +4262,7 @@ class H(BaseHTTPRequestHandler):
             if not self._page_or_supervisor():
                 return self._json(403, {"error": "only the board page or a signed supervisor writes to Super"})
             try:
-                return self._json(200, super_agent.post_chat(body.get("text"), actor=self._creator(),
+                return self._json(200, supervisor.post_chat(body.get("text"), actor=self._creator(),
                                                              fork=str(body.get("fork") or "")))
             except KeyError:
                 return self._json(404, {"error": "no such fork"})
@@ -4272,10 +4272,10 @@ class H(BaseHTTPRequestHandler):
             if not self._page_or_supervisor():
                 return self._json(403, {"error": "only the board page or a signed supervisor forks the Super conversation"})
             if body.get("drop"):
-                gone = super_agent.drop_fork(str(body.get("drop")), actor=self._creator())
+                gone = supervisor.drop_fork(str(body.get("drop")), actor=self._creator())
                 return self._json(200 if gone else 404, {"ok": gone} if gone else {"error": "no such fork"})
             try:
-                return self._json(200, super_agent.fork_chat(from_turn=str(body.get("from_turn") or ""),
+                return self._json(200, supervisor.fork_chat(from_turn=str(body.get("from_turn") or ""),
                                                              parent=str(body.get("parent") or ""),
                                                              label=str(body.get("label") or ""), actor=self._creator()))
             except KeyError:
@@ -4289,7 +4289,7 @@ class H(BaseHTTPRequestHandler):
             if isinstance(raw_count, bool) or not isinstance(raw_count, int):
                 return self._json(400, {"error": "count must be an integer"})
             try:
-                made = super_agent.spawn_orchestrators(
+                made = supervisor.spawn_orchestrators(
                     raw_count, specs=body.get("specs"), cloud=body.get("cloud", False),
                     engine=body.get("engine") or "", model=body.get("model") or "",
                     summary=str(body.get("summary") or ""), tags=body.get("tags"),
@@ -4301,18 +4301,18 @@ class H(BaseHTTPRequestHandler):
             except ValueError as exc:
                 return self._json(400, {"error": str(exc)})
             return self._json(200, {"ok": True, "count": len(made), "orchestrators": made,
-                                    "summary": super_agent.orchestrators_summary()})
+                                    "summary": supervisor.orchestrators_summary()})
         if self.path == "/api/super/tick":
             if not self._page_or_supervisor():
                 return self._json(403, {"error": "only the board page or a signed supervisor triggers Super ticks"})
             force_digest = bool(body.get("force_digest", False))
-            res = super_agent.tick(force_digest=force_digest)
+            res = supervisor.tick(force_digest=force_digest)
             return self._json(200, {"ok": True, **res})
         if self.path == "/api/super/mode":
             if not self._page_or_supervisor():
                 return self._json(403, {"error": "only the board page or a signed supervisor changes Super mode"})
             try:
-                res = super_agent.set_mode(str(body.get("mode") or ""), actor=self._creator())
+                res = supervisor.set_mode(str(body.get("mode") or ""), actor=self._creator())
             except ValueError as exc:
                 return self._json(400, {"error": str(exc)})
             return self._json(200, {"ok": True, **res})
