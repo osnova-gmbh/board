@@ -208,7 +208,7 @@ def check_waiting_tabs(page, screenshots, data):
     expect(page.locator("table #resume-held")).to_have_count(0)
     expect(page.locator("#waiting-actions")).to_have_count(0)
     assert expected["waiting"]
-    assert page.locator(".toolbar .tab").evaluate_all("els => els.map(el => el.dataset.f)") == ["need", "working", "paused", "waiting", "done", "all"]
+    assert page.locator(".toolbar .threads-tabs .tab").evaluate_all("els => els.map(el => el.dataset.f)") == ["need", "working", "paused", "waiting", "done", "all"]
     for key, tids in expected.items():
         if key in ("done",):
             with page.expect_response("**/api/threads?tab=done"):
@@ -1512,7 +1512,7 @@ def test_theme_surfaces_and_persistence(tmp_path, tmp_path_factory, width, heigh
             for tab in ("working", "paused", "waiting", "done", "all", "need"):
                 page.locator(f'[data-f="{tab}"]').click()
                 expect(page.locator(f'[data-f="{tab}"]')).to_have_attribute("aria-selected", "true")
-            page.locator(".toolbar .tabs").evaluate("el=>el.scrollLeft=0")
+            page.locator(".toolbar .threads-tabs").evaluate("el=>el.scrollLeft=0")
             shot("main")
             for control in (button, page.locator("#menu-btn")):
                 rect = control.bounding_box()
@@ -1584,8 +1584,8 @@ def test_theme_surfaces_and_persistence(tmp_path, tmp_path_factory, width, heigh
                 tab_btn = page.locator("#who").get_by_role("tab", name=tab, exact=True)
                 tab_btn.click()
                 assert tab_btn.evaluate("el => el.classList.contains('tab')")
-                assert tab_btn.evaluate("el => getComputedStyle(el).backgroundColor") == page.locator('.toolbar .tab[aria-selected="true"]').evaluate("el => getComputedStyle(el).backgroundColor")
-                assert tab_btn.evaluate("el => getComputedStyle(el).color") == page.locator('.toolbar .tab[aria-selected="true"]').evaluate("el => getComputedStyle(el).color")
+                assert tab_btn.evaluate("el => getComputedStyle(el).backgroundColor") == page.locator('.toolbar .threads-tabs .tab[aria-selected="true"]').evaluate("el => getComputedStyle(el).backgroundColor")
+                assert tab_btn.evaluate("el => getComputedStyle(el).color") == page.locator('.toolbar .threads-tabs .tab[aria-selected="true"]').evaluate("el => getComputedStyle(el).color")
                 shot("settings-" + suffix)
                 contrast(".settings-tabs button,.settings-card h3,.settings-field input,.settings-field select,.usage-engine small,.settings-footer .button,.decisions-preset,.decisions-preset span")
                 for control in page.locator(".settings-tabs button,#who-x,#settings-save").all():

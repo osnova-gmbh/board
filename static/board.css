@@ -1248,7 +1248,9 @@ body:not([data-main-view="boards"]) :is(.boards-tabs,#boards-view,#new-board){di
 
 /* phone: the bridge is a sticky seam strip between the chat and the workspace, icons always shown (no hover on touch) */
 @media (max-width:820px){
-  .bridge{position:sticky;top:0;height:44px;flex-direction:row;align-items:center;padding:0 6px;margin:-6px 0;background:var(--table);z-index:25}
+  /* what scrolls into view (a focused row, a clicked button) stops below the sticky strip, never under it */
+  html{scroll-padding-top:52px}
+  .bridge{position:sticky;top:0;height:44px;flex-direction:row;align-items:center;padding:0 6px;margin:-6px 0;background:var(--table);z-index:15}
   .bridge-views,.bridge-settings{flex-direction:row;gap:10px}
   .bridge-btn{width:36px;height:36px}
   .bridge-btn svg{opacity:1}

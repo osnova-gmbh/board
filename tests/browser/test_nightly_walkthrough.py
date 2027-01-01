@@ -124,7 +124,7 @@ def test_nightly_low_res_full_app_walkthrough(tmp_path: Path) -> None:
             expect(dash_btn).to_have_attribute("aria-pressed", "true")
             expect(page.locator("#dash")).to_be_visible()
             _pause(page, record, 250)
-            dash_btn.click()
+            page.locator("#view-threads").click()   # the hairline bridge: threads leaves the stats
             expect(dash_btn).to_have_attribute("aria-pressed", "false")
             expect(page.locator("#dash")).to_be_hidden()
             page.locator('.tabs button[data-f="need"]').click()

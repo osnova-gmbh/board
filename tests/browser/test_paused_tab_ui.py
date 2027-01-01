@@ -210,7 +210,7 @@ def test_paused_tab_layout_contrast_and_visual_matrix(tmp_path: Path, theme: str
 
         try:
             # Verify 6-tab order, counts, and absence of legacy table-chrome resume-held button.
-            assert page.locator(".toolbar .tab").evaluate_all("els => els.map(e => e.dataset.f)") == [
+            assert page.locator(".toolbar .threads-tabs .tab").evaluate_all("els => els.map(e => e.dataset.f)") == [
                 "need", "working", "paused", "waiting", "done", "all",
             ]
             expect(page.locator("table #resume-held")).to_have_count(0)

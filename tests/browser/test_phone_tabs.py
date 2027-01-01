@@ -17,7 +17,7 @@ def test_phone_filter_tabs(tmp_path):
         page.goto(url)
         expect(page.locator('#rows [data-t="T510"]')).to_be_visible()
         page.evaluate("document.fonts.ready")
-        bar = page.locator(".toolbar .tabs")
+        bar = page.locator(".toolbar .threads-tabs")
         bar.evaluate("el => el.scrollIntoView({block:'center', behavior:'instant'})")
         # Phone tabs wrap onto rows instead of scrolling, so no label is cut mid-word.
         assert bar.evaluate("el => getComputedStyle(el).flexWrap") == "wrap"

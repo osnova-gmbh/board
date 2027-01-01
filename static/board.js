@@ -3800,7 +3800,7 @@ ${note}${d.scorecard?"</details>":""}
     // opened from far down the table, the page would stay scrolled into the stats' lower half: it starts at its top
     if(dashOn){ const top=s.getBoundingClientRect().top; if(top<0||top>innerHeight*0.6) (document.querySelector(".toolbar")||s).scrollIntoView({block:"start"}); dashLoad(); } }
   { const b=$("dash-open"), s=$("dash");
-    if(b) b.addEventListener("click",()=>dashShow(!dashOn));
+    // the stats button is one of the hairline bridge's views: its click goes through setMainView ("hairline bridge wiring")
     const kept=dashKept();
     if(kept&&kept.on){ const q=kept.q||{};
       dashQ.open=q.open||{}; dashQ.baseline=q.baseline||""; if(typeof q.cycStage==="string"&&q.cycStage in CY_STAGES) dashQ.cycStage=q.cycStage; dashQ.sort=q.sort&&Number.isInteger(q.sort.col)&&[-1,1].includes(q.sort.dir)?{col:q.sort.col,dir:q.sort.dir}:null;
@@ -3823,7 +3823,9 @@ ${note}${d.scorecard?"</details>":""}
         const f=e.target.closest("[data-dash-f]"); if(f){ dashQ.f[f.dataset.dashF]=f.value; dashLoad(); } }); } }
   // ---- hairline bridge wiring: clicks, the search box, the tags popover, keyboard (tab, up/down, 1/2/3 and ",")
   { const bridge=$("bridge");
-    document.addEventListener("click",e=>{ const g=e.target.closest("[data-view-go]"); if(!g) return; e.preventDefault(); setMainView(g.dataset.viewGo); });
+    // a second click on the active boards or stats button goes back to the threads, as the old stats / table button did
+    document.addEventListener("click",e=>{ const g=e.target.closest("[data-view-go]"); if(!g) return; e.preventDefault();
+      const v=g.dataset.viewGo; setMainView(g.closest("#bridge")&&v===mainView&&v!=="threads"?"threads":v); });
     // a status tab clicked from the boards view opens the threads view on that tab
     const tt=document.querySelector(".toolbar .threads-tabs"); if(tt) tt.addEventListener("click",e=>{ if(mainView==="boards"&&e.target.closest(".tab")) setMainView("threads"); },true);
     const q=$("thread-search");
