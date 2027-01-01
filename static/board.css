@@ -1133,9 +1133,8 @@ button.pill.tag-pill:hover{color:var(--green);border-color:var(--green)}
 .tag-input{font:400 11px var(--mono);padding:2px 7px;min-width:0;width:150px;max-width:100%;border:1px solid var(--line);border-radius:5px;background:var(--field);color:var(--ink)}
 
 /* morning report: the daily PR management card (static/board.js, "morning report") */
-.canvas-head{display:flex;justify-content:flex-end;align-items:center;gap:8px;margin:0 0 8px;min-width:0}
-body.in-dash .canvas-head{display:none}
-.canvas-head .morning-report-btn{min-height:32px;padding:0 12px;font-size:12px}
+body.in-dash .toolbar-actions .morning-report-btn{display:none}
+.toolbar-actions .morning-report-btn{flex:none;white-space:nowrap}
 dialog.mr{width:min(880px,calc(100vw - 24px))}
 .mr-head-acts{display:flex;align-items:center;gap:8px}
 .mr .mr-refresh{padding:4px 10px}
@@ -1148,13 +1147,14 @@ dialog.mr{width:min(880px,calc(100vw - 24px))}
 .mr-delta i{font-style:normal;font-weight:400;opacity:.75}
 .mr-delta.v-better{color:var(--green)}
 .mr-delta.v-worse{color:var(--orange-dark)}
-.mr-tags{max-height:60px;margin:6px 0}
+.mr-tags{margin:6px 0;max-height:none;overflow:visible;flex-wrap:wrap;height:auto}
 .mr-hint{font:400 10px var(--mono);color:var(--muted);text-transform:none;margin-left:6px}
 .mr-feats,.mr-incs,.mr-boards,.mr-refs{list-style:none;margin:0;padding:0}
 .mr-feat-btn,.mr-board-btn{display:flex;align-items:baseline;gap:8px;width:100%;min-width:0;padding:7px 4px;border:0;border-bottom:1px solid var(--line);border-radius:0;background:none;color:inherit;font:inherit;text-align:left;text-transform:none;cursor:pointer}
 .mr-feat-btn:hover,.mr-board-btn:hover{background:var(--field)}
 .mr-caret{flex:none;align-self:center;width:0;height:0;border-left:5px solid var(--muted);border-top:4px solid transparent;border-bottom:4px solid transparent;transition:transform .12s}
 [aria-expanded="true"]>.mr-caret{transform:rotate(90deg)}
+.mr-feat-t .acr{text-transform:none}
 .mr-feat-t{flex:1 1 auto;min-width:0;font-size:13px;overflow-wrap:anywhere}
 .mr-feat .n{flex:none;font:400 10px var(--mono);color:var(--muted)}
 .mr-refs{padding:4px 0 6px 18px}
@@ -1225,8 +1225,8 @@ a.mr-ref:hover{text-decoration:underline}
 .bridge-btn[aria-pressed="true"] .bridge-dot,.bridge-btn[aria-expanded="true"] .bridge-dot{opacity:1}
 .bridge-btn[aria-pressed="true"]{color:var(--green)}
 /* the dark-ink pill tooltip, to the right of the icon, over the workspace */
-.bridge-btn::after{content:attr(data-tip);position:absolute;left:calc(100% + 9px);top:50%;transform:translate(-3px,-50%);padding:4px 10px;border-radius:999px;background:#292d27;color:#fbfaf5;font:500 11px/1.3 var(--mono);letter-spacing:.2px;white-space:nowrap;box-shadow:0 3px 10px #1b1e1a33;opacity:0;pointer-events:none;transition:opacity .14s ease,transform .14s ease;z-index:45}
-html.dark .bridge-btn::after{background:#f3f2ec;color:#0d0f0d}
+.bridge-btn::after{content:attr(data-tip);position:absolute;left:calc(100% + 9px);top:50%;transform:translate(-3px,-50%);padding:4px 10px;border-radius:999px;background:#292d27;color:#fbfaf5;font:500 11px/1.3 var(--mono);letter-spacing:.2px;white-space:nowrap;border:1px solid #d9d2bb;box-shadow:0 0 0 1px #fbfaf5cc,0 4px 12px #1b1e1a55;opacity:0;pointer-events:none;transition:opacity .14s ease,transform .14s ease;z-index:45}
+html.dark .bridge-btn::after{background:#f3f2ec;color:#0d0f0d;border-color:#8a826a;box-shadow:0 0 0 1px #0d0f0dcc,0 4px 12px #0008}
 .bridge-btn:hover::after,.bridge-btn:focus-visible::after,.bridge.bridge-peek .bridge-btn[aria-pressed="true"]::after{opacity:1;transform:translate(0,-50%)}
 .bridge-btn[aria-expanded="true"]::after{opacity:0}
 /* settings opens its menu to the right of the bar's bottom */
@@ -1242,7 +1242,7 @@ html.dark .bridge-btn::after{background:#f3f2ec;color:#0d0f0d}
 @media (max-width:1120px){.frame{grid-template-columns:284px 40px minmax(0,1fr);column-gap:0}}
 
 /* views: boards shows the boards row in place of the list; threads is the list; stats replaces the list (body.in-dash) */
-body[data-main-view="boards"] :is(.threads-tabs,#finder,#new-thread,#accept-done,#stop-confirm,#tab-note,#waiting-bar,.canvas-head,.table-container,.table-footer,#fleet-canvas){display:none!important}
+body[data-main-view="boards"] :is(.threads-tabs,#finder,#new-thread,#accept-done,#stop-confirm,#tab-note,#waiting-bar,.toolbar-actions .morning-report-btn,.table-container,.table-footer,#fleet-canvas){display:none!important}
 body:not([data-main-view="boards"]) :is(.boards-tabs,#boards-view,#new-board){display:none!important}
 .boards-view{border-top:1px solid var(--rule);padding:18px 0 40px;min-width:0}
 .boards-row{display:flex;flex-wrap:wrap;align-items:stretch;gap:14px;min-width:0}
@@ -1284,7 +1284,7 @@ body:not([data-main-view="boards"]) :is(.boards-tabs,#boards-view,#new-board){di
   .bridge-views,.bridge-settings{flex-direction:row;gap:10px}
   .bridge-btn{width:36px;height:36px}
   .bridge-btn svg{opacity:1}
-  .bridge-dot,.bridge:hover .bridge-dot{top:auto;bottom:-3px;margin:0 0 0 -3px;width:5px;height:5px;box-shadow:none}
+  .bridge-dot,.bridge:hover .bridge-dot{top:auto;bottom:-1px;margin:0 0 0 -3px;width:5px;height:5px;box-shadow:none}
   .bridge-btn::after{display:none}
   .bridge-settings #board-menu{left:auto;right:0;bottom:auto;top:calc(100% + 6px)}
   .toolbar-actions #finder{flex:1 1 auto;min-width:0}

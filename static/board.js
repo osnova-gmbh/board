@@ -1011,6 +1011,7 @@
     }
     // the primary Super channel: the same chat and text box, talking to Super instead of ORCH
     if(typeof superChannelOn==="function"&&superChannelOn(t)){
+      showNote("");   // ORCH's "waiting for your permission" is not Super's line
       swapDraft("SUPER"); ta.placeholder="write to Super"; const cb=$("composer"); if(cb) cb.classList.remove("to-thread");
       ta.disabled=false; orb.disabled=sending;
       if(view!=="screens") renderSuperChannel(sw);
@@ -3942,7 +3943,7 @@ ${note}${d.scorecard?"</details>":""}
         const link=r.url?`<a class="mr-ref" href="${esc(r.url)}" target="_blank" rel="noopener noreferrer">${esc(r.ref)}</a>`:`<span class="mr-ref">${esc(r.ref)}</span>`;
         return `<li>${link}<span class="mr-title">${esc(r.title)}</span>${r.thread&&r.kind==="pr"?`<span class="mr-thread">thread ${esc(r.thread)}</span>`:""}</li>`;
       }).join("");
-      return `<li class="mr-feat" data-mr-feat="${esc(h.id)}"><button type="button" class="mr-feat-btn" data-mr-toggle="${esc(id)}" aria-expanded="${open}"><span class="mr-caret" aria-hidden="true"></span><span class="mr-feat-t">${esc(h.text)}</span><span class="n">${h.count}</span></button>`
+      return `<li class="mr-feat" data-mr-feat="${esc(h.id)}"><button type="button" class="mr-feat-btn" data-mr-toggle="${esc(id)}" aria-expanded="${open}"><span class="mr-caret" aria-hidden="true"></span><span class="mr-feat-t">${esc(h.text).replace(/\b(DAG|UI|API|PR|VPS|P2P)s?\b/g,m=>`<span class="acr">${m}</span>`)}</span><span class="n">${h.count}</span></button>`
         +`<ul class="mr-refs" ${open?"":"hidden"}>${refs}</ul></li>`;
     }
     function mrBoard(b,byId){
