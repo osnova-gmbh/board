@@ -3923,6 +3923,43 @@ ${note}${d.scorecard?"</details>":""}
   let pageSig=null, noPageSig=false;
   const sigOf=s=>{ let x=0; for(let i=0;i<s.length;i++) x=(x*31+s.charCodeAt(i))|0; return s.length+":"+x; };
   const PAGE_FILES=["/","/static/board.js","/static/board.css"];
+  // ---- app router: clean hash links, #app/<app>/<tab> (boards/all, threads/needs, stats/morning-report, settings/appearance).
+  // a thread button with a deep_link (board/deeplinks.py) opens its route here and sends nothing; a hash typed or
+  // pasted does the same on load and on hashchange. Tables below must match ROUTES in board/deeplinks.py.
+  const APP_ROUTES={boards:["all"],threads:["needs","working","paused","waiting","done","all"],stats:["overview","morning-report"],
+    settings:["runs","reviews","limits","decisions","plugins","appearance"]};
+  const SETTINGS_TAB={runs:"Runs",reviews:"Reviews",limits:"Limits & Safety",decisions:"Decisions",plugins:"Plugins",appearance:"Appearance"};
+  function parseAppLink(h){
+    if(typeof h!=="string"||h.length>80||!h.startsWith("#app/")) return null;
+    const p=h.slice(5).replace(/^\/+|\/+$/g,"").split("/");
+    if(p.length<1||p.length>2||!p.every(x=>/^[a-z][a-z0-9-]{0,31}$/.test(x))) return null;
+    const tabs=Object.hasOwn(APP_ROUTES,p[0])?APP_ROUTES[p[0]]:null; if(!tabs) return null;
+    const tab=p[1]||tabs[0]; return tabs.includes(tab)?[p[0],tab]:null;
+  }
+  function setStatsTab(tab){
+    statsTab=tab==="morning-report"?"morning-report":"overview";
+    document.querySelectorAll("[data-dash-tab]").forEach(b=>b.setAttribute("aria-selected",String(b.dataset.dashTab===statsTab)));
+    $("dash-body").hidden=statsTab!=="overview"; $("dash-mr").hidden=statsTab!=="morning-report";
+    if(statsTab==="morning-report") mrHooks.show(); else mrHooks.hide();
+  }
+  function openApp(app,tab){
+    if(app==="boards") setMainView("boards");
+    else if(app==="threads"){ setMainView("threads");
+      const f=tab==="needs"?"need":tab; document.querySelector(`.toolbar .threads-tabs .tab[data-f="${f}"]`)?.click(); }
+    else if(app==="stats"){ setMainView("stats"); setStatsTab(tab); }
+    else if(app==="settings") whoOpen().then(()=>selectSettingsTab(SETTINGS_TAB[tab])).catch(err=>status("settings: "+(err.message||err),true));
+  }
+  function openAppLink(h,keepHash){ const r=parseAppLink(h); if(!r) return false;
+    if(!keepHash) try{ history.replaceState(null,"","#app/"+r[0]+"/"+r[1]); }catch(_){}
+    openApp(r[0],r[1]); return true; }
+  function optLink(o){ const r=o&&parseAppLink(o.deep_link); return r?"#app/"+r[0]+"/"+r[1]:""; }
+  // capture phase: a deep-link button never reaches the handlers that send its text to the thread
+  document.addEventListener("click",e=>{ const d=e.target.closest("[data-deep-link]"); if(!d) return;
+    e.preventDefault(); e.stopPropagation(); openAppLink(d.dataset.deepLink); },true);
+  document.addEventListener("click",e=>{ const t=e.target.closest("[data-dash-tab]"); if(!t) return;
+    const tab=t.dataset.dashTab; if(statsTab!==tab) openAppLink("#app/stats/"+tab); });
+  window.addEventListener("hashchange",()=>{ try{ openAppLink(location.hash,true); }catch(_){} });
+  try{ if(location.hash.startsWith("#app/")) openAppLink(location.hash,true); }catch(_){}
   async function checkPage(){
     if(checkPageBusy) return;
     checkPageBusy=true;
@@ -4061,43 +4098,6 @@ ${note}${d.scorecard?"</details>":""}
       });
     }
   }
-  // ---- app router: clean hash links, #app/<app>/<tab> (boards/all, threads/needs, stats/morning-report, settings/appearance).
-  // a thread button with a deep_link (board/deeplinks.py) opens its route here and sends nothing; a hash typed or
-  // pasted does the same on load and on hashchange. Tables below must match ROUTES in board/deeplinks.py.
-  const APP_ROUTES={boards:["all"],threads:["needs","working","paused","waiting","done","all"],stats:["overview","morning-report"],
-    settings:["runs","reviews","limits","decisions","plugins","appearance"]};
-  const SETTINGS_TAB={runs:"Runs",reviews:"Reviews",limits:"Limits & Safety",decisions:"Decisions",plugins:"Plugins",appearance:"Appearance"};
-  function parseAppLink(h){
-    if(typeof h!=="string"||h.length>80||!h.startsWith("#app/")) return null;
-    const p=h.slice(5).replace(/^\/+|\/+$/g,"").split("/");
-    if(p.length<1||p.length>2||!p.every(x=>/^[a-z][a-z0-9-]{0,31}$/.test(x))) return null;
-    const tabs=Object.hasOwn(APP_ROUTES,p[0])?APP_ROUTES[p[0]]:null; if(!tabs) return null;
-    const tab=p[1]||tabs[0]; return tabs.includes(tab)?[p[0],tab]:null;
-  }
-  function setStatsTab(tab){
-    statsTab=tab==="morning-report"?"morning-report":"overview";
-    document.querySelectorAll("[data-dash-tab]").forEach(b=>b.setAttribute("aria-selected",String(b.dataset.dashTab===statsTab)));
-    $("dash-body").hidden=statsTab!=="overview"; $("dash-mr").hidden=statsTab!=="morning-report";
-    if(statsTab==="morning-report") mrHooks.show(); else mrHooks.hide();
-  }
-  function openApp(app,tab){
-    if(app==="boards") setMainView("boards");
-    else if(app==="threads"){ setMainView("threads");
-      const f=tab==="needs"?"need":tab; document.querySelector(`.toolbar .threads-tabs .tab[data-f="${f}"]`)?.click(); }
-    else if(app==="stats"){ setMainView("stats"); setStatsTab(tab); }
-    else if(app==="settings") whoOpen().then(()=>selectSettingsTab(SETTINGS_TAB[tab])).catch(err=>status("settings: "+(err.message||err),true));
-  }
-  function openAppLink(h,keepHash){ const r=parseAppLink(h); if(!r) return false;
-    if(!keepHash) try{ history.replaceState(null,"","#app/"+r[0]+"/"+r[1]); }catch(_){}
-    openApp(r[0],r[1]); return true; }
-  function optLink(o){ const r=o&&parseAppLink(o.deep_link); return r?"#app/"+r[0]+"/"+r[1]:""; }
-  // capture phase: a deep-link button never reaches the handlers that send its text to the thread
-  document.addEventListener("click",e=>{ const d=e.target.closest("[data-deep-link]"); if(!d) return;
-    e.preventDefault(); e.stopPropagation(); openAppLink(d.dataset.deepLink); },true);
-  document.addEventListener("click",e=>{ const t=e.target.closest("[data-dash-tab]"); if(!t) return;
-    const tab=t.dataset.dashTab; if(statsTab!==tab) openAppLink("#app/stats/"+tab); });
-  window.addEventListener("hashchange",()=>{ try{ openAppLink(location.hash,true); }catch(_){} });
-  try{ if(location.hash.startsWith("#app/")) openAppLink(location.hash,true); }catch(_){}
   let checkPageBusy=false;
   checkPage(); setInterval(checkPage,4000);
   const newsTimer=setInterval(()=>{ if(connected) showNews(); },3000);
