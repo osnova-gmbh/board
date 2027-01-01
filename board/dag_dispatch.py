@@ -18,6 +18,7 @@ across boards) without touching the planner.
 """
 from __future__ import annotations
 
+import os
 import re
 import time
 import uuid
@@ -407,6 +408,17 @@ class BoardDispatchBackend:
         import pathlib
 
         from . import agents, cloud, threads
+        cwd = node["cwd"]
+        if cwd:
+            # the same guards as /api/threads/new: no network path, never the running Board checkout or its data
+            from . import config
+            if "\0" in cwd or config.is_unc(cwd) or config.is_unc(os.path.realpath(cwd)):
+                raise DagError(f"node {node['id']}: cwd must be an existing folder on this PC (no network paths)")
+            cwd, why = threads.dispatch_folder(cwd)
+            if why:
+                raise DagError(f"node {node['id']}: {why}")
+            if not pathlib.Path(cwd).is_dir():
+                raise DagError(f"node {node['id']}: cwd must be an existing folder on this PC")
         engine, model, why = agents.pick_engine(node["engine"], node["model"] or None)
         if why:
             raise DagError(f"node {node['id']}: {why}")
@@ -419,9 +431,6 @@ class BoardDispatchBackend:
             if not url:
                 raise DagError(f"node {node['id']}: repos is a list of GitHub repositories")
             extra.append(url)
-        cwd = node["cwd"]
-        if cwd and not pathlib.Path(cwd).is_dir():
-            raise DagError(f"node {node['id']}: cwd must be an existing folder on this PC")
         to_cloud, local_why = cloud.place(node["cloud"], cwd, engine, "", repo_url)
         if to_cloud:
             if engine not in (CLAUDE, CODEX, ANTIGRAVITY):
@@ -482,8 +491,8 @@ class BoardDispatchBackend:
             fields["briefNotes"] = r["notes"]
         tid = threads.new_thread(
             node["title"], r["goal"], r["cwd"], first, None, own_folder=not r["cwd"],
-            request={"requestedAt": time.time(), "requestedBy": "orchestrator", "entryChannel": "dag",
-                     "dispatchedBy": "orchestrator"},
+            request={"requestedAt": time.time(), "requestedBy": actor, "entryChannel": "dag",
+                     **({"dispatchedBy": "orchestrator"} if actor == "orchestrator" else {})},
             engine=r["engine"], model=r["model"], on_created=made, cloud_launch=r["to_cloud"],
             start_when=conds, start_by=actor, start_otherwise="discard" if node["otherwise"] == "discard" else "",
             **fields)
@@ -554,18 +563,27 @@ def dispatch_dag(raw_spec: Any, *, backend: DispatchBackend | None = None, actor
     with store.lock:
         if dag_id in _dags():
             raise DagError(f"DAG {dag_id} exists already: pick another dag_id", status=409)
+        if not dry_run:               # reserved at once: a second dispatch with the same id is refused, not merged
+            _dags()[dag_id] = {"dag_id": dag_id, "topic": plan["topic"], "created_at": store.now(), "by": actor,
+                               "pending": True, "waves": [], "nodes": {}}
         active = sum(1 for oid, r in (store.state.get("orchestrators") or {}).items()
                      if oid != multi_orch.BASE_ID and isinstance(r, dict) and r.get("status") in ("active", "draining"))
-    needed = _needed_orchestrators(plan)
-    if needed and active + needed > multi_orch.MAX_ACTIVE_SCOPED:
-        raise DagError(f"orchestrator_strategy {plan['orchestrator_strategy']} needs {needed} scoped orchestrators and "
-                       f"{active} are active already (at most {multi_orch.MAX_ACTIVE_SCOPED})", status=409)
     preview = _preview(plan)
-    if dry_run:
-        return {"ok": True, "dag_id": dag_id, "topic": plan["topic"], "dry_run": True, **preview,
-                "node_to_thread": {}, "threads": [], "batch_id": "", "orchestrators": [], "remote_placements": []}
-    if callable(getattr(be, "preflight", None)):
-        be.preflight(plan)
+    try:
+        needed = _needed_orchestrators(plan)
+        if needed and active + needed > multi_orch.MAX_ACTIVE_SCOPED:
+            raise DagError(f"orchestrator_strategy {plan['orchestrator_strategy']} needs {needed} scoped orchestrators "
+                           f"and {active} are active already (at most {multi_orch.MAX_ACTIVE_SCOPED})", status=409)
+        if dry_run:
+            return {"ok": True, "dag_id": dag_id, "topic": plan["topic"], "dry_run": True, **preview,
+                    "node_to_thread": {}, "threads": [], "batch_id": "", "orchestrators": [], "remote_placements": []}
+        if callable(getattr(be, "preflight", None)):
+            be.preflight(plan)
+    except BaseException:
+        if not dry_run:                # refused before anything was made: the id is free again
+            with store.lock:
+                _dags().pop(dag_id, None)
+        raise
 
     node_to_thread: dict[str, str] = {}
     remote: list[dict[str, Any]] = []

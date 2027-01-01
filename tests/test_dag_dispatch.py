@@ -284,6 +284,32 @@ class ExperimentAdapterPayloads(unittest.TestCase):
             validate_and_plan({"topic": "w", "nodes": [_node("a", where="moon")]})
 
 
+class Guards(unittest.TestCase):
+    def setUp(self):
+        with store.lock:
+            store.state["dags"] = {}
+
+    def test_a_node_in_the_board_checkout_is_refused_before_any_thread_and_frees_its_id(self):
+        with store.lock:
+            before = set(store.state["threads"])
+        spec = {"topic": "guarded", "dag_id": "dag-guard",
+                "nodes": [_node("first", cloud=False, cwd=str(ROOT)), _node("bad", ["first"], cloud=False, cwd=str(TMP))]}
+        code, out = _post("/api/dag/dispatch", spec)
+        self.assertEqual(code, 400, out)
+        self.assertIn("running Board checkout", out["error"])
+        with store.lock:
+            self.assertEqual(set(store.state["threads"]), before)         # preflight: nothing was made
+            self.assertNotIn("dag-guard", store.state["dags"])           # and the id is free again
+
+    def test_a_dag_id_in_use_is_refused_with_409(self):
+        be = RecordingBackend()
+        dag_dispatch.dispatch_dag({"topic": "first", "dag_id": "dag-twice", "nodes": [_node("a")]}, backend=be)
+        with self.assertRaises(DagError) as ctx:
+            dag_dispatch.dispatch_dag({"topic": "second", "dag_id": "dag-twice", "nodes": [_node("a")]}, backend=be)
+        self.assertEqual(ctx.exception.status, 409)
+        self.assertEqual(len(be.local), 1)
+
+
 class Routes(unittest.TestCase):
     def test_dag_routes_are_open_to_agents_and_the_relay_in_both_lists(self):
         from board import policy
