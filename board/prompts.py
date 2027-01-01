@@ -257,8 +257,10 @@ def prompt_for(tid, t):
     except OSError:
         repo = ""
     from . import local_worktree                  # here, not above: it imports cloud, which asks this module
+    from . import context_layer                   # one line pointing at the context index, never its contents
     parts = [own, repo, pr_target_rule(cwd), local_worktree.prompt_rule(t), cloud_rule(tid, t), ci_wait_rule(t),
-             batches.prompt_rule(tid, t), followups.prompt_rule(tid, t), conv_links.prompt_note(tid, t)]
+             batches.prompt_rule(tid, t), followups.prompt_rule(tid, t), context_layer.prompt_line(tid, t),
+             conv_links.prompt_note(tid, t)]
     return "\n\n".join(p for p in parts if p)
 
 

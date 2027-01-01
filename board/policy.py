@@ -4128,12 +4128,13 @@ ONLY_READS = re.compile(r"(?i)^\s*(cat|type|more|less|head|tail|bat|get-content|
                         r"git(\s+-\S+)*\s+(diff|log|show|status|blame))\b")
 
 
-# The routes of the board open to agents (board/web.py: AGENT_PATHS and AGENT_READS, without the permission bridge's own,
+# The routes of the board open to agents (board/web.py: AGENT_PATHS, AGENT_READS and CONTEXT_READS, without the permission bridge's own,
 # which no shell command may forge): a call to one is the agent's own business, whatever it sends (the orchestrator's
 # own call to close threads is no step about credentials). Every other route is the user's page. A test keeps this
 # list and web.py's together.
 OPEN_ROUTES = (r"(?:send|control|orch/view|dag/(?:plan|dispatch|status)|orchestrators/spawn|orchestrators/[A-Za-z0-9_-]+/retire|cards/answer|policy/repo-rules|github|health|housekeeping|stats/(?:period|compare|baselines?)|metrics/feedback/(?:boundaries|report|federated|evaluate)|"
-               r"threads/(?:new|rename|follow-ups|hold|release|cloud|engine|start-when|wait|batch|review-limit|discard|covered|tags|[A-Za-z0-9_-]+/tags))")
+               r"context/index|capabilities|"
+               r"threads/(?:new|rename|follow-ups|hold|release|cloud|engine|profile|start-when|wait|batch|review-limit|discard|covered|tags|[A-Za-z0-9_-]+/tags))")
 
 
 # What changes a rights file, and what only looks at it (or names it in a text). 13 Dec: copying it to read it,
