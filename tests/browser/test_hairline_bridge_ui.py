@@ -275,7 +275,7 @@ def test_hairline_bridge_desktop(tmp_path):
 
             # deep app links open an app on a tab with no pop-up in between
             page.goto("/#app/stats/latency")
-            expect(page.locator('.stats-tabs [data-stats-tab="latency"]')).to_have_attribute("aria-selected", "true")
+            expect(page.locator('.stats-tabs [data-stab-go="latency"]')).to_have_attribute("aria-selected", "true")
             assert strips() == ["stats-tabs"], strips()
             page.goto("/#app/settings/federation")
             expect(page.locator("#settings-federation")).to_be_visible()
