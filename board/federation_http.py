@@ -161,8 +161,10 @@ class RemoteFederationServer(ThreadingHTTPServer):
         mutation_hook: Callable[[dict[str, Any]], None] | None = None,
         thread_defaults: Callable[[], dict[str, Any]] | None = None,
         post_commit_hook: Callable[[RemoteFederationHandler, dict[str, Any], bool], None] | None = None,
+        metrics_provider: Callable[[float, float], dict[str, Any]] | None = None,
     ) -> None:
         self.board_id = board_id
+        self.metrics_provider = metrics_provider
         self.repository = repository
         self.key_store = key_store
         self.quota_manager = quota_manager
@@ -483,6 +485,31 @@ class RemoteFederationHandler(BaseHTTPRequestHandler):
                 self._send_json(404, {"error": f"thread not found: {tid}"})
                 return
             self._send_json(200, self._thread_page(tid, found, limit, before), sign=True)
+            return
+
+        if path == "/remote/v1/metrics":
+            # this board's metric counts of a period (?from=&to= or ?days=), for a master's federated aggregation
+            # (board/metrics_feedback.py): counts and ratios only, never what a thread said
+            from . import periods
+            try:
+                lo, hi = periods.span({k: v for k, v in qs.items() if k in ("from", "to", "days")})
+            except ValueError as exc:
+                self._send_json(400, {"error": str(exc)[:200]})
+                return
+            try:
+                if self.server.metrics_provider is not None:
+                    got = self.server.metrics_provider(lo, hi)
+                else:
+                    from . import metrics_feedback
+                    got = metrics_feedback.local_metrics(config.DATA, lo, hi, self.server.board_id)
+            except Exception as exc:
+                self._send_json(500, {"error": f"couldn't count the period: {type(exc).__name__}"})
+                return
+            counts = got.get("counts") if isinstance(got, dict) else None
+            self._send_json(200, {"board_id": self.server.board_id, "from": lo, "to": hi,
+                                  "counts": counts if isinstance(counts, dict) else {},
+                                  "kpis": got.get("kpis") if isinstance(got, dict) and isinstance(got.get("kpis"), dict) else {}},
+                            sign=True)
             return
 
         if path == "/remote/v1/quota":
@@ -994,6 +1021,7 @@ def start_server(
     mutation_hook: Callable[[dict[str, Any]], None] | None = None,
     thread_defaults: Callable[[], dict[str, Any]] | None = None,
     post_commit_hook: Callable[[RemoteFederationHandler, dict[str, Any], bool], None] | None = None,
+    metrics_provider: Callable[[float, float], dict[str, Any]] | None = None,
 ) -> RemoteFederationServer:
     """Start a RemoteFederationServer on a background daemon thread and return it."""
     srv = RemoteFederationServer(
@@ -1011,6 +1039,7 @@ def start_server(
         mutation_hook=mutation_hook,
         thread_defaults=thread_defaults,
         post_commit_hook=post_commit_hook,
+        metrics_provider=metrics_provider,
     )
     threading.Thread(target=srv.serve_forever, daemon=True, name=f"federation-http-{board_id}").start()
     return srv
