@@ -117,7 +117,11 @@ def _http(port: int, method: str, path: str, body: bytes | None = None, headers:
         h["Cookie"] = cookie
         h["Origin"] = f"http://127.0.0.1:{port}"
     try:
-        conn.request(method, path, body=body, headers=h)
+        try:
+            conn.request(method, path, body=body, headers=h)
+        except (BrokenPipeError, ConnectionResetError):
+            # the server may answer (e.g. 413) and close before the whole body is sent; its response is still readable
+            pass
         resp = conn.getresponse()
         raw = resp.read().decode("utf-8", errors="replace")
         return resp.status, json.loads(raw) if raw else {}
