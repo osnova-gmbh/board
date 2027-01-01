@@ -1640,6 +1640,7 @@ def test_theme_surfaces_and_persistence(tmp_path, tmp_path_factory, width, heigh
                 page.reload()
                 expect(page.locator("html")).to_have_class("dark")
                 expect(page.locator('meta[name="theme-color"]')).to_have_attribute("content", "#090b09")
+                open_appearance(page)
                 page.get_by_role("button", name="Switch to light version", exact=True).click()
                 page.reload()
                 expect(page.locator("html")).not_to_have_class("dark")
