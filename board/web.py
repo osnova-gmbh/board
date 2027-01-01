@@ -1184,8 +1184,8 @@ class H(BaseHTTPRequestHandler):
             return self._json(200, out)
         elif url.path == "/api/tags":
             with store.lock:
-                listed = tags.list_tags(store.state["threads"])
-            return self._json(200, {"tags": listed})
+                tag_counts = tags.list_tags(store.state["threads"])
+            return self._json(200, {"tags": tag_counts})
         elif url.path == "/api/threads/cloud-request":
             from . import cloudturns
             tid = _code((parse_qs(url.query).get("thread") or [""])[0])
