@@ -647,6 +647,47 @@ def record_escalation(thread_id: str, title: str, summary: str, reason: str, fin
     return True
 
 
+def record_metrics_feedback(report_id: str, title: str, summary: str, recommendations: list[dict[str, Any]],
+                            fingerprint: str) -> bool:
+    """Surface one post-release metrics evaluation (board/metrics_feedback.py) in Super's executive feed: what moved
+    which KPI and the top recommendations. Deduplicated by fingerprint for good, like record_escalation; changes nothing
+    but the feed. Returns whether it was new."""
+    fp = hashlib.sha256(f"metrics:{fingerprint}".encode()).hexdigest()[:16]
+    recs = [
+        {"priority": str(r.get("priority") or ""), "kpi": str(r.get("kpi") or ""),
+         "action": textrules.short(str(r.get("action") or ""), 240),
+         "threads": [str(t) for t in (r.get("threads") or [])][:5]}
+        for r in (recommendations or [])[:5] if isinstance(r, dict)
+    ]
+    with store.lock:
+        box = _box_locked()
+        known = [str(x) for x in box.get("escalationFingerprints") or []]
+        if fp in known or any(str(item.get("fingerprint") or "") == fp for item in box["feed"]):
+            return False
+        box["feed"].append({
+            "id": f"sf_{uuid.uuid4().hex[:10]}",
+            "at": store.now(),
+            "kind": "metrics_feedback",
+            "tier": 1,
+            "mode": str(box["mode"]),
+            "title": textrules.short(str(title or report_id), 80),
+            "message": textrules.short(str(summary or ""), 240),
+            "refs": {"report_id": str(report_id), "recommendations": recs},
+            "fingerprint": fp,
+        })
+        if len(box["feed"]) > MAX_FEED_ITEMS:
+            del box["feed"][:-MAX_FEED_ITEMS]
+        box["escalationFingerprints"] = [*known, fp][-MAX_ESCALATION_FINGERPRINTS:]
+    store.log_decision({
+        "thread": "ORCH",
+        "decision": "super-metrics-feedback",
+        "source": "super",
+        "reason": textrules.short(str(summary or ""), 240),
+        "report": str(report_id),
+    })
+    return True
+
+
 def retire_watch() -> list[str]:
     """The board's own auto-retire of finished scoped orchestrators, which Super's shadow mode must not bypass:
     in shadow the retire is only a counterfactual, in active mode it is done."""
