@@ -409,3 +409,29 @@ class DecisionsReachingTheOwner(unittest.TestCase):
                  {"thread": "T1", "at": stamp(at), "auto": True, "by": "policy"}]
         n = self.n(perms=perms)
         self.assertEqual((n["ownerActions"], n["openEscalations"], n["escalationsToOwner"], n["decisions"]), (1, 1, 2, 2))
+
+
+class FormulaAudit(unittest.TestCase):
+    """Regressions found by the formula audit (docs/stats-formula-audit.md)."""
+
+    def n(self, decisions=(), runs=None, state=None):
+        runs = runs or {"a": run("a", "T1", NOW - DAY), "b": run("b", "T2", NOW - DAY)}
+        state = state or {"threads": {"T1": {}, "T2": {}}, "messages": [], "permissions": []}
+        return stats.report("week", data=stats.gather(state, runs, list(decisions)), now=NOW)["now"]
+
+    def test_decisions_per_thread_is_the_work_threads_own_share_like_the_scorecard(self):
+        runs = {"a": run("a", "T1", NOW - DAY), "o": run("o", "ORCH", NOW - DAY, kind="orchestrator")}
+        n = self.n([{"thread": "T1", "decision": "ask-user", "at": stamp(NOW - DAY)},
+                    {"thread": "ORCH", "decision": "ask-user", "at": stamp(NOW - DAY)}], runs=runs)
+        self.assertEqual((n["decisions"], n["decisionsPerThread"], n["decisionsPerActiveThread"]), (2, 1.0, 1.0))
+
+    def test_a_merged_thread_is_not_scored_again_by_its_completion(self):
+        state = {"threads": {"T1": {"size": "large"}}, "messages": [], "permissions": []}
+        data = stats.gather(state, {"a": run("a", "T1", NOW - DAY)},
+                            [{"thread": "T1", "decision": "complete", "at": stamp(NOW - DAY)},
+                             {"thread": "T1", "decision": "cloud-merge", "repo": "o/r", "pr": 1, "at": stamp(NOW - 3 * 3600)}])
+        self.assertEqual(stats.report("week", data=data, now=NOW)["now"]["swarmPoints"], 3)
+        earlier = [{"thread": "T1", "decision": "complete", "at": stamp(NOW - 2 * DAY)},
+                   {"thread": "T1", "decision": "cloud-merge", "repo": "o/r", "pr": 1, "at": stamp(NOW - 3 * 3600)}]
+        data = stats.gather(state, {"a": run("a", "T1", NOW - DAY)}, earlier)
+        self.assertEqual(stats.window(data, NOW - 3 * DAY, NOW - DAY, {})["swarmPoints"], 0)     # the completion alone, merged later

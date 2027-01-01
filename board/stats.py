@@ -397,6 +397,8 @@ def window(data: dict[str, Any], lo: float, hi: float, flt: dict[str, set[str]])
     comp_threads = {c["thread"] for c in data.get("completions") or [] if lo <= c["at"] < hi and keep(c["thread"]) and c["thread"] != "ORCH"}
     no_pr_comp = comp_threads - pr_threads
     weight_of = lambda tid: SIZE_SCORE.get(data["sizes"].get(tid, ("small", True))[0], 1)
+    # a thread whose pull request merged at any time is delivered by that merge, not again by its completion
+    no_pr_comp -= {p["thread"] for p in data.get("canonicalMerges") or [] if p.get("thread")}
     swarm_pts = sum(weight_of(p["thread"]) for p in swarm_prs) + sum(weight_of(tid) for tid in no_pr_comp)
     structured, conflicts = review_results(data.get("reviewDecisions", []), lo, hi)
     covered_reviewers = {d["from"] for d in data.get("reviewDecisions", []) if d.get("decision") == "review-result"
@@ -428,7 +430,7 @@ def window(data: dict[str, Any], lo: float, hi: float, flt: dict[str, set[str]])
         "decisionBasis": "owner actions + open escalations; automated events excluded",
         "decisionsScope": {"work": len(ev_work), "orch": len(ev_orch), "stale": len(ev_stale)},
         "decisionsPerDay": rnd(len(ev) / days), "decisionsPerHour": rnd(len(ev) / days / 24, 3),
-        "decisionsPerThread": rnd(len(ev) / n) if n else None,
+        "decisionsPerThread": rnd(len(ev_work) / n) if n else None,     # as the scorecard: work threads' decisions over work threads
         "decisionsPerActiveThread": rnd(len(ev_work) / n) if n else None,
         "decisionsPerWorkHour": rnd(len(ev) / hours) if hours > 0.01 else None,
         "powerOfSwarm": rnd(swarm_pts / days) if (n or swarm_pts) else None,
