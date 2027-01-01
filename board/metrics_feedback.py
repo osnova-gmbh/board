@@ -455,6 +455,37 @@ def _card_reaches_owner(p: Row) -> bool:
     return not p.get("auto") or p.get("by") == "no answer"
 
 
+def _owner_burden(decisions: list[Row], perms: list[Row]) -> tuple[list[tuple[str, str, Row]], int]:
+    """What "decisions reaching you" counts (the same rule as board/stats.py): what the owner did (an answer the log
+    attributes to them, a permission card they decided) plus the questions and cards still waiting on them. An ask the
+    owner answered afterwards is that answer, not a second decision. Completions, parks and pauses are automated: they
+    come back as the second value (a count) and are never added in.
+    Each event is (thread, "owner" | "escalation", the decision line or card it stands on)."""
+    events: list[tuple[str, str, Row]] = []
+    acted: dict[str, list[float]] = defaultdict(list)
+    for d in decisions:
+        tid = str(d.get("thread") or "")
+        if tid and str(d.get("source") or "") in HUMAN_SOURCES and d.get("decision") != "relayed":
+            events.append((tid, "owner", d))
+            acted[tid].append(d["_at"])
+    for p in perms:
+        if p.get("thread") and not p.get("auto") and store.ts(p.get("decidedAt")):
+            events.append((str(p["thread"]), "owner", p))
+            acted[str(p["thread"])].append(store.ts(p["decidedAt"]))
+    automated = 0
+    for d in _owner_facing(decisions):
+        if d.get("decision") != "ask-user":
+            automated += 1
+        elif not any(t >= d["_at"] for t in acted.get(str(d["thread"]), ())):
+            events.append((str(d["thread"]), "escalation", d))
+    for p in perms:
+        if not p.get("thread") or not _card_reaches_owner(p) or store.ts(p.get("decidedAt")):
+            continue
+        if p.get("auto") or p.get("state") in ("waiting", "deciding"):        # nobody answered it: it waits for the owner
+            events.append((str(p["thread"]), "escalation", p))
+    return events, automated
+
+
 def _step_head(p: Row) -> str:
     """What a permission card asked for, as a short rule: the tool and the first two words of a shell command."""
     tool = str(p.get("tool") or "?")
@@ -477,11 +508,9 @@ def span_counts(tr: Traces, lo: float, hi: float) -> Row:
     perms = [p for p in tr.permissions if lo <= p["_at"] < hi]
     work_runs = [r for r in runs if _is_work(str(r.get("thread") or ""), r.get("kind"))]
     work = {str(r["thread"]) for r in work_runs}
-    events: list[tuple[str, str]] = [(str(d["thread"]), "done" if d["decision"] == "complete" else "engine")
-                                     for d in _owner_facing(decisions)]
-    events += [(str(p["thread"]), "card") for p in perms if _card_reaches_owner(p)]
+    events, automated = _owner_burden(decisions, perms)
     work_events = [e for e in events if e[0] in work]
-    by_reason = Counter(why for _, why in work_events)
+    by_reason = Counter(why for _, why, _ in work_events)
     turn_rows = [r for r in work_runs if type(r.get("agentTurns")) is int]
     tok_rows = [(str(r["thread"]), *_run_tokens(r)) for r in work_runs]
     tok_threads = {t for t, tok, _ in tok_rows if tok > 0}
@@ -531,7 +560,9 @@ def span_counts(tr: Traces, lo: float, hi: float) -> Row:
         "decisions_by": dict(by_reason),
         "models": {k: {"runs": v["runs"], "tokens": v["tokens"], "spend_usd": round(v["spend_usd"], 6), "threads": len(v["threads"])}
                    for k, v in sorted(models.items(), key=lambda kv: -kv[1]["tokens"])[:20]},
-        "all_decisions": len(events),
+        "all_decisions": len(events), "automated_events": automated,
+        "owner_actions": sum(1 for e in events if e[1] == "owner"),
+        "open_escalations": sum(1 for e in events if e[1] == "escalation"),
         "first_pass_green_num": int(fpg.get("numerator") or 0), "first_pass_green_den": int(fpg.get("denominator") or 0),
         "clean_pr_spend_usd": round(float(cost.get("numerator") or 0.0), 6), "clean_merged_prs": int(cost.get("denominator") or 0),
         "work_turns": sum(int(r["agentTurns"]) for r in turn_rows), "turn_threads": len({str(r["thread"]) for r in turn_rows}),
@@ -631,7 +662,7 @@ def peer_collectors(runtime: Any = None) -> list[PeerMetricsCollector]:
     return out
 
 
-_NUMERIC_COUNTS = ("work_threads", "completed_threads", "work_decisions", "all_decisions", "first_pass_green_num", "first_pass_green_den",
+_NUMERIC_COUNTS = ("work_threads", "completed_threads", "work_decisions", "all_decisions", "automated_events", "owner_actions", "open_escalations", "first_pass_green_num", "first_pass_green_den",
                    "clean_pr_spend_usd", "clean_merged_prs", "work_turns", "turn_threads", "work_tokens", "token_threads",
                    "cache_write_tokens", "spend_usd", "work_spend_usd", "spend_threads", "runs", "agent_hours",
                    "review_results", "review_must", "rework_threads", "failovers", "cycle_count")
@@ -754,19 +785,16 @@ def _per_thread(tr: Traces, lo: float, hi: float) -> dict[str, Row]:
                                              "models": Counter(), "engines": Counter(), "repos": Counter(), "kinds": Counter(),
                                              "failed_reviews": 0})
     decisions = [d for d in tr.decisions if lo <= d["_at"] < hi]
-    for d in _owner_facing(decisions):
-        t = th[str(d["thread"])]
-        why = "done" if d["decision"] == "complete" else "engine"
+    perms = [p for p in tr.permissions if lo <= p["_at"] < hi]
+    for tid, why, src in _owner_burden(decisions, perms)[0]:
+        t = th[tid]
         t["decisions"] += 1
         t["by_reason"][why] += 1
-        if why == "engine":
-            t["reasons"][f"{d['decision']}: {textrules.short(str(d.get('reason') or d.get('park_on') or '-'), 90)}"] += 1
-    for p in tr.permissions:
-        if lo <= p["_at"] < hi and _card_reaches_owner(p):
-            t = th[str(p["thread"])]
-            t["decisions"] += 1
-            t["by_reason"]["card"] += 1
-            t["rules"][_step_head(p)] += 1
+        if "decision" in src:
+            if why == "escalation":
+                t["reasons"][f"{src['decision']}: {textrules.short(str(src.get('reason') or src.get('park_on') or '-'), 90)}"] += 1
+        else:
+            t["rules"][_step_head(src)] += 1
     for r in tr.runs:
         if not lo <= r["at"] < hi:
             continue

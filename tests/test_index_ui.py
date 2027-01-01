@@ -1327,7 +1327,9 @@ class Layout(unittest.TestCase):
         # 8 Dec: four windows on one screen, the text box sat below the window's edge
         foot = HTML.index('<div class="panel-foot" id="panel-foot">')
         self.assertLess(foot, HTML.index('id="dock"'))
-        self.assertLess(HTML.index('<div class="composer"'), HTML.index("</aside>"))
+        # the thread chat's text box lives in the right canvas (the cards take it into the panel); Super's stays left
+        self.assertLess(HTML.index('<div class="composer super-composer"'), HTML.index("</aside>"))
+        self.assertLess(HTML.index('<section class="rchat"'), HTML.index('<div class="composer" id="composer"'))
         narrow = CSS[CSS.index("@media (max-width:820px)"):]
         self.assertIn(".panel-foot{position:fixed;left:0;right:0;bottom:0;", narrow)
         self.assertIn(".frame{padding-bottom:calc(var(--foot-h,150px) + 12px)}", narrow)
@@ -1754,7 +1756,8 @@ class Screens(unittest.TestCase):
         workspace = HTML.split('<main class="workspace">')[1].split("</main>")[0]
         self.assertIn('id="scr-feed"', panel)                          # in the panel, beside the chat
         self.assertNotIn('id="screens"', workspace)                    # not in place of the table
-        self.assertIn('id="scr-actions"', panel)
+        self.assertIn('id="scr-actions"', HTML.split('<section class="rchat"')[1].split("</section>\n\n")[0])
+        self.assertIn('home=on?document.querySelector(".panel"):$("rchat")', PAGE)   # the cards take the foot into the panel
         self.assertNotIn('id="view-switch"', workspace)                 # the top bar has no screens button
         self.assertIn('id="panel-view"', panel)
         self.assertIn("scroll-snap-type:x mandatory", CSS)
@@ -2117,8 +2120,9 @@ class ReplyFromNeedsYou(unittest.TestCase):
         ])
         self.assertEqual(run(body), [{"id": "T1", "status": "need"}, {"id": "T1", "status": "working"}])
 
-    def test_needs_you_goes_back_to_the_orchestrator(self):
-        self.assertEqual(self.after_send("need"), "ORCH")
+    def test_needs_you_keeps_the_open_chat(self):
+        # the right canvas stays on the thread the user answered: no jump back to the orchestrator
+        self.assertEqual(self.after_send("need"), "T1")
 
     def test_a_working_thread_keeps_the_panel(self):
         self.assertEqual(self.after_send("working"), "T1")

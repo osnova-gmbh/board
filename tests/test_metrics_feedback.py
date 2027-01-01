@@ -298,9 +298,9 @@ class FederatedMetrics(unittest.TestCase):
         self.assertEqual([u["board_id"] for u in got["unreachable"]], ["board-4"])
         per = {b["board_id"]: b["counts"] for b in got["boards"]}
         self.assertEqual({k: (c["work_decisions"], c["work_threads"]) for k, c in per.items()},
-                         {"board-1": (11, 6), "board-2": (3, 3), "board-3": (1, 1)})
+                         {"board-1": (9, 6), "board-2": (2, 3), "board-3": (1, 1)})
         k = got["kpis"]
-        self.assertEqual(k["decisionsPerThread"], round(15 / 10, 4))          # not (11/6 + 3/3 + 1/1) / 3
+        self.assertEqual(k["decisionsPerThread"], round(12 / 10, 4))          # not (9/6 + 2/3 + 1/1) / 3
         self.assertEqual(k["firstPassGreenRate"], round(4 / 7, 4))
         self.assertEqual(k["costPerCleanMergedPR"], round(18 / 3, 4))          # not (10/2 + 8/1) / 2
         self.assertEqual(k["turnsPerThread"], round(189 / 10, 2))
@@ -359,9 +359,9 @@ class ReleaseEvaluation(unittest.TestCase):
 
     def test_kpi_deltas_are_exact(self):
         k = self.report["kpis"]
-        self.assertEqual((k["decisionsPerThread"]["prior"], k["decisionsPerThread"]["current"]), (1.0, 2.25))
-        self.assertEqual((k["decisionsPerThread"]["delta_pct"], k["decisionsPerThread"]["verdict"]), (125.0, "worse"))
-        self.assertEqual(k["decisionsBy"]["card"], {"current": 6, "prior": 0, "delta": 6})
+        self.assertEqual((k["decisionsPerThread"]["prior"], k["decisionsPerThread"]["current"]), (0.5, 2.0))
+        self.assertEqual((k["decisionsPerThread"]["delta_pct"], k["decisionsPerThread"]["verdict"]), (300.0, "worse"))
+        self.assertEqual(k["decisionsBy"]["owner"], {"current": 6, "prior": 0, "delta": 6})        # the six cards the owner decided
         self.assertEqual((k["firstPassGreenRate"]["prior"], k["firstPassGreenRate"]["current"], k["firstPassGreenRate"]["verdict"]),
                          (1.0, 0.0, "worse"))
         self.assertEqual((k["spendPerThread"]["current"], k["spendPerThread"]["verdict"]), (8.75, "worse"))
@@ -383,7 +383,7 @@ class ReleaseEvaluation(unittest.TestCase):
         self.assertIn("T20 'Fix deploy script'", text)
         self.assertIn("Bash: git push x6", text)
         self.assertIn("which branch should I push to? x2", text)
-        self.assertIn("card +6", text)
+        self.assertIn("owner +6", text)
         spend = causes["spendPerThread"]
         self.assertEqual(spend["threads"][0], "T21")
         self.assertIn("200000 cache writes", " ".join(spend["evidence"]))
@@ -395,7 +395,7 @@ class ReleaseEvaluation(unittest.TestCase):
         self.assertEqual(shift["by_source"]["owner"], {"current": 6, "prior": 0, "delta": 6})
         self.assertIn({"source": "owner", "kind": "card Bash: git push", "delta": 6, "current": 6, "prior": 0}, shift["moved_kinds"])
         drivers = self.report["trace"]["decision_drivers"]
-        self.assertEqual((drivers[0]["thread_id"], drivers[0]["decisions"], drivers[0]["by_reason"]), ("T20", 8, {"card": 6, "engine": 2}))
+        self.assertEqual((drivers[0]["thread_id"], drivers[0]["decisions"], drivers[0]["by_reason"]), ("T20", 8, {"owner": 6, "escalation": 2}))
         self.assertEqual(drivers[0]["repo"], "acme/app")
         cost = self.report["trace"]["cost_and_turn_drivers"]["by_spend_usd"][0]
         self.assertEqual((cost["thread_id"], cost["spend_usd"], cost["cache_write_tokens"]), ("T21", 30.0, 200000))
@@ -421,7 +421,7 @@ class ReleaseEvaluation(unittest.TestCase):
         self.assertEqual(again["kpis"]["decisionsPerThread"], self.report["kpis"]["decisionsPerThread"])
         self.assertEqual(again["fingerprint"], self.report["fingerprint"])
         md = mf.render_markdown(again)
-        self.assertIn("| decisionsPerThread | 1 | 2.25 | 125 | worse |", md)
+        self.assertIn("| decisionsPerThread | 0.5 | 2 | 300 | worse |", md)
         with self.assertRaises(ValueError):
             mf.analyze_release_period(self.data, prior_lo=P1, prior_hi=P0, cur_lo=P1, cur_hi=P2)
 
@@ -544,3 +544,29 @@ class Routes(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class OwnerBurden(unittest.TestCase):
+    """The morning report's and the federation's "decisions reaching you": the owner's own actions plus what still waits
+    for them. Autonomous completions, parks and pauses are automated and never counted."""
+
+    def test_autonomous_completions_and_parks_are_zero(self):
+        ds = [{"thread": f"T{i}", "decision": "complete", "_at": 100.0 + i} for i in range(100)]
+        ds += [{"thread": f"P{i}", "decision": "park", "park_on": "you", "_at": 100.0 + i} for i in range(20)]
+        ds += [{"thread": f"Q{i}", "decision": "pause", "_at": 100.0 + i} for i in range(5)]
+        perms = [{"thread": "T1", "auto": True, "by": "policy", "_at": 100.0}]
+        self.assertEqual(mf._owner_burden(ds, perms), ([], 125))
+
+    def test_asks_clicks_and_cards_count_once(self):
+        ds = [{"thread": "T1", "decision": "ask-user", "_at": 100.0, "inputs": {"run": "r1"}},       # answered below
+              {"thread": "T1", "decision": "continue", "source": "user", "_at": 200.0},              # the owner's answer
+              {"thread": "T1", "decision": "ask-user", "_at": 300.0, "inputs": {"run": "r2"}},       # still waiting
+              {"thread": "T1", "decision": "relayed", "source": "user", "_at": 310.0}]               # the same act as another line
+        perms = [{"thread": "T1", "auto": False, "state": "allowed", "decidedAt": "1970-01-01T00:03:20Z"},
+                 {"thread": "T1", "auto": False, "state": "waiting"},
+                 {"thread": "T2", "auto": True, "by": "no answer"},
+                 {"thread": "T2", "auto": True, "by": "policy"}]
+        events, automated = mf._owner_burden(ds, perms)
+        self.assertEqual(sorted((t, why) for t, why, _ in events),
+                         [("T1", "escalation"), ("T1", "escalation"), ("T1", "owner"), ("T1", "owner"), ("T2", "escalation")])
+        self.assertEqual(automated, 0)
