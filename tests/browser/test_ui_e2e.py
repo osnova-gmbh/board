@@ -1538,7 +1538,7 @@ def test_theme_surfaces_and_persistence(tmp_path, tmp_path_factory, width, heigh
                 expect(page.locator(f'[data-f="{tab}"]')).to_have_attribute("aria-selected", "true")
             page.locator(".toolbar .threads-tabs").evaluate("el=>el.scrollLeft=0")
             shot("main")
-            for control in (button, page.locator("#menu-btn")):
+            for control in (page.locator("#menu-btn"),):   # the theme button lives in settings -> appearance now
                 rect = control.bounding_box()
                 assert rect and rect["x"] >= 0 and rect["x"] + rect["width"] <= width and rect["y"] >= 0 and rect["y"] + rect["height"] <= height, rect
             contrast(".row-name,.row-now,.row-goal,.row-miss,.row-wait,.row-why,.row-dim,.row-id,.row-snooze,.pill,.tab,.number")
