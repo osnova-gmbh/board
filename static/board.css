@@ -434,8 +434,6 @@ dialog.who::backdrop{background:#292d2766}
 .view-switch:hover{background:var(--btn-hover)}
 .tabs .view-switch{margin-left:auto}
 /* while the stats show, no tab looks chosen: the stats take the table's place, and its button says "table" to go back */
-body.in-dash .threads-tabs .tab[aria-selected="true"]{color:var(--muted);background:none;font-weight:400;font-size:13px;padding:12px 6px 14px}
-body.in-dash .threads-tabs .tab[aria-selected="true"]::after{display:none}
 .dash .st-how{margin:-4px 0 10px}
 .tabs .view-switch+.board-menu{margin-left:8px}
 /* the cards take the chat's place in the panel; the text box under it stays and writes to the card's thread. the dock's
@@ -730,8 +728,7 @@ tr.snoozed td:has(.snooze-menu){opacity:1;position:relative;z-index:30}
   .toolbar-actions #accept-done.accept-button{order:3;margin-left:auto;min-height:36px;padding:0 12px;font-size:12px}
   .toolbar-actions #stop-confirm{order:3;margin-left:auto;min-height:36px}
   .toolbar-actions:has(#stop-confirm:not([hidden])) #new-thread,
-  .toolbar-actions:has(#stop-confirm:not([hidden])) #finder,
-  .toolbar-actions:has(#stop-confirm:not([hidden])) .morning-report-btn{display:none}
+  .toolbar-actions:has(#stop-confirm:not([hidden])) #finder{display:none}
   .toolbar-actions #stop-confirm:not([hidden]){width:100%;justify-content:space-between;margin-left:0}
   td:nth-child(5) .number{white-space:normal;overflow-wrap:anywhere;font-size:10px}
 }
@@ -1138,9 +1135,15 @@ button.pill.tag-pill:hover{color:var(--green);border-color:var(--green)}
 .tag-input{font:400 11px var(--mono);padding:2px 7px;min-width:0;width:150px;max-width:100%;border:1px solid var(--line);border-radius:5px;background:var(--field);color:var(--ink)}
 
 /* morning report: the daily PR management card (static/board.js, "morning report") */
-body.in-dash .toolbar-actions .morning-report-btn{display:none}
-.toolbar-actions .morning-report-btn{flex:none;white-space:nowrap}
-dialog.mr{width:min(880px,calc(100vw - 24px))}
+/* stats own tabs: the same .tabs skeleton as the thread tabs, which the stats replace while they show */
+.stats-tabs{display:none}
+body.in-dash .stats-tabs{display:flex}
+body.in-dash .threads-tabs{display:none}
+#dash[data-tab="overview"] [data-stab]:not([data-stab="overview"]),#dash[data-tab="performance"] [data-stab]:not([data-stab="performance"]),#dash[data-tab="quality"] [data-stab]:not([data-stab="quality"]),#dash[data-tab="latency"] [data-stab]:not([data-stab="latency"]){display:none}
+#dash[data-tab="morning"] #dash-body{display:none}
+.dash-morning[hidden]{display:none}
+.mr-head{display:flex;align-items:center;justify-content:space-between;gap:12px}
+.mr-head .who-sum{margin:0;min-width:0}
 .mr-head-acts{display:flex;align-items:center;gap:8px}
 .mr .mr-refresh{padding:4px 10px}
 .mr-kpis{display:grid;grid-template-columns:repeat(auto-fit,minmax(104px,1fr));gap:8px;margin:0 0 10px}
@@ -1152,7 +1155,8 @@ dialog.mr{width:min(880px,calc(100vw - 24px))}
 .mr-delta i{font-style:normal;font-weight:400;opacity:.75}
 .mr-delta.v-better{color:var(--green)}
 .mr-delta.v-worse{color:var(--orange-dark)}
-.mr-tags{margin:6px 0;max-height:none;overflow:visible;flex-wrap:wrap;height:auto}
+.mr-tags{display:flex;flex-wrap:wrap;align-items:center;gap:6px 8px;margin:6px 0;min-width:0}
+.mr-tags[hidden]{display:none}
 .mr-hint{font:400 10px var(--mono);color:var(--muted);text-transform:none;margin-left:6px}
 .mr-feats,.mr-incs,.mr-boards,.mr-refs{list-style:none;margin:0;padding:0}
 .mr-feat-btn,.mr-board-btn{display:flex;align-items:baseline;gap:8px;width:100%;min-width:0;padding:7px 4px;border:0;border-bottom:1px solid var(--line);border-radius:0;background:none;color:inherit;font:inherit;text-align:left;text-transform:none;cursor:pointer}
@@ -1179,7 +1183,7 @@ dialog.mr{width:min(880px,calc(100vw - 24px))}
 .mr-models{display:flex;flex-wrap:wrap;align-items:center;gap:4px 6px;margin:0 0 8px}
 .mr-sub{font:400 10px var(--mono);color:var(--muted);margin-right:4px}
 .mr-model{font-size:10px;text-transform:none}
-.mr-body{padding-right:6px}
+.mr-body{min-width:0;border-top:1px solid var(--rule)}
 .mr-sec .who-h .n{font:400 10px var(--mono);opacity:.7;margin-left:4px}
 .mr-list{list-style:none;margin:0;padding:0}
 .mr-item{padding:8px 0;border-bottom:1px solid var(--line);min-width:0}
@@ -1199,7 +1203,6 @@ a.mr-ref:hover{text-decoration:underline}
 .mr-state{font:400 10px var(--mono);color:var(--green)}
 .mr-state.err{color:var(--warn-ink)}
 @media (max-width:600px){
-  dialog.mr{padding:14px 12px 10px}
   .mr-kpis{grid-template-columns:repeat(2,minmax(0,1fr));gap:6px}
   .mr-board-btn{flex-wrap:wrap}
   .mr-board-s{flex:1 0 100%;padding-left:13px}
@@ -1324,18 +1327,11 @@ body:not([data-main-view="settings"]) :is(.toolbar .settings-tabs,#who){display:
   .frame.rchat-open{grid-template-columns:none}
   .rchat{position:static;height:calc(100dvh - 56px - var(--foot-h,150px));min-height:220px;margin-right:0;padding:14px 14px 8px}
 }
+/* new board: the sandbox's preview settings sit in one row under "runs on" */
+.nb-sandbox{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px}
+.nb-sandbox[hidden],#nb-size-l[hidden]{display:none}
+@media (max-width:520px){.nb-sandbox{grid-template-columns:1fr}}
 
-/* the stats app's tabs: overview shows every observation; the others keep the stats' own header and their sections */
-#dash[data-stats-tab="performance"] .sc>:not(.dash-head,.sc-grid,[data-evidence="measures"],[data-evidence="tokens"],[data-evidence="delivery"]),
-#dash[data-stats-tab="performance"] #dash-cy>:not([data-cy="compaction"],#dash-handover),
-#dash[data-stats-tab="quality"] .sc>:not(.dash-head,[data-evidence="decisionsTrend"],[data-evidence="leading"],[data-evidence="method"]),
-#dash[data-stats-tab="quality"] :is(.sc-runs,#dash-cy),
-#dash[data-stats-tab="latency"] .sc>:not(.dash-head,[data-evidence="cycle"]),
-#dash[data-stats-tab="latency"] .sc-runs,
-#dash[data-stats-tab="latency"] #dash-cy>:not([data-cy="cycles"],[data-cy="quota"]){display:none}
-.dash-body[hidden],.mr-pane[hidden]{display:none}
-.mr-pane{display:block;padding:18px 20px 12px;background:var(--paper);border:1px solid var(--line);border-radius:6px;overflow-wrap:anywhere}
-.mr-pane .who-head{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:8px}
 /* the settings app: drawn on the canvas under the same tab strip, never a pop-up */
 #who.settings-app{position:static;inset:auto;top:auto;margin:0;width:auto;max-width:none;max-height:none;box-sizing:border-box;min-width:0;border:1px solid var(--line);border-radius:6px;box-shadow:none;padding:18px 20px 12px;overflow:visible}
 dialog.who.settings-app[open]{display:flex;flex-direction:column}

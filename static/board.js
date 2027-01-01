@@ -1305,7 +1305,7 @@
   function openApp(app,tab){
     setMainView(app);
     if(app==="threads"&&THREAD_TABS[tab]){ filter=THREAD_TABS[tab]; render(); if(filter==="done"||filter==="all") ensureTabLoaded(filter); }
-    else if(app==="stats"&&tab) setStatsTab(tab);
+    else if(app==="stats"&&tab&&typeof dashTabSet==="function"){ const t=tab==="morning-report"?"morning":tab; if(DASH_TABS.includes(t)) dashTabSet(t); }
     else if(app==="settings"&&tab) selectSettingsTab(tab);
   }
   function goAppHash(){ const l=appLink(decodeURIComponent(location.hash.slice(1))); if(!l) return false;
@@ -3734,7 +3734,7 @@ ${accs.length?`<div class="sc-scroll"><table class="cy-quota"><thead><tr><th>Acc
     const armTable=arms.length?`<div class="sc-scroll"><table class="cy-stages"><thead><tr><th>Arm</th><th>Compactions</th><th>Warm / Cold</th><th>Overhead</th><th>Token share</th></tr></thead><tbody>${arms.map(a=>{ const at=Number((a.overhead_tokens&&typeof a.overhead_tokens==="object"?a.overhead_tokens.total:a.overhead_tokens)||0); return `<tr><td>${esc(a.arm||"(default)")}</td><td>${esc(a.compactions||0)} (${esc(a.ok||0)} ok)</td><td>${esc(a.warm||0)} / ${esc(a.cold||0)}</td><td>${esc(ft(at))} · $${esc((Number(a.overhead_usd)||0).toFixed(2))}</td><td>${esc((100*(Number(a.compaction_token_share)||0)).toFixed(1))}%</td></tr>`; }).join("")}</tbody></table></div>`:"";
     return `<section class="sc-engines cy" data-cy="compaction">${head}<div class="usage-compaction-row"><span>${esc(tot.compactions||0)} compaction${tot.compactions===1?"":"s"} (${esc(tot.ok||0)} ok${tot.failed?", "+esc(tot.failed)+" failed":""})</span><span>warm ${esc(tot.warm||0)} / cold ${esc(tot.cold||0)}</span><span>overhead ${esc(ft(ovTok))} tokens ($${esc(ovUsd.toFixed(2))})</span><span>token share ${esc((100*share).toFixed(1))}%${outShare?` · output ${esc((100*outShare).toFixed(1))}%`:""}</span></div>${armTable}</section>`;
   }
-  function cyRender(){ const box=$("dash-cy"); if(box) box.innerHTML=cycleHtml(cyData,dashQ.cycStage||"endToEnd")+quotaHtml(qtData)+statsCompactionHtml(usData)+`<div id="dash-handover">${handoverCardHtml(handoverState)}</div>`; }
+  function cyRender(){ const box=$("dash-cy"); if(box) box.dataset.stab="latency"; if(box) box.innerHTML=cycleHtml(cyData,dashQ.cycStage||"endToEnd")+quotaHtml(qtData)+statsCompactionHtml(usData)+`<div id="dash-handover">${handoverCardHtml(handoverState)}</div>`; }
   async function cyLoad(){ const seq=++cySeq;
     const get=async u=>{ const r=await fetch(u,{cache:"no-store"}); const j=await r.json().catch(()=>({})); if(!r.ok) throw new Error(j.error||("HTTP "+r.status)); return j; };
     const [c,q,u]=await Promise.allSettled([get("/api/stats/cycle-times"),get("/api/quota"),get("/api/usage")]);
@@ -3818,22 +3818,28 @@ ${note}${d.scorecard?"</details>":""}
     try{ const j=await post("/api/stats/baseline",{name,from:a.get("from"),to:a.get("to")}); cmpList=null; cmpQ.baseline=j.id||""; }
     catch(e){ alert("couldn't record the baseline: "+(e.message||e)); }
     cmpLoad(); }
-  let dashOn=false, dashSeq=0, statsTab="overview";
-  // the stats app's own tabs: overview (every observation), performance, quality, latency, and the morning report
-  const STATS_TABS=["overview","performance","quality","latency","morning-report"];
-  function setStatsTab(t){ t=String(t||"").toLowerCase().replace(/\s+/g,"-"); if(t==="morning") t="morning-report"; if(!STATS_TABS.includes(t)) t="overview";
-    statsTab=t; const d=$("dash"); if(d) d.dataset.statsTab=t;
-    document.querySelectorAll("[data-stats-tab]").forEach(b=>{ if(b.closest(".stats-tabs")){ b.setAttribute("aria-selected",String(b.dataset.statsTab===t)); b.tabIndex=b.dataset.statsTab===t?0:-1; } });
-    const mr=$("morning-report-view"), body=$("dash-body"); if(mr) mr.hidden=t!=="morning-report"; if(body) body.hidden=t==="morning-report";
-    if(t==="morning-report"&&typeof mrShowPane==="function") mrShowPane();
-    try{ sessionStorage.setItem("board-stats-tab",t); }catch(_){} }
-  document.addEventListener("click",e=>{ const b=e.target.closest(".stats-tabs [data-stats-tab]"); if(b){ e.preventDefault(); setStatsTab(b.dataset.statsTab); } });
+  let dashOn=false, dashSeq=0;
   const dashQ={period:"week",by:"engine",f:{},open:{},baseline:"",sort:null};
   // the page reloads itself when the board's files change (checkPage below): the stats stay open across it, with their
   // period, breakdown and filters (13 Dec: "until I clicked on it once again, it did nothing")
   const DASH_KEY="board-stats";
-  function dashKeep(){ try{ sessionStorage.setItem(DASH_KEY,JSON.stringify({on:dashOn,q:dashQ})); }catch(_){} }
+  function dashKeep(){ try{ sessionStorage.setItem(DASH_KEY,JSON.stringify({on:dashOn,q:dashQ,tab:dashTab})); }catch(_){} }
   function dashKept(){ try{ const k=JSON.parse(sessionStorage.getItem(DASH_KEY)||"null"); return k&&typeof k==="object"?k:null; }catch(_){ return null; } }
+  // the stats' own tabs (the shared .tabs skeleton in the toolbar): each stats section carries data-stab; the morning report
+  // is its own panel, drawn in place (no pop-up)
+  const DASH_TABS=["overview","performance","quality","latency","morning"];
+  let dashTab="overview";
+  const DASH_EVIDENCE_TAB={measures:"performance",tokens:"performance",delivery:"performance",leading:"quality",cycle:"latency"};
+  function dashTag(){ const box=$("dash-body"); if(!box) return;
+    for(const el of box.children){ if(el.id==="dash-cy") el.dataset.stab="latency"; else if(el.classList.contains("sc-runs")) el.dataset.stab="performance";
+      else if(el.classList.contains("sc")) for(const c of el.children) c.dataset.stab=DASH_EVIDENCE_TAB[c.dataset.evidence]||"overview"; } }
+  function dashTabSet(t){ if(!DASH_TABS.includes(t)) t="overview"; dashTab=t;
+    const s=$("dash"); if(s) s.dataset.tab=t;
+    document.querySelectorAll(".stats-tabs [data-stab-go]").forEach(b=>b.setAttribute("aria-selected",String(b.dataset.stabGo===t)));
+    const m=$("dash-morning"); if(m) m.hidden=t!=="morning";
+    const b=$("dash-body"); if(b) b.hidden=t==="morning";
+    dashKeep();
+    if(s&&dashOn) s.dispatchEvent(new CustomEvent("dash-tab",{detail:t})); }
   const DASH_REFRESH_MS=700, DASH_REFRESH_MAX=10;
   let dashRefreshes=0;
   async function dashLoad(refresh){ const box=$("dash-body"); if(!box) return; const seq=++dashSeq; dashKeep();
@@ -3848,7 +3854,7 @@ ${note}${d.scorecard?"</details>":""}
         setTimeout(()=>{if(seq===dashSeq&&dashOn) dashLoad();},700); return;
       }
       const focus=document.activeElement, key=["data-dash-period","data-dash-f","data-sc-baseline"].find(k=>focus.hasAttribute(k));
-      box.innerHTML=dashHtml(j,dashQ); cyRender();
+      box.innerHTML=dashHtml(j,dashQ); cyRender(); dashTag();
       if(key) Array.from(box.querySelectorAll("["+key+"]")).find(x=>x.getAttribute(key)===focus.getAttribute(key))?.focus({preventScroll:true});
       if(dashQ.open.runs||!j.scorecard) cmpLoad();
       if(refresh!==true) cyLoad();
@@ -3863,18 +3869,21 @@ ${note}${d.scorecard?"</details>":""}
     mainView=dashOn?"stats":(mainView==="stats"?"threads":mainView); syncView();
     dashKeep();
     // opened from far down the table, the page would stay scrolled into the stats' lower half: it starts at its top
-    if(dashOn){ let kt=statsTab; try{ kt=sessionStorage.getItem("board-stats-tab")||statsTab; }catch(_){} setStatsTab(kt); }
-    if(dashOn){ const top=s.getBoundingClientRect().top; if(top<0||top>innerHeight*0.6) (document.querySelector(".toolbar")||s).scrollIntoView({block:"start"}); dashLoad(); } }
+    if(dashOn){ dashTabSet(dashTab); const top=s.getBoundingClientRect().top; if(top<0||top>innerHeight*0.6) (document.querySelector(".toolbar")||s).scrollIntoView({block:"start"}); dashLoad(); } }
   { const b=$("dash-open"), s=$("dash");
     // the stats button is one of the hairline bridge's views: its click goes through setMainView ("hairline bridge wiring")
     const kept=dashKept();
-    if(kept&&kept.on){ const q=kept.q||{};
+    if(kept&&kept.on){ const q=kept.q||{}; if(DASH_TABS.includes(kept.tab)) dashTab=kept.tab;
       dashQ.open=q.open||{}; dashQ.baseline=q.baseline||""; if(typeof q.cycStage==="string"&&q.cycStage in CY_STAGES) dashQ.cycStage=q.cycStage; dashQ.sort=q.sort&&Number.isInteger(q.sort.col)&&[-1,1].includes(q.sort.dir)?{col:q.sort.col,dir:q.sort.dir}:null;
       if(["day","week"].includes(q.period)) dashQ.period=q.period;
       if(DASH_DIMS.some(d=>d[0]===q.by)) dashQ.by=q.by;
       for(const [k] of DASH_DIMS) if(q.f&&typeof q.f[k]==="string") dashQ.f[k]=q.f[k];
       dashShow(true); }
     const tabs=document.querySelector(".toolbar .threads-tabs"); if(tabs) tabs.addEventListener("click",e=>{ if(dashOn&&e.target.closest(".tab")) dashShow(false); },true);
+    const stabs=document.querySelector(".toolbar .stats-tabs"); if(stabs){
+      stabs.addEventListener("click",e=>{ const t=e.target.closest("[data-stab-go]"); if(t) dashTabSet(t.dataset.stabGo); });
+      stabs.addEventListener("keydown",e=>{ if(e.key!=="ArrowRight"&&e.key!=="ArrowLeft") return; const i=DASH_TABS.indexOf(dashTab), n=DASH_TABS[(i+(e.key==="ArrowRight"?1:DASH_TABS.length-1))%DASH_TABS.length];
+        e.preventDefault(); dashTabSet(n); const b=stabs.querySelector(`[data-stab-go="${n}"]`); if(b) b.focus(); }); }
     if(s){ s.addEventListener("toggle",e=>{
         const id=e.target.dataset.evidence; if(!id||!e.target.isConnected) return;
         dashQ.open[id]=e.target.open; dashKeep(); if(id==="runs"&&e.target.open) cmpLoad();
@@ -3927,14 +3936,17 @@ ${note}${d.scorecard?"</details>":""}
       open.onclick=async()=>{ say(NOTE,false); if(!dlg.open) dlg.showModal(); $("nb-name").focus();
         try{ const r=await fetch("/api/folders",{cache:"no-store"}); if(r.ok){ const info=await r.json(); list.innerHTML=folderOptions(info); if(!cwd.value) cwd.value=info.default||""; } }catch(_){} };
       $("nb-x").onclick=()=>dlg.close();
+      const backend=$("nb-backend"), syncBackend=()=>{ const box=backend.value==="sandbox"; $("nb-sandbox").hidden=!box; $("nb-size-l").hidden=box; };
+      backend.onchange=syncBackend; form.addEventListener("reset",()=>setTimeout(syncBackend));
       let making=false;
       form.onsubmit=async e=>{ e.preventDefault(); if(making) return;
         const f=Object.fromEntries(new FormData(form)), name=String(f.name||"").trim(); if(!name){ say("give the board a name",true); return; }
-        const where=String(f.cwd||"").trim(), peer=f.role==="peer", notes=String(f.notes||"").trim();
-        const text=`set up a new board named "${name}"${where?` in the folder ${where}`:""}, `+(peer?"joined to this board's fleet as a peer (federation).":"as a standalone board.")
-          +" use the board's own setup and federation docs, never put a key or token into a file in git, and ask me for anything you need."+(notes?`\n\nwhat it is for: ${notes}`:"");
+        const where=String(f.cwd||"").trim();
+        // the server checks the spec (board/provisioner.py) and writes the setup thread's first message from it
+        const provision={name,backend:f.backend,role:f.role,cwd:where,notes:String(f.notes||"").trim()};
+        if(f.backend==="sandbox") Object.assign(provision,{vcpu:f.vcpu,memory_gib:f.memory_gib,idle_stop_minutes:f.idle_stop_minutes}); else provision.size=f.size;
         making=true; go.disabled=true; say("creating…",false);
-        try{ const body={via:"typed",first_message:text,tags:"boards"}; if(where) body.cwd=where;
+        try{ const body={via:"typed",provision,tags:"boards"}; if(where) body.cwd=where;
           const j=await post("/api/threads/new",body,SLOW_WAIT); form.reset(); dlg.close();
           status(`board "${name}": setup thread ${j.thread||j.id||""} started`.trim(),false); }
         catch(err){ say(err.message,true); } finally{ making=false; go.disabled=false; } };
@@ -3968,8 +3980,7 @@ ${note}${d.scorecard?"</details>":""}
   // morning report (board/morning_report.py), two layers: the executive summary (KPI strip with the change against the
   // previous period, 5 to 7 feature bullets, incidents) and the drill-down (click a bullet for its PRs, a board for its threads,
   // models, tokens, cost and open decision points with quick actions: POST /api/morning-report/action)
-  var mrShowPane=null;
-  { const dlg=$("morning-report-view"), open=$("morning-report-btn");
+  { const dlg=$("dash-morning"), dash=$("dash");
     let mrTag="", mrRep=null, mrBusy=false;
     const MR_LABEL={merge:"merge",retry:"retry",close:"close",snooze:"snooze"};
     const mrSay=(text,ok)=>{ const f=$("mr-foot"); f.textContent=text||""; f.className="who-foot"+(text?(ok?" ok":" err"):""); };
@@ -4048,8 +4059,9 @@ ${note}${d.scorecard?"</details>":""}
       }catch(e){ mrSay(String(e.message||e),false); }
       finally{ mrBusy=false; $("mr-refresh").disabled=false; }
     }
-    if(dlg&&open){
-      mrShowPane=()=>mrLoad(false);
+    if(dlg&&dash){
+      dash.addEventListener("dash-tab",e=>{ if(e.detail==="morning") mrLoad(false); });
+      if(!dash.hidden&&dash.dataset.tab==="morning") mrLoad(false);
       $("mr-refresh").addEventListener("click",()=>mrLoad(true));
       dlg.addEventListener("click",async e=>{
         const tv=e.target.closest("[data-mr-toggle]");

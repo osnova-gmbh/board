@@ -350,6 +350,7 @@ def test_additive_ui_surfaces_live_desktop_and_mobile(tmp_path):
         # Surface 2b: Stats view compaction telemetry + Supervisor Handover card + desktop 0px overflow.
         with page.expect_response(lambda r: r.url.split("?", 1)[0].endswith("/api/quota") and r.ok):
             page.locator("#dash-open").click()
+        page.locator(".stats-tabs").get_by_role("tab", name="latency").click()
         expect(page.locator('[data-cy="compaction"]')).to_be_visible(timeout=20000)
         expect(page.locator("#dash-handover [data-supervisor-handover]")).to_be_visible()
         assert page.evaluate("document.documentElement.scrollWidth <= window.innerWidth"), (
@@ -407,6 +408,7 @@ def test_additive_ui_surfaces_live_desktop_and_mobile(tmp_path):
         # Defect 5: Mobile 390x844 Quota table readability inside .sc-scroll with 0px page overflow.
         with mpage.expect_response(lambda r: r.url.split("?", 1)[0].endswith("/api/quota") and r.ok):
             mpage.locator("#dash-open").click()
+        mpage.locator(".stats-tabs").get_by_role("tab", name="latency").click()
         quota_sec = mpage.locator('[data-cy="quota"]')
         expect(quota_sec.locator(".cy-quota")).to_be_visible(timeout=20000)
         quota_sec.scroll_into_view_if_needed()
