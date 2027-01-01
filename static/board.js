@@ -3959,7 +3959,7 @@ ${note}${d.scorecard?"</details>":""}
   document.addEventListener("click",e=>{ const t=e.target.closest("[data-dash-tab]"); if(!t) return;
     const tab=t.dataset.dashTab; if(statsTab!==tab) openAppLink("#app/stats/"+tab); });
   window.addEventListener("hashchange",()=>{ try{ openAppLink(location.hash,true); }catch(_){} });
-  try{ if(location.hash.startsWith("#app/")) openAppLink(location.hash,true); }catch(_){}
+  const openHashedApp=()=>{ try{ if(location.hash.startsWith("#app/")) openAppLink(location.hash,true); }catch(_){} };   // called once the page is wired, at the end
   async function checkPage(){
     if(checkPageBusy) return;
     checkPageBusy=true;
@@ -4101,5 +4101,6 @@ ${note}${d.scorecard?"</details>":""}
   let checkPageBusy=false;
   checkPage(); setInterval(checkPage,4000);
   const newsTimer=setInterval(()=>{ if(connected) showNews(); },3000);
+  openHashedApp();
   connect(); tick();
 })();
