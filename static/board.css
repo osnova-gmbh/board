@@ -1155,7 +1155,8 @@ body.in-dash .threads-tabs{display:none}
 .mr-delta i{font-style:normal;font-weight:400;opacity:.75}
 .mr-delta.v-better{color:var(--green)}
 .mr-delta.v-worse{color:var(--orange-dark)}
-.mr-tags{margin:6px 0;max-height:none;overflow:visible;flex-wrap:wrap;height:auto}
+.mr-tags{display:flex;flex-wrap:wrap;align-items:center;gap:6px 8px;margin:6px 0;min-width:0}
+.mr-tags[hidden]{display:none}
 .mr-hint{font:400 10px var(--mono);color:var(--muted);text-transform:none;margin-left:6px}
 .mr-feats,.mr-incs,.mr-boards,.mr-refs{list-style:none;margin:0;padding:0}
 .mr-feat-btn,.mr-board-btn{display:flex;align-items:baseline;gap:8px;width:100%;min-width:0;padding:7px 4px;border:0;border-bottom:1px solid var(--line);border-radius:0;background:none;color:inherit;font:inherit;text-align:left;text-transform:none;cursor:pointer}
