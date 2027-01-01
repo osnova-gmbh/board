@@ -208,6 +208,8 @@ RELAY_ACTIONS = frozenset({
     "/api/super/mode",                                 # switch Super supervisor mode (shadow/active)
     "/api/supervisor/handover/check",                  # evaluate supervisor handover readiness
     "/api/supervisor/handover/trigger",                # trigger supervisor handover and acquire lock
+    "/api/morning-report/generate",                    # make a fresh morning PR report
+    "/api/morning-report/action",                      # a morning report quick action: merge, retry, close, snooze
     "/api/metrics/feedback/evaluate",                  # run the post-release metrics evaluation
 })
 
@@ -1275,6 +1277,22 @@ class H(BaseHTTPRequestHandler):
                 out["threads"] = {k: t for k, t in out["threads"].items()
                                   if (not tag or tags.matches_tag(t, tag)) and (not repo_q or t.get("whereShort") == repo_q)}
             return self._json(200, out)
+        elif url.path == "/api/morning-report":
+            from . import morning_report
+            pq = parse_qs(url.query)
+            tag = (pq.get("tag") or [""])[0].strip().lower()
+            refresh = (pq.get("refresh") or [""])[0] in ("1", "true", "yes")
+            raw_window = (pq.get("window_hours") or [""])[0].strip()
+            try:
+                window = float(raw_window) if raw_window else None
+            except ValueError:
+                return self._json(400, {"error": "window_hours must be a number"})
+            if window is not None and not 1 <= window <= 24 * 31:
+                return self._json(400, {"error": "window_hours must be between 1 and 744"})
+            try:
+                return self._json(200, morning_report.latest(tag=tag, refresh=refresh, window_hours=window))
+            except Exception as e:
+                return self._json(500, {"error": f"couldn't make the morning report: {type(e).__name__}"})
         elif url.path == "/api/tags":
             with store.lock:
                 tag_counts = tags.list_tags(store.state["threads"])
@@ -1530,6 +1548,40 @@ class H(BaseHTTPRequestHandler):
                                 "source": actor, "by": actor,
                                 "via": actor.removeprefix("supervisor:")})
         return (200, {"ok": True})
+
+    def _morning_report(self, body):
+        """The morning PR report's two page routes (board/morning_report.py): the page's, or a signed relay's in its own name."""
+        from . import morning_report
+        if not self._authed and not self._relayed:
+            return self._json(403, {"error": "only the board page or a signed supervisor may do this"})
+        actor = ("supervisor:" + self._relayed) if self._relayed else "user"
+        if self.path == "/api/morning-report/generate":
+            repos, window, include = body.get("repos"), body.get("window_hours"), body.get("include_github")
+            if repos is not None and (not isinstance(repos, list) or not all(isinstance(r, str) for r in repos)):
+                return self._json(400, {"error": "repos must be a list of owner/name strings"})
+            if window is not None and (isinstance(window, bool) or not isinstance(window, (int, float))
+                                       or not 1 <= float(window) <= 24 * 31):
+                return self._json(400, {"error": "window_hours must be a number of hours between 1 and 744"})
+            if include is not None and not isinstance(include, bool):
+                return self._json(400, {"error": "include_github must be a boolean"})
+            try:
+                rep = morning_report.generate(repos=repos, window_hours=window, include_github=include)
+            except Exception as e:
+                return self._json(500, {"error": f"couldn't make the morning report: {type(e).__name__}"})
+            return self._json(200, morning_report.view(rep, tag=str(body.get("tag") or "")))
+        item_id, action = body.get("item_id"), body.get("action")
+        if not isinstance(item_id, str) or not item_id.strip() or not isinstance(action, str) or not action.strip():
+            return self._json(400, {"error": "item_id and action are required"})
+        params = {k: body[k] for k in ("hours", "dry_run") if k in body}
+        try:
+            result = morning_report.execute_action(item_id.strip(), action.strip(), actor=actor, params=params)
+        except KeyError:
+            return self._json(404, {"error": f"no such report item: {item_id.strip()[:80]}"})
+        except ValueError as e:
+            return self._json(400, {"error": str(e)})
+        except Exception as e:
+            return self._json(500, {"error": f"the action failed: {type(e).__name__}"})
+        return self._json(200 if result.get("ok") else 502, result)
 
     def _lift_hold(self, tid, t, by="user"):
         """The user's own message or click in a held thread (or a relay's continue, by its supervisor): the hold ends.
@@ -2400,6 +2452,8 @@ class H(BaseHTTPRequestHandler):
             except Exception as e:
                 return self._json(500, {"error": f"plugin action failed: {type(e).__name__}"})
             return self._json(200, {"ok": True, "pluginId": pid.strip(), "action": action.strip(), "result": result})
+        if self.path in ("/api/morning-report/generate", "/api/morning-report/action"):
+            return self._morning_report(body)
         if self.path == "/api/decision-preset":
             before = policy.signature()
             why = runsettings.apply_decision_preset(body.get("preset"))
