@@ -130,7 +130,8 @@ class CleanTopBar(unittest.TestCase):
         self.assertEqual(HTML.count('id="accept-done"'), 1)
         self.assertIn('data-f="paused"', HTML)
         # the search and tags filter sit inline where the stats button was; stats and settings moved to the hairline bridge
-        self.assertRegex(HTML, r'(?s)id="toolbar-actions">.*id="accept-done".*id="finder".*id="thread-search".*id="filter-open".*id="new-thread".*</div>\s*<div class="board-menu">')
+        self.assertRegex(HTML, r'(?s)id="toolbar-actions">.*id="accept-done".*id="finder".*id="thread-search".*id="filter-open".*id="new-thread".*</div>')
+        self.assertNotIn('class="board-menu"', HTML)          # no theme or menu button on the toolbar: settings is a canvas app
         toolbar = HTML.split('<div class="toolbar">', 1)[1].split('<p class="tab-note"', 1)[0]
         self.assertNotIn('id="dash-open"', toolbar)
         self.assertNotIn('id="menu-btn"', toolbar)
@@ -1115,8 +1116,8 @@ class WhoDecides(unittest.TestCase):
                         + "globalThis.fetch=(_url,opts)=>new Promise((_res,rej)=>{ opts.signal.addEventListener('abort',()=>rej(new DOMException('aborted','AbortError'))); });"
                         + "(async()=>{ try{ await whoLoad(); console.log(JSON.stringify('unexpected')); }catch(e){ console.log(JSON.stringify([e.message, !!e.timeout])); } })();")
         self.assertEqual(run(timeout_body), ["no answer in time", True])
-        # the menu item opens the panel only with the policy in hand; anything else is a line in the menu
-        self.assertIn("try{ await whoOpen(); shut(); }catch(err){ say(err.message); }", PAGE)
+        # the settings app opens only with the policy in hand; anything else is said in the status line
+        self.assertIn('whoOpen().catch(e=>status(e.message||String(e),true))', PAGE)
         self.assertIn("whoPol=await settingsOpen();", PAGE)
 
     def test_usage_component_distinguishes_unknown_measurements(self):
@@ -2057,7 +2058,7 @@ class Dashboard(unittest.TestCase):
     def test_page_has_the_button_and_the_view(self):
         bridge = HTML.split('<nav class="bridge"', 1)[1].split("</nav>", 1)[0]
         self.assertIn('id="dash-open" data-view-go="stats" aria-pressed="false" aria-label="stats" data-tip="stats · 3"', bridge)
-        self.assertIn('<section class="dash" id="dash" hidden aria-label="stats">', HTML)
+        self.assertIn('<section class="dash" id="dash" hidden aria-label="stats" data-stats-tab="overview">', HTML)
         self.assertIn("body.in-dash .table-container", CSS)
 
     def test_the_page_says_what_the_period_changes_and_opens_at_its_top(self):
@@ -2066,7 +2067,7 @@ class Dashboard(unittest.TestCase):
         h = self.html()
         self.assertIn("each number is its average over the 7 days up to now; the period above sets how far back", h)
         self.assertIn("threads worked on in the last 7 days", h)
-        self.assertIn('body.in-dash .tab[aria-selected="true"]{color:var(--muted);background:none', CSS)
+        self.assertIn('body.in-dash .threads-tabs .tab[aria-selected="true"]{color:var(--muted);background:none', CSS)
         show = PAGE[PAGE.index("function dashShow("):PAGE.index("dashLoad(); } }", PAGE.index("function dashShow("))]
         self.assertIn('scrollIntoView({block:"start"})', show)
 
