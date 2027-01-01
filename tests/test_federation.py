@@ -2104,3 +2104,29 @@ def test_cloud_preflight_routing_and_redaction(tmp_path):
     assert manager.select_dispatch_target(peers)["board_id"] == "a"
     manager.ingest_peer_digest("b", digest)
     assert manager.select_dispatch_target(peers, cloud_claude=True)["throttled"]
+
+
+@pytest.mark.skipif(__import__("os").name == "nt", reason="POSIX executable fixture")
+@pytest.mark.parametrize("tools, expected", [([], "RemoteTrigger"), ([{"name": "RemoteTrigger"}], "")])
+def test_cloud_cli_tool_inventory(tmp_path, tools, expected):
+    from board import cloudhelper
+
+    cli = tmp_path / "cli"
+    cli.write_text("""#!/usr/bin/env python3
+import json
+import sys
+
+if sys.argv[1] == "--version":
+    print("2.1.0")
+elif sys.argv[1] == "auth":
+    print(json.dumps({"loggedIn": True, "token": "private-marker"}))
+else:
+    for line in sys.stdin:
+        request = json.loads(line)
+        if "id" in request:
+            print(json.dumps({"jsonrpc": "2.0", "id": request["id"], "result": {"tools": TOOLS}}), flush=True)
+""".replace("TOOLS", repr(tools)), encoding="utf-8")
+    cli.chmod(0o700)
+    diagnostic = cloudhelper._probe(str(cli))
+    assert "private-marker" not in diagnostic
+    assert diagnostic.startswith(expected) if expected else diagnostic == ""
