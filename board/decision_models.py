@@ -23,7 +23,9 @@ import dataclasses
 import importlib.metadata
 import json
 import os
+import re
 import time
+import urllib.parse
 import urllib.error
 import urllib.request
 from collections.abc import Callable, Mapping
@@ -41,6 +43,20 @@ MAX_OPTIONS = 255
 DEFAULT_MIN_CONFIDENCE = 0.55
 DEFAULT_TIMEOUT_S = 20.0
 
+LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
+# Credentials an agent's answer may quote: redacted before any situation leaves the process (same shapes as
+# board/conv_links.py, kept here so this module needs nothing above the core layer at import).
+SECRETS = re.compile(
+    r"(?i)(?:\bBearer\s+[A-Za-z0-9._~+/=-]{8,}"
+    r"|\bsk-[A-Za-z0-9_-]{16,}"
+    r"|\bgh[pousr]_[A-Za-z0-9]{20,}|\bgithub_pat_[A-Za-z0-9_]{20,}"
+    r"|\b(?:AKIA|ASIA)[A-Z0-9]{16}\b"
+    r"|\bxox[abprs]-[A-Za-z0-9-]{10,}"
+    r"|\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}"
+    r"|-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?(?:-----END [A-Z ]*PRIVATE KEY-----|$)"
+    r"|\b(?:password|passwd|secret|api[_-]?key|token)\s*[=:]\s*[^\s\"',;]{6,})")
+REDACTED = "<secret>"
+
 # The engine's own kinds as a choice question (brakes.ENGINE_KINDS). The ones that stop for the user are escalations.
 ENGINE_OPTIONS: dict[str, str] = {
     "continue": "the agent can do what is left on its own: send it one precise next instruction",
@@ -55,6 +71,33 @@ ESCALATIONS = frozenset({"ask-user", "pause", "park"})
 INSTRUCTIONS = ("A coding agent's run just ended. Choose the board's next step for this thread, exactly one, from the "
                 "criteria. Prefer continue when the agent can move the work alone; choose ask-user only for steps the "
                 "user must take or decide.")
+
+
+def redact(text: str) -> str:
+    """Text with credential-shaped strings replaced by <secret>."""
+    return SECRETS.sub(REDACTED, text)
+
+
+def allowed_base_url(url: str) -> bool:
+    """https anywhere; plain http only to a loopback host (tests), compared by parsed host, never by prefix."""
+    try:
+        parts = urllib.parse.urlsplit(url)
+        host = (parts.hostname or "").lower()
+    except ValueError:
+        return False
+    if parts.username or parts.password or not host:
+        return False
+    return parts.scheme == "https" or (parts.scheme == "http" and host in LOOPBACK_HOSTS)
+
+
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    """A redirect is an error: following it would send the Bearer key to wherever the redirect points."""
+
+    def redirect_request(self, req: Any, fp: Any, code: int, msg: str, headers: Any, newurl: str) -> None:
+        return None
+
+
+_OPENER = urllib.request.build_opener(_NoRedirect)
 
 
 class DecisionModelError(RuntimeError):
@@ -77,8 +120,8 @@ class DecisionRequest:
     def state(self) -> Any:
         """The situation bounded for the wire: text is cut to MAX_SITUATION_CHARS, a mapping's string values too."""
         if isinstance(self.situation, Mapping):
-            return {str(k): (v[:MAX_SITUATION_CHARS] if isinstance(v, str) else v) for k, v in self.situation.items()}
-        return {"situation": str(self.situation)[:MAX_SITUATION_CHARS]}
+            return {str(k): (redact(v)[:MAX_SITUATION_CHARS] if isinstance(v, str) else v) for k, v in self.situation.items()}
+        return {"situation": redact(str(self.situation))[:MAX_SITUATION_CHARS]}
 
 
 @dataclasses.dataclass
@@ -162,7 +205,7 @@ Poster = Callable[[str, bytes, Mapping[str, str], float], tuple[int, bytes]]
 def _urllib_post(url: str, body: bytes, headers: Mapping[str, str], timeout: float) -> tuple[int, bytes]:
     req = urllib.request.Request(url, data=body, headers=dict(headers), method="POST")  # noqa: S310 - https or loopback only
     try:
-        with urllib.request.urlopen(req, timeout=timeout) as resp:  # noqa: S310 - https or loopback only (JevHttpProvider)
+        with _OPENER.open(req, timeout=timeout) as resp:
             return int(resp.status), resp.read()
     except urllib.error.HTTPError as exc:
         return int(exc.code), b""
@@ -177,7 +220,7 @@ class JevHttpProvider:
                  base_url: str = JEV_BASE_URL, usd_per_call: float | None = None,
                  min_confidence: float = DEFAULT_MIN_CONFIDENCE, timeout_s: float = DEFAULT_TIMEOUT_S,
                  resolver: Any = None, poster: Poster | None = None) -> None:
-        if not base_url.startswith(("https://", "http://127.0.0.1", "http://localhost")):
+        if not allowed_base_url(base_url):
             raise ValueError("Jev base_url must be https (plain http only on loopback, for tests)")
         self.secret_ref, self.consent, self.model = secret_ref, consent, model
         self.base_url = base_url.rstrip("/")

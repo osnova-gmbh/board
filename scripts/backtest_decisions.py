@@ -375,7 +375,7 @@ def build_arms(names: list[str], args: argparse.Namespace) -> dict[str, Arm]:
 
 
 def _settings_block(dm: Any) -> dict[str, Any]:
-    path = pathlib.Path(os.environ.get("BOARD_SETTINGS_FILE") or (ROOT / "board-settings.json"))
+    path = pathlib.Path(os.environ.get("BOARD_SETTINGS") or (ROOT / "board-settings.json"))
     try:
         raw = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, ValueError):
