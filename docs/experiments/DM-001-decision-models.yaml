@@ -1,0 +1,19 @@
+id: DM-001
+title: Fast decision model (Jev) against the logged decision engine on history
+parent: none
+mode: replay
+hypothesis: Jev picks the same engine kind as the logged Sonnet decision engine on at least 80% of the last 100 decisions and keeps escalation accuracy at or above 90%, at a cost ratio of 20x or more
+factor: {decision: decision_model}
+arms:
+  control: {decision_model: logged}
+  jev: {decision_model: jev}
+workload: {replay: scripts/backtest_decisions.py, args: ["--arms", "logged,jev", "--last", "100"]}
+unit: engine decision
+primary: exact agreement with the logged engine decision
+guardrails: [escalation accuracy, latency p95, cost ratio]
+rule: confirmed if agreement >= 0.8 and escalation accuracy >= 0.9; refuted if agreement < 0.65; invalid if the candidate answered nothing (no consent or key); else inconclusive
+sample: last 100 logged engine decisions of the board's data folder, read-only
+treatment_check: replay script exit 0 with a one-line JSON summary; the jev arm needs decision_model.consent true (or BOARD_DECISION_MODEL_CONSENT=1) and a TYPESAFE_API_KEY secret reference
+budget: {usd: 1, window_share: 0.0, gh_calls: 0, boards: 1, hours: 1}
+where: local
+status: proposed

@@ -13,6 +13,9 @@ from . import (brakes, buttons, config, decider, events, grants, limits, orders,
 from . import holds, pr_replacements, startwhen
 from . import assessments, classifier, followups
 from . import waits as thread_waits
+from . import decision_models
+from .decision_models import (DecisionModelProvider as DecisionModelProvider, DecisionRequest as DecisionRequest,
+                              DecisionResult as DecisionResult)
 from .shapes import Thread, Message, Summary, Decision, Option
 
 # ---- The decision engine ----------------------------------------------------------------------------------------
@@ -3864,3 +3867,18 @@ def recorded_lines(t: Thread | dict[str, Any] | None, req: dict[str, Any] | None
             "kind counts. A supervisor's yes never covers a kind only the user decides, and a change to production "
             "only carries on the user's own yes to that very kind on this thread. Money, real people and keys are "
             "asked step by step.", ""]
+
+
+# ---- Pluggable fast decision models (opt-in) ----------------------------------------------------------------------
+# The engine above stays the one that decides. A DecisionModelProvider (board/decision_models.py: TypeSafe Jev over
+# HTTP, or a cogit.plugins decision package) answers the same choice of engine kinds fast and cheaply; it is measured
+# by scripts/backtest_decisions.py and the experiment engine before anything routes live decisions to it.
+def decision_model(settings: dict[str, Any] | None = None) -> DecisionModelProvider | None:
+    """The opt-in decision model from board-settings.json "decision_model" ({"enabled": true, "backend": "jev" or
+    "cogit", ...}); None, the default, means the decision engine alone decides."""
+    return decision_models.configured_provider(settings)
+
+
+def model_opinion(provider: DecisionModelProvider, situation: Any) -> DecisionResult:
+    """One provider's choice among the engine's kinds for a situation (read-only: nothing is logged or carried out)."""
+    return provider.decide(DecisionRequest(situation=situation))
