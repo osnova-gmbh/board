@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import contextlib
 import dataclasses
+import importlib
 import importlib.metadata
 import importlib.util
 import inspect
@@ -1630,6 +1631,70 @@ def remove_plugin(
     return {"id": plugin_id, "removed": True, "path": str(dest)}
 
 
+# ---- lazy built-ins ---------------------------------------------------------------------------------------------------
+
+EXPERIMENTS_MANIFEST = PluginManifest(
+    id="experiments",
+    name="Experiments",
+    version="1.0.0",
+    description="Operational experimentation: hypotheses, model/task setups, trajectories and comparison metrics",
+    default_enabled=False,
+    tick_interval_s=3600.0,
+    capabilities=("experiments.hypotheses", "experiments.setups", "experiments.trajectories", "experiments.compare"),
+    source="builtin",
+)
+
+
+class LazyBuiltinPlugin:
+    """Registry stand-in for a built-in plugin whose module is imported only when it is first really used.
+
+    The manifest is static, so listing, toggling and describing a disabled plugin never imports its module; status and
+    card answer from a light placeholder until the plugin has started or run an action.
+    """
+
+    def __init__(self, manifest: PluginManifest, module: str, attr: str) -> None:
+        self.manifest = manifest
+        self._module, self._attr = module, attr
+        self._impl: BoardPlugin | None = None
+        self._lock = threading.Lock()
+
+    @property
+    def loaded(self) -> bool:
+        return self._impl is not None
+
+    def _load(self) -> BoardPlugin:
+        impl = self._impl
+        if impl is not None:
+            return impl
+        with self._lock:                          # one-time local import; no network or subprocess work
+            if self._impl is None:
+                mod = importlib.import_module(self._module, package=__package__)
+                self._impl = getattr(mod, self._attr)()
+            return self._impl
+
+    def start(self, ctx: PluginContext) -> None:
+        self._load().start(ctx)
+
+    def stop(self, ctx: PluginContext) -> None:
+        if self._impl is not None:
+            self._impl.stop(ctx)
+
+    def tick(self, ctx: PluginContext, now: float) -> dict[str, Any]:
+        return self._load().tick(ctx, now) if self._impl is not None else {"ok": True, "loaded": False}
+
+    def status(self, ctx: PluginContext) -> dict[str, Any]:
+        return self._impl.status(ctx) if self._impl is not None else {"ok": True, "loaded": False}
+
+    def card(self, ctx: PluginContext) -> dict[str, Any] | None:
+        if self._impl is not None:
+            return self._impl.card(ctx)
+        return {"pluginId": self.manifest.id, "title": self.manifest.name, "status": "ok",
+                "headline": "not loaded until first use", "details": [], "metrics": {}, "actions": []}
+
+    def handle_action(self, ctx: PluginContext, action: str, params: Mapping[str, Any]) -> dict[str, Any]:
+        return self._load().handle_action(ctx, action, params)
+
+
 # ---- default module-level registry & builtin wiring -----------------------------------------------------------------
 
 REGISTRY = PluginRegistry()
@@ -1653,6 +1718,8 @@ def ensure_builtins_registered(registry: PluginRegistry | None = None) -> list[s
             target.register(StorageManagerPlugin())
         if target.get(MorningReportPlugin.manifest.id) is None:
             target.register(MorningReportPlugin())
+        if target.get(EXPERIMENTS_MANIFEST.id) is None:
+            target.register(LazyBuiltinPlugin(EXPERIMENTS_MANIFEST, ".plugins_builtin.experiments_plugin", "ExperimentsPlugin"))
         if target is REGISTRY:
             _builtins_loaded = True
             try:
