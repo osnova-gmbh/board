@@ -509,7 +509,7 @@ class RemainingPaths(Base):
         self.assertEqual(app.redecide_cut_off(), [])
         self.assertEqual(self.t["needs"], "")
         self.assertIn("restart-note-dropped", [d["decision"] for d in self.decisions()])
-        store_src = pathlib.Path(store.__file__).read_text(encoding="utf-8")
+        store_src = (pathlib.Path(store.__file__).parent / "core.py").read_text(encoding="utf-8")
         self.assertNotIn('"the board restarted while the engine was deciding: pick the next step"', store_src)
 
     def test_a_wait_on_something_outside_the_board_asks_nobody(self):

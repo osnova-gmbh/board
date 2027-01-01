@@ -516,17 +516,17 @@ def test_discovery_propagates_generic_symbol_put_to_http_route_callers() -> None
 
 
 def test_discovery_derives_ui_impact_from_module_graph_across_server_ui_modules() -> None:
-    senders_lines = (ROOT / "board" / "senders.py").read_text(encoding="utf-8").splitlines()
+    senders_lines = (ROOT / "board" / "store" / "senders.py").read_text(encoding="utf-8").splitlines()
     internal_line = next(i for i, line in enumerate(senders_lines, 1) if '"decision-engine"' in line)
     senders_diff = (
-        "diff --git a/board/senders.py b/board/senders.py\n"
-        "--- a/board/senders.py\n"
-        "+++ b/board/senders.py\n"
+        "diff --git a/board/store/senders.py b/board/store/senders.py\n"
+        "--- a/board/store/senders.py\n"
+        "+++ b/board/store/senders.py\n"
         f"@@ -{internal_line},1 +{internal_line},1 @@ def internal(m):\n"
         '-        return "decision-engine"\n'
         '+        return "board"\n'
     )
-    res_senders = pre_pr_check.discover_affected_tests(ROOT, "HEAD", changed=["board/senders.py"], diff=senders_diff)
+    res_senders = pre_pr_check.discover_affected_tests(ROOT, "HEAD", changed=["board/store/senders.py"], diff=senders_diff)
     assert res_senders.ui_changed is True
     assert "tests/browser/test_senders.py" in res_senders.browser_tests
     assert "internal" in res_senders.symbols
@@ -633,17 +633,17 @@ def test_browser_tests_fail_closed_when_playwright_unavailable(tmp_path: pathlib
 
 def test_discovery_ranks_exact_symbol_callers_ahead_of_broad_module_imports() -> None:
     assert pre_pr_check.DEFAULT_MAX_TESTS == 0
-    store_lines = (ROOT / "board" / "store.py").read_text(encoding="utf-8").splitlines()
+    store_lines = (ROOT / "board" / "store" / "core.py").read_text(encoding="utf-8").splitlines()
     fault_line = next(i for i, line in enumerate(store_lines, 1) if "return copy.deepcopy(save_fault)" in line)
     diff = (
-        "diff --git a/board/store.py b/board/store.py\n"
-        "--- a/board/store.py\n"
-        "+++ b/board/store.py\n"
+        "diff --git a/board/store/core.py b/board/store/core.py\n"
+        "--- a/board/store/core.py\n"
+        "+++ b/board/store/core.py\n"
         f"@@ -{fault_line},1 +{fault_line},1 @@ def save_fault_view():\n"
         "-        return copy.deepcopy(save_fault) if save_fault else {}\n"
         "+        return {}\n"
     )
-    res = pre_pr_check.discover_affected_tests(ROOT, "HEAD", changed=["board/store.py"], diff=diff)
+    res = pre_pr_check.discover_affected_tests(ROOT, "HEAD", changed=["board/store/core.py"], diff=diff)
     assert "save_fault_view" in res.symbols
     assert "/api/update" in res.routes
     assert "tests/test_writer_lock_health.py" in res.test_files
