@@ -124,6 +124,21 @@ class Layers(unittest.TestCase):
                         f"board/plugins_builtin/{p.name} must not import surface module {imp}",
                     )
 
+    def test_fleet_subsystem_loads_only_through_its_plugin(self):
+        """Federation and fleet provisioning are one lazy plugin (board/plugins_builtin/fleet_plugin.py): no module
+        outside them imports one at module level, and the plugin itself imports none of them at any level."""
+        fleet = set(FLEET_MODULES)
+        for m in modules():
+            if m in fleet:
+                continue
+            self.assertEqual(module_imports(BOARD / f"{m}.py") & fleet, set(),
+                             f"{m} imports the fleet at module level: reach it through fleet_plugin, inside a function")
+        plugin = BOARD / "plugins_builtin" / "fleet_plugin.py"
+        self.assertEqual(any_board_imports_in_package(plugin) & fleet, set())
+        self.assertEqual(module_imports_in_package(plugin), {"config", "plugins"})
+        for p in sorted((BOARD / "experiments").glob("*.py")):
+            self.assertEqual(any_board_imports_in_package(p) & (fleet | {"plugins_builtin"}), set(), p.name)
+
     def test_experiments_package_stays_below_orchestration_and_surface(self):
         pkg = BOARD / "experiments"
         self.assertTrue(pkg.is_dir(), "missing board/experiments package")
@@ -140,6 +155,8 @@ class Layers(unittest.TestCase):
                     )
 
 
+FLEET_MODULES = ("federation", "federation_crypto", "federation_http", "federation_transport", "fleet", "fleet_autoscale",
+                 "fleet_lifecycle")
 PURE_ENGINE_MODULES = ("caps", "cloudreceipts", "codex_paths", "events", "gate", "git", "handover", "host", "limits", "pricing", "quota",
                        "text", "usage", "wording")
 
