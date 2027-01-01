@@ -2804,7 +2804,7 @@
     const msgs=Array.isArray(c.messages)?c.messages:[];
     const ico='<svg class="sc-ico" viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="6"/><circle cx="8" cy="8" r="2" fill="currentColor" stroke="none"/></svg>';
     const body=msgs.length?msgs.map(m=>`<div class="message ${m.role==="user"?"user":"super"} super-turn"><span class="who">${m.role==="user"?"you":"super"}${esc(whenSuffix(m.at))}</span>${esc(m.text||"")}</div>`).join("")
-      :`<div class="screen welcome"><div class="sc-h">${ico}<span>welcome to Super</span></div><p>i sit above every orchestrator, keep their chatter out of your way and bring you only what needs your decision.</p><p class="sc-now">ask for status, say spawn 3 cloud orchestrators, settle routine, or task: … to hand work to ORCH.</p></div>`;
+      :`<div class="screen welcome super-welcome"><div class="sc-h">${ico}<span>welcome to Super</span></div><p>i sit above every orchestrator, keep their chatter out of your way and bring you only what needs your decision.</p><p class="sc-now">ask for status, say spawn 3 cloud orchestrators, settle routine, or task: … to hand work to ORCH.</p></div>`;
     const html=head+alerts+`<div class="super-chat" id="super-chat">${body}</div>`+(superChatBusy&&!superChat?`<div class="older">loading Super…</div>`:"");
     if(!force&&html===superDrawn&&conv.childElementCount) return;
     superDrawn=html; conv.innerHTML=html; conv.scrollTop=conv.scrollHeight;
@@ -3186,7 +3186,10 @@
   function scrRender(force){
     const box=$("screens"), feed=$("scr-feed"); if(!box||!feed) return;
     const on=view==="screens"; box.hidden=!on; $("scr-actions").hidden=!on; document.body.classList.toggle("in-screens",on);
-    { const foot=$("panel-foot"), home=on?document.querySelector(".panel"):$("rchat"); if(foot&&home&&foot.parentElement!==home) home.appendChild(foot);
+    // the status line and the text box go with the cards into the left panel, and back to the right canvas after
+    { const foot=$("panel-foot"), sub=$("p-sub"), home=on?document.querySelector(".panel"):$("rchat");
+      if(foot&&home&&foot.parentElement!==home) home.appendChild(foot);
+      if(sub&&home&&sub.parentElement!==home){ if(on) home.insertBefore(sub,$("screens")); else home.insertBefore(sub,$("conv")); }
       const sp=$("super-pane"); if(sp) sp.hidden=on; renderRchat(); }
     // the panel's own key: an icon, always called "screens"; pressed while the screens show
     { const sw=$("panel-view"); if(sw){ sw.setAttribute("aria-pressed",String(on)); sw.dataset.view=on?"chat":"screens"; } }
@@ -3267,7 +3270,7 @@
     finally{ scrPending.delete(key); scrActions(scrIndex()); } }
   function setView(v){ view=v==="screens"?"screens":"chat"; try{ localStorage.setItem(VIEW_KEY,view); }catch(e){} scrFresh=true;
     if(view==="screens"){ scrPin=sel&&!isOrch(S.threads[sel])?sel:null; scrRender(true); const f=$("scr-feed"); if(f) f.focus({preventScroll:true}); }
-    else { scrRender(true); convSel=null; renderPanel(); } }   // back in the chat: it opens at the latest answer
+    else { if(sel&&S.threads[sel]) openRchat(sel); scrRender(true); convSel=null; renderPanel(); } }   // back in the chat: the card's thread opens on the right, at its latest answer
   // left and right: one card, clamped to the deck; home and end: the first and the last card;
   // enter: the preselected button
   function scrStep(d,key){ const f=$("scr-feed"); if(!f) return; scrActions(scrIndex());
