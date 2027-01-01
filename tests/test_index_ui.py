@@ -1951,6 +1951,23 @@ class CompareView(unittest.TestCase):
 
 
 @unittest.skipUnless(NODE, "node is not installed")
+class CanvasApps(unittest.TestCase):
+    """Every bridge item is a canvas app; a deep link (#app/<app>/<tab> or #<app>/<tab>) names the app and its tab."""
+
+    def test_deep_app_links_name_an_app_and_a_tab(self):
+        body = func("appLink") + ("console.log(JSON.stringify(['app/stats/morning-report','settings/appearance','app/boards/all',"
+                                  "'app/threads/needs','APP/Stats','app/stats/','T42','app/nope/x','','app/settings/a/b'].map(appLink)));")
+        self.assertEqual(run(body), [{"app": "stats", "tab": "morning-report"}, {"app": "settings", "tab": "appearance"},
+                                     {"app": "boards", "tab": "all"}, {"app": "threads", "tab": "needs"},
+                                     {"app": "stats", "tab": ""}, {"app": "stats", "tab": ""}, None, None, None, None])
+
+    def test_every_tab_name_resolves_to_its_own_tab(self):
+        tabs = run(const("THREAD_TABS") + "console.log(JSON.stringify(['needs','needs-you','need','working','all','x'].map(t=>THREAD_TABS[t]||null)));")
+        self.assertEqual(tabs, ["need", "need", "need", "working", "all", None])
+        self.assertIn('const SETTINGS_TABS={general:["settings-decisions","settings-board"],engines:["settings-runs","settings-reviews","settings-limits"],', PAGE)
+
+
+@unittest.skipUnless(NODE, "node is not installed")
 class Dashboard(unittest.TestCase):
     """The stats page: 7-day metrics on top, then agent runs as stacked bars per hour or day with filters, read from
     GET /api/stats."""
