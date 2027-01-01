@@ -540,6 +540,12 @@ tr.in-batch-last + tr td{padding-top:20px}
 /* dashboard: threads and agent runs over time (static/board.js, "dashboard") */
 body.in-dash .table-container,body.in-dash .table-footer,body.in-dash .tab-note{display:none}
 .dash[hidden]{display:none}
+.dash-tabs{display:flex;gap:6px;margin-bottom:12px}
+.dash-tabs .dash-chip[aria-selected="true"]{background:var(--green);border-color:var(--green-dark);color:#fff}
+.dash-report[hidden],.dash-body[hidden]{display:none}
+/* the morning report opened by a deep link (#app/stats/morning-report): the same report, inline in the stats canvas */
+.dash-report dialog.mr{position:static;display:block;inset:auto;transform:none;width:auto;max-width:none;max-height:none;margin:0;box-shadow:none;z-index:auto}
+.dash-report dialog.mr #mr-close{display:none}
 .dash{border-top:1px solid var(--rule);background:var(--table);padding:14px 16px 18px}
 .dash-head{display:flex;flex-wrap:wrap;align-items:center;gap:10px;margin-bottom:12px}
 .dash-per{display:flex;gap:6px}

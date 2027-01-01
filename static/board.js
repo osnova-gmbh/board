@@ -2599,7 +2599,7 @@
   function revealPhonePanel(behavior="auto"){
     if(matchMedia("(max-width:820px)").matches) document.querySelector(".panel").scrollIntoView({block:"start",behavior});
   }
-  function goHash(){ const h=hashThread(); if(h&&(S.threads[h]||(/^(?:T\d+|[a-f0-9-]{36})$/i.test(h)&&S.tabCounts))){ selectThread(h); revealPhonePanel(); } }
+  function goHash(){ if(location.hash.startsWith("#app/")){ openDeepLink(location.hash); return; } const h=hashThread(); if(h&&(S.threads[h]||(/^(?:T\d+|[a-f0-9-]{36})$/i.test(h)&&S.tabCounts))){ selectThread(h); revealPhonePanel(); } }
   window.addEventListener("hashchange",goHash);
 
   document.addEventListener("click",e=>{ const g=e.target.closest("[data-goto]"); if(!g) return; e.preventDefault(); if(S.threads[g.dataset.goto]){ selectThread(g.dataset.goto); } });
@@ -2627,6 +2627,7 @@
       try{ await scrPost(tid,"/api/stop",{thread:tid},SLOW_WAIT); status(tid+": stopping. it ends its turn first."); }catch(err){ stopAsked.delete(tid); renderTable(); status(err.message,true); } return; }
     const ap=e.target.closest("[data-act-perm]"); if(ap){ e.stopPropagation(); ap.disabled=true; try{ await scrPost(ap.closest("[data-t]")?.dataset.t,"/api/permission",{id:ap.dataset.actPerm,allow:ap.dataset.allow==="1",always:false}); }catch(err){ ap.disabled=false; status(err.message,true); } return; }
     const ao=e.target.closest("[data-act-opt]"); if(ao){ e.stopPropagation(); const t=S.threads[ao.dataset.thread]; const o=t&&(t.options||[])[+ao.dataset.actOpt]; if(!o) return;
+      if(o.deep_link){ followDeepLink(o); return; }
       if(sel!==t.id){ selectThread(t.id); } sendOpt(t.id,o.text||o.label); return; }
     // "decide again" on a waiting row or under an open thread's answer; an older server has no /api/redecide (404)
     const rd=e.target.closest("[data-redecide]"); if(rd){ e.stopPropagation(); const id=rd.dataset.redecide; rd.disabled=true;
@@ -2645,6 +2646,7 @@
     const qb=e.target.closest(".quick .button"); if(qb&&(qb.dataset.i!=null||qb.dataset.oi!=null)){ const t=S.threads[sel]; if(!t) return;
       const m=qb.dataset.oi!=null&&msgById(qb.dataset.mid);
       const o=qb.dataset.oi!=null ? m&&(m.options||[])[+qb.dataset.oi] : (t.options||[])[+qb.dataset.i];
+      if(o&&o.deep_link){ followDeepLink(o); return; }
       if(o) sendOpt(t.id,o.text||o.label); return; }
     const ol=e.target.closest("[data-older]"); if(ol){ loadOlder(ol.dataset.older,ol); return; }
     const dx=e.target.closest("[data-dismiss]"); if(dx){ dismissed.add(dx.dataset.dismiss); saveDismissed(); renderPanel(); return; }
@@ -3054,7 +3056,7 @@
       // message on the card and is never preselected: its short label alone could hide what it sends
       (t.options||[]).forEach((o,i)=>{ if(dropOpt(t,o)||hide.has(i)) return; const mk=optMark(t.id,o.text||o.label);
         const risky=DESTRUCTIVE.test((o.label||"")+" "+(o.text||"")); if((risky||o.gen)&&!mk) warn.push(`“${o.label}” sends: ${o.text||o.label}`);
-        acts.push({grants:o.grants, label:(mk?mk+" ":"")+o.label, title:o.text||o.label, primary:!!o.rec&&!t.complete&&!mk&&!risky&&!o.gen, off:!onBoard||!!mk, path:"/api/send", body:{thread:t.id,text:o.text||o.label,by:"you",via:"button"}}); });
+        acts.push({grants:o.grants, label:(mk?mk+" ":"")+o.label, title:o.text||o.label, primary:!!o.rec&&!t.complete&&!mk&&!risky&&!o.gen, off:!onBoard||!!mk, path:"/api/send", body:{thread:t.id,text:o.text||o.label,by:"you",via:"button"}, deep:o.deep_link?o:null}); });
       // a cloud task's question: no "continue" (the server refuses it), the chat takes the written answer
       if(!acts.length&&onBoard&&!base.orch&&!t.startWhen&&!t.held&&!cloudAsks(t)&&(tab!=="waiting"||(!onHold(t)&&!t.complete))) acts.push({label:"continue", primary:tab!=="waiting", path:"/api/continue", body:{thread:t.id}}); }
     // "open the chat" only when the card has no other button: the thread's id at the card's top already opens it
@@ -3241,6 +3243,7 @@
     const s=scrList.find(x=>x.key===key); if(!s) return false;
     const a=k>=0 ? s.acts[k] : {path:"/api/send",body:{thread:s.tid,text,by:"you",via:"typed"}}; if(!a||a.off) return false;
     if(a.local==="chat"){ selectThread(s.tid); setView("chat"); return true; }
+    if(a.deep){ followDeepLink(a.deep); return true; }
     if(s.state!=="open") return false;
     if(scrPending.has(key)) return false;
     scrPending.add(key); scrActions(scrIndex());
@@ -3804,6 +3807,7 @@ ${note}${d.scorecard?"</details>":""}
     catch(e){ if(seq===dashSeq) box.innerHTML=`<div class="empty"><strong>couldn't load the numbers</strong><p>${esc(e.message||String(e))}</p></div>`; }
     finally{ if(seq===dashSeq) box.removeAttribute("aria-busy"); } }
   function dashShow(on){ dashOn=!!on; const s=$("dash"), b=$("dash-open"); if(!s) return;
+    if(!dashOn){ if(location.hash.startsWith("#app/")) history.replaceState(null,"",sel?"#"+sel:location.pathname+location.search); if(typeof mrInline==="function") mrInline(false); }
     s.hidden=!dashOn; document.body.classList.toggle("in-dash",dashOn);
     mainView=dashOn?"stats":(mainView==="stats"?"threads":mainView); syncView();
     dashKeep();
@@ -3883,6 +3887,23 @@ ${note}${d.scorecard?"</details>":""}
           status(`board "${name}": setup thread ${j.thread||j.id||""} started`.trim(),false); }
         catch(err){ say(err.message,true); } finally{ making=false; go.disabled=false; } };
     } }
+  // ---- deep app links: a button may carry deep_link "#app/<app>/<tab>" (board/processes.py). its click opens that app and
+  // tab in place (no pop-up, no reply sent) and acks the process's run, which settles its thread until the next run.
+  // the same link typed or pasted into the address opens it too (goHash). apps: stats (tabs: overview, morning-report)
+  var dashTab="", mrInline=null;   // var: dashShow (above) may run before this line
+  const DASH_TABS=["","morning-report"];
+  function dashSetTab(tab){ dashTab=DASH_TABS.includes(tab)?tab:"";
+    document.querySelectorAll("[data-dash-tab]").forEach(b=>b.setAttribute("aria-selected",String(b.dataset.dashTab===dashTab)));
+    const rep=$("dash-report"), body=$("dash-body"); if(rep) rep.hidden=dashTab!=="morning-report"; if(body) body.hidden=dashTab==="morning-report";
+    if(typeof mrInline==="function") mrInline(dashTab==="morning-report");
+    if(dashOn) history.replaceState(null,"",dashTab?"#app/stats/"+dashTab:(sel?"#"+sel:location.pathname+location.search)); }
+  function openDeepLink(href){ const m=/^#app\/([a-z0-9][a-z0-9-]*)(?:\/([a-z0-9][a-z0-9-]*))?$/.exec(href||""); if(!m) return false;
+    if(m[1]!=="stats"){ status("this board has no app "+m[1],true); return false; }
+    if(!dashOn) dashShow(true);
+    dashSetTab(m[2]||""); history.replaceState(null,"",href); return true; }
+  function followDeepLink(o){ if(!openDeepLink(o.deep_link)) return;
+    if(o.process) post("/api/processes/"+encodeURIComponent(o.process)+"/ack",{}).catch(err=>status(err.message,true)); }
+  { const s=$("dash"); if(s) s.addEventListener("click",e=>{ const t=e.target.closest("[data-dash-tab]"); if(t) dashSetTab(t.dataset.dashTab); }); }
   // the board page reloads itself when static/index.html, board.js or board.css changes, so an open tab never runs old code.
   // it waits while you're typing, editing a waiting message, selecting text, using the right-click menu or the "who decides" panel.
   let pageSig=null, noPageSig=false;
@@ -3992,7 +4013,11 @@ ${note}${d.scorecard?"</details>":""}
       finally{ mrBusy=false; $("mr-refresh").disabled=false; }
     }
     if(dlg&&open){
-      open.addEventListener("click",()=>{ if(!dlg.open) dlg.showModal(); mrLoad(false); });
+      // inline: the report moves into the stats canvas's morning report tab (a deep link), shown in place, not modal
+      mrInline=on=>{ const host=$("dash-report"); if(!host) return;
+        if(on){ if(dlg.parentElement!==host){ if(dlg.open) dlg.close(); host.append(dlg); } if(!dlg.open) dlg.show(); mrLoad(false); }
+        else if(dlg.parentElement===host){ dlg.close(); document.body.append(dlg); } };
+      open.addEventListener("click",()=>{ if(dlg.parentElement===$("dash-report")){ mrLoad(false); return; } if(!dlg.open) dlg.showModal(); mrLoad(false); });
       $("mr-close").addEventListener("click",()=>dlg.close());
       $("mr-refresh").addEventListener("click",()=>mrLoad(true));
       dlg.addEventListener("click",async e=>{
@@ -4024,5 +4049,6 @@ ${note}${d.scorecard?"</details>":""}
   let checkPageBusy=false;
   checkPage(); setInterval(checkPage,4000);
   const newsTimer=setInterval(()=>{ if(connected) showNews(); },3000);
+  if(location.hash.startsWith("#app/")) openDeepLink(location.hash);
   connect(); tick();
 })();
