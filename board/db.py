@@ -2629,6 +2629,12 @@ class SqliteBoardStore:
             "updated_at": str(row[12] or ""),
         }
 
+    def federation_target(self, request_id: str) -> str:
+        with self._connection() as con:
+            row = con.execute("SELECT target_board FROM outbox WHERE request_id=? AND delivery_id LIKE 'obx-%'",
+                              (request_id,)).fetchone()
+            return str(row[0]) if row else ""
+
     def enqueue_outbox(
         self,
         target_board: str,
@@ -2669,6 +2675,11 @@ class SqliteBoardStore:
                 if str(existing[5] or "") != digest:
                     raise IdempotencyConflict(request_id)
                 return self._row_to_outbox(existing)
+            # Master API ids span targets. BEGIN IMMEDIATE serializes competing placements even across processes.
+            if request_id.startswith("fleet:") and con.execute(
+                "SELECT 1 FROM outbox WHERE request_id=? AND delivery_id LIKE 'obx-%'", (request_id,)
+            ).fetchone():
+                raise IdempotencyConflict(request_id)
             seq = self._next_kv_seq(con, "@outbox_seq")
             delivery_id = f"obx-{seq:016d}-{uuid.uuid4().hex[:8]}"
             con.execute(
@@ -3142,7 +3153,20 @@ class SqliteBoardStore:
             change_seq: int | None = None
             mutation: dict[str, Any] | None = None
 
-            if op == "thread.create":
+            if op in ("thread.steer", "thread.cancel"):
+                if not row:
+                    raise KeyError(thread_id)
+                owner = json.loads(row[1])
+                if thread_id == "ORCH" or owner.get("createdByFederation") != principal_id or not owner.get("cloud"):
+                    raise PermissionError("only the placing principal may control a federated cloud thread")
+                if op == "thread.steer":
+                    payload = {"text": payload.get("text")}
+
+            if op in ("thread.create", "thread.dispatch"):
+                if op == "thread.dispatch":
+                    payload = {"thread": {"title": payload.get("title", ""), "cloud": True,
+                                          **({"engine": payload["engine"]} if payload.get("engine") else {})},
+                               "text": payload.get("text")}
                 if thread_id == "ORCH":
                     raise PermissionError("cannot create reserved ORCH thread remotely")
                 if row is not None:
@@ -3234,7 +3258,12 @@ class SqliteBoardStore:
                 )
                 change_seq = self._emit_change_in_tx(con, thread_id, new_rev, "thread.summary", summary, coalesce=True, created_at=stamp)
                 mutation = {"op": op, "thread_id": thread_id, "thread": body}
-            elif op == "thread.send":
+            # Dispatch commits creation, the initial queue entry and one inbox receipt together.
+            if op == "thread.dispatch":
+                row = (new_rev, canonical(body), uid, thread_id)
+                actual_rev = new_rev
+                payload = {"text": payload.get("text")}
+            if op in ("thread.send", "thread.steer", "thread.dispatch"):
                 if row is None:
                     raise KeyError(f"thread not found: {thread_id}")
                 disallowed = sorted(k for k in payload if k not in REMOTE_SEND_FIELDS)
@@ -3316,7 +3345,9 @@ class SqliteBoardStore:
                     coalesce=True, created_at=stamp,
                 )
                 mutation = {"op": op, "thread_id": thread_id, "deleted": True}
-            elif op == "command.noop":
+            elif op == "thread.cancel":
+                mutation = {"op": op, "thread_id": thread_id, "principal": principal_id}
+            elif op in ("command.noop", "thread.create", "thread.update", "thread.status"):
                 pass
             else:
                 raise ValueError(f"unsupported remote operation: {op}")
@@ -4080,6 +4111,12 @@ def thread_rollup_summary(
         "last_message_at": str(last_message_at or ""),
         "updated_at": utc_stamp(body.get("updatedAt") or body.get("updated")),
     }
+    pr = body.get("pr")
+    if isinstance(pr, dict):
+        summary["pr"] = {k: v for k, v in pr.items() if k in ("repo", "number", "state", "url", "head")
+                         and isinstance(v, (str, int)) and len(str(v)) <= 300}
+    if (body.get("hold") or {}).get("stop"):
+        summary["stopped"] = True
     if quota is not None:
         summary["quota"] = quota
     return summary

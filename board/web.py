@@ -1121,6 +1121,13 @@ class H(BaseHTTPRequestHandler):
             return self._json(200, capabilities.catalog_view())
         elif self.path in ("/api/run-settings", "/api/settings"):
             self._json(200, runsettings.describe())
+        elif match := re.fullmatch(r"/api/federation/peers/([^/]+)/threads", url.path):
+            from . import federation
+            view = federation.fleet_view()
+            peer = match[1]
+            if not any(n["board"] == peer and not n["self"] for n in view["nodes"]):
+                return self._json(404, {"error": "unknown peer"})
+            return self._json(200, {"board": peer, "threads": [r for r in view["threads"] if r["board"] == peer]})
         elif self.path == "/api/fleet/threads":
             # a master's nodes and their threads, read-only, from its own mirror (board/federation.py)
             from . import federation
@@ -1966,6 +1973,36 @@ class H(BaseHTTPRequestHandler):
         threading.Thread(target=_launch, daemon=True, name=f"federation-run-{tid}").start()
         return self._json(200, {"ok": True, "released": len(held)})
 
+    def _federation_command(self, path: str, body: dict[str, Any]) -> None:
+        from . import federation
+        match = re.fullmatch(r"/api/federation/peers/([^/]+)/threads(?:/([^/]+)/(steer|cancel|force-stop))?", path)
+        if not match and path != "/api/federation/dispatch":
+            return self._json(404, {"error": "unknown federation route"})
+        try:
+            node = match[1] if match else _str_field(body, "peer") or _str_field(body, "board")
+            tid = match[2] if match else ""
+            action = match[3] if match else ""
+            op = "thread.dispatch" if not action else "thread.steer" if action == "steer" else "thread.cancel"
+            data = {}
+            if op != "thread.cancel":
+                text = _str_field(body, "text") or _str_field(body, "first_message")
+                if not text.strip():
+                    raise ValueError("message required")
+                data["text"] = text
+                if op == "thread.dispatch":
+                    data["title"] = (_str_field(body, "title") or threads.title_from(text))[:200]
+                    engine = _str_field(body, "engine")
+                    if engine:
+                        if engine not in (CLAUDE, CODEX, ANTIGRAVITY):
+                            raise ValueError("unknown cloud engine")
+                        data["engine"] = engine
+            result = federation.queue_remote(op, _str_field(body, "request_id"), node, tid, data)
+        except ValueError as exc:
+            return self._json(400, {"error": str(exc)})
+        except federation.PlacementError as exc:
+            return self._json(409, {"error": str(exc)})
+        return self._json(202, result)
+
     def _place(self, body):
         """POST /api/threads/place {board, first_message, title?, engine?}: the new-thread form's "runs on" choice of
         one of this master's nodes (board/federation.py). The thread is made on that board, runs in its cloud, and is
@@ -2329,6 +2366,10 @@ class H(BaseHTTPRequestHandler):
             return self._json(400, {"error": "bad request"})
         if not isinstance(body, dict):
             return self._json(400, {"error": "bad request"})
+        if path_only.startswith("/api/federation/"):
+            if remote or not self._authed or not self._browser():
+                return self._json(403, {"error": "only the board page may dispatch"})
+            return self._federation_command(path_only, body)
         try:
             body = thread_ids.links(body, _aliases())
             thread_id = _str_field(body, "thread")

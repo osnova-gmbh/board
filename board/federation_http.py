@@ -114,6 +114,9 @@ GATEWAY_OPERATIONS = (
 OP_ROLES: dict[str, frozenset[str]] = {
     "command.noop": CONTROL_ROLES,
     "thread.create": CONTROL_ROLES,
+    "thread.dispatch": frozenset({"master", "owner"}),
+    "thread.steer": frozenset({"master", "owner"}),
+    "thread.cancel": frozenset({"master", "owner"}),
     "thread.update": CONTROL_ROLES,
     "thread.status": CONTROL_ROLES,
     "thread.send": CONTROL_ROLES,
@@ -381,7 +384,7 @@ class RemoteFederationHandler(BaseHTTPRequestHandler):
                 expected_rev=expected_rev,
                 expires_at=expires_at,
                 create_defaults=(self.server.thread_defaults()
-                                 if op == "thread.create" and self.server.thread_defaults is not None else None),
+                                 if op in ("thread.create", "thread.dispatch") and self.server.thread_defaults is not None else None),
             )
         except db.RevisionConflict as exc:
             return 409, {
