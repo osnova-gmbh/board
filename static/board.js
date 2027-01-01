@@ -3924,7 +3924,7 @@ ${note}${d.scorecard?"</details>":""}
         sig=texts.map(sigOf).join("|"); }
       if(pageSig===null){ pageSig=sig; return; }
       if(sig===pageSig) return;
-      const busy=$("msg").value.trim()||$("q-edit")||ctx||selInConv()||settingsOn()||($("nt")||{}).open;
+      const busy=$("msg").value.trim()||$("q-edit")||ctx||selInConv()||($("who")||{}).hidden===false||($("nt")||{}).open;
       if(busy||(typeof pendingAtt!=="undefined"&&Object.values(pendingAtt).some(list=>list.length))
           ||(typeof sending!=="undefined"&&sending)||(typeof optOnWay!=="undefined"&&optOnWay.size)) return;
       if(sel) history.replaceState(null,"","#"+sel);   // come back to the same thread
