@@ -122,7 +122,7 @@
     <!-- fleet canvas: Option A tiles and collapsible orchestrator columns (static/board.js, "fleet canvas") -->
     <section class="fleet-canvas" id="fleet-canvas" hidden aria-label="fleet canvas"></section>
     <!-- stats: threads per day, their size, the decisions that reached the user, in place of the table (static/board.js, "stats") -->
-    <section class="dash" id="dash" hidden aria-label="stats"><div class="dash-body" id="dash-body" aria-live="polite"></div></section>
+    <section class="dash" id="dash" hidden aria-label="stats"><div class="dash-tabs" role="tablist" aria-label="stats views"><button type="button" class="dash-tab-btn" role="tab" data-dash-tab="overview" aria-selected="true">overview</button><button type="button" class="dash-tab-btn" role="tab" data-dash-tab="performance" aria-selected="false" tabindex="-1">performance</button><button type="button" class="dash-tab-btn" role="tab" data-dash-tab="latency" aria-selected="false" tabindex="-1">latency</button></div><div class="dash-body" id="dash-body" aria-live="polite"></div><div class="dash-body pf" id="dash-perf" hidden aria-live="polite"></div></section>
     <!-- boards: this board and its federated boards, left to right (static/board.js, "boards view") -->
     <section class="boards-view" id="boards-view" aria-label="boards"><div class="boards-row" id="boards-row"></div></section>
     <div class="table-container">

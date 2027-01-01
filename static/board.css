@@ -1320,3 +1320,27 @@ body:not([data-main-view="boards"]) :is(.boards-tabs,#boards-view,#new-board){di
   .frame.rchat-open{grid-template-columns:none}
   .rchat{position:static;height:calc(100dvh - 56px - var(--foot-h,150px));min-height:220px;margin-right:0;padding:14px 14px 8px}
 }
+/* stats tabs: performance and latency (static/board.js "performance and latency tabs"); the page's own variables, so light and dark follow */
+.dash-tabs{display:flex;gap:4px;margin:0 0 12px;border-bottom:1px solid var(--rule)}
+.dash-tab-btn{min-height:34px;padding:0 12px;border-bottom:2px solid transparent;color:var(--muted);font-size:13px}
+.dash-tab-btn:hover{color:var(--ink)}
+.dash-tab-btn[aria-selected="true"]{color:var(--ink);border-bottom-color:var(--green);font-weight:600}
+.pf{position:relative}
+.pf[hidden]{display:none}
+.pf .st-label{margin:14px 0 6px}
+.pf-tiles{display:grid;grid-template-columns:repeat(auto-fit,minmax(140px,1fr));gap:10px;margin:0 0 12px}
+.pf-svg{max-height:none}
+.pf-ok{fill:var(--chart-1,#3b5948)}
+.pf-bad{fill:var(--chart-2,#ad5c3a)}
+.pf-k-ok,.pf-k-bad{width:11px;height:11px;border-radius:2px;display:inline-block}
+.pf-k-ok{background:var(--chart-1,#3b5948)}
+.pf-k-bad{background:var(--chart-2,#ad5c3a)}
+.pf-p50,.pf-p95{fill:none;stroke-width:2}
+.pf-p50{stroke:var(--green)}
+.pf-p95{stroke:var(--orange)}
+.pf-p50-dot{fill:var(--green)}
+.pf-p95-dot{fill:var(--orange)}
+.pf-hit{fill:transparent;cursor:crosshair;outline:none}
+.pf-hit:hover,.pf-hit:focus-visible{fill:var(--wash);fill-opacity:.55;stroke:var(--line)}
+.pf-tip{position:absolute;z-index:5;max-width:min(360px,90%);padding:6px 9px;border:1px solid var(--line);border-radius:5px;background:var(--paper);color:var(--ink);font:12px var(--mono);pointer-events:none;box-shadow:0 2px 8px #0002;text-transform:none}
+.pf-tip[hidden]{display:none}

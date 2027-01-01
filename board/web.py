@@ -1204,6 +1204,17 @@ class H(BaseHTTPRequestHandler):
                 return self._json(200, tokenstats.report(filters={d: pq[d] for d in usage.DIMS if d in pq}))
             except Exception as e:
                 return self._json(500, {"error": f"couldn't count the tokens: {type(e).__name__}"})
+        elif url.path == "/api/stats/performance":
+            # the stats page's performance and latency tabs (board/perfstats.py): counts and seconds only
+            from . import perfstats
+            try:
+                period = (parse_qs(url.query).get("period") or ["week"])[0]
+                facts = statscache.ensure(wait=1.5)
+                if not facts:
+                    return self._json(200, {"building": True, "progress": statscache.progress()})
+                return self._json(200, perfstats.report(facts["runs"], facts["splitLines"], period, facts["at"]))
+            except Exception as e:
+                return self._json(500, {"error": f"couldn't measure the performance: {type(e).__name__}"})
         elif url.path in ("/api/stats", "/api/stats/quality"):
             # the stats page: runs and threads by dimension (board/usage.py) and the 7-day metrics (board/stats.py),
             # counts only, never what a run said. ?period=day|week|month&by=<dimension>&engine=claude&repo=...
