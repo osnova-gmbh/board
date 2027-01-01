@@ -23,6 +23,7 @@ import logging
 import math
 import os
 from pathlib import Path
+import re
 import socket
 import socketserver
 import ssl
@@ -61,6 +62,13 @@ _STRIP_REQUEST_HEADERS = _HOP_BY_HOP_HEADERS | frozenset({
     "host",
     "x-keyhole-lease",
     "x-keyhole-target",
+    # Method / URL override headers let a lease holder bypass the grant's method and path allowlists on
+    # upstream frameworks that honour them (TRACE via override reflects the injected credential).
+    "x-http-method-override",
+    "x-http-method",
+    "x-method-override",
+    "x-original-url",
+    "x-rewrite-url",
 })
 _STRIP_RESPONSE_HEADERS = _HOP_BY_HOP_HEADERS | frozenset({
     "authorization",
@@ -141,12 +149,48 @@ class SecretResolutionError(Exception):
     """Raised when a secret reference cannot be resolved. Never carries secret values."""
 
 
+_B64_CHAR = "A-Za-z0-9+/_\\-"
+_COMPRESSION_MAGIC: tuple[tuple[bytes, int], ...] = (
+    (b"\x1f\x8b", 16 + zlib.MAX_WBITS),
+    (b"\x78\x01", zlib.MAX_WBITS),
+    (b"\x78\x5e", zlib.MAX_WBITS),
+    (b"\x78\x9c", zlib.MAX_WBITS),
+    (b"\x78\xda", zlib.MAX_WBITS),
+)
+_MAX_SNIFF_ATTEMPTS = 64
+_MAX_SNIFF_BYTES = 4 * 1024 * 1024
+
+
+def _base64_cores(data: bytes) -> list[str]:
+    """Base64 / base64url runs that appear whenever ``data`` is encoded at any of the three byte alignments.
+
+    A secret embedded after a prefix (``Bearer <secret>``) lands at an arbitrary offset modulo 3, so encoding the
+    secret alone would miss it. For each alignment keep only the characters fully determined by secret bytes."""
+    cores: list[str] = []
+    for shift in range(3):
+        padded = b"\0" * shift + data
+        full_groups = len(padded) // 3
+        for encode in (base64.b64encode, base64.urlsafe_b64encode):
+            encoded = encode(padded[: full_groups * 3]).decode("ascii")
+            core = encoded[4:] if shift else encoded
+            if len(core) >= 8:
+                cores.append(core)
+    return cores
+
+
 class SecretRedactor:
-    """Scrubs resolved secret values (and common encodings) from text, bytes, and headers."""
+    """Scrubs resolved secret values (and common encodings) from text, bytes, and headers.
+
+    Literal variants cover raw, JSON-escaped, \\u-escaped, URL / fully percent-encoded (both cases), hex (both
+    cases) and reversed forms. Base64 / base64url at every alignment is matched by pattern, widened by one base64
+    group on each side so the partially determined edge characters go too."""
 
     def __init__(self, secret: fleet_secrets.Secret | None = None) -> None:
         self._variants: list[str] = []
         self._byte_variants: list[bytes] = []
+        self._cores: set[str] = set()
+        self._pattern: re.Pattern[str] | None = None
+        self._byte_pattern: re.Pattern[bytes] | None = None
         if secret is not None:
             self.add(secret)
 
@@ -163,9 +207,34 @@ class SecretRedactor:
                 candidates.extend(_json_strings(parsed))
             except ValueError:
                 pass
+        base_forms = [c for c in candidates if c]
+        for form in base_forms:
+            data = form.encode("utf-8")
+            candidates.append(data.hex())
+            candidates.append(data.hex().upper())
+            candidates.append("".join(f"%{b:02X}" for b in data))
+            candidates.append("".join(f"%{b:02x}" for b in data))
+            candidates.append(form[::-1])
+            candidates.append("".join(f"\\u{ord(ch):04x}" for ch in form if ord(ch) < 0x10000))
+            candidates.append("".join(f"\\u{ord(ch):04X}" for ch in form if ord(ch) < 0x10000))
+            if len(data) >= 6:
+                self._cores.update(_base64_cores(data))
         merged = {x for x in (*self._variants, *candidates) if len(x) >= 4}
         self._variants = sorted(merged, key=len, reverse=True)
         self._byte_variants = [v.encode("utf-8") for v in self._variants]
+        if self._cores:
+            alternation = "|".join(re.escape(c) for c in sorted(self._cores, key=len, reverse=True))
+            text_re = f"[{_B64_CHAR}]{{0,4}}(?:{alternation})[{_B64_CHAR}]{{0,4}}={{0,2}}"
+            self._pattern = re.compile(text_re)
+            self._byte_pattern = re.compile(text_re.encode("ascii"))
+
+    def contains(self, data: bytes) -> bool:
+        """True when ``data`` holds the secret in any redactable encoding."""
+        if not data:
+            return False
+        if any(v in data for v in self._byte_variants):
+            return True
+        return bool(self._byte_pattern is not None and self._byte_pattern.search(data))
 
     def scrub_text(self, text: str) -> tuple[str, int]:
         count = 0
@@ -175,6 +244,9 @@ class SecretRedactor:
             if hits:
                 count += hits
                 out = out.replace(variant, REDACTED)
+        if self._pattern is not None:
+            out, hits = self._pattern.subn(REDACTED, out)
+            count += hits
         return out, count
 
     def scrub_bytes(self, data: bytes) -> tuple[bytes, int]:
@@ -188,7 +260,42 @@ class SecretRedactor:
             if hits:
                 count += hits
                 out = out.replace(variant, marker)
+        if self._byte_pattern is not None:
+            out, hits = self._byte_pattern.subn(marker, out)
+            count += hits
         return out, count
+
+
+def _compressed_secret_inside(body: bytes, redactor: SecretRedactor) -> bool:
+    """Detect a secret hidden in a gzip / zlib stream the upstream did not declare (no Content-Encoding, or a
+    stream embedded mid-body). Such a body cannot be scrubbed in place, so the caller refuses it."""
+    attempts = 0
+    for magic, wbits in _COMPRESSION_MAGIC:
+        start = body.find(magic)
+        while start != -1 and attempts < _MAX_SNIFF_ATTEMPTS:
+            attempts += 1
+            try:
+                inflated = zlib.decompressobj(wbits).decompress(body[start:], _MAX_SNIFF_BYTES)
+            except zlib.error:
+                inflated = b""
+            if inflated and (redactor.contains(inflated) or _compressed_secret_inside_once(inflated, redactor)):
+                return True
+            start = body.find(magic, start + 1)
+    return False
+
+
+def _compressed_secret_inside_once(data: bytes, redactor: SecretRedactor) -> bool:
+    """One extra level for double compression (gzip inside gzip) without unbounded recursion."""
+    for magic, wbits in _COMPRESSION_MAGIC:
+        start = data.find(magic)
+        if start != -1:
+            try:
+                inner = zlib.decompressobj(wbits).decompress(data[start:], _MAX_SNIFF_BYTES)
+            except zlib.error:
+                continue
+            if redactor.contains(inner):
+                return True
+    return False
 
 
 def _json_strings(obj: Any) -> list[str]:
@@ -342,6 +449,63 @@ def _is_loopback_host(hostname: str) -> bool:
         return False
 
 
+HostResolver = Callable[[str, int], list[str]]
+
+
+def _system_resolve(host: str, port: int) -> list[str]:
+    return [str(info[4][0]) for info in socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)]
+
+
+class _AddressBlocked(Exception):
+    """The upstream name resolves to an address the resource is not allowed to reach."""
+
+
+def _pin_upstream_address(hostname: str, port: int, resource: dict[str, Any], resolve: HostResolver) -> str:
+    """Resolve the upstream once and return the address to connect to.
+
+    Defeats DNS rebinding and SSRF to internal services: every address a *name* resolves to must be public unless
+    the resource opts in with ``meta.allow_private_network``; a name never reaches link-local (cloud metadata),
+    multicast or unspecified addresses. An IP literal the operator allowlisted may be private or loopback (it was
+    chosen on purpose), link-local only with the opt-in, and
+    ``localhost`` must resolve to loopback only. The caller connects to the returned address, so a second lookup by
+    the HTTP client cannot swap the target after this check."""
+    meta_raw = resource.get("meta")
+    meta: dict[str, Any] = meta_raw if isinstance(meta_raw, dict) else {}
+    allow_private = meta.get("allow_private_network") is True
+    literal = True
+    try:
+        ipaddress.ip_address(hostname)
+        addresses = [hostname]
+    except ValueError:
+        literal = False
+        try:
+            addresses = resolve(hostname, port)
+        except (OSError, UnicodeError) as exc:
+            raise _AddressBlocked(f"dns_resolution_failed ({type(exc).__name__})") from None
+    if not addresses:
+        raise _AddressBlocked("dns_resolution_failed (no address)")
+    for addr in addresses:
+        try:
+            ip = ipaddress.ip_address(str(addr).split("%", 1)[0])
+        except ValueError:
+            raise _AddressBlocked("dns_resolution_failed (bad address)") from None
+        if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped is not None:
+            ip = ip.ipv4_mapped
+        if ip.is_global and not ip.is_multicast:
+            continue
+        if ip.is_link_local or ip.is_multicast or ip.is_unspecified:
+            # Cloud metadata lives here: a *name* never reaches it; a literal needs the explicit opt-in.
+            if literal and allow_private:
+                continue
+            raise _AddressBlocked(f"upstream address {ip} is link-local, multicast or unspecified")
+        if allow_private:
+            continue
+        if literal or (hostname == "localhost" and ip.is_loopback):
+            continue
+        raise _AddressBlocked(f"upstream name {hostname} resolves to non-public address {ip}")
+    return str(addresses[0]).split("%", 1)[0]
+
+
 def _host_key(hostname: str, port: int | None, scheme: str) -> tuple[str, str]:
     """Return (host_only, host_with_port) normalized forms for allowlist matching."""
     host = hostname.lower().rstrip(".")
@@ -445,7 +609,8 @@ def _validate_target_url(target_url: str) -> tuple[str, str, int, str, str]:
     decoded_raw = unquote(raw_path)
     forward_path = f"{norm_path}/" if (decoded_raw.endswith("/") and norm_path != "/") else norm_path
     quoted_path = quote(forward_path, safe="/:@!$&'()*+,;=-._~")
-    path_with_query = f"{quoted_path}?{parsed.query}" if parsed.query else quoted_path
+    query = quote(parsed.query, safe="/?:@!$&'()*+,;=-._~%") if parsed.query else ""
+    path_with_query = f"{quoted_path}?{query}" if query else quoted_path
     return scheme, hostname, port, norm_path, path_with_query
 
 
@@ -462,6 +627,7 @@ class KeyholeProxy:
         ssl_context: ssl.SSLContext | None = None,
         require_explicit_policy: bool = False,
         allow_insecure_http: bool = False,
+        host_resolver: HostResolver | None = None,
     ) -> None:
         self.store = store
         self.resolver = resolver or SecretResolver()
@@ -470,6 +636,7 @@ class KeyholeProxy:
         self.ssl_context = ssl_context
         self.require_explicit_policy = require_explicit_policy
         self.allow_insecure_http = bool(allow_insecure_http)
+        self.host_resolver: HostResolver = host_resolver or _system_resolve
         self._audit_lock = threading.Lock()
 
     def _audit(
@@ -889,6 +1056,25 @@ class KeyholeProxy:
             )
             return self._json_error(403, "policy_denied", decision.reason)
 
+        # 6b. Resolve the upstream once, refuse non-public addresses, and pin the connection to that address.
+        try:
+            pinned_ip = _pin_upstream_address(hostname, port, resource, self.host_resolver)
+        except _AddressBlocked as exc:
+            self._audit(
+                req_id=req_id,
+                principal_id=principal_id,
+                grant_id=grant_id,
+                resource_id=resource_id,
+                target_host=host_port,
+                method=upper_method,
+                path_template=target_path,
+                decision="deny",
+                deny_reason=f"private_address_blocked: {exc}",
+                policy_rule_id=decision.rule_id,
+                latency_ms=(time.perf_counter() - started) * 1000,
+            )
+            return self._json_error(403, "private_address_blocked", "upstream address is not allowed for this resource")
+
         # 7. Resolve secret ONLY after all authorization & allowlist gates pass.
         try:
             secret = self.resolver.resolve(str(resource["secret_ref"]))
@@ -918,6 +1104,22 @@ class KeyholeProxy:
         inject_prefix = str(meta.get("inject_prefix") if meta.get("inject_prefix") is not None else "Bearer ")
         if any(c in inject_header for c in ("\r", "\n", "\0")) or any(c in inject_prefix for c in ("\r", "\n", "\0")):
             return self._json_error(500, "invalid_injection_config", "invalid header injection configuration")
+        if not _header_value_safe(inject_prefix + secret.reveal()):
+            # A secret with CR/LF/NUL or non-latin-1 text would make http.client raise with the value in its message.
+            self._audit(
+                req_id=req_id,
+                principal_id=principal_id,
+                grant_id=grant_id,
+                resource_id=resource_id,
+                target_host=host_port,
+                method=upper_method,
+                path_template=target_path,
+                decision="error",
+                deny_reason="secret_invalid_for_header",
+                policy_rule_id=decision.rule_id,
+                latency_ms=(time.perf_counter() - started) * 1000,
+            )
+            return self._json_error(502, "secret_invalid", "resolved secret cannot be sent as a header value")
 
         outbound_headers: dict[str, str] = {}
         for k, v in headers.items():
@@ -937,8 +1139,36 @@ class KeyholeProxy:
                 )
             else:
                 conn = http.client.HTTPConnection(hostname, port, timeout=self.upstream_timeout_s)
+            # Connect to the address checked above; Host header and TLS SNI/verification still use the name.
+            conn._create_connection = (  # type: ignore[attr-defined]
+                lambda _addr, timeout=None, source_address=None: socket.create_connection(
+                    (pinned_ip, port), timeout, source_address
+                )
+            )
             conn.request(upper_method, path_with_query, body=body or None, headers=outbound_headers)
             resp = conn.getresponse()
+            te = (resp.getheader("transfer-encoding") or "").strip().lower()
+            if te and te not in ("chunked", "identity"):
+                # http.client only de-chunks plain "chunked"; anything else (e.g. "gzip, chunked") would be read
+                # raw to EOF and relayed still compressed, hiding the secret from redaction.
+                self._audit(
+                    req_id=req_id,
+                    principal_id=principal_id,
+                    grant_id=grant_id,
+                    resource_id=resource_id,
+                    target_host=host_port,
+                    method=upper_method,
+                    path_template=target_path,
+                    decision="error",
+                    deny_reason="upstream_encoding_error: unsupported transfer-encoding",
+                    policy_rule_id=decision.rule_id,
+                    upstream_status=resp.status,
+                    latency_ms=(time.perf_counter() - started) * 1000,
+                    redactor=redactor,
+                )
+                return self._json_error(
+                    502, "upstream_encoding_error", "upstream response encoding could not be safely decoded"
+                )
             raw_body = resp.read(MAX_RESPONSE_BODY_BYTES + 1)
             if len(raw_body) > MAX_RESPONSE_BODY_BYTES:
                 self._audit(
@@ -1004,12 +1234,35 @@ class KeyholeProxy:
                     return self._json_error(
                         502, "upstream_encoding_error", "upstream response encoding could not be safely decoded"
                     )
+            if _compressed_secret_inside(decoded_body, redactor):
+                self._audit(
+                    req_id=req_id,
+                    principal_id=principal_id,
+                    grant_id=grant_id,
+                    resource_id=resource_id,
+                    target_host=host_port,
+                    method=upper_method,
+                    path_template=target_path,
+                    decision="error",
+                    deny_reason="upstream_reflected_secret: undeclared compressed body",
+                    policy_rule_id=decision.rule_id,
+                    upstream_status=resp.status,
+                    latency_ms=(time.perf_counter() - started) * 1000,
+                    redactor=redactor,
+                )
+                return self._json_error(
+                    502, "upstream_reflected_secret", "upstream response carried the credential in a compressed stream"
+                )
             scrubbed_body, body_redactions = redactor.scrub_bytes(decoded_body)
             total_redactions = body_redactions
             clean_headers: list[tuple[str, str]] = []
             for hk, hv in resp_headers:
                 hkl = hk.lower()
                 if hkl in _STRIP_RESPONSE_HEADERS or hkl == "content-length":
+                    continue
+                if redactor.contains(hk.encode("latin-1", "replace")):
+                    # A header *name* cannot carry the redaction marker: drop the whole header.
+                    total_redactions += 1
                     continue
                 if stripped_encoding and hkl == "content-encoding":
                     continue
@@ -1039,7 +1292,7 @@ class KeyholeProxy:
                 decision="allow",
                 redactions=total_redactions,
             )
-        except (OSError, http.client.HTTPException) as exc:
+        except Exception as exc:  # every failure must end in a scrubbed, generic answer
             safe_err, _ = redactor.scrub_text(f"{type(exc).__name__}: {exc}")
             self._audit(
                 req_id=req_id,
@@ -1055,13 +1308,25 @@ class KeyholeProxy:
                 latency_ms=(time.perf_counter() - started) * 1000,
                 redactor=redactor,
             )
-            return self._json_error(502, "upstream_error", f"upstream request failed: {safe_err[:200]}")
+            # The client only learns the exception type: upstream-controlled text (a status line, a header) can carry
+            # the credential in encodings no redactor recognises.
+            return self._json_error(502, "upstream_error", f"upstream request failed: {type(exc).__name__}")
         finally:
             if conn is not None:
                 try:
                     conn.close()
                 except OSError:
                     pass
+
+
+def _header_value_safe(value: str) -> bool:
+    if any(c in value for c in ("\r", "\n", "\0")):
+        return False
+    try:
+        value.encode("latin-1")
+    except UnicodeEncodeError:
+        return False
+    return True
 
 
 def _make_handler(proxy: KeyholeProxy) -> type[BaseHTTPRequestHandler]:
@@ -1082,7 +1347,11 @@ def _make_handler(proxy: KeyholeProxy) -> type[BaseHTTPRequestHandler]:
             else:
                 body = self.rfile.read(length) if length else b""
                 hdrs = {k: v for k, v in self.headers.items()}
-                res = proxy.handle_request(method=self.command, request_path=self.path, headers=hdrs, body=body)
+                try:
+                    res = proxy.handle_request(method=self.command, request_path=self.path, headers=hdrs, body=body)
+                except Exception as exc:  # never let a traceback (and its text) reach stderr
+                    logging.getLogger(__name__).warning("keyhole: request failed: %s", type(exc).__name__)
+                    res = proxy._json_error(500, "internal_error", "Keyhole could not process the request")
             self.send_response(res.status)
             for k, v in res.headers:
                 self.send_header(k, v)
