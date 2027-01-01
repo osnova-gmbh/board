@@ -31,7 +31,7 @@ from .. import fence
 from .spec import ExperimentSpec, SpecError, compute_arm_summary, generate_ablation_specs, spec_from_dict, validate_spec
 
 PRODUCTION_PORTS = frozenset({7820, 7821})
-LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost", "::1", "0.0.0.0", "[::1]"})
+LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost", "::1", "0.0.0.0", "[::1]"})  # noqa: S104 - names hosts to refuse, binds nothing
 RELAY_HEADER = "X-Board-Relay"
 DAG_PATH = "/api/dag/dispatch"
 NEW_THREAD_PATH = "/api/threads/new"
@@ -222,7 +222,9 @@ class HttpDagAdapter:
         poll_interval_s: float = 0.5,
         request_timeout_s: float = 20.0,
         name: str = "",
+        use_cookie: bool = True,
     ) -> None:
+        self.use_cookie = use_cookie
         self.base_url = base_url.rstrip("/")
         self.allow_live_board = allow_live_board
         if self.base_url:
@@ -255,6 +257,8 @@ class HttpDagAdapter:
         return cls(host, port, timeout=self.request_timeout_s), f"{scheme}://{host}:{port}"
 
     def _cookie(self, url: str) -> str:
+        if not self.use_cookie:
+            return ""
         with self._lock:
             if url in self._cookies:
                 return self._cookies[url]
@@ -500,7 +504,7 @@ class HttpDagAdapter:
         tokens = msg_tokens or int(thread.get("tokens") or 0) or int(thread.get("lastContextTokens") or 0)
         try:
             passed = bool(self.evaluator(task, thread, messages))
-        except Exception as exc:  # noqa: BLE001 - a broken grader marks the task failed, it never crashes the run
+        except Exception as exc:
             passed = False
             thread = {**thread, "_evaluator_error": type(exc).__name__}
         last_state = turns[-1].get("state") if turns else ""
