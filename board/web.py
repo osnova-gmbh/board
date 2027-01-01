@@ -2522,6 +2522,22 @@ class H(BaseHTTPRequestHandler):
             except Exception as e:
                 return self._json(500, {"error": f"storage cleanup failed: {type(e).__name__}"})
             return self._json(200, report)
+        if self.path == "/api/plugins/configure":
+            from . import plugins
+            if not self._authed:
+                return self._json(403, {"error": "only the board page may do this"})
+            pid = body.get("id")
+            if not isinstance(pid, str):
+                return self._json(400, {"error": "Expected a plugin id"})
+            try:
+                values = plugins.REGISTRY.configure(pid, body.get("changes"))
+            except KeyError:
+                return self._json(404, {"error": "Unknown plugin"})
+            except (TypeError, ValueError, OverflowError):
+                return self._json(400, {"error": "Check the plugin settings"})
+            except RuntimeError:
+                return self._json(409, {"error": "Could not save plugin settings"})
+            return self._json(200, {"ok": True, "values": values})
         if self.path == "/api/plugins/toggle":
             from . import plugins
             pid = body.get("id")
