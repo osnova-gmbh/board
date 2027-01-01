@@ -997,6 +997,13 @@
       pth.title=t.title?(orchRow?"ORCH · "+t.title:t.id+" · "+t.title):pth.textContent;
       if(typeof syncPanelExtras==="function") syncPanelExtras(t,sw,hasConv);
     }
+    // the primary Super channel: the same chat and text box, talking to Super instead of ORCH
+    if(typeof superChannelOn==="function"&&superChannelOn(t)){
+      swapDraft("SUPER"); ta.placeholder="write to Super"; const cb=$("composer"); if(cb) cb.classList.remove("to-thread");
+      ta.disabled=false; orb.disabled=sending;
+      if(view!=="screens") renderSuperChannel(sw);
+      return;
+    }
     swapDraft(t.id);   // the text box holds what you typed for this thread, nothing typed for another one
     renderTo(t);   // who gets what you type: said at the text box
     // while the cards show, the chat is hidden: it is not built (an update used to rebuild it, unseen, several times a second);
@@ -2340,6 +2347,7 @@
   async function send(text,fromBox){
     text=(text||"").trim();
     if(!sel) return;
+    if(typeof superChannelOn==="function"&&superChannelOn(S.threads[sel])) return sendSuper(text,fromBox);
     if(sending){ status("still sending your last message: a moment.",true); return; }   // what you typed stays in the box
     const typed=fromBox?$("msg").value:null;
     const atts=fromBox?[...(pendingAtt[sel]||[])]:[];
@@ -2677,6 +2685,82 @@
     if(draftFor!=null){ if(ta.value.trim()) drafts[draftFor]=ta.value; else delete drafts[draftFor]; }
     ta.value=drafts[tid]||""; draftFor=tid; }
 
+  // ---- the primary Super channel. In ORCH's row the pill switches the left rail between ORCH's conversation and the
+  // user's own conversation with Super (GET/POST /api/super/chat): a calm header (mode, real escalations in Needs You,
+  // orchestrator updates kept out of sight), critical Tier 2 alerts, then the direct chat. var: read before this runs
+  var superChannel=false, superChat=null, superChatAt=0, superChatBusy=false;
+  try{ superChannel=sessionStorage.getItem("board.superChannel")==="1"; }catch(_){}
+  function superChannelOn(t){ return !!(superChannel&&t&&isOrch(t)&&superAvailable!==false); }
+  function updateChannelPill(){
+    const cp=$("superchannel-pill"); if(!cp) return;
+    cp.textContent="channel: "+(superChannel?"super":"orch");
+    cp.setAttribute("aria-pressed",String(!!superChannel));
+    cp.title=superChannel?"you are talking to Super: click to go back to ORCH's conversation":"talk to Super, your primary channel above every orchestrator";
+  }
+  function toggleSuperChannel(){
+    superChannel=!superChannel;
+    try{ sessionStorage.setItem("board.superChannel",superChannel?"1":"0"); }catch(_){}
+    updateChannelPill(); convDrawn="";
+    if(superChannel) loadSuperChat();
+    renderPanel();
+  }
+  async function loadSuperChat(){
+    if(superChatBusy) return;
+    superChatBusy=true;
+    try{
+      const r=await fetchWithin("/api/super/chat?limit=60",{cache:"no-store"},10000);
+      if(r.status===404){ superAvailable=false; superChannel=false; }
+      else{ const j=await r.json().catch(()=>null); if(r.ok&&j){ superChat=j; if(j.mode==="shadow"||j.mode==="active"){ superMode=j.mode; updateSuperPill(); } } }
+    }catch(_){}
+    finally{ superChatAt=Date.now(); superChatBusy=false; if(superChannelOn(S.threads[sel])) renderPanel(); else updateChannelPill(); }
+  }
+  function renderSuperChannel(force){
+    const conv=$("conv"); if(!conv) return;
+    if(!superChatBusy&&(!superChat||Date.now()-superChatAt>20000)) loadSuperChat();
+    const c=superChat||{}, tri=c.needs_you_triage||{}, os=c.orchestrators_summary||{};
+    const real=Number(tri.real_escalations||0), routine=Number(tri.routine_settleable||0), noise=Number(c.noise_filtered||0);
+    const mode=c.mode||superMode, orchN=1+Number(os.active_scoped||0), plural=(n,w)=>n+" "+w+(n===1?"":"s");
+    const head=`<div class="super-head" id="super-head"><span class="panel-drawer-pill${mode==="active"?" active":""}">super · ${esc(mode)}</span>`
+      +`<span class="super-head-need" id="super-need">Needs You: ${esc(plural(real,"real escalation"))}</span>`
+      +(routine?`<button type="button" class="panel-drawer-btn" data-super-settle title="settle the finished threads that ask you nothing">Settle routine (${esc(routine)})</button>`:"")
+      +`<span class="super-head-noise" id="super-noise">${esc(plural(noise,"orchestrator update"))} tucked away</span>`
+      +`<span class="super-head-orchs">${esc(plural(orchN,"orchestrator"))}${os.cloud?" · "+esc(os.cloud)+" cloud":""}</span></div>`;
+    const alerts=(Array.isArray(c.critical_alerts)?c.critical_alerts:[]).map(a=>`<div class="super-alert" data-super-alert="${esc(a.id||"")}"><b>${esc(a.title||"critical")}</b><span>${esc(a.message||"")}</span></div>`).join("");
+    const msgs=Array.isArray(c.messages)?c.messages:[];
+    const ico='<svg class="sc-ico" viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="6"/><circle cx="8" cy="8" r="2" fill="currentColor" stroke="none"/></svg>';
+    const body=msgs.length?msgs.map(m=>`<div class="message ${m.role==="user"?"user":"super"} super-turn"><span class="who">${m.role==="user"?"you":"super"}${esc(whenSuffix(m.at))}</span>${esc(m.text||"")}</div>`).join("")
+      :`<div class="screen welcome"><div class="sc-h">${ico}<span>welcome to Super</span></div><p>i sit above every orchestrator, keep their chatter out of your way and bring you only what needs your decision.</p><p class="sc-now">ask for status, say spawn 3 cloud orchestrators, settle routine, or task: … to hand work to ORCH.</p></div>`;
+    const html=head+alerts+`<div class="super-chat" id="super-chat">${body}</div>`+(superChatBusy&&!superChat?`<div class="older">loading Super…</div>`:"");
+    const key="super:"+html;
+    if(!force&&key===convDrawn&&conv.childElementCount) return;
+    convDrawn=key; conv.innerHTML=html; conv.scrollTop=conv.scrollHeight;
+  }
+  async function sendSuper(text,fromBox){
+    text=(text||"").trim();
+    if(!text){ status("type a message for Super first",true); return; }
+    if(sending){ status("still sending your last message: a moment.",true); return; }
+    const typed=fromBox?$("msg").value:null;
+    sending=true; $("orb").dataset.state="sending"; status("sending to Super…");
+    try{
+      const j=await post("/api/super/chat",{text},20000);
+      if(j&&j.chat){ superChat=j.chat; superChatAt=Date.now(); if(j.chat.mode==="shadow"||j.chat.mode==="active"){ superMode=j.chat.mode; updateSuperPill(); } }
+      const ta=$("msg"); if(fromBox&&ta.value===typed){ ta.value=""; delete drafts.SUPER; saveDrafts(); }
+      $("orb").dataset.state="sent"; status("Super answered.");
+      setTimeout(()=>{ $("orb").dataset.state="idle"; },1500);
+    }catch(e){ $("orb").dataset.state="idle"; status(e.message||String(e),true); }
+    finally{ sending=false; convDrawn=""; renderPanel(); }
+  }
+  async function spawnFromDrawer(btn){
+    const n=Math.max(1,Math.min(64,parseInt(($("orch-spawn-count")||{}).value||"1",10)||1));
+    const cloud=(($("orch-spawn-where")||{}).value)==="cloud", summary=((($("orch-spawn-summary")||{}).value)||"").trim();
+    btn.disabled=true;
+    try{
+      const j=await post("/api/super/orchestrators/spawn",{count:n,cloud,summary},20000);
+      superChatAt=0;
+      await loadOrchDrawer(`Spawned ${j.count||n} ${cloud?"cloud":"local"} orchestrator(s).`);
+    }catch(e){ orchDrawerState.err="Spawn failed: "+(e.message||String(e)); btn.disabled=false; renderOrchDrawer(); }
+  }
+
   // ---- quiet additive thread & orchestrator drawers: Super mode & Scoped Orchestrators
   let superMode="shadow", superFeedLoadedAt=0, superFeedData=null, superAvailable=true;
   let orchDrawerState={open:false,busy:false,orchs:null,feed:null,err:"",note:""};
@@ -2714,8 +2798,10 @@
   function syncPanelExtras(t,sw,hasConv){
     const sp=$("supermode-pill"), ok=$("orchdrawer-key");
     if(sw||!t) closePanelDrawers();
-    if(!t){ renderPanelTags(null); if(sp) sp.hidden=true; if(ok) ok.hidden=true; return; }
+    const cp=$("superchannel-pill");
+    if(!t){ renderPanelTags(null); if(sp) sp.hidden=true; if(ok) ok.hidden=true; if(cp) cp.hidden=true; return; }
     const orchRow=isOrch(t);
+    if(cp){ cp.hidden=!orchRow||!superAvailable; updateChannelPill(); }
     renderPanelTags(t);
     if(sp){ sp.hidden=!orchRow||!superAvailable; if(orchRow) updateSuperPill(); }
     if(ok) ok.hidden=!orchRow;
@@ -2742,12 +2828,14 @@
       const canRetire=!isBase&&status!=="retired";
       return `<div class="panel-drawer-item" data-orch-row="${esc(oid)}"><div class="panel-drawer-item-h"><b>${esc(oid)}</b><span><span class="panel-drawer-pill${status==="active"?" active":""}">${esc(status)}</span>${canRetire?` <button type="button" class="panel-drawer-btn warn" data-retire-orch="${esc(oid)}">Retire</button>`:""}</span></div>`
         +(o.summary?`<div class="panel-drawer-note">${esc(o.summary)}</div>`:"")
-        +`<div class="panel-drawer-meta">${esc(o.role||"batch")}${prog?" · "+esc(prog):""}${scope.length?" · scope: "+esc(scope.join(", ")):""}${o.pending_event_count?" · "+esc(o.pending_event_count)+" pending":""}</div></div>`;
+        +`<div class="panel-drawer-meta">${esc(o.role||"batch")}${!isBase&&o.where?" · "+esc(o.where):""}${prog?" · "+esc(prog):""}${scope.length?" · scope: "+esc(scope.join(", ")):""}${o.pending_event_count?" · "+esc(o.pending_event_count)+" pending":""}</div></div>`;
     }).join(""):`<p class="panel-drawer-note">No orchestrators reported.</p>`;
     dr.innerHTML=`<div class="panel-drawer-head"><strong>Scoped Orchestrators &amp; Super</strong><span class="panel-drawer-pill${superMode==="active"?" active":""}">super: ${esc(superMode)}</span></div>`
       +(orchDrawerState.err?`<p class="panel-drawer-err">${esc(orchDrawerState.err)}</p>`:"")
       +(orchDrawerState.note?`<p class="panel-drawer-note">${esc(orchDrawerState.note)}</p>`:"")
-      +feedHtml+`<div class="panel-drawer-sub">Orchestrators (${esc(orchs.length)})</div>`+orchHtml;
+      +feedHtml
+      +`<div class="panel-drawer-spawn" id="orch-spawn"><input type="number" id="orch-spawn-count" min="1" max="64" value="1" aria-label="how many orchestrators"><select id="orch-spawn-where" aria-label="where they run"><option value="local">local</option><option value="cloud">cloud</option></select><input type="text" id="orch-spawn-summary" maxlength="240" placeholder="summary (optional)" aria-label="summary"><button type="button" class="panel-drawer-btn primary" data-spawn-orch>+ spawn orchestrator</button></div>`
+      +`<div class="panel-drawer-sub">Orchestrators (${esc(orchs.length)})</div>`+orchHtml;
   }
   async function loadOrchDrawer(note=""){
     orchDrawerState={...orchDrawerState,open:true,busy:true,err:"",note}; renderOrchDrawer();
@@ -2799,6 +2887,11 @@
   document.addEventListener("click",async e=>{
     if(e.target.closest("#orchdrawer-key")){ toggleOrchDrawer(); return; }
     if(e.target.closest("#supermode-pill")){ toggleSuperMode(); return; }
+    if(e.target.closest("#superchannel-pill")){ toggleSuperChannel(); return; }
+    const settle=e.target.closest("[data-super-settle]");
+    if(settle){ settle.disabled=true; sendSuper("settle routine",false); return; }
+    const spawn=e.target.closest("[data-spawn-orch]");
+    if(spawn){ spawnFromDrawer(spawn); return; }
     const ret=e.target.closest("[data-retire-orch]");
     if(ret){ ret.disabled=true; await retireOrchestrator(ret.dataset.retireOrch); return; }
   });

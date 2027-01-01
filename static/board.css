@@ -251,6 +251,16 @@ body.in-screens .panel-meta{margin:0 0 6px}
 .panel-drawer-btn.primary:hover:not(:disabled){background:var(--green-dark)}
 .panel-drawer-btn.warn{background:var(--warn-bg);border-color:var(--warn-line);color:var(--warn-ink)}
 .panel-drawer-sub{margin:8px 0 4px;font:500 10.5px var(--mono);letter-spacing:.04em;text-transform:uppercase;color:var(--muted)}
+.panel-drawer-spawn{display:flex;flex-wrap:wrap;align-items:center;gap:6px;margin:8px 0 2px;padding-top:8px;border-top:1px solid var(--line)}
+.panel-drawer-spawn input,.panel-drawer-spawn select{font:400 11px var(--mono);padding:3px 6px;border:1px solid var(--btn-line);border-radius:4px;background:var(--paper);color:var(--ink);min-width:0}
+.panel-drawer-spawn input[type="number"]{width:56px}
+.panel-drawer-spawn input[type="text"]{flex:1 1 120px}
+.super-head{display:flex;flex-wrap:wrap;align-items:center;gap:6px 10px;margin:0 0 12px;padding:8px 10px;background:var(--field);border:1px solid var(--line);border-radius:6px;font:400 11px/1.5 var(--mono);color:var(--muted);text-transform:none}
+.super-head-need{color:var(--ink);font-weight:500}
+.super-head-noise,.super-head-orchs{color:var(--muted)}
+.super-alert{display:flex;flex-direction:column;gap:2px;margin:0 0 10px;padding:8px 10px;background:var(--warn-bg);border:1px solid var(--warn-line);border-radius:6px;color:var(--warn-ink);font-size:12px;line-height:1.5;overflow-wrap:anywhere;text-transform:none}
+.super-alert b{font:600 12px var(--sans)}
+.message.super{color:var(--ink)}
 /* screens (welcome / your call / done), modelled on the Bot Maker bots' screens */
 .screen{border:1.2px solid var(--btn-line);border-radius:6px 5px 7px 4px;padding:12px 14px 10px;margin:2px 0 16px;background:#f4f5ec;text-transform:none;font-size:13px;line-height:1.55;overflow-wrap:anywhere}
 .screen p{margin:6px 0}

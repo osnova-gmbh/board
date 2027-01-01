@@ -835,7 +835,7 @@ class H(BaseHTTPRequestHandler):
                 return self._json(403, {"error": super_agent.INBOX_REFUSAL})
         try:
             res = super_agent.ingest_orchestrator_message(
-                sender, body.get("message"), kind=str(body.get("kind") or "report"),
+                sender, str(body.get("message") or ""), kind=str(body.get("kind") or "report"),
                 severity=str(body.get("severity") or "info"), refs=body.get("refs"))
         except PermissionError as exc:
             return self._json(403, {"error": str(exc)})

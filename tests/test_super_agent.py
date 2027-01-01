@@ -477,6 +477,7 @@ class TestSuperPrimaryChannel(unittest.TestCase):
         self.assertEqual(store.state["superAgent"]["settledNeedsYouTotal"], 2)
         self.assertTrue(any(d.get("decision") == "super-settle-needs-you" for d in store.recent_decisions("T10", 20)))
         code, feed, _ = _post.request("/api/super/feed")
+        self.assertEqual(code, 200)
         self.assertEqual(feed["needs_you_triage"]["routine_settleable"], 0)
         self.assertEqual(feed["needs_you_triage"]["settled_by_super_total"], 2)
 
@@ -493,8 +494,9 @@ class TestSuperPrimaryChannel(unittest.TestCase):
         self.assertIn("Spawned 2 cloud", out["reply"])
         self.assertEqual(out["chat"]["orchestrators_summary"]["cloud"], 2)
         code, out = _post("/api/super/chat", {"text": "go active"})
+        self.assertEqual(code, 200, out)
         self.assertEqual(super_agent.get_mode(), "active")
-        code, bad = _post("/api/super/chat", {"text": "   "})
+        code, _ = _post("/api/super/chat", {"text": "   "})
         self.assertEqual(code, 400)
         code, _ = _post("/api/super/chat", {"text": "hi"}, agent="T03", cookie=False)
         self.assertEqual(code, 403)

@@ -558,9 +558,8 @@ def _settle_needs_you_thread(tid: str, *, actor: str = "super", stamp: str = "")
     with store.lock:
         t = store.state["threads"].get(tid)
         msgs = [m for m in store.state.get("messages") or [] if isinstance(m, dict) and m.get("thread") == tid]
-        if not _routine_settleable_locked(tid, t, msgs, _waiting_perm_tids_locked(), urgent):
+        if not isinstance(t, dict) or not _routine_settleable_locked(tid, t, msgs, _waiting_perm_tids_locked(), urgent):
             return False
-        assert isinstance(t, dict)
         cycle.close(tid, t, "super", True, actor)
         store.invalidate_decision(t)
         t.update(status="done", outcome="accepted", doneBy=actor, complete=False, updated=store.now())
@@ -1157,6 +1156,8 @@ def _respond(text: str, actor: str) -> tuple[str, str]:
         return f"Checked the board ({res['mode']}): {len(res['executed'])} routine action(s) done. " + _status_line(), "tick"
     if low in ("help", "?", "commands"):
         return HELP_TEXT, "help"
+    if re.match(r"^(?:status|summary|report|how are we|what's up|whats up)\b", low):
+        return _status_line(), "status"
     return _status_line() + " " + HELP_TEXT, "status"
 
 
