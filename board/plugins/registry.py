@@ -43,13 +43,13 @@ def resolve_target(target: str) -> Any:
 class LazyPlugin:
     """A registry entry that imports and instantiates its plugin on first use."""
 
-    __slots__ = ("_describe", "_error", "_factory", "_lock", "_manifest", "_plugin", "_target")
+    __slots__ = ("_describe", "_error", "_factory", "_lock", "_plugin", "_target", "manifest")
 
     def __init__(self, manifest: PluginManifest, target: str | Callable[[], Any], *,
                  describe: Mapping[str, Any] | None = None) -> None:
         if not isinstance(manifest, PluginManifest):
             raise TypeError("manifest must be a PluginManifest")
-        self._manifest = manifest
+        self.manifest = manifest               # static: reading it never imports
         self._target = target if isinstance(target, str) else getattr(target, "__qualname__", repr(target))
         self._factory: Callable[[], Any] = (lambda: resolve_target(target)) if isinstance(target, str) else target
         self._lock = threading.Lock()
@@ -58,10 +58,6 @@ class LazyPlugin:
         self._describe = dict(describe) if describe is not None else None
 
     # -- static facts: never import -----------------------------------------------------------------------------------
-    @property
-    def manifest(self) -> PluginManifest:
-        return self._manifest
-
     @property
     def loaded(self) -> bool:
         return self._plugin is not None
@@ -72,7 +68,7 @@ class LazyPlugin:
 
     def __repr__(self) -> str:
         state = "loaded" if self._plugin is not None else ("failed" if self._error else "lazy")
-        return f"<LazyPlugin {self._manifest.id} {state} {self._target}>"
+        return f"<LazyPlugin {self.manifest.id} {state} {self._target}>"
 
     def describe(self) -> dict[str, Any]:
         """The static operation spec when one was registered (no import), else the loaded plugin's ``describe()``."""
@@ -98,22 +94,22 @@ class LazyPlugin:
             if self._plugin is not None:
                 return self._plugin
             if self._error is not None:
-                raise PluginLoadError(f"plugin {self._manifest.id} failed to load: {self._error}") from self._error
+                raise PluginLoadError(f"plugin {self.manifest.id} failed to load: {self._error}") from self._error
             t0 = time.perf_counter()
             try:
                 obj = self._factory()
                 plugin = obj() if isinstance(obj, type) else obj
                 real = getattr(plugin, "manifest", None)
-                if isinstance(real, PluginManifest) and real.id != self._manifest.id:
-                    raise ValueError(f"lazy target {self._target} declares id {real.id!r}, expected {self._manifest.id!r}")
+                if isinstance(real, PluginManifest) and real.id != self.manifest.id:
+                    raise ValueError(f"lazy target {self._target} declares id {real.id!r}, expected {self.manifest.id!r}")
             except Exception as exc:
                 self._error = exc
-                raise PluginLoadError(f"plugin {self._manifest.id} failed to load: {type(exc).__name__}: {exc}") from exc
+                raise PluginLoadError(f"plugin {self.manifest.id} failed to load: {type(exc).__name__}: {exc}") from exc
             took = time.perf_counter() - t0
             with _LOAD_STATS_LOCK:
-                LOAD_STATS[self._manifest.id] = took
+                LOAD_STATS[self.manifest.id] = took
             self._plugin = plugin
-        event_bus.emit(event_bus.PLUGIN_LOADED, {"id": self._manifest.id, "seconds": took})
+        event_bus.emit(event_bus.PLUGIN_LOADED, {"id": self.manifest.id, "seconds": took})
         return plugin
 
     def reset(self) -> None:

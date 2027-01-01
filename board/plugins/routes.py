@@ -48,7 +48,7 @@ class RouteRequest:
     path: str                                           # without the query string
     query: Mapping[str, list[str]] = field(default_factory=dict)
     body: Mapping[str, Any] = field(default_factory=dict)
-    headers: Mapping[str, str] = field(default_factory=dict)
+    headers: Any = field(default_factory=dict)                # a Mapping or the server's email.message.Message
     authed: bool = False
     raw_query: str = ""
     read_raw: Callable[[int], bytes] | None = None

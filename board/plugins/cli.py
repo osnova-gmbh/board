@@ -235,7 +235,7 @@ def _routes_spec() -> dict[str, Any]:
     for r in ROUTER.routes():
         if r.stage != "page" or r.prefix:
             continue
-        params = [{"name": "query", "type": "list", "help": "query parameters as key=value"}]
+        params: list[dict[str, Any]] = [{"name": "query", "type": "list", "help": "query parameters as key=value"}]
         if r.method != "GET":
             params.append({"name": "body", "type": "json", "default": {}, "help": "JSON request body"})
         ops.append({"name": _route_op_name(r.method, r.path), "summary": f"{r.method} {r.path}: {r.summary}",
