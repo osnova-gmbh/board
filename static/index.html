@@ -47,15 +47,7 @@
       <button type="button" class="bridge-btn dash-open" id="dash-open" data-view-go="stats" aria-pressed="false" aria-label="stats" data-tip="stats · 3" aria-keyshortcuts="3"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 20h16M6.5 20v-6M11 20V9M15.5 20v-8.5M20 20V5"/></svg><i class="bridge-dot" aria-hidden="true"></i></button>
     </div>
     <div class="bridge-settings">
-      <button type="button" class="bridge-btn" id="menu-btn" aria-haspopup="menu" aria-expanded="false" aria-label="board settings" data-tip="settings · ," aria-keyshortcuts=","><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M12 2.8v2.6M12 18.6v2.6M2.8 12h2.6M18.6 12h2.6M5.5 5.5l1.8 1.8M16.7 16.7l1.8 1.8M5.5 18.5l1.8-1.8M16.7 7.3l1.8-1.8"/></svg><i class="bridge-dot" aria-hidden="true"></i></button>
-      <div role="menu" id="board-menu" hidden>
-        <button role="menuitem" data-menu="settings" aria-haspopup="dialog">Settings</button>
-        <button role="menuitem" data-menu="restart" title="Restart the local Board server process on the current code without pulling">restart board (same code)</button>
-        <button role="menuitem" data-menu="update" id="menu-update" hidden title="Fetch origin/main, run canary health check, fast-forward, and restart if needed">update &amp; restart (pull main)</button>
-        <button role="menuitem" data-menu="stop-all">stop all agents</button>
-        <div class="menu-note" id="menu-note" hidden></div>
-        <div class="menu-ver" id="menu-ver" hidden></div>
-      </div>
+      <button type="button" class="bridge-btn" id="menu-btn" data-view-go="settings" aria-pressed="false" aria-label="board settings" data-tip="settings · ," aria-keyshortcuts=","><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M12 2.8v2.6M12 18.6v2.6M2.8 12h2.6M18.6 12h2.6M5.5 5.5l1.8 1.8M16.7 16.7l1.8 1.8M5.5 18.5l1.8-1.8M16.7 7.3l1.8-1.8"/></svg><i class="bridge-dot" aria-hidden="true"></i></button>
     </div>
   </nav>
 
@@ -112,13 +104,6 @@
         <button type="button" class="new-thread" id="new-thread" aria-haspopup="dialog" title="start a thread yourself: write what it should do">new thread</button>
         <button type="button" class="new-thread new-board" id="new-board" aria-haspopup="dialog" title="create a new board">new board</button>
       </div>
-      <div class="board-menu">
-        <span class="upd-note" id="upd-note" hidden></span>
-        <button id="theme-toggle" type="button" aria-label="Switch to dark version" title="Switch to dark version">
-          <svg class="theme-moon" viewBox="0 0 24 24" aria-hidden="true"><path d="M20.985 12.486a9 9 0 1 1-9.473-9.472c.405-.022.617.44.402.784a6.25 6.25 0 0 0 8.268 8.268c.344-.215.806-.004.803.42"/></svg>
-          <svg class="theme-sun" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M2 12h2m16 0h2M4.93 4.93l1.42 1.42m11.3 11.3 1.42 1.42M4.93 19.07l1.42-1.42m11.3-11.3 1.42-1.42"/></svg>
-        </button>
-      </div>
     </div>
     <p class="tab-note" id="tab-note" hidden></p>
     <div class="waiting-bar" id="waiting-bar" role="toolbar" aria-label="waiting tab actions" hidden>
@@ -144,6 +129,55 @@
       </div></section>
     <!-- boards: this board and its federated boards, left to right (static/board.js, "boards view") -->
     <section class="boards-view" id="boards-view" aria-label="boards"><div class="boards-row" id="boards-row"></div></section>
+<!-- settings: a Canvas App in the workspace (static/board.js, "settings app"): the shared canvas tab skeleton -->
+    <section class="canvas-app settings-app who" id="who" hidden aria-labelledby="who-h" data-app="settings">
+      <header class="canvas-app-head"><h2 id="who-h" class="canvas-app-title">settings</h2>
+        <div class="tabs canvas-tabs settings-tabs" role="tablist" aria-label="settings">
+          <button class="tab" role="tab" id="tab-general" aria-controls="settings-general" aria-selected="true" data-settings-tab="general">general</button>
+          <button class="tab" role="tab" id="tab-engines" aria-controls="settings-engines" aria-selected="false" data-settings-tab="engines">engines</button>
+          <button class="tab" role="tab" id="tab-federation" aria-controls="settings-federation" aria-selected="false" data-settings-tab="federation">federation</button>
+          <button class="tab" role="tab" id="tab-plugins" aria-controls="settings-plugins" aria-selected="false" data-settings-tab="plugins">plugins</button>
+          <button class="tab" role="tab" id="tab-appearance" aria-controls="settings-appearance" aria-selected="false" data-settings-tab="appearance">appearance</button>
+        </div>
+      </header>
+      <div class="canvas-app-body settings-content">
+        <section id="settings-general" class="canvas-panel" role="tabpanel" aria-labelledby="tab-general">
+          <article class="settings-card" id="board-menu"><h3>Board</h3>
+            <div class="settings-actions">
+              <button type="button" class="button" data-menu="restart" title="Restart the local Board server process on the current code without pulling">restart board (same code)</button>
+              <button type="button" class="button" data-menu="update" id="menu-update" hidden title="Fetch origin/main, run canary health check, fast-forward, and restart if needed">update &amp; restart (pull main)</button>
+              <span class="upd-note" id="upd-note" hidden></span>
+            </div>
+            <div class="menu-note" id="menu-note" hidden></div>
+            <div class="menu-ver" id="menu-ver" hidden></div>
+          </article>
+          <div id="settings-runs"></div>
+          <h3 class="who-h">Decisions</h3>
+          <div id="settings-decisions">
+      <h3 class="who-h">Quick mode (policy + auto-accept + delays)</h3>
+      <p class="who-note">Sets who decides steps, guarded auto-accept, and notification delays together. Edit any setting below to customize.</p>
+      <div id="decisions-presets" class="decisions-presets" role="group" aria-label="Decision presets"></div>
+      <div id="settings-events"></div>
+      <p class="who-sum" id="who-sum"></p>
+  <div class="who-body" id="who-body"></div>
+  <div class="who-foot" id="who-foot" role="status"></div>
+          </div>
+        </section>
+        <section id="settings-engines" class="canvas-panel" role="tabpanel" aria-labelledby="tab-engines" hidden>
+          <div id="settings-reviews"></div>
+          <div id="settings-limits"></div>
+        </section>
+        <section id="settings-federation" class="canvas-panel" role="tabpanel" aria-labelledby="tab-federation" hidden></section>
+        <section id="settings-plugins" class="canvas-panel" role="tabpanel" aria-labelledby="tab-plugins" hidden></section>
+        <section id="settings-appearance" class="canvas-panel" role="tabpanel" aria-labelledby="tab-appearance" hidden>
+          <article class="settings-card"><h3>Theme</h3>
+            <div class="settings-field"><label for="theme-toggle">Dark mode</label><input id="theme-toggle" type="checkbox" role="switch" aria-label="Dark mode"></div>
+            <p class="who-note">Saved in this browser. The board also honors <code>?theme=dark</code> or <code>?theme=light</code> on the page address.</p>
+          </article>
+        </section>
+      </div>
+      <footer class="canvas-app-foot settings-footer"><span id="settings-status" role="status">Changes apply to the next run.</span><button class="button" id="settings-save">Save settings</button></footer>
+    </section>
     <div class="table-container">
       <table>
         <thead><tr><th>thread</th><th><span class="goal-heading">goal · where it stands<button id="group-batches" type="button" aria-pressed="false" aria-label="Group multi-thread batches" title="Group multi-thread batches"><svg viewBox="0 0 20 20" aria-hidden="true"><rect x="3" y="3" width="14" height="14" rx="2"/><path d="M6 7h8M6 10h8M6 13h8"/></svg></button></span></th><th>next</th><th>action</th><th>updated</th></tr></thead>
@@ -157,33 +191,6 @@
 
 <!-- Option B: the right-side inspection drawer; the Supervisor panel on the left never moves -->
 <aside class="fc-inspect" id="fc-inspect" hidden aria-label="inspection"></aside>
-
-<dialog class="who marked" id="who" aria-labelledby="who-h">
-  <div class="who-head"><strong id="who-h">Settings</strong><button class="qb" id="who-x" aria-label="close" title="close">✕</button></div>
-  <div class="tabs settings-tabs" role="tablist" aria-label="Settings">
-    <button class="tab" role="tab" id="tab-runs" aria-controls="settings-runs" aria-selected="true" data-settings-tab="Runs">Runs</button>
-    <button class="tab" role="tab" id="tab-reviews" aria-controls="settings-reviews" aria-selected="false" data-settings-tab="Reviews">Reviews</button>
-    <button class="tab" role="tab" id="tab-limits" aria-controls="settings-limits" aria-selected="false" data-settings-tab="Limits &amp; Safety">Limits &amp; Safety</button>
-    <button class="tab" role="tab" id="tab-decisions" aria-controls="settings-decisions" aria-selected="false" data-settings-tab="Decisions">Decisions</button>
-    <button class="tab" role="tab" id="tab-plugins" aria-controls="settings-plugins" aria-selected="false" data-settings-tab="Plugins">Plugins</button>
-  </div>
-  <div class="settings-content">
-    <section id="settings-runs" role="tabpanel" aria-labelledby="tab-runs"></section>
-    <section id="settings-reviews" role="tabpanel" aria-labelledby="tab-reviews" hidden></section>
-    <section id="settings-limits" role="tabpanel" aria-labelledby="tab-limits" hidden></section>
-    <section id="settings-decisions" role="tabpanel" aria-labelledby="tab-decisions" hidden>
-      <h3 class="who-h">Quick mode (policy + auto-accept + delays)</h3>
-      <p class="who-note">Sets who decides steps, guarded auto-accept, and notification delays together. Edit any setting below to customize.</p>
-      <div id="decisions-presets" class="decisions-presets" role="group" aria-label="Decision presets"></div>
-      <div id="settings-events"></div>
-      <p class="who-sum" id="who-sum"></p>
-  <div class="who-body" id="who-body"></div>
-  <div class="who-foot" id="who-foot" role="status"></div>
-    </section>
-    <section id="settings-plugins" role="tabpanel" aria-labelledby="tab-plugins" hidden></section>
-  </div>
-  <div class="settings-footer"><span id="settings-status" role="status">Changes apply to the next run.</span><button class="button" id="settings-save">Save settings</button></div>
-</dialog>
 
 <dialog class="who marked nt" id="nt" aria-labelledby="nt-h">
   <div class="who-head"><strong id="nt-h">new thread</strong><button class="qb" id="nt-x" aria-label="close" title="close">✕</button></div>
