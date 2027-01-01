@@ -578,7 +578,7 @@ def highlights(items: list[dict[str, Any]], extra: list[dict[str, Any]]) -> list
         chunks.append(("fixes", fixed_only))
     if len(chunks) > MAX_HIGHLIGHTS:
         rest = chunks[MAX_HIGHLIGHTS - 1:]
-        chunks = chunks[:MAX_HIGHLIGHTS - 1] + [("also", [r for _, rows in rest for r in rows])]
+        chunks = [*chunks[:MAX_HIGHLIGHTS - 1], ("also", [r for _, rows in rest for r in rows])]
     out = []
     for n, (name, rows) in enumerate(chunks, 1):
         titles = [plain_title(r.get("title") or "") for r in rows]
@@ -627,7 +627,7 @@ def incidents(items: list[dict[str, Any]], fleet: Mapping[str, Any]) -> list[dic
 def board_rows(items: list[dict[str, Any]], fleet: Mapping[str, Any]) -> list[dict[str, Any]]:
     """Layer 2, per board: threads run, models used, tokens, USD and (for this board) the open decision points."""
     cur = fleet.get("cur") or {}
-    local = str((fleet.get("local") or ""))
+    local = str(fleet.get("local") or "")
     open_ids = [i["id"] for i in items if i.get("category") in ("not_merged", "stale")]
     rows = []
     for b in cur.get("boards") or []:
