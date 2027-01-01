@@ -486,48 +486,48 @@ def test_real_board_repo_before_after_selection_and_recall() -> None:
     res_ecloud = pre_pr_check.discover_affected_tests(ROOT, "HEAD", changed=["board/engines/cloud.py"], diff="")
     assert "tests/test_cloud_threads.py" not in res_ecloud.test_files
 
-    # 6. Comment-only edit inside /api/send in board/web.py produces 0 unit tests, 0 browser tests, 0 routes.
-    web_lines = (ROOT / "board" / "web.py").read_text(encoding="utf-8").splitlines()
+    # 6. Comment-only edit inside /api/send in board/core/web.py produces 0 unit tests, 0 browser tests, 0 routes.
+    web_lines = (ROOT / "board" / "core" / "web.py").read_text(encoding="utf-8").splitlines()
     send_line = next(i for i, line in enumerate(web_lines, 1) if 'self.path == "/api/send"' in line)
     comment_diff = (
-        "diff --git a/board/web.py b/board/web.py\n"
-        "--- a/board/web.py\n"
-        "+++ b/board/web.py\n"
+        "diff --git a/board/core/web.py b/board/core/web.py\n"
+        "--- a/board/core/web.py\n"
+        "+++ b/board/core/web.py\n"
         f"@@ -{send_line + 2},1 +{send_line + 2},2 @@ def _command_result(self):\n"
         "+            # benign comment inside send\n"
     )
-    res_web_comment = pre_pr_check.discover_affected_tests(ROOT, "HEAD", changed=["board/web.py"], diff=comment_diff)
+    res_web_comment = pre_pr_check.discover_affected_tests(ROOT, "HEAD", changed=["board/core/web.py"], diff=comment_diff)
     assert res_web_comment.test_files == []
     assert res_web_comment.browser_tests == []
     assert res_web_comment.ui_changed is False
     assert res_web_comment.routes == []
 
-    # 7. Real edit inside /api/send in board/web.py extracts ONLY /api/send (no sibling route leak) with full recall.
+    # 7. Real edit inside /api/send in board/core/web.py extracts ONLY /api/send (no sibling route leak) with full recall.
     real_send_diff = (
-        "diff --git a/board/web.py b/board/web.py\n"
-        "--- a/board/web.py\n"
-        "+++ b/board/web.py\n"
+        "diff --git a/board/core/web.py b/board/core/web.py\n"
+        "--- a/board/core/web.py\n"
+        "+++ b/board/core/web.py\n"
         f"@@ -{send_line + 2},2 +{send_line + 2},2 @@ def _command_result(self):\n"
         "-            first, was_held = None, False\n"
         "+            first, was_held = None, True\n"
     )
-    res_send = pre_pr_check.discover_affected_tests(ROOT, "HEAD", changed=["board/web.py"], diff=real_send_diff)
+    res_send = pre_pr_check.discover_affected_tests(ROOT, "HEAD", changed=["board/core/web.py"], diff=real_send_diff)
     assert res_send.routes == ["/api/send"]
     assert "tests/test_hold.py" in res_send.test_files
     assert res_send.ui_changed is True
     assert len(res_send.browser_tests) == len(pre_pr_check.all_browser_test_files(ROOT))
 
-    # 8. Real edit inside /api/health in board/web.py extracts ONLY /api/health (no leaked /api/stats/* routes).
+    # 8. Real edit inside /api/health in board/core/web.py extracts ONLY /api/health (no leaked /api/stats/* routes).
     health_line = next(i for i, line in enumerate(web_lines, 1) if 'url.path == "/api/health"' in line)
     real_health_diff = (
-        "diff --git a/board/web.py b/board/web.py\n"
-        "--- a/board/web.py\n"
-        "+++ b/board/web.py\n"
+        "diff --git a/board/core/web.py b/board/core/web.py\n"
+        "--- a/board/core/web.py\n"
+        "+++ b/board/core/web.py\n"
         f"@@ -{health_line + 1},1 +{health_line + 1},1 @@ def do_GET(self):\n"
         "-            return self._json(200, payload)\n"
         "+            return self._json(200, dict(payload))\n"
     )
-    res_health = pre_pr_check.discover_affected_tests(ROOT, "HEAD", changed=["board/web.py"], diff=real_health_diff)
+    res_health = pre_pr_check.discover_affected_tests(ROOT, "HEAD", changed=["board/core/web.py"], diff=real_health_diff)
     assert res_health.routes == ["/api/health"]
     assert res_health.ui_changed is True
 
@@ -549,8 +549,8 @@ def test_real_board_repo_before_after_selection_and_recall() -> None:
 
 
 def test_real_board_repo_isolated_helper_narrowing_with_ast(tmp_path: pathlib.Path) -> None:
-    """Verify AST-based isolated helper narrowing on real board/config.py, board/payload.py, and board/web.py sources."""
-    cfg_src = (ROOT / "board" / "config.py").read_text(encoding="utf-8")
+    """Verify AST-based isolated helper narrowing on real board/core/config.py, board/core/payload.py, and board/core/web.py sources."""
+    cfg_src = (ROOT / "board" / "core" / "config.py").read_text(encoding="utf-8")
     # Adding a brand-new unused helper classifies as isolated_defs with closure={new_name}.
     kind, closure = pre_pr_check._python_change_summary(
         cfg_src,
@@ -572,9 +572,9 @@ def test_real_board_repo_isolated_helper_narrowing_with_ast(tmp_path: pathlib.Pa
     # Comment-only / docstring-only edits (including T952 payload Feed docstring) classify as non_functional.
     kind_comment, _ = pre_pr_check._python_change_summary(cfg_src, cfg_src + "\n# trailing comment\n")
     assert kind_comment == "non_functional"
-    payload_src = (ROOT / "board" / "payload.py").read_text(encoding="utf-8")
+    payload_src = (ROOT / "board" / "core" / "payload.py").read_text(encoding="utf-8")
     # The T952 evidence edit: fail loudly if the docstring text moves instead of silently skipping the check.
-    assert "The live updates:" in payload_src, "board/payload.py no longer has the T952 'The live updates:' docstring"
+    assert "The live updates:" in payload_src, "board/core/payload.py no longer has the T952 'The live updates:' docstring"
     kind_payload_doc, _ = pre_pr_check._python_change_summary(
         payload_src,
         payload_src.replace("The live updates:", "The current live updates:", 1),
