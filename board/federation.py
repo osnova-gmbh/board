@@ -234,7 +234,7 @@ def load_config(
 
     for item in peer_items:
         pid = str(item.get("board_id") or "").strip().lower()
-        if not pid or not BOARD_ID_RE.match(pid):
+        if pid == board_id or not BOARD_ID_RE.match(pid):
             continue
         raw_pcreds = rt_peers.get(pid)
         pcreds: dict[str, Any] = raw_pcreds if isinstance(raw_pcreds, dict) else {}
@@ -1269,7 +1269,11 @@ def start_if_enabled() -> FederationRuntime | None:
         if _active_runtime is not None:
             return _active_runtime
         rt = FederationRuntime(cfg, repo)
-        rt.start()
+        try:
+            rt.start()
+        except Exception:
+            rt.stop()
+            raise
         _active_runtime = rt
         return rt
 

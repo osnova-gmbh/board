@@ -309,3 +309,41 @@ def test_a_node_seeds_its_existing_threads_as_changes_once(tmp_path, monkeypatch
         assert repo.latest_change_seq() == seeded
     finally:
         rt.stop()
+
+
+def test_role_switch_reloads_directory_and_excludes_self(fleet):
+    post, _ = fleet
+    path = "/api/federation/role"
+    raw = json.loads(config.SETTINGS_FILE.read_text())
+    section = raw["federation"]
+    section["board_id"] = "other"
+    section["peers"]["other"] = section["peers"].pop(NODE)
+    config.SETTINGS_FILE.write_text(json.dumps(raw))
+    assert post(path, {"role": "master"})[0] == 400
+    assert post(path, {"role": "invalid"})[0] == 400
+    assert post(path, {"role": "master"}, agent="T5")[0] == 403
+    assert federation.active_runtime() is None
+    section["peers"][NODE] = section["peers"]["other"]
+    config.SETTINGS_FILE.write_text(json.dumps(raw))
+    assert post(path, {"role": "master"}) == (200, {"role": "master"})
+    rt = federation.active_runtime()
+    assert rt.cfg.board_id == "other" and set(rt.cfg.peers) == {NODE}
+    assert post(path, {"role": "peer"}) == (200, {"role": "node"})
+    assert federation.active_runtime().cfg.emits_changes
+    assert federation.load_config().role == "node"
+    assert post("/api/threads/place", {"board": NODE, "first_message": "x"})[0] == 409
+
+
+def test_role_rejects_bad_port_without_replacing_master(fleet):
+    post, _ = fleet
+    path = "/api/federation/role"
+    assert post(path, {"role": "master"})[0] == 200
+    rt = federation.active_runtime()
+    assert post(path, {"role": "master"})[0] == 200
+    assert federation.active_runtime() is rt
+    raw = json.loads(config.SETTINGS_FILE.read_text())
+    raw["federation"]["remote_port"] = 65536
+    config.SETTINGS_FILE.write_text(json.dumps(raw))
+    assert post(path, {"role": "peer"})[0] == 400
+    assert federation.active_runtime() is rt
+    assert federation.load_config().runs_master

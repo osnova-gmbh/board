@@ -2277,7 +2277,8 @@ class H(BaseHTTPRequestHandler):
                 if agent:
                     self._authed = False
                     self._agent_refused(agent, "an agent used the board's cookie on")
-            if self._authed and self.path in ("/api/send", "/api/threads/new", "/api/edit", "/api/threads/place"):
+            if self._authed and self.path in ("/api/send", "/api/threads/new", "/api/edit", "/api/threads/place",
+                                                  "/api/federation/role"):
                 # The actual socket owner must be a browser outside Board run trees.
                 self._authed = agent == "" and self._browser()
             if not self._authed and not _is_agent_path(self.path) and not (
@@ -2444,6 +2445,13 @@ class H(BaseHTTPRequestHandler):
                 got = rounds.set_rounds(on=body.get("on"), every_min=every)
             store.save_and_push()
             return self._json(200, {"ok": True, **got})
+        if self.path == "/api/federation/role":
+            role = body.get("role")
+            if role not in ("master", "peer", "node"):
+                return self._json(400, {"error": "expected master, peer or node"})
+            mode = "node" if role == "peer" else role
+            why = runsettings.save("federation.mode", mode)
+            return self._json(400 if why else 200, {"error": why} if why else {"role": mode})
         board_setting = self.path == "/api/settings" and "key" in body
         if board_setting and any(field in body for field in ("thread", "mode", "allow", "revoke")):
             return self._json(400, {"error": "change board settings and thread permissions separately"})
