@@ -15,6 +15,11 @@ report.json that lists every file for a vision critique.
 
 --url must be a board the browser can open as its own page (the board on this machine: run this next to it). --serve
 starts a throwaway board on a free port with an empty data folder (no provider CLIs: routed work only queues).
+
+Video needs the ffmpeg build that matches the installed Playwright (`playwright install ffmpeg`); without it no .webm is
+written and the run fails. Where that download is not possible, set PLAYWRIGHT_BROWSERS_PATH to a folder holding
+`ffmpeg-<revision>/ffmpeg-linux` (the revision the error names) as a link to a recent system ffmpeg, and BOARD_CHROMIUM to
+a Chromium binary. An older ffmpeg may reject Playwright's options and record nothing.
 """
 from __future__ import annotations
 
@@ -35,6 +40,7 @@ from typing import Any
 ROOT = Path(__file__).resolve().parents[1]
 VIEWPORTS = {"desktop": (1440, 900), "mobile": (390, 844)}
 SLOW_MESSAGES = ("status", "round", "rules", "wave: T1 board/a.py board/b.py; T2 board/c.py; T3 board/a.py")
+SUPER_PLACEHOLDER = "write to Super"
 STEER = "steer: keep the change small and behind a setting"
 
 
@@ -111,6 +117,10 @@ class Human:
         self.files: list[str] = []
         self.latencies: list[float] = []
         self._n = 0
+        self.placeholders: list[str] = []         # the composer's placeholder while messages are in flight
+
+    def note_placeholder(self) -> None:
+        self.placeholders.append(str(self.page.locator("#msg").get_attribute("placeholder") or ""))
 
     def api(self, method: str, path: str, body: dict[str, Any] | None = None) -> dict[str, Any]:
         res: dict[str, Any] = self.page.evaluate(
@@ -162,6 +172,7 @@ class Human:
         box.press_sequentially(text[half:], delay=self.type_delay_ms)
         t0 = time.perf_counter()
         box.press("Enter")
+        self.note_placeholder()
         self.page.wait_for_function("n => document.querySelectorAll('#super-chat .message.super').length > n",
                                     arg=before, timeout=timeout_s * 1000)
         ms = (time.perf_counter() - t0) * 1000
@@ -178,7 +189,10 @@ class Human:
         for text in texts:
             box.fill(text)
             box.press("Enter")
+            self.note_placeholder()
         self.shot("queued")
+        self.page.wait_for_timeout(300)                          # a board state update lands while the queue drains
+        self.note_placeholder()
         self.page.wait_for_function("n => document.querySelectorAll('#super-chat .message.super').length >= n",
                                     arg=before + len(texts), timeout=timeout_s * 1000)
         drain_ms = (time.perf_counter() - t0) * 1000
@@ -293,6 +307,9 @@ def soak_viewport(browser: Any, url: str, name: str, out: Path, *, rounds: int, 
     video_ok = bool(video_path) and Path(video_path).is_file() and Path(video_path).stat().st_size > 0
     if not video_ok:
         errors.append("no video was recorded (Playwright needs its ffmpeg to encode .webm)")
+    wrong = sorted({p for p in human.placeholders if p != SUPER_PLACEHOLDER})
+    if wrong or not human.placeholders:
+        errors.append(f"the composer stopped naming Super while sending: {wrong or 'never checked'}")
     return {
         "viewport": tag,
         "reply_latency": latency_stats(human.latencies),
@@ -300,6 +317,7 @@ def soak_viewport(browser: Any, url: str, name: str, out: Path, *, rounds: int, 
         "conversation": conversation,
         "forks": fork_report,
         "overflow_px": max(0, int(dims["sw"]) - int(dims["iw"])),
+        "composer_placeholders": human.placeholders,
         "errors": errors,
         "video": video_path if video_ok else "",
         "screenshots": human.files,
