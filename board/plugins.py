@@ -203,6 +203,8 @@ def validate_manifest(manifest_dict: Any, *, require_entry: bool = True) -> dict
         "min_board_version": min_board_version,
         "settings_schema": settings_schema,
     }
+    if "canvas" in manifest_dict:
+        out["canvas"] = CanvasView.parse(manifest_dict["canvas"]).to_dict()
     if norm_entry:
         out["entry"] = norm_entry
     return out
@@ -249,6 +251,54 @@ def _resolve_contained(root: pathlib.Path, rel_posix: str) -> pathlib.Path:
 
 
 @dataclass(frozen=True)
+class CanvasView:
+    """Immutable, data-only Bridge registration. The first tab is the default."""
+
+    icon: str
+    tabs: tuple[tuple[str, str], ...]
+    actions: tuple[tuple[str, str], ...] = ()
+
+    def __post_init__(self) -> None:
+        if self.icon not in ("grid", "report", "storage", "link"):
+            raise ValueError("unknown canvas icon")
+        for key, items in (("tabs", self.tabs), ("actions", self.actions)):
+            if not isinstance(items, tuple) or len(items) > 16 or (key == "tabs" and not items):
+                raise ValueError(f"invalid canvas {key} count")
+            seen: set[str] = set()
+            for item in items:
+                if not isinstance(item, tuple) or len(item) != 2:
+                    raise ValueError(f"invalid canvas {key} item")
+                slug, label = item
+                if not valid_plugin_id(slug) or slug in seen:
+                    raise ValueError(f"invalid or duplicate canvas {key} id")
+                if not isinstance(label, str) or not label.strip() or len(label) > 64 or not label.isprintable():
+                    raise ValueError(f"invalid canvas {key} label")
+                seen.add(slug)
+
+    @classmethod
+    def parse(cls, raw: Any) -> CanvasView:
+        if not isinstance(raw, dict) or raw.keys() - {"icon", "tabs", "actions"}:
+            raise ValueError("invalid canvas declaration")
+
+        def entries(key: str) -> tuple[tuple[str, str], ...]:
+            items = raw.get(key, [])
+            if not isinstance(items, list) or len(items) > 16 or any(
+                not isinstance(item, dict) or item.keys() != {"id", "label"} for item in items
+            ):
+                raise ValueError(f"invalid canvas {key}")
+            return tuple((item["id"], item["label"]) for item in items)
+
+        return cls(raw.get("icon", ""), entries("tabs"), entries("actions"))
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "icon": self.icon,
+            "tabs": [{"id": key, "label": label} for key, label in self.tabs],
+            "actions": [{"id": key, "label": label} for key, label in self.actions],
+        }
+
+
+@dataclass(frozen=True)
 class PluginManifest:
     """Static metadata describing a Board plugin (safe to inspect without starting the plugin)."""
 
@@ -266,8 +316,11 @@ class PluginManifest:
     tier: str = "optional"                    # Plugin Host v2 metadata (optional, safe defaults)
     webhook_auth: str = "none"
     ui_slots: tuple[str, ...] = ()
+    canvas: CanvasView | None = None
 
     def __post_init__(self) -> None:
+        if self.canvas is not None and not isinstance(self.canvas, CanvasView):
+            raise ValueError("canvas must be a CanvasView")
         if not valid_plugin_id(self.id):
             raise ValueError(f"invalid plugin id: {self.id!r}")
         if self.tick_interval_s < 1.0:
@@ -294,6 +347,8 @@ class PluginManifest:
             out["tier"] = self.tier
         if self.webhook_auth != "none":
             out["webhookAuth"] = self.webhook_auth
+        if self.canvas is not None:
+            out["canvas"] = self.canvas.to_dict()
         if self.ui_slots:
             out["uiSlots"] = list(self.ui_slots)
         return out
@@ -415,6 +470,7 @@ class BasePlugin:
 @dataclass
 class _PluginRecord:
     plugin: BoardPlugin
+    manifest: PluginManifest
     running: bool = False
     started_at: float | None = None
     stopped_at: float | None = None
@@ -490,7 +546,7 @@ class PluginRegistry:
             old = self._records.get(manifest.id)
             if old is not None and old.running:
                 self._stop_record_locked(old, time.time())
-            self._records[manifest.id] = _PluginRecord(plugin=plugin)
+            self._records[manifest.id] = _PluginRecord(plugin=plugin, manifest=manifest)
 
     def unregister(self, plugin_id: str) -> bool:
         with self._lock:
@@ -506,6 +562,15 @@ class PluginRegistry:
         with self._lock:
             rec = self._records.get(plugin_id)
             return rec.plugin if rec is not None else None
+
+    def canvas_views(self) -> list[dict[str, Any]]:
+        """Snapshot running views without invoking plugin code or reading settings."""
+        with self._lock:
+            manifests = [rec.manifest for rec in self._records.values() if rec.running]
+        return [
+            {"id": m.id, "name": m.name, "canvas": m.canvas.to_dict()}
+            for m in sorted(manifests, key=lambda item: item.id) if m.canvas is not None
+        ]
 
     def list_ids(self) -> list[str]:
         with self._lock:
@@ -955,6 +1020,7 @@ def _adopt(obj: Any, source: str, *, manifest_data: Mapping[str, Any] | None = N
             min_board_version=str(manifest_data.get("min_board_version") or ""),
             permissions=tuple(manifest_data.get("permissions") or ()),
             settings_schema=manifest_data.get("settings_schema"),
+            canvas=CanvasView.parse(manifest_data["canvas"]) if "canvas" in manifest_data else None,
         )
 
     plugin = _instantiate_plugin(obj, json_manifest)
@@ -974,6 +1040,7 @@ def _adopt(obj: Any, source: str, *, manifest_data: Mapping[str, Any] | None = N
             plugin.manifest = dataclasses.replace(
                 existing,
                 name=json_manifest.name,
+                canvas=json_manifest.canvas or existing.canvas,
                 version=json_manifest.version,
                 description=json_manifest.description,
                 tick_interval_s=json_manifest.tick_interval_s,

@@ -599,7 +599,8 @@ class RealServerStandardPluginE2ETests(unittest.TestCase):
 
     def test_real_server_standard_plugin_install_toggle_action_and_restart_persistence(self) -> None:
         # 1. Build a real 2nd standard-format plugin and install it via CLI `board plugin install` (ZERO .pth hacks!)
-        plugin_src = _write_standard_plugin_dir(self.work / "telemetry-echo-src", plugin_id="telemetry-echo", version="1.0.0")
+        canvas = {"icon": "link", "tabs": [{"id": "events", "label": "Events"}], "actions": []}
+        plugin_src = _write_standard_plugin_dir(self.work / "telemetry-echo-src", extra_manifest={"canvas": canvas})
         cli_env = {
             **os.environ,
             "BOARD_DATA": str(self.data_dir),
@@ -652,6 +653,16 @@ class RealServerStandardPluginE2ETests(unittest.TestCase):
         self.assertEqual(by_id["telemetry-echo"]["source"], "directory")
         self.assertFalse(by_id["telemetry-echo"]["enabled"])
         self.assertFalse(by_id["telemetry-echo"]["running"])
+        self.assertEqual(by_id["telemetry-echo"]["canvas"], canvas)
+        self.assertEqual(_http_json(port1, "GET", "/api/plugins/canvas", cookie="")[0], 401)
+
+        def views() -> dict[str, Any]:
+            code, result = _http_json(port1, "GET", "/api/plugins/canvas", cookie=cookie1)
+            self.assertEqual(code, 200)
+            return {row["id"]: row for row in result["plugins"]}
+
+        self.assertNotIn("telemetry-echo", views())
+
 
         # 4. Action on disabled plugin returns HTTP 409
         st_dis, dis_body = _http_json(
@@ -677,6 +688,10 @@ class RealServerStandardPluginE2ETests(unittest.TestCase):
         self.assertTrue(on_body["plugin"]["running"])
         self.assertEqual(on_body["plugin"]["status"]["startCount"], 1)
         self.assertTrue(on_body["plugin"]["status"]["active"])
+
+        self.assertEqual(views()["telemetry-echo"], {
+            "id": "telemetry-echo", "name": by_id["telemetry-echo"]["name"], "canvas": canvas,
+        })
 
         # 6. Custom action via POST /api/plugins/action (HTTP 200) & ctx.emit_event
         st_act, act_body = _http_json(
@@ -707,6 +722,7 @@ class RealServerStandardPluginE2ETests(unittest.TestCase):
         self.assertFalse(off_body["plugin"]["running"])
         self.assertEqual(off_body["plugin"]["status"]["stopCount"], 1)
         self.assertFalse(off_body["plugin"]["status"]["active"])
+        self.assertNotIn("telemetry-echo", views())
 
         st_blocked, _ = _http_json(
             port1,
