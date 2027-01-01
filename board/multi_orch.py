@@ -15,7 +15,7 @@ import time
 import uuid
 from typing import Any, Literal
 
-from . import batches, config, conv_links, events, store, textrules
+from . import batches, capabilities, config, conv_links, events, store, textrules
 from . import tags as tagrules
 
 BASE_ID = "base"
@@ -24,7 +24,7 @@ ROLES = ("base", "batch")
 STATUSES = ("active", "draining", "retired")
 MAX_ACTIVE_SCOPED = 64
 MAX_ACTIVE_CEILING = 1000           # board-settings.json "max_active_orchestrators" may raise the cap up to this
-CAPABILITY_PROFILES = ("minimal", "code", "review", "ops", "web", "comms")
+CAPABILITY_PROFILES = capabilities.PROFILE_NAMES
 _ENGINE_RE = re.compile(r"^[a-z0-9][a-z0-9._-]{0,31}$")
 _MODEL_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:/@-]{0,79}$")
 MAX_SCOPE_THREADS = 100
@@ -67,15 +67,12 @@ def active_scoped_count() -> int:
 
 
 def normalize_capability_profile(raw: Any) -> str:
-    """"" (none) or one of CAPABILITY_PROFILES; ValueError otherwise."""
+    """"" (none) or one of board/capabilities.py's profiles; ValueError otherwise."""
     if raw is None:
         return ""
-    if not isinstance(raw, str):
-        raise ValueError("capability_profile must be a string")
-    clean = raw.strip().lower()
-    if clean and clean not in CAPABILITY_PROFILES:
-        raise ValueError("capability_profile must be one of: " + ", ".join(CAPABILITY_PROFILES))
-    return clean
+    if isinstance(raw, str) and not raw.strip():
+        return ""
+    return capabilities.normalize_profile(raw)        # board/capabilities.py: ValueError for an unknown profile
 
 
 def _clean_engine(raw: Any) -> str:

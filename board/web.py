@@ -21,7 +21,7 @@ from typing import Any
 from collections.abc import Callable
 from . import actor, db, filelinks, resources, thread_ids
 from . import adopt, mobile_auth, pagefiles, quiet
-from . import local_worktree, session_attach
+from . import capabilities, local_worktree, session_attach
 from . import cloudend
 from . import federation_guard
 from . import cycle, measurements, scorecard, statscache, threadcontrol
@@ -167,6 +167,9 @@ UNNAMED = "-"         # a message to a thread whose sender the board can't name 
 AGENT_READS = {"/api/stats/period", "/api/stats/compare", "/api/stats/baselines", "/api/github", "/api/health",
                "/api/housekeeping", "/api/metrics/feedback/boundaries", "/api/metrics/feedback/report",
                "/api/metrics/feedback/federated"}
+# Read-only context the page and the board's own agent runs may read (never a caller the board can't name): the private
+# context index, read on demand (board/context_layer.py), and the capability profile catalog (board/capabilities.py).
+CONTEXT_READS = {"/api/context/index", "/api/capabilities"}
 # how the page says the user answered: a click on a button of the board, or words typed into the text box
 VIA = ("button", "typed")
 # read-only: one orchestrator conversation a thread links to (board/conv_links.py). The page, a signed relay and the board's
@@ -176,7 +179,7 @@ AGENT_PATHS = {"/api/orch/view", "/api/send", "/api/threads/new", "/api/threads/
                "/api/threads/hold", "/api/threads/release", "/api/policy/repo-rules", "/api/threads/start-when",
                "/api/threads/wait", "/api/threads/cloud", "/api/threads/engine", "/api/threads/batch", "/api/threads/review-limit",
                "/api/threads/discard", "/api/stats/baseline", "/api/threads/follow-ups", "/api/threads/covered", "/api/control",
-               "/api/orchestrators/spawn", "/api/threads/tags", "/api/super/inbox",
+               "/api/orchestrators/spawn", "/api/threads/profile", "/api/threads/tags", "/api/super/inbox",
                "/api/metrics/feedback/evaluate"}
 _THREAD_CARDS_RE = re.compile(r"^/api/threads/([^/]+)/cards$")
 _THREAD_TAGS_RE = re.compile(r"^/api/threads/([^/]+)/tags$")
@@ -185,7 +188,8 @@ _ORCH_RETIRE_RE = re.compile(r"^/api/orchestrators/([^/]+)/retire$")
 AGENT_ONLY = ("agents use /api/send, /api/threads/new, /api/threads/rename, /api/threads/follow-ups and /api/cards/answer (the orchestrator also "
               "/api/threads/hold, /api/threads/release, /api/threads/start-when, /api/threads/wait, /api/threads/batch, "
               "/api/threads/review-limit, /api/threads/discard, /api/threads/covered, /api/stats/baseline, /api/control, "
-              "/api/policy/repo-rules, /api/threads/cloud and /api/threads/engine); everything else on the "
+              "/api/policy/repo-rules, /api/threads/cloud, /api/threads/engine and /api/threads/profile; agents read "
+              "/api/context/index and /api/capabilities); everything else on the "
               "board is the user's")
 TITLE_MAX = 120
 # The few page controls an assistant session that signs with its own relay credential (board/relay.py) may use, in its
@@ -208,6 +212,7 @@ RELAY_ACTIONS = frozenset({
     "/api/super/orchestrators/spawn",                  # have Super spawn 1..N local or cloud orchestrators
     "/api/supervisor/handover/check",                  # evaluate supervisor handover readiness
     "/api/supervisor/handover/trigger",                # trigger supervisor handover and acquire lock
+    "/api/threads/profile",                            # an idle thread's capability profile
     "/api/morning-report/generate",                    # make a fresh morning PR report
     "/api/morning-report/action",                      # a morning report quick action: merge, retry, close, snooze
     "/api/metrics/feedback/evaluate",                  # run the post-release metrics evaluation
@@ -1013,9 +1018,14 @@ class H(BaseHTTPRequestHandler):
         if url.path == CONTEXT_READ or url.path.startswith(CONTEXT_READ + "/"):
             return self._conversation_context(url, native)
         open_read = url.path in AGENT_READS        # counts only: agents read these without the cookie
+        context_read = url.path in CONTEXT_READS    # the page's, and the board's own agent runs' (named callers only)
+        if not native and context_read and not self._signed_in():
+            if not self._agent():
+                return self._json(403, {"error": "the context index is read by the board page and the board's own agents"})
+            open_read = True
         if not native and not open_read and not self._signed_in():
             return self._json(401, {"error": "no board cookie: reload the board page"})
-        agent = None if native or open_read else self._agent()     # a cookie an agent got hold of reads nothing either
+        agent = None if native or open_read or context_read else self._agent()     # a cookie an agent got hold of reads nothing either
         if agent:
             self._agent_refused(agent, "an agent read with the board's cookie at")
             if url.path in ("/", "/index.html"):
@@ -1094,6 +1104,17 @@ class H(BaseHTTPRequestHandler):
                 self._json(400, {"error": str(ex)})
             except Exception as ex:
                 self._json(500, {"error": f"could not read the conversation: {ex}"})
+        elif url.path == "/api/context/index":
+            # the private context index, read on demand (?section=<heading or slug>, ?max_chars=N): read-only
+            from . import context_layer
+            cq = parse_qs(url.query)
+            try:
+                limit = int((cq.get("max_chars") or [str(context_layer.MAX_CHARS)])[0])
+            except ValueError:
+                return self._json(400, {"error": "max_chars is a number"})
+            return self._json(200, context_layer.read_index(section=(cq.get("section") or [""])[0][:200], max_chars=limit))
+        elif url.path == "/api/capabilities":
+            return self._json(200, capabilities.catalog_view())
         elif self.path in ("/api/run-settings", "/api/settings"):
             self._json(200, runsettings.describe())
         elif self.path == "/api/fleet/threads":
@@ -2641,6 +2662,28 @@ class H(BaseHTTPRequestHandler):
                 notify=body.get("notify", True) is not False,
             )
             return self._json(code, payload_out)
+        if self.path == "/api/threads/profile":
+            # an idle thread's capability profile (board/capabilities.py): the page, a relay or the orchestrator
+            if not self._may_orchestrate("change a thread's capability profile at"):
+                return self._json(403, {"error": "only the user or the orchestrator changes a thread's capability profile"})
+            tid = str(body.get("thread") or "")
+            try:
+                profile = capabilities.normalize_profile(body.get("capability_profile") or None)
+            except ValueError as ex:
+                return self._json(400, {"error": str(ex)})
+            if not body.get("capability_profile"):
+                return self._json(400, {"error": "capability_profile is needed: " + ", ".join(capabilities.PROFILE_NAMES)})
+            source = self._creator()
+            with store.lock:
+                before = capabilities.profile_of(store.state["threads"].get(tid) or {})
+                why = threads.change_profile(tid, profile, source=source)
+            if why:
+                return self._json(404 if why == "unknown thread" else 409, {"error": why})
+            if before != profile:
+                store.log_decision({"thread": tid, "decision": "capability-profile", "source": source,
+                                    "message": f"capability profile {before} -> {profile}"})
+            store.save_and_push(tids=(tid,))
+            return self._json(200, {"ok": True, "thread": tid, "capability_profile": profile})
         if self.path == "/api/threads/engine":
             # "run on …" for an idle thread: from the page (or supervisor relay) or verified ORCH.
             # Arbitrary work threads and unnamed callers are refused (403).
@@ -3515,6 +3558,15 @@ class H(BaseHTTPRequestHandler):
                 return (400, {"error": "ultracode is true or false"})
             if str(body.get("speed") or "").strip().lower() not in ("", *brief.SPEEDS):
                 return (400, {"error": "speed is normal or fast"})
+            # the agent's capability profile (board/capabilities.py): omitted, the board's default (minimal; review for
+            # a review). Only the user or the orchestrator gives a thread more than minimal or review
+            try:
+                cprofile = capabilities.normalize_profile(body.get("capability_profile") or None) \
+                    if body.get("capability_profile") else ""
+            except ValueError as ex:
+                return (400, {"error": str(ex)})
+            if cprofile not in ("", "minimal", "review") and not self._may_orchestrate("pick a capability profile at"):
+                return (403, {"error": "only the orchestrator and the user pick a capability profile beyond minimal or review"})
             # effort, ultracode and speed per engine (board/brief.py plan): what the engine can't take is refused when
             # the asker would want to know (ultracode on a model without it), else left out with a note
             sized = {"id": "", "engine": engine, "model": model, "size": tsize}
@@ -3616,7 +3668,8 @@ class H(BaseHTTPRequestHandler):
                                          eligible=verify_dependencies, start_when=conds, start_by=self._creator(),
                                          start_otherwise=otherwise,
                                          **tuned_fields, **({"batch": batch} if batch else {}),
-                                         **({"size": tsize} if tsize else {}))
+                                         **({"size": tsize} if tsize else {}),
+                                         **({"capability_profile": cprofile} if cprofile else {}))
             except BaseException:
                 if made_clone:                   # nothing took the clone: it goes again
                     scratch.discard(made_clone["path"])
@@ -3626,7 +3679,8 @@ class H(BaseHTTPRequestHandler):
                     scratch.discard(made_clone["path"])
                 return (409, self._dispatch_refused("BOARD", dependency_refusal, self._creator()))
             with store.lock:
-                placed.update(uuid=store.state["threads"][tid]["uuid"], displayId=tid)
+                placed.update(uuid=store.state["threads"][tid]["uuid"], displayId=tid,
+                              capability_profile=store.state["threads"][tid].get("capability_profile", ""))
             placed.update(origin)
             for note in notes:              # each also goes on the thread's runs' ledger rows (usage.record_start)
                 store.log_decision({"thread": tid, "decision": "brief-field-ignored", "source": "board",

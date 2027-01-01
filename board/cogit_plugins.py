@@ -64,15 +64,22 @@ class SecretRef:
         return f"SecretRef(scheme={self.scheme!r}, ref={self.ref!r})"
 
 
+# Board host envelope keys: never forwarded to a connector's own (often extra="forbid") settings model.
+_HOST_SETTING_KEYS = frozenset({
+    "enabled", "secrets", "allow_writes", "write_approval_ref", "dry_run", "keyhole_base_url", "poll_limit",
+    "event_level", "tick_interval_s", "keyhole_lease_env", "keyhole_lease_file", "settings"})
+
+
 @dataclasses.dataclass(frozen=True)
 class PluginRuntimeConfig:
-    """Duck-typed stand-in for ``cogit_plugin_protocol.PluginRuntimeConfig``."""
+    """Fallback mirroring ``cogit_plugin_protocol.PluginRuntimeConfig`` 1.0 (used only without the protocol package)."""
 
-    plugin_id: str
-    allow_writes: bool = False
-    write_approval_ref: str = ""
-    secrets: Mapping[str, SecretRef] = dataclasses.field(default_factory=dict)
     settings: Mapping[str, Any] = dataclasses.field(default_factory=dict)
+    secrets: Mapping[str, Any] = dataclasses.field(default_factory=dict)
+    allow_writes: bool = False
+    write_approval_ref: str | None = None
+    dry_run: bool = True
+    keyhole_base_url: str | None = None
 
 
 def _protocol_module() -> Any:
@@ -357,9 +364,16 @@ class CogitBoardPluginAdapter(BasePlugin):
         if not isinstance(raw_secrets, Mapping):
             raise ValueError("plugin setting 'secrets' must be an object of name -> secret reference")
         refs = {str(name): parse_secret_ref(ref) for name, ref in raw_secrets.items()}
-        safe_settings = {k: v for k, v in cfg.items() if k not in ("secrets", "enabled")}
-        runtime_cfg = self._runtime_config(allow_writes, str(cfg.get("write_approval_ref") or "") if allow_writes
-                                           else "", refs, safe_settings)
+        approval = str(cfg.get("write_approval_ref") or "").strip() if allow_writes else ""
+        dry_run = bool(cfg.get("dry_run", not allow_writes))
+        keyhole_base_url = str(cfg.get("keyhole_base_url") or "").strip() or None
+        nested = cfg.get("settings")
+        if isinstance(nested, Mapping):
+            safe_settings = dict(nested)
+        else:
+            safe_settings = {k: v for k, v in cfg.items() if k not in _HOST_SETTING_KEYS}
+        runtime_cfg = self._runtime_config(allow_writes, approval, refs, safe_settings,
+                                           dry_run=dry_run, keyhole_base_url=keyhole_base_url)
         provider = BoardCredentialProvider(self.manifest.id, configured=refs.values(), settings=cfg,
                                            data_root=ctx.data_dir.parent.parent)
         configure = getattr(self.cogit_plugin, "configure", None)
@@ -370,15 +384,16 @@ class CogitBoardPluginAdapter(BasePlugin):
             self._read_only = not allow_writes
 
     def _runtime_config(self, allow_writes: bool, approval: str, refs: Mapping[str, Any],
-                        settings: Mapping[str, Any]) -> Any:
+                        settings: Mapping[str, Any], *, dry_run: bool = True,
+                        keyhole_base_url: str | None = None) -> Any:
         proto = _protocol_module()
         cls = getattr(proto, "PluginRuntimeConfig", None) if proto is not None else None
         if cls is not None:
-            with contextlib.suppress(Exception):
-                return cls(plugin_id=self.manifest.id, allow_writes=allow_writes, write_approval_ref=approval,
-                           secrets=dict(refs), settings=dict(settings))
-        return PluginRuntimeConfig(plugin_id=self.manifest.id, allow_writes=allow_writes,
-                                   write_approval_ref=approval, secrets=dict(refs), settings=dict(settings))
+            return cls(settings=dict(settings), secrets=dict(refs), allow_writes=allow_writes,
+                       write_approval_ref=(approval or None), dry_run=dry_run, keyhole_base_url=keyhole_base_url)
+        return PluginRuntimeConfig(settings=dict(settings), secrets=dict(refs), allow_writes=allow_writes,
+                                   write_approval_ref=(approval or None), dry_run=dry_run,
+                                   keyhole_base_url=keyhole_base_url)
 
     def stop(self, ctx: PluginContext) -> None:
         with self._lock:

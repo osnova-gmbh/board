@@ -9,7 +9,7 @@ import shutil
 import sys
 from typing import Any
 
-from .. import agents, compaction, config, grants, permissions, policy, store
+from .. import agents, capabilities, compaction, config, grants, permissions, policy, store
 from .base import RunContext, RunPlan
 from .caps import CAPS
 from .host import AskResult, Completed, Host, Invocation, SessionSpec
@@ -308,8 +308,11 @@ class Claude:
         args += compaction.claude_cli_args(t)
         args += ["--output-format", "stream-json", "--verbose",
                  "--permission-mode", agents.thread_mode(t), "--permission-prompts", "host",
-                 "--permission-prompt-tool", "mcp__board__approve", "--mcp-config", agents.mcp_config(tid, run_id),
+                 "--permission-prompt-tool", "mcp__board__approve", "--mcp-config", agents.mcp_config(tid, run_id, t=t),
                  "--append-system-prompt-file", agents.system_file(tid, t, run_id)]
+        profiled = capabilities.enforced(tid, t)
+        if profiled:
+            args.append("--strict-mcp-config")   # only --mcp-config's servers: never the user's ambient ones
         for d in (config.codex_dirs(t) if t.get("codex_sid") else []):
             if pathlib.Path(d).is_dir():
                 args += ["--add-dir", d]             # the folders it could reach as a Codex thread
@@ -320,11 +323,13 @@ class Claude:
         allowed = list(dict.fromkeys(x for x in mine if isinstance(x, str) and x and "," not in x and x not in permissions.SAFE_TOOLS))
         args += ["--allowedTools", ",".join(permissions.SAFE_TOOLS + permissions.allow_patterns() + allowed)]
         no_tools = ["SendMessage", "ListAgents"]                   # board agents talk to the user only through the board
+        if profiled:                                               # what the thread's capability profile leaves out
+            no_tools += [x for x in capabilities.disallowed_tools_for(capabilities.profile_of(t)) if x not in no_tools]
         if t.get("kind") == "probe":
             args += ["--max-budget-usd", f"{config.PROBE_COST_CAP:.2f}"]    # the probe's cost cap, held by the CLI itself
             if not t.get("probeScratch"):                            # in the parent's folder a probe only reads:
                 no_tools += ["Edit", "MultiEdit", "Write", "NotebookEdit", "ExitPlanMode"]   # plan mode, and it can't leave it
-        args += ["--disallowedTools", ",".join(no_tools)]
+        args += ["--disallowedTools", ",".join(dict.fromkeys(no_tools))]
         return args
 
     def review_args(self, model: str, effort: str, system_prompt_file: str) -> list[str]:

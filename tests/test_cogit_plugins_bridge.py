@@ -117,7 +117,11 @@ def _http(port: int, method: str, path: str, body: bytes | None = None, headers:
         h["Cookie"] = cookie
         h["Origin"] = f"http://127.0.0.1:{port}"
     try:
-        conn.request(method, path, body=body, headers=h)
+        try:
+            conn.request(method, path, body=body, headers=h)
+        except (BrokenPipeError, ConnectionResetError):
+            # the server may answer (e.g. 413) and close before the whole body is sent; its response is still readable
+            pass
         resp = conn.getresponse()
         raw = resp.read().decode("utf-8", errors="replace")
         return resp.status, json.loads(raw) if raw else {}
@@ -253,6 +257,76 @@ class DiscoveryAndLifecycle(BridgeBase):
         with self.assertRaises(PermissionError) as cm:
             provider.resolve(cogit_plugins.SecretRef("runtime_secret", "webhook_secret"))
         self.assertNotIn(HOOK_SECRET, str(cm.exception))
+
+
+class StrictRuntimeConfig:
+    """Mirrors ``cogit_plugin_protocol.PluginRuntimeConfig`` 1.0: unknown fields (e.g. ``plugin_id``) are rejected."""
+
+    def __init__(self, *, settings: Any, secrets: Any, allow_writes: bool = False,
+                 write_approval_ref: str | None = None, dry_run: bool = True,
+                 keyhole_base_url: str | None = None) -> None:
+        self.settings, self.secrets, self.allow_writes = settings, secrets, allow_writes
+        self.write_approval_ref, self.dry_run, self.keyhole_base_url = write_approval_ref, dry_run, keyhole_base_url
+
+
+class StrictProtocol:
+    PluginRuntimeConfig = StrictRuntimeConfig
+
+
+class StrictFakePlugin(FakeCogitPlugin):
+    """A connector whose own settings model forbids Board host-envelope keys."""
+
+    ALLOWED = frozenset({"mailbox", "folder"})
+
+    def configure(self, runtime_cfg: Any, credentials: Any) -> None:
+        extra = set(runtime_cfg.settings) - self.ALLOWED
+        if extra:
+            raise ValueError(f"extra fields not permitted: {sorted(extra)}")
+        self.configured.append(runtime_cfg)
+        self.credentials = credentials
+
+
+class StrictRuntimeContract(BridgeBase):
+    def setUp(self) -> None:
+        super().setUp()
+        self.fake = StrictFakePlugin()
+        patch = mock.patch.object(cogit_plugins, "_protocol_module", lambda: StrictProtocol)
+        patch.start()
+        self.addCleanup(patch.stop)
+
+    def _enable(self, cfg: dict[str, Any]) -> Any:
+        self.write_settings(cfg)
+        with self.entry_points():
+            plugins.discover_external(plugins.REGISTRY)
+        plugins.REGISTRY.set_enabled("fake-mail", True)
+        self.assertTrue(plugins.REGISTRY.describe_one("fake-mail")["running"], plugins.REGISTRY.describe_one("fake-mail"))
+        return self.fake.configured[-1]
+
+    def test_flat_config_strips_host_keys_and_defaults_to_dry_run(self) -> None:
+        cfg = self._enable({"mailbox": "inbox", "folder": "a", "poll_limit": 5, "event_level": "soon",
+                            "tick_interval_s": 30, "keyhole_base_url": " https://keyhole.test ",
+                            "keyhole_lease_env": "X", "keyhole_lease_file": "/x", "allow_writes": False})
+        self.assertEqual(dict(cfg.settings), {"mailbox": "inbox", "folder": "a"})
+        self.assertTrue(cfg.dry_run)
+        self.assertFalse(cfg.allow_writes)
+        self.assertIsNone(cfg.write_approval_ref)
+        self.assertEqual(cfg.keyhole_base_url, "https://keyhole.test")
+
+    def test_nested_settings_config_and_write_flags(self) -> None:
+        cfg = self._enable({"settings": {"mailbox": "x"}, "poll_limit": 5, "allow_writes": True,
+                            "write_approval_ref": "approval-1", "dry_run": False})
+        self.assertEqual(dict(cfg.settings), {"mailbox": "x"})
+        self.assertTrue(cfg.allow_writes)
+        self.assertFalse(cfg.dry_run)
+        self.assertEqual(cfg.write_approval_ref, "approval-1")
+        self.assertIsNone(cfg.keyhole_base_url)
+
+    def test_fallback_dataclass_matches_protocol_fields(self) -> None:
+        import dataclasses
+        names = {f.name for f in dataclasses.fields(cogit_plugins.PluginRuntimeConfig)}
+        self.assertEqual(names, {"settings", "secrets", "allow_writes", "write_approval_ref", "dry_run",
+                                 "keyhole_base_url"})
+        self.assertTrue(cogit_plugins.PluginRuntimeConfig().dry_run)
 
 
 class Polling(BridgeBase):
