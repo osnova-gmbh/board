@@ -1078,6 +1078,7 @@ def orchestrators_summary() -> dict[str, Any]:
 # its own branch: nothing said in a fork reaches the main channel or another fork.
 
 MAX_FORKS = 20
+CHAT_VIEW_TURNS = 60      # the turns the page shows (GET /api/super/chat?limit=60): a reply returns the same window
 FORK_ACTS = frozenset({"route", "steer", "spawn", "mode", "settle", "cleanup", "tick"})
 
 _queue_cond = threading.Condition()
@@ -1388,4 +1389,4 @@ def post_chat(text: str, *, actor: str = "user", fork: str = "") -> dict[str, An
                         **({"fork": fork} if fork else {}), "message": textrules.short(reply, 200)})
     store.save_and_push()
     return {"ok": True, "reply": reply, "intent": intent, "reply_to": user_turn["id"], "seq": ticket,
-            "queued_ms": meta["queued_ms"], "ms": meta["ms"], "chat": get_chat(fork=fork)}
+            "queued_ms": meta["queued_ms"], "ms": meta["ms"], "chat": get_chat(limit=CHAT_VIEW_TURNS, fork=fork)}

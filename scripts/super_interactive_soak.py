@@ -148,8 +148,17 @@ class Human:
             self.shot(f"{name}-b{i}")
             time.sleep(gap_s)
 
-    def replies(self) -> int:
-        return int(self.page.locator("#super-chat .message.super").count())
+    # The page shows a window of the latest turns, so a count of reply bubbles stops growing on a long chat: a reply is
+    # there when the last bubble is Super's and the user bubble before it holds the text that was sent.
+    _ANSWERED_JS = """text => {
+        const all = [...document.querySelectorAll('#super-chat .message')];
+        const last = all[all.length - 1], prev = all[all.length - 2];
+        return !!last && !!prev && last.classList.contains('super') && prev.classList.contains('user')
+            && prev.textContent.trim().endsWith(text);
+    }"""
+
+    def wait_answered(self, text: str, timeout_s: float) -> None:
+        self.page.wait_for_function(self._ANSWERED_JS, arg=text, timeout=timeout_s * 1000)
 
     def open_super(self) -> None:
         self.page.goto("/#ORCH")
@@ -165,7 +174,6 @@ class Human:
         """Type key by key, press Enter, wait for Super's reply in the page; returns the reply latency in ms."""
         box = self.page.locator("#msg")
         box.click()
-        before = self.replies()
         half = max(1, len(text) // 2)
         box.press_sequentially(text[:half], delay=self.type_delay_ms)
         self.shot("typing")                                      # mid-typing, as a person would see it
@@ -173,8 +181,7 @@ class Human:
         t0 = time.perf_counter()
         box.press("Enter")
         self.note_placeholder()
-        self.page.wait_for_function("n => document.querySelectorAll('#super-chat .message.super').length > n",
-                                    arg=before, timeout=timeout_s * 1000)
+        self.wait_answered(text, timeout_s)
         ms = (time.perf_counter() - t0) * 1000
         self.latencies.append(ms)
         self.burst("reply")
@@ -184,7 +191,6 @@ class Human:
         """Send every text as fast as a person can hit Enter, while Super is still answering the first."""
         box = self.page.locator("#msg")
         box.click()
-        before = self.replies()
         t0 = time.perf_counter()
         for text in texts:
             box.fill(text)
@@ -193,8 +199,7 @@ class Human:
         self.shot("queued")
         self.page.wait_for_timeout(300)                          # a board state update lands while the queue drains
         self.note_placeholder()
-        self.page.wait_for_function("n => document.querySelectorAll('#super-chat .message.super').length >= n",
-                                    arg=before + len(texts), timeout=timeout_s * 1000)
+        self.wait_answered(texts[-1], timeout_s)
         drain_ms = (time.perf_counter() - t0) * 1000
         self.burst("drained")
         return {"sent": len(texts), "drain_ms": round(drain_ms, 2)}
@@ -265,6 +270,11 @@ def exercise_forks(human: Human, n: int) -> dict[str, Any]:
             "server_latency": latency_stats(server_ms)}
 
 
+def _rel(path: str, out: Path) -> str:
+    """A path relative to the output folder, with forward slashes: the report moves with its folder."""
+    return Path(os.path.relpath(Path(path).resolve(), out.resolve())).as_posix()
+
+
 def soak_viewport(browser: Any, url: str, name: str, out: Path, *, rounds: int, burst: int, forks: int,
                   type_delay_ms: int, burst_shots: int) -> dict[str, Any]:
     width, height = VIEWPORTS[name]
@@ -319,8 +329,8 @@ def soak_viewport(browser: Any, url: str, name: str, out: Path, *, rounds: int, 
         "overflow_px": max(0, int(dims["sw"]) - int(dims["iw"])),
         "composer_placeholders": human.placeholders,
         "errors": errors,
-        "video": video_path if video_ok else "",
-        "screenshots": human.files,
+        "video": _rel(video_path, out) if video_ok else "",
+        "screenshots": [_rel(f, out) for f in human.files],
     }
 
 
@@ -350,6 +360,7 @@ def run_soak(url: str, out: Path, *, viewports: tuple[str, ...] = ("desktop", "m
         "settings": {"rounds": rounds, "burst": burst, "forks": forks, "type_delay_ms": type_delay_ms},
         "viewports": results,
         "p50_of_viewport_p50s_ms": percentile(all_latency, 50),
+        "paths": "relative to this report's folder",
         "vision_inputs": [f for r in results for f in [r["video"], *r["screenshots"]] if f],
     }
     (out / "report.json").write_text(json.dumps(report, indent=2), encoding="utf-8")
