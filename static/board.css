@@ -1320,3 +1320,11 @@ body:not([data-main-view="boards"]) :is(.boards-tabs,#boards-view,#new-board){di
   .frame.rchat-open{grid-template-columns:none}
   .rchat{position:static;height:calc(100dvh - 56px - var(--foot-h,150px));min-height:220px;margin-right:0;padding:14px 14px 8px}
 }
+
+/* deep app links: the stats tabs, the morning report shown inline (no pop-up), the appearance settings */
+.dash-tabs{margin-bottom:12px}
+.dash-mr[hidden]{display:none}
+dialog.who.mr.mr-inline,dialog.who.mr.mr-inline[open]{position:static;inset:auto;margin:0;width:auto;max-height:none;padding:0;border:0;box-shadow:none;background:transparent;overflow:visible}
+dialog.who.mr.mr-inline #mr-close{display:none}
+.theme-choice{display:flex;gap:8px;margin-top:8px}
+.theme-choice .button[aria-pressed="true"]{background:var(--green);border-color:var(--green-dark);color:#fff}

@@ -12,6 +12,7 @@ class Option(TypedDict):
     text: str
     rec: NotRequired[bool]
     review: NotRequired[str]
+    deep_link: NotRequired[str]     # a route of the page (board/deeplinks.py): the button opens it and sends nothing
 
 
 class Spawn(TypedDict):

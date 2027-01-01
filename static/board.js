@@ -1,5 +1,8 @@
 (function(){
   const $=id=>document.getElementById(id);
+  // the morning report shows inline under stats (no pop-up); its block near the end of this file fills these in
+  const mrHooks={show(){},hide(){}};
+  let statsTab="overview";
 
   // The head script applies the saved theme before paint; read the actual class, as Academy does.
   {
@@ -10,12 +13,15 @@
       button.setAttribute("aria-label",label);
       button.title=label;
       document.querySelector('meta[name="theme-color"]').content=dark?"#090b09":"#f4f2eb";
+      document.querySelectorAll("[data-theme-set]").forEach(b=>b.setAttribute("aria-pressed",String(b.dataset.themeSet===(dark?"dark":"light"))));
     }
-    button.addEventListener("click",()=>{
-      const dark=root.classList.toggle("dark");
+    function setDark(dark){
+      root.classList.toggle("dark",dark);
       try{localStorage.setItem("theme",dark?"dark":"light");}catch(e){/* blocked storage: this page still switches */}
       syncTheme();
-    });
+    }
+    button.addEventListener("click",()=>setDark(!root.classList.contains("dark")));
+    document.addEventListener("click",e=>{ const b=e.target.closest("[data-theme-set]"); if(b) setDark(b.dataset.themeSet==="dark"); });
     syncTheme();
   }
 
@@ -510,8 +516,8 @@
     // action: there is always something for you to confirm
     const rowOff = rowHide(t);   // the orchestrator's row: no button its latest answer closed or a thread's row asks
     // a button already sent (or on its way) says so and can't be sent twice, here as in the chat (optMark)
-    const optBtns = (t.options||[]).map((o,i)=>{ if(dropOpt(t,o)||rowOff.has(i)) return ""; const mk=optMark(t.id,o.text||o.label);
-      return `<button class="act${o.rec&&!t.complete&&!mk?" primary":""}${o.review?" review":""}${mk?" sent":""}" data-act-opt="${i}" data-thread="${esc(t.id)}" title="${esc(o.text||o.label)}"${onBoard&&!mk?"":" disabled"}>${mk?esc(mk)+" ":""}${esc(o.label)}${o.grants&&o.grants.length?` <span class="grants">· ${esc(o.grants.join(", "))}</span>`:""}</button>`; }).join("");
+    const optBtns = (t.options||[]).map((o,i)=>{ if(dropOpt(t,o)||rowOff.has(i)) return ""; const dl=optLink(o), mk=dl?"":optMark(t.id,o.text||o.label);
+      return `<button class="act${o.rec&&!t.complete&&!mk?" primary":""}${o.review?" review":""}${mk?" sent":""}" data-act-opt="${i}" data-thread="${esc(t.id)}"${dl?` data-deep-link="${esc(dl)}"`:""} title="${esc(o.text||o.label)}"${dl||onBoard&&!mk?"":" disabled"}>${mk?esc(mk)+" ":""}${esc(o.label)}${o.grants&&o.grants.length?` <span class="grants">· ${esc(o.grants.join(", "))}</span>`:""}</button>`; }).join("");
     const doneBtn = `<button class="act${t.complete?" primary accept-button":""}" data-act-status="done" data-thread="${esc(t.id)}" title="${t.complete?"the goal is reached; accept it (the other buttons are optional extras)":"close this thread"}">${t.complete?"accept":"move to done"}</button>`;
     const acts = perms.length
       ? `<button class="act primary" data-act-perm="${esc(perms[0].id)}" data-allow="1">allow</button><button class="act" data-act-perm="${esc(perms[0].id)}" data-allow="0">deny</button>`
@@ -1105,9 +1111,9 @@
     // a wait the board never skips (its review, Windows verification, a probe, the merge queue): its row and card offer
     // no button, so neither does its chat; "decide again" shows only where the server takes the thread (redecidable)
     const fixedWait=tabOf(t)==="waiting"&&waitFixed(t);
-    const qBtns=doneQ+(fixedWait?[]:t.options||[]).map((o,i)=>{ if(dropOpt(t,o)||hideOpt.has(i)) return ""; const u=optMark(t.id,o.text||o.label,all);
-      const idx=qSlot<OPT_KEYS.length?qSlot++:-1, hint=idx>=0&&!u&&onBoard?OPT_KEYS[idx]:"";
-      return `<button class="button${o.rec&&!u&&!doneQ?" primary":""}${o.review?" review":""}${u?" sent":""}" data-i="${i}" title="${esc(o.text||o.label)}"${idx>=0?` data-kbd-idx="${idx}" data-kbd="${esc(OPT_KEYS[idx])}"`:""} ${u||!onBoard?"disabled":""}>${hint?`<kbd class="kbd-hint" aria-hidden="true">${esc(hint)}</kbd>`:""}${u?esc(u)+" ":""}${esc(o.label)}${o.grants&&o.grants.length?` <span class="grants">· ${esc(o.grants.join(", "))}</span>`:""}</button>`; }).join("")
+    const qBtns=doneQ+(fixedWait?[]:t.options||[]).map((o,i)=>{ if(dropOpt(t,o)||hideOpt.has(i)) return ""; const dl=optLink(o), u=dl?"":optMark(t.id,o.text||o.label,all);
+      const idx=qSlot<OPT_KEYS.length?qSlot++:-1, hint=idx>=0&&!u&&(dl||onBoard)?OPT_KEYS[idx]:"";
+      return `<button class="button${o.rec&&!u&&!doneQ?" primary":""}${o.review?" review":""}${u?" sent":""}" data-i="${i}"${dl?` data-deep-link="${esc(dl)}"`:""} title="${esc(o.text||o.label)}"${idx>=0?` data-kbd-idx="${idx}" data-kbd="${esc(OPT_KEYS[idx])}"`:""} ${!dl&&(u||!onBoard)?"disabled":""}>${hint?`<kbd class="kbd-hint" aria-hidden="true">${esc(hint)}</kbd>`:""}${u?esc(u)+" ":""}${esc(o.label)}${o.grants&&o.grants.length?` <span class="grants">· ${esc(o.grants.join(", "))}</span>`:""}</button>`; }).join("")
       +(redecidable(t)?againBtn(t.id):"");   // where its row has it: "decide again", quietly, after the thread's own buttons
     // the orchestrator's buttons can be hidden when you dealt with them elsewhere
     const notNow=orchT&&ansRec>=0 ? `<button class="qb" data-dismiss="${esc(all[ansRec].id)}" title="hide these buttons: you've dealt with it">not now ✕</button>` : "";
@@ -1785,7 +1791,7 @@
     ["pointerdown","keydown","wheel"].forEach(ev=>document.addEventListener(ev,seen,{capture:true,passive:true})); }
 
   let settingsData=null;
-  const settingsPanels={"Runs":"settings-runs","Reviews":"settings-reviews","Limits & Safety":"settings-limits","Decisions":"settings-decisions","Plugins":"settings-plugins"};
+  const settingsPanels={"Runs":"settings-runs","Reviews":"settings-reviews","Limits & Safety":"settings-limits","Decisions":"settings-decisions","Plugins":"settings-plugins","Appearance":"settings-appearance"};
   const engineOptions=(value)=>["codex","claude","antigravity","pi"].map(e=>`<option${e===value?" selected":""}>${e}</option>`).join("");
   function routeRow(from="codex",to="claude") { return `<div class="settings-route"><select aria-label="From engine">${engineOptions(from)}</select><span>→</span><select aria-label="To engine">${engineOptions(to)}</select><button type="button" class="qb" data-remove-route aria-label="Remove route">×</button></div>`; }
   function envOverrideHtml(it){
@@ -1991,7 +1997,7 @@
     if(!u.ok) throw new Error("Could not load usage ledger");
     settingsData=await r.json();
     for(const [name,id] of Object.entries(settingsPanels)){
-      if(name==="Decisions"||name==="Plugins") continue;
+      if(name==="Decisions"||name==="Plugins"||name==="Appearance") continue;
       const fields=settingsData.groups.filter(g=>g.name===name).flatMap(g=>g.items).map(settingField).join("");
       $(id).innerHTML=fields;
     }
@@ -2046,6 +2052,7 @@
     $("settings-status").classList.remove("err");
     if(name==="Decisions"&&whoPol) whoFoot();
     else if(name==="Plugins"){ $("settings-status").textContent="Plugin changes apply immediately."; loadPlugins(); }
+    else if(name==="Appearance") $("settings-status").textContent="The theme applies at once.";
     else $("settings-status").textContent="Changes apply to the next run.";
   }
   document.querySelectorAll("[data-settings-tab]").forEach(b=>{
@@ -3068,7 +3075,9 @@
       const hide=base.orch?dupOpts(t.options):new Set();
       // a button the summary writer made (gen), and one whose message deletes or removes something, shows its whole
       // message on the card and is never preselected: its short label alone could hide what it sends
-      (t.options||[]).forEach((o,i)=>{ if(dropOpt(t,o)||hide.has(i)) return; const mk=optMark(t.id,o.text||o.label);
+      (t.options||[]).forEach((o,i)=>{ if(dropOpt(t,o)||hide.has(i)) return; const dl=optLink(o);
+        if(dl){ acts.push({label:o.label, title:o.text||o.label, primary:!!o.rec&&!t.complete, local:"link", deepLink:dl}); return; }
+        const mk=optMark(t.id,o.text||o.label);
         const risky=DESTRUCTIVE.test((o.label||"")+" "+(o.text||"")); if((risky||o.gen)&&!mk) warn.push(`“${o.label}” sends: ${o.text||o.label}`);
         acts.push({grants:o.grants, label:(mk?mk+" ":"")+o.label, title:o.text||o.label, primary:!!o.rec&&!t.complete&&!mk&&!risky&&!o.gen, off:!onBoard||!!mk, path:"/api/send", body:{thread:t.id,text:o.text||o.label,by:"you",via:"button"}}); });
       // a cloud task's question: no "continue" (the server refuses it), the chat takes the written answer
@@ -3115,7 +3124,7 @@
     let slot=0;
     return s.acts.map((a,k)=>{
       const bind=!off&&s.kind!=="perm"&&!a.local&&!a.quiet&&slot<keys.length, idx=bind?slot++:-1, hint=idx>=0&&!a.off?keys[idx]:"";
-      return `<button class="scr-b${a.accept?" accept-button":""}${a.primary&&!off?" primary":""}${pick===k?" chosen":""}${a.local?" local":""}" data-scr-act="${k}" title="${esc(a.title||a.label)}"${a.primary&&!off?' aria-current="true"':""}${idx>=0?` data-kbd-idx="${idx}" data-kbd="${esc(keys[idx])}"`:""}${(off&&!a.local)||a.off?" disabled":""}>${hint?`<kbd class="kbd-hint" aria-hidden="true">${esc(hint)}</kbd>`:""}${pick===k?"✓ ":""}${esc(a.label)}${a.grants&&a.grants.length?` <span class="grants">· ${esc(a.grants.join(", "))}</span>`:""}</button>`;
+      return `<button class="scr-b${a.accept?" accept-button":""}${a.primary&&!off?" primary":""}${pick===k?" chosen":""}${a.local?" local":""}" data-scr-act="${k}"${a.deepLink?` data-deep-link="${esc(a.deepLink)}"`:""} title="${esc(a.title||a.label)}"${a.primary&&!off?' aria-current="true"':""}${idx>=0?` data-kbd-idx="${idx}" data-kbd="${esc(keys[idx])}"`:""}${(off&&!a.local)||a.off?" disabled":""}>${hint?`<kbd class="kbd-hint" aria-hidden="true">${esc(hint)}</kbd>`:""}${pick===k?"✓ ":""}${esc(a.label)}${a.grants&&a.grants.length?` <span class="grants">· ${esc(a.grants.join(", "))}</span>`:""}</button>`;
     }).join("");
   }
   function scrHtml(s,i,n,err,icons,open,mine,histOpen){
@@ -3263,6 +3272,7 @@
     const s=scrList.find(x=>x.key===key); if(!s) return false;
     const a=k>=0 ? s.acts[k] : {path:"/api/send",body:{thread:s.tid,text,by:"you",via:"typed"}}; if(!a||a.off) return false;
     if(a.local==="chat"){ selectThread(s.tid); setView("chat"); return true; }
+    if(a.local==="link"){ openAppLink(a.deepLink); return true; }
     if(s.state!=="open") return false;
     if(scrPending.has(key)) return false;
     scrPending.add(key); scrActions(scrIndex());
@@ -3830,6 +3840,7 @@ ${note}${d.scorecard?"</details>":""}
   function dashShow(on){ dashOn=!!on; const s=$("dash"), b=$("dash-open"); if(!s) return;
     s.hidden=!dashOn; document.body.classList.toggle("in-dash",dashOn);
     mainView=dashOn?"stats":(mainView==="stats"?"threads":mainView); syncView();
+    if(!dashOn) mrHooks.hide();
     dashKeep();
     // opened from far down the table, the page would stay scrolled into the stats' lower half: it starts at its top
     if(dashOn){ const top=s.getBoundingClientRect().top; if(top<0||top>innerHeight*0.6) (document.querySelector(".toolbar")||s).scrollIntoView({block:"start"}); dashLoad(); } }
@@ -4016,7 +4027,12 @@ ${note}${d.scorecard?"</details>":""}
       finally{ mrBusy=false; $("mr-refresh").disabled=false; }
     }
     if(dlg&&open){
-      open.addEventListener("click",()=>{ if(!dlg.open) dlg.showModal(); mrLoad(false); });
+      // stats > morning report: the same report, drawn in place under the stats tabs instead of as a modal
+      mrHooks.show=()=>{ const host=$("dash-mr"); if(!host) return; if(dlg.open) dlg.close();
+        host.appendChild(dlg); dlg.classList.add("mr-inline"); dlg.show(); mrLoad(false); };
+      mrHooks.hide=()=>{ if(!dlg.classList.contains("mr-inline")) return;
+        dlg.close(); dlg.classList.remove("mr-inline"); document.body.appendChild(dlg); };
+      open.addEventListener("click",()=>{ mrHooks.hide(); if(!dlg.open) dlg.showModal(); mrLoad(false); });
       $("mr-close").addEventListener("click",()=>dlg.close());
       $("mr-refresh").addEventListener("click",()=>mrLoad(true));
       dlg.addEventListener("click",async e=>{
@@ -4045,6 +4061,43 @@ ${note}${d.scorecard?"</details>":""}
       });
     }
   }
+  // ---- app router: clean hash links, #app/<app>/<tab> (boards/all, threads/needs, stats/morning-report, settings/appearance).
+  // a thread button with a deep_link (board/deeplinks.py) opens its route here and sends nothing; a hash typed or
+  // pasted does the same on load and on hashchange. Tables below must match ROUTES in board/deeplinks.py.
+  const APP_ROUTES={boards:["all"],threads:["needs","working","paused","waiting","done","all"],stats:["overview","morning-report"],
+    settings:["runs","reviews","limits","decisions","plugins","appearance"]};
+  const SETTINGS_TAB={runs:"Runs",reviews:"Reviews",limits:"Limits & Safety",decisions:"Decisions",plugins:"Plugins",appearance:"Appearance"};
+  function parseAppLink(h){
+    if(typeof h!=="string"||h.length>80||!h.startsWith("#app/")) return null;
+    const p=h.slice(5).replace(/^\/+|\/+$/g,"").split("/");
+    if(p.length<1||p.length>2||!p.every(x=>/^[a-z][a-z0-9-]{0,31}$/.test(x))) return null;
+    const tabs=Object.hasOwn(APP_ROUTES,p[0])?APP_ROUTES[p[0]]:null; if(!tabs) return null;
+    const tab=p[1]||tabs[0]; return tabs.includes(tab)?[p[0],tab]:null;
+  }
+  function setStatsTab(tab){
+    statsTab=tab==="morning-report"?"morning-report":"overview";
+    document.querySelectorAll("[data-dash-tab]").forEach(b=>b.setAttribute("aria-selected",String(b.dataset.dashTab===statsTab)));
+    $("dash-body").hidden=statsTab!=="overview"; $("dash-mr").hidden=statsTab!=="morning-report";
+    if(statsTab==="morning-report") mrHooks.show(); else mrHooks.hide();
+  }
+  function openApp(app,tab){
+    if(app==="boards") setMainView("boards");
+    else if(app==="threads"){ setMainView("threads");
+      const f=tab==="needs"?"need":tab; document.querySelector(`.toolbar .threads-tabs .tab[data-f="${f}"]`)?.click(); }
+    else if(app==="stats"){ setMainView("stats"); setStatsTab(tab); }
+    else if(app==="settings") whoOpen().then(()=>selectSettingsTab(SETTINGS_TAB[tab])).catch(err=>status("settings: "+(err.message||err),true));
+  }
+  function openAppLink(h,keepHash){ const r=parseAppLink(h); if(!r) return false;
+    if(!keepHash) try{ history.replaceState(null,"","#app/"+r[0]+"/"+r[1]); }catch(_){}
+    openApp(r[0],r[1]); return true; }
+  function optLink(o){ const r=o&&parseAppLink(o.deep_link); return r?"#app/"+r[0]+"/"+r[1]:""; }
+  // capture phase: a deep-link button never reaches the handlers that send its text to the thread
+  document.addEventListener("click",e=>{ const d=e.target.closest("[data-deep-link]"); if(!d) return;
+    e.preventDefault(); e.stopPropagation(); openAppLink(d.dataset.deepLink); },true);
+  document.addEventListener("click",e=>{ const t=e.target.closest("[data-dash-tab]"); if(!t) return;
+    const tab=t.dataset.dashTab; if(statsTab!==tab) openAppLink("#app/stats/"+tab); });
+  window.addEventListener("hashchange",()=>{ try{ openAppLink(location.hash,true); }catch(_){} });
+  try{ if(location.hash.startsWith("#app/")) openAppLink(location.hash,true); }catch(_){}
   let checkPageBusy=false;
   checkPage(); setInterval(checkPage,4000);
   const newsTimer=setInterval(()=>{ if(connected) showNews(); },3000);

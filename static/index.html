@@ -122,7 +122,14 @@
     <!-- fleet canvas: Option A tiles and collapsible orchestrator columns (static/board.js, "fleet canvas") -->
     <section class="fleet-canvas" id="fleet-canvas" hidden aria-label="fleet canvas"></section>
     <!-- stats: threads per day, their size, the decisions that reached the user, in place of the table (static/board.js, "stats") -->
-    <section class="dash" id="dash" hidden aria-label="stats"><div class="dash-body" id="dash-body" aria-live="polite"></div></section>
+    <section class="dash" id="dash" hidden aria-label="stats">
+      <div class="tabs dash-tabs" role="tablist" aria-label="stats views">
+        <button class="tab" role="tab" data-dash-tab="overview" aria-selected="true">overview</button>
+        <button class="tab" role="tab" data-dash-tab="morning-report" aria-selected="false">morning report</button>
+      </div>
+      <div class="dash-body" id="dash-body" aria-live="polite"></div>
+      <div class="dash-mr" id="dash-mr" hidden></div>
+    </section>
     <!-- boards: this board and its federated boards, left to right (static/board.js, "boards view") -->
     <section class="boards-view" id="boards-view" aria-label="boards"><div class="boards-row" id="boards-row"></div></section>
     <div class="table-container">
@@ -147,6 +154,7 @@
     <button class="tab" role="tab" id="tab-limits" aria-controls="settings-limits" aria-selected="false" data-settings-tab="Limits &amp; Safety">Limits &amp; Safety</button>
     <button class="tab" role="tab" id="tab-decisions" aria-controls="settings-decisions" aria-selected="false" data-settings-tab="Decisions">Decisions</button>
     <button class="tab" role="tab" id="tab-plugins" aria-controls="settings-plugins" aria-selected="false" data-settings-tab="Plugins">Plugins</button>
+    <button class="tab" role="tab" id="tab-appearance" aria-controls="settings-appearance" aria-selected="false" data-settings-tab="Appearance">Appearance</button>
   </div>
   <div class="settings-content">
     <section id="settings-runs" role="tabpanel" aria-labelledby="tab-runs"></section>
@@ -162,6 +170,10 @@
   <div class="who-foot" id="who-foot" role="status"></div>
     </section>
     <section id="settings-plugins" role="tabpanel" aria-labelledby="tab-plugins" hidden></section>
+    <section id="settings-appearance" role="tabpanel" aria-labelledby="tab-appearance" hidden>
+      <h3 class="who-h">Theme</h3>
+      <div class="theme-choice" role="group" aria-label="theme"><button type="button" class="button" data-theme-set="light" aria-pressed="false">light</button><button type="button" class="button" data-theme-set="dark" aria-pressed="false">dark</button></div>
+    </section>
   </div>
   <div class="settings-footer"><span id="settings-status" role="status">Changes apply to the next run.</span><button class="button" id="settings-save">Save settings</button></div>
 </dialog>

@@ -36,7 +36,7 @@ import time
 from collections.abc import Iterable, Mapping
 from typing import Any
 
-from . import cleanup, config, store, tags
+from . import cleanup, config, deeplinks, store, tags
 
 PLUGIN_ID = "morning-pr-report"
 CATEGORIES = ("merged", "retried_merged", "not_merged", "stale")
@@ -774,6 +774,11 @@ def generate(*, repos: Iterable[str] | None = None, window_hours: float | None =
             data["snoozes"] = snoozes
             save_data(data)
     return report
+
+
+def view_report_option() -> dict[str, Any]:
+    """The green "view report" button of the daily report's thread: it opens Stats, Morning report in the page, no pop-up."""
+    return deeplinks.option("view report", deeplinks.MORNING_REPORT)
 
 
 def view(report: Mapping[str, Any], *, tag: str = "") -> dict[str, Any]:
