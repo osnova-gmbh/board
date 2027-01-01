@@ -15,7 +15,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 for name in list(sys.modules):
     if name == "board" or name.startswith("board."):
         del sys.modules[name]
-from board import config, store, web
+from board import config, result_cards, store, web
 
 assert config.DATA == DATA
 
@@ -24,8 +24,12 @@ def test_scoped_context():
     with store.lock:
         store.state.update(threads={"T1": {"id": "T1", "engine": "code", "secret": "hidden"},
                                     "T2": {"id": "T2"}},
-                           messages=[{"thread": "T1", "text": "hello", "artifacts": [{"id": "a", "path": "hidden"}]},
+                           messages=[{"thread": "T1", "text": "hello"},
                                      {"thread": "T2", "text": "hidden"}])
+    for tid, number in (("T1", 1), ("T2", 2)):
+        card = result_cards.build_from_turn(tid, {"pr": {"repo": "org/project", "number": number}},
+                                            {"id": tid, "state": "answered", "answer": "done"})
+        result_cards.persist_card(card)
     token = web.issue_agent_read_token("T1")
     with ThreadingHTTPServer(("127.0.0.1", 0), web.H) as server:
         worker = threading.Thread(target=server.serve_forever)
@@ -45,7 +49,7 @@ def test_scoped_context():
             status, data = read(context)
             assert status == 200
             assert data["messages"] == [{"text": "hello"}]
-            assert data["artifacts"] == [{"id": "a"}]
+            assert data["artifacts"] == [{"card": data["artifacts"][0]["card"], "kind": "pr", "label": "PR #1 (org/project)"}]
             assert data["route"] == {"engine": "code"}
             assert "hidden" not in json.dumps(data)
             for path in (context + "?thread=T2", "/api/messages?thread=T2", "/api/settings",

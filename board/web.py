@@ -969,6 +969,7 @@ class H(BaseHTTPRequestHandler):
         from urllib.parse import parse_qs, urlsplit
         url = urlsplit(self.path)
         query = parse_qs(url.query, keep_blank_values=True)
+        result: dict[str, Any]
         code, result = 401, {"error": "invalid agent credentials"}
         with store.lock:
             grant = _AGENT_READS.get(hashlib.sha256(tokens[0].encode()).digest())
@@ -985,9 +986,13 @@ class H(BaseHTTPRequestHandler):
                               "route": {k: thread[k] for k in ("engine", "model") if k in thread},
                               "messages": [{k: m[k] for k in ("id", "text", "answer", "at", "state") if k in m}
                                            for m in messages[-100:]],
-                              "artifacts": [{"id": a["id"]} for m in messages[-100:]
-                                            for a in (m.get("artifacts") or [])
-                                            if isinstance(a, dict) and isinstance(a.get("id"), str)]}
+                              "artifacts": []}
+        if code == 200:
+            cards = result_cards.list_cards(thread_id=tid)
+            result["artifacts"] = [{"card": card["card_id"], "kind": artifact["kind"],
+                                    "label": artifact["label"]}
+                                   for card in cards if card["thread_id"] == tid
+                                   for artifact in card["artifacts"]]
         store.log_decision({"thread": grant[0] if grant else "BOARD", "decision": "agent-context",
                             "message": str(code)})
         return self._json(code, result)
