@@ -226,9 +226,6 @@ td:nth-child(4) .number{white-space:normal}
 .panel-chip{flex:none;display:inline-flex;align-items:center;gap:4px;font:400 10.5px var(--mono);padding:2px 7px;line-height:1.4;white-space:nowrap;text-transform:none}
 .panel-chip[hidden]{display:none}
 .panel-chip[aria-expanded="true"],.panel-chip[aria-pressed="true"]{background:var(--wash);border-color:var(--green);color:var(--green-dark)}
-.panel-engine{flex:none;display:inline-flex;align-items:center;gap:4px;font:400 11px var(--mono);padding:2px 8px;line-height:1.4;white-space:nowrap}
-.panel-engine svg{width:11px;height:11px;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round;opacity:.75}
-.panel-engine:disabled svg{display:none}
 body.in-screens .panel-meta{margin:0 0 6px}
 .panel-drawer{flex:none;margin:0 0 8px;padding:10px 12px;background:var(--field);border:1px solid var(--line);border-radius:6px;font-size:12px;line-height:1.5;color:var(--ink);text-transform:none;max-height:280px;overflow-y:auto;overflow-wrap:anywhere}
 .panel-drawer[hidden]{display:none}
@@ -1016,12 +1013,8 @@ html.dark .cy-lv-red,html.dark .cy-lv-out,html.dark .cy-burn{color:var(--table)}
    on the right. strictly the Board warm editorial palette, with alpha tints of those six colors only. */
 :root{--fc-paper:#faf9f5;--fc-surface:#f3f1ea;--fc-ink:#181a18;--fc-ok:#2f4f3e;--fc-warn:#b5692c;--fc-err:#b3402f;--fc-line:#181a181f;--fc-soft:#181a18a6;--fc-shade:#181a1824}
 html.dark{--fc-paper:#181a18;--fc-surface:#faf9f50d;--fc-ink:#faf9f5;--fc-line:#faf9f524;--fc-soft:#faf9f5a6;--fc-shade:#181a1800}
-.canvas-head{display:flex;justify-content:flex-end;margin:2px 0 10px}
-.canvas-switch{display:inline-flex;gap:2px;padding:2px;border:1px solid var(--fc-line);border-radius:8px;background:var(--fc-surface)}
-.canvas-switch button{min-height:32px;padding:0 12px;border-radius:6px;font:500 12px var(--mono);color:var(--fc-soft)}
-.canvas-switch button[aria-pressed="true"]{background:var(--fc-paper);color:var(--fc-ink);box-shadow:inset 0 0 0 1px var(--fc-line)}
 .fleet-canvas{margin:0 0 18px;min-width:0}
-.fleet-canvas[hidden],body.in-dash .fleet-canvas,body.in-dash .canvas-head{display:none}
+.fleet-canvas[hidden],body.in-dash .fleet-canvas{display:none}
 .fc-empty{margin:6px 0;font-size:13px;color:var(--fc-soft)}
 .fc-tiles{display:flex;gap:10px;align-items:stretch;min-width:0}
 .fc-band{min-width:0}
@@ -1087,9 +1080,6 @@ html.dark{--fc-paper:#181a18;--fc-surface:#faf9f50d;--fc-ink:#faf9f5;--fc-line:#
 .fc-btn.fc-primary{background:var(--fc-ok);border-color:var(--fc-ok);color:#faf9f5}
 .fc-sr{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap}
 @media (max-width:820px){
-  .canvas-head{justify-content:stretch}
-  .canvas-switch{width:100%}
-  .canvas-switch button{flex:1;min-height:40px}
   .fc-tiles{flex-direction:column}
   .fc-band4,.fc-band2{flex:none}
   .fc-band1{flex:none;grid-template-columns:repeat(2,minmax(0,1fr))}
@@ -1109,7 +1099,7 @@ html.dark{--fc-paper:#181a18;--fc-surface:#faf9f50d;--fc-ink:#faf9f5;--fc-line:#
 .fc-x4 .fc-matrix{gap:7px}
 .fc-x4 .fc-matrix .fc-dot{width:12px;height:12px}
 /* on a wide screen the canvas makes room for the drawer instead of sliding under it; the Supervisor panel stays put */
-@media (min-width:1121px){body.fc-inspecting :is(.fleet-canvas,.canvas-head,.table-container){margin-right:418px}}
+@media (min-width:1121px){body.fc-inspecting :is(.fleet-canvas,.table-container){margin-right:418px}}
 /* phone: the status tabs wrap onto a second row instead of being cut mid-word next to the theme and settings buttons */
 @media (max-width:820px){
   .toolbar>.tabs{flex-wrap:wrap;overflow:visible;row-gap:2px}
