@@ -24,7 +24,8 @@ from __future__ import annotations
 import re
 from typing import Any
 
-from . import config, ghcalls, mergequeue, policy, store, textrules
+from . import ghcalls, mergequeue, policy, store, textrules
+from .core import config
 
 CALLER = "openwork"
 PR_TTL = 120                    # s an open pull request list is kept: one events message rarely comes more often

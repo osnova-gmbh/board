@@ -14,7 +14,8 @@ import sys
 import time
 from typing import Any, TypeGuard
 
-from . import config, db as board_db
+from . import db as board_db
+from .core import config
 from . import engines
 from .engines import cloudreceipts
 from .engines.cloudreceipts import (  # (re-exported: the pure receipt-file helpers moved to engines/cloudreceipts.py)

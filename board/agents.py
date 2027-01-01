@@ -13,7 +13,8 @@ import threading
 import time
 from typing import Any
 from .engines import codex_paths, gate as launcher
-from . import capabilities, config, engines, permissions, policy, prompts, status, store
+from . import capabilities, engines, permissions, policy, prompts, status, store
+from .core import config
 
 HOOK_TIMEOUT = 30
 CARD_LIMIT_MS = 7 * 24 * 3600 * 1000       # Claude Code's own limits for one question to the bridge: a week

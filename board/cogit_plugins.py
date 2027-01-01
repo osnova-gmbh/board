@@ -29,7 +29,8 @@ import time
 from collections.abc import Iterable, Mapping
 from typing import Any
 
-from . import config, fence
+from . import fence
+from .core import config
 from .plugins import BasePlugin, BoardPlugin, PluginContext, PluginManifest, valid_plugin_id
 
 COGIT_ENTRY_POINT_GROUP = "cogit.plugins"

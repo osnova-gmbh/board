@@ -21,7 +21,8 @@ import sys
 from collections.abc import Callable, Sequence
 from typing import Any, Protocol
 
-from board import config, engines
+from board import engines
+from board.core import config
 
 # A tailnet host name: DNS labels only. Refusing anything else keeps a host from passing as an ssh option ("-o...")
 # or from carrying shell text into the remote command.

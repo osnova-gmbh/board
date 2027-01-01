@@ -32,7 +32,8 @@ if sys.platform == "win32":
 else:
     import fcntl
 
-from .. import compaction, config, db, peers
+from .. import compaction, db, peers
+from ..core import config
 
 DEFAULT_PORT_START = 7900
 DEFAULT_PORT_END = 7999

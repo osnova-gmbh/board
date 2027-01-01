@@ -6,7 +6,8 @@ import re
 import subprocess
 import time
 
-from . import agents, claims, cloud, cloudmerge, config, continuity, events, fence, ghcalls, mergequeue, ownbranches, policy, pr_recovery, production, reviewgate, status, store, threads, trunk_webhooks
+from . import agents, claims, cloud, cloudmerge, continuity, events, fence, ghcalls, mergequeue, ownbranches, policy, pr_recovery, production, reviewgate, status, store, threads, trunk_webhooks
+from .core import config
 
 BOARD_REPO = "osnova-gmbh/board"
 EXCLUDED_CLIENT_REPOS = {"opera"}

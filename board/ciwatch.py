@@ -10,7 +10,8 @@ import time
 from collections.abc import Callable
 from contextlib import ExitStack
 from typing import Any
-from . import branchmerge, claims, cloud, config, fence, ghcalls, holds, mergequeue, ownbranches, policy, pr_sweep, production, rounds, startwhen, status, store, textrules, threads, waits
+from . import branchmerge, claims, cloud, fence, ghcalls, holds, mergequeue, ownbranches, policy, pr_sweep, production, rounds, startwhen, status, store, textrules, threads, waits
+from .core import config
 
 EVERY_MIN = 3                   # minutes between two looks
 NIGHTLY_POLL_S = 180.0          # minimum seconds between watchdog nightly CI polls unless forced

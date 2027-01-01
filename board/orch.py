@@ -6,7 +6,8 @@ import time
 from collections.abc import Iterable, Mapping
 from typing import Any
 from . import agents, db, engines, fence, followups, openwork, quality, quota, supervisor_handover
-from . import batches, config, decider, events, intake, orders, status, store, textrules, threads, useronly
+from . import batches, decider, events, intake, orders, status, store, textrules, threads, useronly
+from .core import config
 
 def flush_events(now_s: float | None = None) -> str | None:
     """When the most urgent waiting event is due (its time + its level's delay) and ORCH is idle, send ONE message to

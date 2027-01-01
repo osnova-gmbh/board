@@ -16,9 +16,10 @@ import uuid
 from functools import wraps
 from typing import Any
 from . import retries
-from . import (agents, agy_vm_limit, batches, brakes, buttons, cloud, cloudmerge, compaction, config, continuity, decisions, engines, grants, holds, intake, limits, orch, orders, ownbranches, peers, permissions, probes, prompts, reviewgate, reviews,
-               status, steer, store, summaries, taint, textrules, usage)
-from . import cloudend, cloudoverflow, local_worktree, quiet, quota, senders, skills_check, winverify
+from . import agents, agy_vm_limit, batches, brakes, buttons, cloud, cloudmerge, compaction, continuity, decisions, engines, grants, holds, intake, limits, orch, orders, ownbranches, peers, permissions, probes, prompts, reviewgate, reviews, status, steer, store, summaries, taint, textrules, usage
+from .core import config
+from . import cloudend, cloudoverflow, local_worktree, quota, senders, skills_check, winverify
+from .core import quiet
 from . import federation_guard
 from . import hostmem
 from . import classifier        # (apart: the line above is edited by every change)
@@ -3033,7 +3034,7 @@ def _restart_board():
         peers.detach_for_restart()
         if store.background:
             store.stop_writer()
-        from . import app
+        from .core import app
         app.release_for_restart()
     except Exception:
         pathlib.Path(path).unlink(missing_ok=True)

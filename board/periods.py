@@ -25,7 +25,8 @@ import re
 import time
 from typing import Any
 
-from . import config, quality, statscache, stats, store, textrules, tokenstats, usage
+from . import quality, statscache, stats, store, textrules, tokenstats, usage
+from .core import config
 from . import engines
 
 BASELINES = "baselines"

@@ -15,7 +15,8 @@ import subprocess
 import time
 from typing import Any
 
-from . import config, fence, ownbranches, status, store
+from . import fence, ownbranches, status, store
+from .core import config
 from .engines.caps import ANTIGRAVITY, CLAUDE, CODEX, engine_of
 
 ENV_ID = "env_01PrfCEs3aMLR9pYArJu2M9q"          # the account's default cloud environment (Anthropic's cloud)

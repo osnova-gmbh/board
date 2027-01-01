@@ -15,7 +15,7 @@ import shutil
 from collections.abc import Mapping
 from typing import Any
 
-from . import config
+from .core import config
 
 EXAMPLE = "context-index.example.md"
 MAX_CHARS = 16000

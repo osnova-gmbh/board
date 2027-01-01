@@ -6,7 +6,8 @@ import tempfile
 import re
 import threading
 from typing import Any
-from . import assessments, agents, buttons, config, continuity, engines, events, fence, followups, limits, prompts, status, store, textrules, useronly
+from . import assessments, agents, buttons, continuity, engines, events, fence, followups, limits, prompts, status, store, textrules, useronly
+from .core import config
 from .shapes import Message
 
 def summary_landed(msg: Message) -> None:

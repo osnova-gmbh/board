@@ -15,7 +15,8 @@ import time
 import uuid
 from typing import Any, Literal
 
-from . import batches, capabilities, config, conv_links, events, store, textrules
+from . import batches, capabilities, conv_links, events, store, textrules
+from .core import config
 from . import tags as tagrules
 
 BASE_ID = "base"

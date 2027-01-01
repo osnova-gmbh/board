@@ -65,7 +65,7 @@ class Settings:
 def settings_from(raw: dict[str, Any] | None = None) -> Settings:
     """Read the `fleet` object (default: board-settings.json), falling back to the defaults for a missing or bad value."""
     if raw is None:
-        from board import config
+        from board.core import config
         raw = config.setting("fleet", {})
     raw = raw if isinstance(raw, dict) else {}
     d = Settings()
@@ -338,7 +338,7 @@ def create_machine(reg: fleet.Registry, name: str, *, raw: dict[str, Any] | None
     """Make a machine with the create script, from board-settings.json fleet.ssh_key / fleet.admin_ip / fleet.create_args.
     Setting it up (docs/vps.md) and pinning it is the lifecycle's job; here it is only created and registered."""
     if raw is None:
-        from board import config
+        from board.core import config
         raw = config.setting("fleet", {})
     raw = raw if isinstance(raw, dict) else {}
     key, ip = str(raw.get("ssh_key") or ""), str(raw.get("admin_ip") or "")

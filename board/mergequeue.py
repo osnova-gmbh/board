@@ -11,7 +11,8 @@ from collections.abc import Callable
 from datetime import UTC, datetime
 from typing import Any
 
-from . import config, policy
+from . import policy
+from .core import config
 
 # Serialize the read/comment pair across cloud workers. Never hold store.lock during gh calls.
 _TRUNK_LOCK = threading.Lock()

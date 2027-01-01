@@ -8,7 +8,8 @@ import shutil
 import uuid
 from typing import Any
 
-from .. import agents, capabilities, config
+from .. import agents, capabilities
+from ..core import config
 from .caps import CAPS
 from .host import AskResult, Completed, Host, Invocation, SessionSpec
 from . import limits as recognise

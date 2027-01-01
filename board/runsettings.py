@@ -13,7 +13,8 @@ import tempfile
 import threading
 from typing import Any
 
-from . import agents, agy_vm_limit, compaction, config, diskjobs, engines, federation, policy, pr_sweep, reset_schedule, rounds, runs, selfupdate, store, trunk_webhooks
+from . import agents, agy_vm_limit, compaction, diskjobs, engines, federation, policy, pr_sweep, reset_schedule, rounds, runs, selfupdate, store, trunk_webhooks
+from .core import config
 
 ENGINES = [engines.CODEX, engines.CLAUDE, engines.ANTIGRAVITY, engines.PI]
 _save_lock = threading.Lock()

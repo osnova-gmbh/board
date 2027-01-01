@@ -27,7 +27,7 @@ import sys
 import threading
 import time
 from typing import Any
-from . import config
+from .core import config
 
 MAX_DEPTH = 64
 SUPPORTED = sys.platform == "win32" or sys.platform.startswith("linux")

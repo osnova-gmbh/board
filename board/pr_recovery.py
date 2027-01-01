@@ -7,7 +7,8 @@ import threading
 import time
 from .db import SqliteBoardStore
 
-from . import claims, config, events, ghcalls, ownbranches, policy, production, reviewgate, status, store, threads
+from . import claims, events, ghcalls, ownbranches, policy, production, reviewgate, status, store, threads
+from .core import config
 
 BATCH = 16
 LIMIT = 3

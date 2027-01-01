@@ -29,7 +29,8 @@ import re
 import time
 from typing import Any
 
-from . import config, holds, orders, permissions, policy, status, store, textrules
+from . import holds, orders, permissions, policy, status, store, textrules
+from .core import config
 
 DECIDER = "decision engine"
 ORCHESTRATOR = "orchestrator"

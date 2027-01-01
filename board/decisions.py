@@ -8,8 +8,8 @@ import time
 import uuid
 from typing import Any, cast
 from . import fence
-from . import (brakes, buttons, config, decider, events, grants, limits, orders, permissions, policy, probes, prompts, reviewgate, reviews, status,
-               stops, store, taint, textrules, threads, useronly)
+from . import brakes, buttons, decider, events, grants, limits, orders, permissions, policy, probes, prompts, reviewgate, reviews, status, stops, store, taint, textrules, threads, useronly
+from .core import config
 from . import holds, pr_replacements, startwhen
 from . import assessments, classifier, followups
 from . import waits as thread_waits

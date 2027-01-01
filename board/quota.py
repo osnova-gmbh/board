@@ -43,7 +43,8 @@ import uuid
 from collections.abc import Iterator
 from typing import Any
 
-from . import agents, cloud, config, continuity, engines, ownbranches, reset_schedule, store
+from . import agents, cloud, continuity, engines, ownbranches, reset_schedule, store
+from .core import config
 from .engines import quota as reading
 from .shapes import Thread
 

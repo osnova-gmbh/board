@@ -30,7 +30,7 @@ import re
 import secrets
 import threading
 import time
-from . import config
+from .core import config
 
 VERSION = "v1"
 HEADER = "X-Board-Relay"

@@ -19,7 +19,8 @@ import time
 import uuid
 from itertools import compress, islice
 from typing import Any
-from . import config, orders, payload as page_payload, peers, quiet, senders
+from . import orders, peers, senders
+from .core import config, payload as page_payload, quiet
 from .engines.caps import ANTIGRAVITY, CLAUDE, CODEX, FIXTURE, PI
 from .db import (BoardStore, FinishedMessageConflict, MESSAGE_VIEW_FIELDS, SnapshotRows, SqliteBoardStore,
                  canonical, message_content, message_finished, verify_parity)

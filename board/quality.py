@@ -8,7 +8,7 @@ import threading
 import time
 from typing import Any
 
-from . import config
+from .core import config
 
 LEDGER = config.DATA / "quality.jsonl"
 BETTER = {"mutationKillRate": 1, "realTestRatio": 1, "ciRedMinutes": -1, "revertHotfixRate24h": -1,

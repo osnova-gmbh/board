@@ -35,7 +35,8 @@ from collections.abc import Mapping
 from dataclasses import dataclass, field
 from typing import Any, Protocol, runtime_checkable
 
-from . import cleanup, config, events, store
+from . import cleanup, events, store
+from .core import config
 
 PLUGIN_ID_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,63}$")
 ENTRY_POINT_GROUP = "board.plugins"

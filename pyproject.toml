@@ -11,7 +11,7 @@ dependencies = ["agent-engines @ git+https://github.com/osnova-gmbh/agent-engine
 license = "MIT"
 
 [project.scripts]
-board = "board.cli:main"
+board = "board.core.cli:main"
 
 [tool.hatch.metadata]
 # agent-engines is installed from its tagged release on GitHub (a direct reference)

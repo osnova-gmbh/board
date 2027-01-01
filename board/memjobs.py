@@ -35,7 +35,7 @@ from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
 from typing import Any
 
-from . import config
+from .core import config
 from .engines.caps import AGY, ANTIGRAVITY, CLAUDE, CODEX, PI
 
 GB = 1024 ** 3

@@ -9,8 +9,8 @@ import time
 from collections.abc import Collection
 from typing import Any
 from .shapes import Message, Thread
-from . import (agents, cloud, config, continuity, decisions, engines, events, fence, grants, holds, prompts, reviewgate, runs, startwhen, status,
-               store, textrules, threads, usage, useronly, visual_review)
+from . import agents, cloud, continuity, decisions, engines, events, fence, grants, holds, prompts, reviewgate, runs, startwhen, status, store, textrules, threads, usage, useronly, visual_review
+from .core import config
 
 # Independent reviews at decision points. Each kind runs one of the user's own skills, in a fresh read-only agent
 # that did not do the work. The board decides WHEN (its rules plus the agent's CHECKPOINT line); the kind decides WHICH.

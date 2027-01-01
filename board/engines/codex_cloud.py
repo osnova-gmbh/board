@@ -10,7 +10,8 @@ import sys
 import threading
 from typing import Any
 
-from .. import agents, cloudturns, config, store
+from .. import agents, cloudturns, store
+from ..core import config
 from .base import RunContext, RunPlan
 
 

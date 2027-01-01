@@ -12,7 +12,8 @@ import subprocess
 import time
 from typing import Any
 
-from . import cloud, config, mergequeue, policy, store, winverify
+from . import cloud, mergequeue, policy, store, winverify
+from .core import config
 
 USE = "Board: use local main for this worktree."
 DEFER = "Board: defer worktree setup until later."

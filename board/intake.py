@@ -47,7 +47,8 @@ import time
 import uuid
 from typing import Any
 
-from . import agents, config, continuity, engines, fence, orch, peers, runs, steer, store, summaries, textrules, usage
+from . import agents, continuity, engines, fence, orch, peers, runs, steer, store, summaries, textrules, usage
+from .core import config
 from .engines import events
 
 LANE = "ORCH_intake"          # its runs' mark (board/peers.py); the board's routes read it as the orchestrator

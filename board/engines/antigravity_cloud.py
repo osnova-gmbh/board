@@ -8,7 +8,8 @@ import re
 import subprocess
 from typing import Any
 
-from .. import agents, agy_vm_limit, config
+from .. import agents, agy_vm_limit
+from ..core import config
 from .base import RunContext, RunPlan
 
 

@@ -4,7 +4,8 @@ import re
 import time
 from collections.abc import Callable
 from typing import Any
-from . import agents, config, engines, events, reviews, status, store, textrules, threads, useronly
+from . import agents, engines, events, reviews, status, store, textrules, threads, useronly
+from .core import config
 from .shapes import Thread, Message, Summary, Option, Spawn
 
 CHANGE_REQUEST = re.compile(r"(?i)^\W*(?:(?:please|now|then|ok(?:ay)?|yes|go ahead(?: and)?|so)[,:]?\s+)*"

@@ -30,7 +30,8 @@ import time
 from collections.abc import Iterable, Mapping
 from typing import Any
 
-from . import config, store
+from . import store
+from .core import config
 
 CATEGORIES: tuple[str, ...] = ("worktrees", "temp_dirs", "artifacts", "tool_caches", "agy_cli_history")
 CACHE_TOOLS: tuple[str, ...] = ("uv", "pnpm", "pytest", "ruff", "mypy")

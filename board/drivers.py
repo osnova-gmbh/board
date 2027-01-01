@@ -32,7 +32,7 @@ import threading
 import time
 from dataclasses import dataclass, field
 from typing import Any
-from . import config
+from .core import config
 
 VERSION = "v2"
 HEADER = "X-Board-Driver"

@@ -27,33 +27,8 @@ import time
 from collections.abc import Callable
 from typing import Any
 
-from . import (
-    ciwatch,
-    cloud,
-    cloudmerge,
-    cloudobserve,
-    cloudturns,
-    config,
-    decisions,
-    delivery,
-    engines,
-    holds,
-    limits,
-    measurements,
-    mergequeue,
-    ownbranches,
-    policy,
-    pr_recovery,
-    pr_sweep,
-    production,
-    rounds,
-    runs,
-    senders,
-    status,
-    store,
-    textrules,
-    trunk_webhooks,
-)
+from . import ciwatch, cloud, cloudmerge, cloudobserve, cloudturns, decisions, delivery, engines, holds, limits, measurements, mergequeue, ownbranches, policy, pr_recovery, pr_sweep, production, rounds, runs, senders, status, store, textrules, trunk_webhooks
+from .core import config
 from .db import SqliteBoardStore
 from .engines import codex_cloud
 

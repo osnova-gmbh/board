@@ -355,7 +355,7 @@ def discover_cogit(names: tuple[str, ...] = COGIT_NAMES, group: str = COGIT_GROU
 def settings_of(settings: Mapping[str, Any] | None = None) -> dict[str, Any]:
     """The ``decision_model`` block of board-settings.json (read fresh), or {}."""
     if settings is None:
-        from . import config
+        from .core import config
         settings = config.settings()
     block = settings.get(SETTINGS_KEY) if isinstance(settings, Mapping) else None
     return dict(block) if isinstance(block, Mapping) else {}

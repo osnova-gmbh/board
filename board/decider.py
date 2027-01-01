@@ -7,7 +7,8 @@ import subprocess
 from typing import Any
 from collections.abc import Callable
 from . import retries
-from . import agents, brakes, config, continuity, engines, limits, store, textrules
+from . import agents, brakes, continuity, engines, limits, store, textrules
+from .core import config
 from .engines import antigravity, claude, codex, fixture_agent, oneshot, pi
 from .shapes import Message, Decision
 

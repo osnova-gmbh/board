@@ -17,7 +17,8 @@ import uuid
 from collections.abc import Mapping
 from typing import Any
 
-from . import config, store, threads
+from . import store, threads
+from .core import config
 
 ID_MAX = 128
 _ID_RE = re.compile(r"^[A-Za-z0-9_.:-]+$")

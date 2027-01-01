@@ -86,7 +86,7 @@ def enforced(tid: str, t: Mapping[str, Any] | None) -> bool:
 def _settings(settings: Mapping[str, Any] | None) -> Mapping[str, Any]:
     if settings is not None:
         return settings
-    from . import config
+    from .core import config
     return {"mcp_servers": config.setting("mcp_servers", {}),
             "capability_profiles": config.setting("capability_profiles", {})}
 

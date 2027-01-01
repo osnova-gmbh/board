@@ -28,7 +28,8 @@ from dataclasses import dataclass
 from typing import Any
 from urllib.parse import quote
 
-from . import config, ghcalls, ownbranches, store
+from . import ghcalls, ownbranches, store
+from .core import config
 
 MAX_BYTES = 1024 * 1024           # a file is read up to 1 MB; the rest is said to be cut
 MAX_PATHS = 200                   # paths one check may ask about

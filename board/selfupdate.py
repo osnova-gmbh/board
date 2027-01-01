@@ -23,7 +23,8 @@ import time
 from contextlib import suppress
 from typing import Any
 
-from . import config, store
+from . import store
+from .core import config
 
 REPO: pathlib.Path = config.HERE                     # tests point this at a throwaway clone
 LOG: pathlib.Path = config.DATA / "updates.jsonl"
@@ -962,7 +963,8 @@ def _flush_for_update() -> None:
 
 
 def _accept_stop(request: pathlib.Path) -> None:
-    from . import peers, quiet, runs
+    from . import peers, runs
+    from .core import quiet
     nonce, deadline = request.read_text(encoding="ascii").split()
     if not re.fullmatch("[0-9a-f]{32}", nonce) or not 0 < float(deadline) - time.monotonic() <= _STOP_TIMEOUT:
         raise ValueError("invalid or expired stop request")
@@ -985,7 +987,7 @@ def _accept_stop(request: pathlib.Path) -> None:
 
 
 def _watch_stop() -> None:
-    from . import quiet
+    from .core import quiet
     quiet.STARTED.wait()
     request = _stop_path(os.getpid(), _INSTANCE)
     while True:

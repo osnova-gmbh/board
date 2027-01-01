@@ -25,7 +25,8 @@ import time
 import uuid
 from typing import Any, Literal
 
-from . import config, federation, fleet, holds, multi_orch, quota, result_cards, status, store, super_playbook, textrules
+from . import federation, fleet, holds, multi_orch, quota, result_cards, status, store, super_playbook, textrules
+from .core import config
 
 MODES = ("shadow", "active")
 SuperMode = Literal["shadow", "active"]

@@ -8,7 +8,8 @@ import threading
 import time
 from typing import Any
 
-from . import cloud, cloudmerge, cloudturns, config, delivery, engines, store, summaries, textrules, winverify
+from . import cloud, cloudmerge, cloudturns, delivery, engines, store, summaries, textrules, winverify
+from .core import config
 from .engines import codex_cloud
 
 _busy = threading.Lock()

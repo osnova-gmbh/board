@@ -14,7 +14,8 @@ import secrets
 import threading
 from collections.abc import Iterable
 from typing import Any
-from . import config, policy
+from . import policy
+from .core import config
 from .engines import events
 from .engines.caps import ANTIGRAVITY, CODEX
 

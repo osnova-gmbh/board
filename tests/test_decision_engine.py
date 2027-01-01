@@ -35,8 +35,8 @@ agents.agents_engine = lambda: "codex"
 
 
 def board_source():
-    """The board's own code, as one text: server.py and every module of the board package."""
-    return "\n".join(f.read_text(encoding="utf-8") for f in [HERE / "server.py", *sorted((HERE / "board").glob("*.py"))])
+    """The board's own code, as one text: every module of the board package and of board/core/ (where server.py lives)."""
+    return "\n".join(f.read_text(encoding="utf-8") for f in [*sorted((HERE / "board").glob("*.py")), *sorted((HERE / "board" / "core").glob("*.py"))])
 
 
 def stamp(ago_s=0):

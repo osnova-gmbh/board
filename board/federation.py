@@ -21,7 +21,8 @@ import time
 from typing import Any
 import uuid
 
-from . import config, drivers, federation_guard, store
+from . import drivers, federation_guard, store
+from .core import config
 from .db import SqliteBoardStore, parse_strict_utc, utc_stamp
 from .federation_crypto import BOARD_ID_RE, DEFAULT_ROLE, FederationKeyStore
 from .federation_transport import CompositeTransport, PeerTarget, RemoteTransport, TransportError

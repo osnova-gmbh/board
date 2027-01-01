@@ -32,7 +32,8 @@ import time
 from collections.abc import Callable
 from typing import Any
 
-from . import config, events, fence, ghcalls, mergequeue, ownbranches, policy, rounds, startwhen, status, store, textrules, threads, waits
+from . import events, fence, ghcalls, mergequeue, ownbranches, policy, rounds, startwhen, status, store, textrules, threads, waits
+from .core import config
 
 REPLAY_WINDOW_S = 300
 DEFAULT_RECONCILE_MINUTES = 15

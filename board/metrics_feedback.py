@@ -33,7 +33,8 @@ from collections import Counter, defaultdict
 from collections.abc import Callable, Iterable
 from typing import Any, Protocol
 
-from . import config, fence, measurements, scorecard, stats, store, textrules, usage
+from . import fence, measurements, scorecard, stats, store, textrules, usage
+from .core import config
 
 Row = dict[str, Any]
 

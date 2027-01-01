@@ -9,7 +9,8 @@ import subprocess
 import threading
 import time
 
-from . import config, selfupdate
+from . import selfupdate
+from .core import config
 
 REPO: pathlib.Path = config.HERE       # tests point this at a throwaway repository
 HEAD_TTL = 1.0                          # seconds a looked-up HEAD id is trusted; the page asks every 4 s

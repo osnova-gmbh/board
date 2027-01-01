@@ -6,6 +6,10 @@ is not in LAYER fails the test, so a new module has to choose its layer.
 Layers, lowest first: core (state, settings, plain helpers) < authority and engines (may this step happen; how an agent
 CLI is driven: they ask each other through one function, the command check) < orchestration (what happens to a thread over time: runs, the decisions after a run, reviews,
 the timers) < surface (the page and the API).
+
+board/core/ holds app, cli, config, payload, quiet, server and web; each keeps its layer above, and each but server keeps a
+shim of its old name in board/ that is the same module (board/core/__init__.py alias). The repository root holds no code:
+its .py files are one-line launchers kept for the units, scripts and running boards that name them.
 Run:  python -I tests\\test_layers.py
 """
 import ast
@@ -22,7 +26,7 @@ LAYER = {
     "authority": "actor policy permissions grants useronly peers ownbranches drivers classifier mobile_auth federation_crypto federation_guard tailnet production keyhole taint",
     "engines": "agents steer session_attach",
     "orchestration": "dag_dispatch branchmerge cloudcensus cloudend assessments delivery local_worktree scratch adopt followups openwork cloudhelper cloudmerge cloudoverflow cloudobserve winverify pr_recovery pr_scope hotfixsweep pr_replacements pr_sweep mergequeue trunk_webhooks skills_check runs orch multi_orch super_agent intake limits holds waits startwhen ciwatch claims continuity comeback quota parked settle selfupdate probes steps threads status discard cloud events orders decider decisions brakes summaries reviewgate reviews visual_review rounds prompts buttons batches watchdog federation_transport federation threadcontrol plugins metrics_feedback conv_links morning_report cogit_plugins decision_models",
-    "surface": "brief filelinks relay web payload pagefiles app runsettings federation_http cli",
+    "surface": "brief filelinks relay web payload pagefiles app runsettings federation_http cli server",
 }
 LAYER_OF = {m: layer for layer, names in LAYER.items() for m in names.split()}
 
@@ -40,18 +44,33 @@ KNOWN_UPWARD: set[str] = {
 }
 
 
+CORE = "core"    # the board/core/ package: `from .core import config` in board/, `from . import config` inside it
+
+
+def board_names(node: ast.ImportFrom, level: int) -> set[str]:
+    """The board modules one relative import names, for a file whose package is board at `level` dots; board.core's modules
+    count by their own names (from .core import config, from .core.config import X: config)."""
+    if node.level == level:
+        parts = node.module.split(".") if node.module else []
+    elif node.level == level - 1 and level == 2:                            # inside board/core/: `from . import x` is a sibling
+        parts = [CORE, *(node.module.split(".") if node.module else [])]
+    else:
+        return set()
+    if parts[:1] == [CORE]:
+        parts = parts[1:]
+    return {parts[0]} if parts else {a.name for a in node.names}
+
+
 def module_imports(path: pathlib.Path) -> set[str]:
     """The board modules a file imports at module level (not inside a function, not under TYPE_CHECKING)."""
     out: set[str] = set()
     tree = ast.parse(path.read_text(encoding="utf-8"))
+    level = 2 if path.parent.name == CORE else 1                              # board/core/x.py: `from .. import y` is board.y
 
     def walk(body):
         for node in body:
-            if isinstance(node, ast.ImportFrom) and node.level == 1:
-                if node.module is None:
-                    out.update(a.name for a in node.names)                 # from . import a, b
-                else:
-                    out.add(node.module.split(".")[0])                      # from .a import x  (a package: its first part)
+            if isinstance(node, ast.ImportFrom):
+                out.update(board_names(node, level))                        # from . import a, b / from .a import x
             elif isinstance(node, (ast.If, ast.Try)):
                 if isinstance(node, ast.If) and "TYPE_CHECKING" in ast.dump(node.test):
                     continue
@@ -64,13 +83,20 @@ def module_imports(path: pathlib.Path) -> set[str]:
 
 
 def modules() -> list[str]:
-    return sorted(p.stem for p in BOARD.glob("*.py") if p.stem != "__init__")
+    found = {p.stem for p in BOARD.glob("*.py")} | {p.stem for p in (BOARD / CORE).glob("*.py")}
+    return sorted(found - {"__init__"})
+
+
+def module_path(m: str) -> pathlib.Path:
+    """A module's code: board/core/<m>.py when it moved there (board/<m>.py is then only its shim), else board/<m>.py."""
+    moved = BOARD / CORE / f"{m}.py"
+    return moved if moved.is_file() else BOARD / f"{m}.py"
 
 
 def upward() -> set[str]:
     found = set()
     for m in modules():
-        for imp in module_imports(BOARD / f"{m}.py"):
+        for imp in module_imports(module_path(m)):
             if imp in LAYER_OF and m in LAYER_OF and RANK[LAYER_OF[imp]] > RANK[LAYER_OF[m]]:
                 found.add(f"{m} -> {imp}")
     return found
@@ -81,6 +107,27 @@ class Layers(unittest.TestCase):
         missing = [m for m in modules() if m not in LAYER_OF]
         self.assertEqual(missing, [], "a new module chooses its layer in tests/test_layers.py")
         self.assertEqual([m for m in LAYER_OF if m not in modules()], [], "a layer lists a module that is gone")
+
+    def test_moved_core_modules_keep_their_old_names_as_the_same_module(self):
+        import importlib
+        import sys
+        sys.path.insert(0, str(HERE))
+        try:
+            for p in sorted((BOARD / CORE).glob("*.py")):
+                if p.stem in ("__init__", "server"):
+                    continue
+                shim = BOARD / f"{p.stem}.py"
+                self.assertTrue(shim.is_file(), f"board/core/{p.name} keeps a shim board/{p.name}")
+                self.assertIn(f'alias(__name__, "{p.stem}")', shim.read_text(encoding="utf-8"), f"board/{p.name} is only the alias shim")
+                self.assertIs(importlib.import_module(f"board.{p.stem}"), importlib.import_module(f"board.core.{p.stem}"))
+        finally:
+            sys.path.remove(str(HERE))
+
+    def test_repository_root_holds_only_one_line_launchers(self):
+        for p in sorted(HERE.glob("*.py")):
+            lines = [ln for ln in p.read_text(encoding="utf-8").splitlines() if ln.strip()]
+            self.assertEqual(len(lines), 1, f"{p.name}: code goes in board/, the root keeps one-line launchers only")
+            self.assertIn("run_path", lines[0], f"{p.name} only launches a file in board/")
 
     def test_core_import_of_order_history_is_detected(self):
         with tempfile.TemporaryDirectory(prefix="board-layer-test-") as tmp:
@@ -149,10 +196,10 @@ def module_imports_in_package(path: pathlib.Path) -> set[str]:
     out: set[str] = set()
     for node in ast.parse(path.read_text(encoding="utf-8")).body:
         if isinstance(node, ast.ImportFrom) and node.level == 2:
-            if node.module is None:
-                out.update(a.name for a in node.names)
-            else:
-                out.add(node.module.split(".")[0])
+            parts = node.module.split(".") if node.module else []
+            if parts[:1] == [CORE]:
+                parts = parts[1:]                                           # from ..core import config: config
+            out.update({parts[0]} if parts else {a.name for a in node.names})
     return out
 
 

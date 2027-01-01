@@ -1,4 +1,4 @@
-"""The board's modules. server.py starts it; see board/app.py.
+"""The board's modules. server.py starts it; see board/core/app.py (board/core/ holds app, cli, config, payload, quiet, server, web).
 
 Layers, lowest first (a module only imports from its own layer's left or from lower layers at import time):
   shapes, config -> store -> textrules, useronly, permissions, prompts -> status, events, brakes

@@ -32,7 +32,8 @@ import re
 import subprocess
 import time
 from typing import Any
-from . import agents, cloud, config, engines, ownbranches, store, usage
+from . import agents, cloud, engines, ownbranches, store, usage
+from .core import config
 from .engines import handover as plan
 from .engines import limits as recognise
 from .engines.handover import PAID_LAST as PAID_LAST, paid_last as paid_last  # (re-exported: engines/handover.py)

@@ -35,7 +35,8 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any
 
-from . import config, diskjobs, memjobs
+from . import diskjobs, memjobs
+from .core import config
 from .db import SqliteBoardStore
 
 LOG_NAME = "housekeeping.jsonl"

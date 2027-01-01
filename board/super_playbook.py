@@ -14,7 +14,7 @@ import functools
 import re
 from typing import Any
 
-from . import config
+from .core import config
 
 PROMPT_ASSET = "prompts/super-prompt.md"
 MAX_REPLY_CHARS = 480

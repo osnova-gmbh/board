@@ -1,6 +1,7 @@
 """The decision engine's brakes: spend, decisions and automatic continues per thread, and the no-progress rule."""
 from typing import Any
-from . import config, policy, store, textrules
+from . import policy, store, textrules
+from .core import config
 from .shapes import Message
 
 ENGINE_KINDS = ("continue", "review", "ask-user", "complete", "park", "pause", "spawn")

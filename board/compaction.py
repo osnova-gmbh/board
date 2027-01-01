@@ -18,7 +18,7 @@ from dataclasses import dataclass
 import os
 from typing import Any
 
-from . import config
+from .core import config
 
 MODES = ("off", "boundary", "pre_idle", "both")
 DEFAULT_MODE = "off"

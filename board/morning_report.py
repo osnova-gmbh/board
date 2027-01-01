@@ -36,7 +36,8 @@ import time
 from collections.abc import Iterable, Mapping
 from typing import Any
 
-from . import cleanup, config, store, tags
+from . import cleanup, store, tags
+from .core import config
 
 PLUGIN_ID = "morning-pr-report"
 CATEGORIES = ("merged", "retried_merged", "not_merged", "stale")

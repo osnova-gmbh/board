@@ -35,7 +35,8 @@ from urllib.parse import quote, quote_plus, unquote, urlparse
 import uuid
 import zlib
 
-from . import config, db, fleet_secrets, resources, store
+from . import db, fleet_secrets, resources, store
+from .core import config
 
 REDACTED = fleet_secrets.REDACTED
 DEFAULT_CACHE_TTL_S = 300.0
