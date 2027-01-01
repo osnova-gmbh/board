@@ -165,14 +165,14 @@ UNNAMED = "-"         # a message to a thread whose sender the board can't name 
 # the board's own GitHub call counts and limits (board/ghcalls.py); non-sensitive server health (/api/health); and the
 # housekeeping's jobs, their last runs and actions (board/housekeeping.py: names, counts and reasons, no thread text).
 AGENT_READS = {"/api/stats/period", "/api/stats/compare", "/api/stats/baselines", "/api/github", "/api/health",
-               "/api/housekeeping"}
+               "/api/housekeeping", "/api/dag/status"}
 # how the page says the user answered: a click on a button of the board, or words typed into the text box
 VIA = ("button", "typed")
 AGENT_PATHS = {"/api/orch/view", "/api/send", "/api/threads/new", "/api/threads/rename", "/api/cards/answer", "/api/perm/ask", "/api/perm/peek",
                "/api/threads/hold", "/api/threads/release", "/api/policy/repo-rules", "/api/threads/start-when",
                "/api/threads/wait", "/api/threads/cloud", "/api/threads/engine", "/api/threads/batch", "/api/threads/review-limit",
                "/api/threads/discard", "/api/stats/baseline", "/api/threads/follow-ups", "/api/threads/covered", "/api/control",
-               "/api/orchestrators/spawn"}
+               "/api/orchestrators/spawn", "/api/dag/plan", "/api/dag/dispatch"}
 _THREAD_CARDS_RE = re.compile(r"^/api/threads/([^/]+)/cards$")
 _CARD_SETTLE_RE = re.compile(r"^/api/cards/([^/]+)/settle$")
 _ORCH_RETIRE_RE = re.compile(r"^/api/orchestrators/([^/]+)/retire$")
@@ -194,6 +194,9 @@ RELAY_ACTIONS = frozenset({
     "/api/engines/back",                               # an engine is back before its reset
     "/api/control",                                    # thread control: start, stop, hold, re-dispatch, report
     "/api/orchestrators/spawn",                        # spawn a scoped batch orchestrator
+    "/api/dag/plan",                                   # preview a task DAG's waves, models and boards
+    "/api/dag/dispatch",                               # dispatch a task DAG (board/dag_dispatch.py)
+    "/api/dag/status",                                 # read a dispatched DAG's progress
     "/api/super/tick",                                 # run a Super supervisor cycle
     "/api/super/mode",                                 # switch Super supervisor mode (shadow/active)
     "/api/supervisor/handover/check",                  # evaluate supervisor handover readiness
@@ -1201,6 +1204,14 @@ class H(BaseHTTPRequestHandler):
             items = multi_orch.list_orchestrators(include_retired=include_retired)
             active_count = sum(1 for o in items if o.get("status") in ("active", "draining"))
             self._json(200, {"base_id": multi_orch.BASE_ID, "active_count": active_count, "orchestrators": items})
+        elif url.path == "/api/dag/status":
+            # a dispatched DAG's progress (board/dag_dispatch.py): node states and wave counts, no thread text
+            from . import dag_dispatch
+            dag_id = (parse_qs(url.query).get("dag_id") or [""])[0].strip()
+            try:
+                self._json(200, {"ok": True, **dag_dispatch.dag_status(dag_id)})
+            except KeyError as exc:
+                return self._json(404, {"error": str(exc).strip("'\"")})
         elif url.path == "/api/super/feed":
             pq = parse_qs(url.query)
             try:
@@ -3871,6 +3882,19 @@ class H(BaseHTTPRequestHandler):
             except ValueError as exc:
                 return self._json(400, {"error": str(exc)})
             return self._json(200, {"ok": True, "orchestrator": created})
+        if self.path in ("/api/dag/plan", "/api/dag/dispatch"):
+            # a task DAG from the orchestrator, Super or a supervisor (board/dag_dispatch.py): plan previews waves,
+            # models and boards; dispatch makes the threads, later waves waiting through start_when
+            from . import dag_dispatch
+            dry = self.path.endswith("/plan")
+            if not self._may_orchestrate("plan a task DAG at" if dry else "dispatch a task DAG at"):
+                return self._json(403, {"error": "only the orchestrator, a supervisor and the user dispatch DAGs"})
+            spec = body.get("dag") if isinstance(body.get("dag"), dict) else body
+            try:
+                out = dag_dispatch.dispatch_dag(spec, actor=self._creator(), dry_run=dry)
+            except dag_dispatch.DagError as exc:
+                return self._json(exc.status, {"error": str(exc), **exc.extra})
+            return self._json(200, out)
         if (retire_match := _ORCH_RETIRE_RE.match(self.path.split("?", 1)[0])) is not None:
             if not self._may_orchestrate("retire a scoped orchestrator at"):
                 return self._json(403, {"error": "only the orchestrator, a supervisor and the user retire scoped orchestrators"})
