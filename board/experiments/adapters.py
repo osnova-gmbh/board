@@ -169,8 +169,22 @@ def build_dag_payload(
                 node[key] = arm_cfg[key]
         node["cloud"] = bool(arm_cfg.get("cloud", False))
         node["where"] = "cloud" if node["cloud"] else "local"
-        if "cwd" in task:
+        # where the node works: the task's own folder wins, else its repository, else the arm's; a cloud node needs a
+        # repository (board/dag_dispatch.py refuses one without), so the task's repo must reach the node
+        if task.get("cwd"):
             node["cwd"] = str(task["cwd"])
+            node.pop("repo", None)
+        else:
+            repo = task.get("repo") or arm_cfg.get("repo")
+            if repo:
+                if not isinstance(repo, str):
+                    raise AdapterError(f"task {tid!r}: repo is a GitHub repository (owner/name)")
+                node["repo"] = repo.strip()
+        repos = task.get("repos") if task.get("repos") is not None else arm_cfg.get("repos")
+        if repos is not None:
+            if not (isinstance(repos, list) and all(isinstance(r, str) for r in repos)):
+                raise AdapterError(f"task {tid!r}: repos is a list of GitHub repositories")
+            node["repos"] = [r.strip() for r in repos if r.strip()]
         nodes.append(node)
     nodes.sort(key=lambda n: (n["wave"], ids.index(n["task_id"])))
     payload: dict[str, Any] = {
@@ -409,7 +423,8 @@ class HttpDagAdapter:
             created: list[str] = []
             for node in wave_nodes:
                 body: dict[str, Any] = {
-                    k: node[k] for k in ("title", "goal", "first_message", "cwd", "where", *_ARM_KEYS) if k in node
+                    k: node[k] for k in ("title", "goal", "first_message", "cwd", "repo", "repos", "where", *_ARM_KEYS)
+                    if k in node
                 }
                 conds = [{"thread": out[d]["thread"], "is": "goal_reached"} for d in node.get("depends_on") or []]
                 if conds:

@@ -475,6 +475,8 @@ def main() -> None:
     from . import settle
     orch.WATCHES.append(settle.sweep)               # routine needs-you endings are settled by the decision engine or ORCH
     orch.WATCHES.append(startwhen.due)              # threads that wait to start: started once their conditions hold
+    from . import dag_dispatch
+    orch.WATCHES.append(dag_dispatch.reconcile_watch)  # a DAG dispatch cut off by a restart is rolled back; cancel policy
     orch.WATCHES.append(continue_cut_off)
     orch.WATCHES.append(waits.due)                  # threads that wait on a check: woken once it holds or can't happen
     orch.WATCHES.append(status.resurface_expired_snoozes)  # snoozed threads return to needs you promptly when snooze expires

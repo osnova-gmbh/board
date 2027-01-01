@@ -71,6 +71,8 @@ OTHERWISE = ("ask", "discard")    # a thread whose condition can no longer happe
 UPSTREAM = "can't start: "        # the reason of a block passed down from a thread this one waits on
 NO_CHECKS_AFTER = 900             # seconds a pull request shows no check at all before its repository counts as running none
 IDLE_AFTER = 1200                 # seconds a thread rests, its own PR closed or merged, before a goal_reached wait on it is told
+START_BURST = 10                  # waiting threads one round starts at most: a finished wide wave starts its successors
+                                  # over a few rounds (seconds apart), not all its runs and cloud launches at once
 FOR_PR_RE = re.compile(r"(?i)\b([\w.-]+/[\w.-]+)#(\d+)\b|github\.com/([\w.-]+/[\w.-]+)/pull/(\d+)")
 
 
@@ -432,6 +434,8 @@ def refusal(t: dict[str, Any] | None, source: str) -> str:
     sw = waiting(t)
     if not t or not sw:
         return "it doesn't wait to start (it has started, or was discarded)"
+    if isinstance(t.get("dagHold"), dict):
+        return "its DAG is still being dispatched (board/dag_dispatch.py releases it once the whole DAG is made)"
     if source != "user" and not source.startswith("supervisor:") and _unapproved_followup(t, sw):
         return followups.START_APPROVAL
     if t.get("id") in store.procs or t.get("run") == "running":
@@ -473,6 +477,18 @@ def start(tid: str, why: str, source: str) -> bool:
     if msg:
         runs.start_run(tid, msg)
     return True
+
+
+def start_burst(tids: list[str], why: str, source: str) -> list[str]:
+    """Start these waiting threads, at most START_BURST (a rate-limit guard: no thundering herd of runs); the rest
+    stay waiting and the board's due() starts them in a later round (their conditions hold). Returns those started."""
+    started: list[str] = []
+    for tid in tids:
+        if len(started) >= START_BURST:
+            break
+        if start(tid, why, source):
+            started.append(tid)
+    return started
 
 
 def last_report(tid: str) -> str:
@@ -678,6 +694,8 @@ def due(now_s: float | None = None) -> list[str]:
         if discard(tid, "rule", f"the branch not taken: {why}"):
             changed = True
     for tid, why in ready:
+        if len(started) >= START_BURST:              # the rest start next round: their conditions still hold
+            break
         if start(tid, why, "rule"):
             started.append(tid)
     if changed and not started:
