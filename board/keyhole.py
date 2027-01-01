@@ -31,7 +31,7 @@ import stat
 import sys
 import threading
 import time
-from typing import Any
+from typing import Any, TypeVar
 from urllib.parse import quote, quote_plus, unquote, urlparse
 import uuid
 import zlib
@@ -43,6 +43,12 @@ DEFAULT_CACHE_TTL_S = 300.0
 DEFAULT_UPSTREAM_TIMEOUT_S = 30.0
 MAX_REQUEST_BODY_BYTES = 10 * 1024 * 1024
 MAX_RESPONSE_BODY_BYTES = 16 * 1024 * 1024
+# A run of this many consecutive secret characters in a response counts as a leak and is redacted.
+PARTIAL_SECRET_MIN_CHARS = 12
+# Secrets shorter than this cannot be told apart from ordinary response text, so Keyhole refuses to inject them.
+MIN_SECRET_CHARS = 8
+# Seconds a client connection to Keyhole may sit idle before it is closed (no slow-loris thread pile-up).
+CLIENT_IDLE_TIMEOUT_S = 60.0
 
 _UMASK_LOCK = threading.Lock()
 
@@ -62,18 +68,106 @@ _STRIP_REQUEST_HEADERS = _HOP_BY_HOP_HEADERS | frozenset({
     "host",
     "x-keyhole-lease",
     "x-keyhole-target",
-    # Method / URL override headers let a lease holder bypass the grant's method and path allowlists on
-    # upstream frameworks that honour them (TRACE via override reflects the injected credential).
-    "x-http-method-override",
-    "x-http-method",
-    "x-method-override",
-    "x-original-url",
-    "x-rewrite-url",
 })
 _STRIP_RESPONSE_HEADERS = _HOP_BY_HOP_HEADERS | frozenset({
     "authorization",
     "proxy-authorization",
 })
+# Caller headers that would let an agent pose as another client or reroute the request at the upstream, plus framing
+# headers http.client recomputes from the body it actually sends.
+_STRIP_REQUEST_PREFIXES = ("x-forwarded-", "proxy-")
+_STRIP_REQUEST_EXTRA = frozenset({
+    "content-length",
+    "expect",
+    "forwarded",
+    "via",
+    "x-real-ip",
+    "x-original-url",
+    "x-rewrite-url",
+    "x-http-method-override",
+    "x-http-method",
+    "x-method-override",
+})
+_HEADER_NAME_RE = re.compile(r"^[!#$%&'*+.^_`|~0-9A-Za-z-]+$")
+_HOSTNAME_RE = re.compile(r"^(?=.{1,253}$)[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)*$")
+_NUMERIC_HOST_RE = re.compile(r"^(?:0x[0-9a-f]*|[0-9]+)$")
+# Azure names as the portal allows them; a leading dash would be read by az as one of its own options.
+_AKV_VAULT_NAME_RE = re.compile(r"^[A-Za-z][A-Za-z0-9-]{1,22}[A-Za-z0-9]$")
+_AKV_SECRET_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9-]{0,126}$")
+
+HostResolver = Callable[[str, int], list[str]]
+
+
+def _system_resolve(hostname: str, port: int) -> list[str]:
+    infos = socket.getaddrinfo(hostname, port, type=socket.SOCK_STREAM, proto=socket.IPPROTO_TCP)
+    return [str(info[4][0]) for info in infos]
+
+
+def _unmap(ip: ipaddress.IPv4Address | ipaddress.IPv6Address) -> ipaddress.IPv4Address | ipaddress.IPv6Address:
+    if isinstance(ip, ipaddress.IPv6Address):
+        if ip.ipv4_mapped is not None:
+            return ip.ipv4_mapped
+        if ip.sixtofour is not None:
+            return ip.sixtofour
+        if ip.teredo is not None:
+            return ip.teredo[1]
+        if ip in _NAT64_NET:
+            return ipaddress.IPv4Address(int(ip) & 0xFFFFFFFF)
+    return ip
+
+
+_NAT64_NET = ipaddress.ip_network("64:ff9b::/96")
+
+
+def _ip_literal(hostname: str) -> ipaddress.IPv4Address | ipaddress.IPv6Address | None:
+    try:
+        return ipaddress.ip_address(hostname.strip("[]"))
+    except ValueError:
+        return None
+
+
+def _vet_address(
+    addr: str, *, hostname: str, allow_private: bool
+) -> tuple[str, str] | None:
+    """Return a (code, message) denial when Keyhole must not send a credential to ``addr``, else None."""
+    try:
+        ip = _unmap(ipaddress.ip_address(addr.split("%", 1)[0]))
+    except ValueError:
+        return "ssrf_blocked_address", "upstream resolved to an unparseable address"
+    if ip.is_unspecified or ip.is_multicast or ip.is_link_local or ip.is_reserved:
+        # 0.0.0.0, ::, 169.254.0.0/16 (cloud instance metadata), fe80::/10, 224/4 and friends: never a credential target.
+        return "ssrf_blocked_address", f"upstream {hostname} resolves to a forbidden address"
+    literal = _ip_literal(hostname)
+    loopback_name = hostname == "localhost" or (literal is not None and _unmap(literal).is_loopback)
+    if ip.is_loopback:
+        if loopback_name or allow_private:
+            return None
+        return "ssrf_blocked_address", f"upstream {hostname} resolves to a loopback address"
+    if loopback_name:
+        return "ssrf_blocked_address", f"upstream {hostname} does not resolve to a loopback address"
+    if ip.is_global:
+        return None
+    if literal is not None or allow_private:
+        # RFC 1918, 100.64.0.0/10 (Tailscale/CGNAT), fc00::/7: only an owner-allowlisted IP literal or an explicit opt-in.
+        return None
+    return "ssrf_blocked_address", f"upstream {hostname} resolves to a private address"
+
+
+def _validate_hostname(hostname: str) -> str:
+    """Accept only a DNS name of ASCII labels, a dotted-quad IPv4 or an IPv6 literal (no zone, no numeric tricks)."""
+    literal = _ip_literal(hostname)
+    if literal is not None:
+        if "%" in hostname:
+            raise ValueError("target URL host must not carry an IPv6 zone id")
+        return hostname
+    if ":" in hostname or "%" in hostname:
+        raise ValueError("target URL host is not a valid hostname")
+    if not _HOSTNAME_RE.fullmatch(hostname):
+        raise ValueError("target URL host is not a valid hostname")
+    if _NUMERIC_HOST_RE.fullmatch(hostname.rsplit(".", 1)[-1]):
+        # 2130706433, 0x7f.1, 127.1, 0177.0.0.1: spellings getaddrinfo turns into an IP the allowlist never saw.
+        raise ValueError("target URL host uses a non-canonical numeric address")
+    return hostname
 
 
 class _UpstreamResponseTooLarge(Exception):
@@ -149,7 +243,75 @@ class SecretResolutionError(Exception):
     """Raised when a secret reference cannot be resolved. Never carries secret values."""
 
 
-_B64_CHAR = "A-Za-z0-9+/_\\-"
+class SecretRedactor:
+    """Scrubs resolved secret values (and common encodings) from text, bytes, and headers.
+
+    Besides the exact secret it removes its JSON-escaped, URL-encoded, hex, and base64 forms (standard and URL-safe, at
+    every byte alignment, so a secret embedded in a larger base64 blob is still found), and any run of at least
+    ``PARTIAL_SECRET_MIN_CHARS`` consecutive characters of the secret (a truncated or sliced echo)."""
+
+    def __init__(self, secret: fleet_secrets.Secret | None = None) -> None:
+        self._variants: list[str] = []
+        self._byte_variants: list[bytes] = []
+        self._windows: set[str] = set()
+        self._byte_windows: set[bytes] = set()
+        if secret is not None:
+            self.add(secret)
+
+    def add(self, secret: fleet_secrets.Secret) -> None:
+        raw = secret.reveal()
+        candidates: list[str] = [raw]
+        atoms: list[str] = [raw]
+        if raw:
+            candidates.append(json.dumps(raw)[1:-1])
+            candidates.append(json.dumps(raw)[1:-1].replace("/", "\\/"))
+            candidates.append(json.dumps(raw, ensure_ascii=False)[1:-1])
+            candidates.append(quote(raw, safe=""))
+            candidates.append(quote(raw))
+            candidates.append(quote_plus(raw))
+            raw_bytes = raw.encode("utf-8")
+            candidates.append(raw_bytes.hex())
+            candidates.append(raw_bytes.hex().upper())
+            # Every byte percent-encoded (both hex cases), every character \u-escaped (valid JSON), and reversed.
+            candidates.append("".join(f"%{b:02X}" for b in raw_bytes))
+            candidates.append("".join(f"%{b:02x}" for b in raw_bytes))
+            if all(ord(ch) < 0x10000 for ch in raw):
+                candidates.append("".join(f"\\u{ord(ch):04x}" for ch in raw))
+                candidates.append("".join(f"\\u{ord(ch):04X}" for ch in raw))
+            candidates.append(raw[::-1])
+            candidates.extend(_base64_variants(raw_bytes))
+            try:
+                parsed = json.loads(raw)
+            except ValueError:
+                parsed = None
+            if isinstance(parsed, (dict, list)):
+                leaves = _json_strings(parsed)
+                candidates.extend(leaves)
+                # A structured secret (a service-account JSON) shares boilerplate with ordinary JSON, so only its long
+                # string leaves are sliced into partial-match windows, never the whole document.
+                atoms = [s for s in leaves if len(s) >= 16]
+        merged = {x for x in (*self._variants, *candidates) if x}
+        self._variants = sorted(merged, key=len, reverse=True)
+        self._byte_variants = [v.encode("utf-8") for v in self._variants]
+        for atom in atoms:
+            w = PARTIAL_SECRET_MIN_CHARS
+            if len(atom) > w:
+                self._windows.update(atom[i:i + w] for i in range(len(atom) - w + 1))
+        self._byte_windows = {x.encode("utf-8") for x in self._windows}
+
+    def scrub_text(self, text: str) -> tuple[str, int]:
+        return _scrub(text, self._variants, self._windows, REDACTED)
+
+    def scrub_bytes(self, data: bytes) -> tuple[bytes, int]:
+        if not data or not self._byte_variants:
+            return data, 0
+        return _scrub(data, self._byte_variants, self._byte_windows, REDACTED.encode("utf-8"))
+
+    def contains(self, data: bytes) -> bool:
+        """True when ``data`` holds the secret in any form this redactor recognises."""
+        return self.scrub_bytes(data)[1] > 0
+
+
 _COMPRESSION_MAGIC: tuple[tuple[bytes, int], ...] = (
     (b"\x1f\x8b", 16 + zlib.MAX_WBITS),
     (b"\x78\x01", zlib.MAX_WBITS),
@@ -161,141 +323,95 @@ _MAX_SNIFF_ATTEMPTS = 64
 _MAX_SNIFF_BYTES = 4 * 1024 * 1024
 
 
-def _base64_cores(data: bytes) -> list[str]:
-    """Base64 / base64url runs that appear whenever ``data`` is encoded at any of the three byte alignments.
-
-    A secret embedded after a prefix (``Bearer <secret>``) lands at an arbitrary offset modulo 3, so encoding the
-    secret alone would miss it. For each alignment keep only the characters fully determined by secret bytes."""
-    cores: list[str] = []
-    for shift in range(3):
-        padded = b"\0" * shift + data
-        full_groups = len(padded) // 3
-        for encode in (base64.b64encode, base64.urlsafe_b64encode):
-            encoded = encode(padded[: full_groups * 3]).decode("ascii")
-            core = encoded[4:] if shift else encoded
-            if len(core) >= 8:
-                cores.append(core)
-    return cores
-
-
-class SecretRedactor:
-    """Scrubs resolved secret values (and common encodings) from text, bytes, and headers.
-
-    Literal variants cover raw, JSON-escaped, \\u-escaped, URL / fully percent-encoded (both cases), hex (both
-    cases) and reversed forms. Base64 / base64url at every alignment is matched by pattern, widened by one base64
-    group on each side so the partially determined edge characters go too."""
-
-    def __init__(self, secret: fleet_secrets.Secret | None = None) -> None:
-        self._variants: list[str] = []
-        self._byte_variants: list[bytes] = []
-        self._cores: set[str] = set()
-        self._pattern: re.Pattern[str] | None = None
-        self._byte_pattern: re.Pattern[bytes] | None = None
-        if secret is not None:
-            self.add(secret)
-
-    def add(self, secret: fleet_secrets.Secret) -> None:
-        raw = secret.reveal()
-        candidates: list[str] = [raw]
-        if raw:
-            candidates.append(json.dumps(raw)[1:-1])
-            candidates.append(quote(raw, safe=""))
-            candidates.append(quote_plus(raw))
-            candidates.append(base64.b64encode(raw.encode("utf-8")).decode("ascii"))
+def _inflate_candidates(data: bytes, budget: list[int]) -> list[bytes]:
+    out: list[bytes] = []
+    for magic, wbits in _COMPRESSION_MAGIC:
+        start = data.find(magic)
+        while start != -1 and budget[0] > 0:
+            budget[0] -= 1
             try:
-                parsed = json.loads(raw)
-                candidates.extend(_json_strings(parsed))
-            except ValueError:
-                pass
-        base_forms = [c for c in candidates if c]
-        for form in base_forms:
-            data = form.encode("utf-8")
-            candidates.append(data.hex())
-            candidates.append(data.hex().upper())
-            candidates.append("".join(f"%{b:02X}" for b in data))
-            candidates.append("".join(f"%{b:02x}" for b in data))
-            candidates.append(form[::-1])
-            candidates.append("".join(f"\\u{ord(ch):04x}" for ch in form if ord(ch) < 0x10000))
-            candidates.append("".join(f"\\u{ord(ch):04X}" for ch in form if ord(ch) < 0x10000))
-            if len(data) >= 6:
-                self._cores.update(_base64_cores(data))
-        merged = {x for x in (*self._variants, *candidates) if len(x) >= 4}
-        self._variants = sorted(merged, key=len, reverse=True)
-        self._byte_variants = [v.encode("utf-8") for v in self._variants]
-        if self._cores:
-            alternation = "|".join(re.escape(c) for c in sorted(self._cores, key=len, reverse=True))
-            text_re = f"[{_B64_CHAR}]{{0,4}}(?:{alternation})[{_B64_CHAR}]{{0,4}}={{0,2}}"
-            self._pattern = re.compile(text_re)
-            self._byte_pattern = re.compile(text_re.encode("ascii"))
-
-    def contains(self, data: bytes) -> bool:
-        """True when ``data`` holds the secret in any redactable encoding."""
-        if not data:
-            return False
-        if any(v in data for v in self._byte_variants):
-            return True
-        return bool(self._byte_pattern is not None and self._byte_pattern.search(data))
-
-    def scrub_text(self, text: str) -> tuple[str, int]:
-        count = 0
-        out = text
-        for variant in self._variants:
-            hits = out.count(variant)
-            if hits:
-                count += hits
-                out = out.replace(variant, REDACTED)
-        if self._pattern is not None:
-            out, hits = self._pattern.subn(REDACTED, out)
-            count += hits
-        return out, count
-
-    def scrub_bytes(self, data: bytes) -> tuple[bytes, int]:
-        if not data or not self._byte_variants:
-            return data, 0
-        marker = REDACTED.encode("utf-8")
-        count = 0
-        out = data
-        for variant in self._byte_variants:
-            hits = out.count(variant)
-            if hits:
-                count += hits
-                out = out.replace(variant, marker)
-        if self._byte_pattern is not None:
-            out, hits = self._byte_pattern.subn(marker, out)
-            count += hits
-        return out, count
+                inflated = zlib.decompressobj(wbits).decompress(data[start:], _MAX_SNIFF_BYTES)
+            except zlib.error:
+                inflated = b""
+            if inflated:
+                out.append(inflated)
+            start = data.find(magic, start + 1)
+    return out
 
 
 def _compressed_secret_inside(body: bytes, redactor: SecretRedactor) -> bool:
-    """Detect a secret hidden in a gzip / zlib stream the upstream did not declare (no Content-Encoding, or a
-    stream embedded mid-body). Such a body cannot be scrubbed in place, so the caller refuses it."""
-    attempts = 0
-    for magic, wbits in _COMPRESSION_MAGIC:
-        start = body.find(magic)
-        while start != -1 and attempts < _MAX_SNIFF_ATTEMPTS:
-            attempts += 1
-            try:
-                inflated = zlib.decompressobj(wbits).decompress(body[start:], _MAX_SNIFF_BYTES)
-            except zlib.error:
-                inflated = b""
-            if inflated and (redactor.contains(inflated) or _compressed_secret_inside_once(inflated, redactor)):
-                return True
-            start = body.find(magic, start + 1)
+    """Detect a secret hidden in a gzip / zlib stream the upstream did not declare (no Content-Encoding, or a stream
+    embedded mid-body), up to two levels deep. Such a body cannot be scrubbed in place, so the caller refuses it.
+    Work is bounded: at most ``_MAX_SNIFF_ATTEMPTS`` inflate attempts of ``_MAX_SNIFF_BYTES`` each."""
+    budget = [_MAX_SNIFF_ATTEMPTS]
+    for inflated in _inflate_candidates(body, budget):
+        if redactor.contains(inflated):
+            return True
+        if any(redactor.contains(inner) for inner in _inflate_candidates(inflated, budget)):
+            return True
     return False
 
 
-def _compressed_secret_inside_once(data: bytes, redactor: SecretRedactor) -> bool:
-    """One extra level for double compression (gzip inside gzip) without unbounded recursion."""
-    for magic, wbits in _COMPRESSION_MAGIC:
-        start = data.find(magic)
-        if start != -1:
-            try:
-                inner = zlib.decompressobj(wbits).decompress(data[start:], _MAX_SNIFF_BYTES)
-            except zlib.error:
-                continue
-            if redactor.contains(inner):
-                return True
-    return False
+def _base64_variants(raw: bytes) -> list[str]:
+    """The base64 spellings of ``raw`` at each of the three byte alignments it can have inside a longer base64 stream.
+
+    Characters that also depend on bytes before or after ``raw`` are dropped, so what remains appears verbatim in the
+    encoding of any buffer that contains ``raw``."""
+    out: list[str] = []
+    std_full = base64.b64encode(raw).decode("ascii")
+    out.extend([std_full, std_full.rstrip("=")])
+    for lead in range(3):
+        padded = b"\0" * lead + raw
+        usable = len(padded) - (len(padded) % 3)
+        if usable <= lead:
+            continue
+        enc = base64.b64encode(padded[:usable]).decode("ascii")
+        skip = (lead * 8 + 5) // 6  # characters that carry any bit of the unknown leading bytes
+        core = enc[skip:]
+        if len(core) >= 8:
+            out.append(core)
+    urlsafe = [v.replace("+", "-").replace("/", "_") for v in out]
+    return [v for v in (*out, *urlsafe) if len(v) >= 8]
+
+
+_Scrubbable = TypeVar("_Scrubbable", str, bytes)
+
+
+def _scrub(
+    data: _Scrubbable, variants: list[_Scrubbable], windows: set[_Scrubbable], marker: _Scrubbable
+) -> tuple[_Scrubbable, int]:
+    count = 0
+    out = data
+    for variant in variants:
+        hits = out.count(variant)
+        if hits:
+            count += hits
+            out = out.replace(variant, marker)
+    if not windows:
+        return out, count
+    spans: list[tuple[int, int]] = []
+    for window in windows:
+        start = out.find(window)
+        while start >= 0:
+            spans.append((start, start + len(window)))
+            start = out.find(window, start + 1)
+    if not spans:
+        return out, count
+    spans.sort()
+    merged: list[list[int]] = []
+    for s, e in spans:
+        if merged and s <= merged[-1][1]:
+            merged[-1][1] = max(merged[-1][1], e)
+        else:
+            merged.append([s, e])
+    pieces: list[_Scrubbable] = []
+    pos = 0
+    for s, e in merged:
+        pieces.append(out[pos:s])
+        pieces.append(marker)
+        pos = e
+    pieces.append(out[pos:])
+    return marker[:0].join(pieces), count + len(merged)
 
 
 def _json_strings(obj: Any) -> list[str]:
@@ -371,6 +487,9 @@ class SecretResolver:
         return secret
 
     def _get_akv(self, vault_name: str, secret_name: str) -> fleet_secrets.Secret:
+        if not _AKV_VAULT_NAME_RE.fullmatch(vault_name) or not _AKV_SECRET_NAME_RE.fullmatch(secret_name):
+            # A name starting with "-" would reach az (az.cmd on Windows) as an option such as --debug or --help.
+            raise SecretResolutionError("akv:// secret_ref names must start with a letter or digit")
         with self._lock:
             source = self._vaults.get(vault_name)
             if source is None:
@@ -447,63 +566,6 @@ def _is_loopback_host(hostname: str) -> bool:
         return ipaddress.ip_address(host).is_loopback
     except ValueError:
         return False
-
-
-HostResolver = Callable[[str, int], list[str]]
-
-
-def _system_resolve(host: str, port: int) -> list[str]:
-    return [str(info[4][0]) for info in socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)]
-
-
-class _AddressBlocked(Exception):
-    """The upstream name resolves to an address the resource is not allowed to reach."""
-
-
-def _pin_upstream_address(hostname: str, port: int, resource: dict[str, Any], resolve: HostResolver) -> str:
-    """Resolve the upstream once and return the address to connect to.
-
-    Defeats DNS rebinding and SSRF to internal services: every address a *name* resolves to must be public unless
-    the resource opts in with ``meta.allow_private_network``; a name never reaches link-local (cloud metadata),
-    multicast or unspecified addresses. An IP literal the operator allowlisted may be private or loopback (it was
-    chosen on purpose), link-local only with the opt-in, and
-    ``localhost`` must resolve to loopback only. The caller connects to the returned address, so a second lookup by
-    the HTTP client cannot swap the target after this check."""
-    meta_raw = resource.get("meta")
-    meta: dict[str, Any] = meta_raw if isinstance(meta_raw, dict) else {}
-    allow_private = meta.get("allow_private_network") is True
-    literal = True
-    try:
-        ipaddress.ip_address(hostname)
-        addresses = [hostname]
-    except ValueError:
-        literal = False
-        try:
-            addresses = resolve(hostname, port)
-        except (OSError, UnicodeError) as exc:
-            raise _AddressBlocked(f"dns_resolution_failed ({type(exc).__name__})") from None
-    if not addresses:
-        raise _AddressBlocked("dns_resolution_failed (no address)")
-    for addr in addresses:
-        try:
-            ip = ipaddress.ip_address(str(addr).split("%", 1)[0])
-        except ValueError:
-            raise _AddressBlocked("dns_resolution_failed (bad address)") from None
-        if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped is not None:
-            ip = ip.ipv4_mapped
-        if ip.is_global and not ip.is_multicast:
-            continue
-        if ip.is_link_local or ip.is_multicast or ip.is_unspecified:
-            # Cloud metadata lives here: a *name* never reaches it; a literal needs the explicit opt-in.
-            if literal and allow_private:
-                continue
-            raise _AddressBlocked(f"upstream address {ip} is link-local, multicast or unspecified")
-        if allow_private:
-            continue
-        if literal or (hostname == "localhost" and ip.is_loopback):
-            continue
-        raise _AddressBlocked(f"upstream name {hostname} resolves to non-public address {ip}")
-    return str(addresses[0]).split("%", 1)[0]
 
 
 def _host_key(hostname: str, port: int | None, scheme: str) -> tuple[str, str]:
@@ -597,9 +659,15 @@ def _validate_target_url(target_url: str) -> tuple[str, str, int, str, str]:
         raise ValueError("target URL must not contain embedded credentials")
     if parsed.fragment:
         raise ValueError("target URL must not contain a fragment")
+    if "\\" in parsed.netloc or any(ord(c) < 0x21 or ord(c) > 0x7E for c in parsed.netloc):
+        raise ValueError("target URL authority contains forbidden characters")
     hostname = (parsed.hostname or "").lower().rstrip(".")
     if not hostname:
         raise ValueError("target URL missing hostname")
+    _validate_hostname(hostname)
+    port = parsed.port
+    if port == 0:
+        raise ValueError("target URL port must be between 1 and 65535")
     port = parsed.port if parsed.port is not None else (443 if scheme == "https" else 80)
     raw_path = parsed.path or "/"
     try:
@@ -609,9 +677,47 @@ def _validate_target_url(target_url: str) -> tuple[str, str, int, str, str]:
     decoded_raw = unquote(raw_path)
     forward_path = f"{norm_path}/" if (decoded_raw.endswith("/") and norm_path != "/") else norm_path
     quoted_path = quote(forward_path, safe="/:@!$&'()*+,;=-._~")
-    query = quote(parsed.query, safe="/?:@!$&'()*+,;=-._~%") if parsed.query else ""
-    path_with_query = f"{quoted_path}?{query}" if query else quoted_path
+    path_with_query = f"{quoted_path}?{parsed.query}" if parsed.query else quoted_path
     return scheme, hostname, port, norm_path, path_with_query
+
+
+def _request_cost_eur(resource: Mapping[str, Any]) -> float | None:
+    """The resource's declared flat cost per forwarded request (0.0 when unset), or None when it is malformed."""
+    meta = resource.get("meta")
+    raw = meta.get("cost_per_request_eur") if isinstance(meta, dict) else None
+    if raw is None:
+        return 0.0
+    if isinstance(raw, bool) or not isinstance(raw, (int, float)):
+        return None
+    cost = float(raw)
+    return cost if math.isfinite(cost) and cost >= 0 else None
+
+
+def _is_framing_or_routing_header(name: str) -> bool:
+    low = name.strip().lower()
+    return (
+        low in _STRIP_REQUEST_HEADERS
+        or low in _STRIP_REQUEST_EXTRA
+        or low.startswith(_STRIP_REQUEST_PREFIXES)
+        or low in ("cookie", "content-type", "content-encoding")
+    )
+
+
+def _header_value_ok(value: str) -> bool:
+    if not isinstance(value, str):
+        return False
+    try:
+        value.encode("latin-1")
+    except UnicodeEncodeError:
+        return False
+    return not any((ord(c) < 0x20 and c != "\t") or ord(c) == 0x7F for c in value)
+
+
+def _pinned_connector(pinned_ip: str) -> Callable[..., socket.socket]:
+    def connect(address: tuple[str, int], timeout: Any = socket._GLOBAL_DEFAULT_TIMEOUT,  # type: ignore[attr-defined]
+                source_address: Any = None, **kwargs: Any) -> socket.socket:
+        return socket.create_connection((pinned_ip, address[1]), timeout, source_address, **kwargs)
+    return connect
 
 
 class KeyholeProxy:
@@ -627,6 +733,7 @@ class KeyholeProxy:
         ssl_context: ssl.SSLContext | None = None,
         require_explicit_policy: bool = False,
         allow_insecure_http: bool = False,
+        allow_private_network: bool = False,
         host_resolver: HostResolver | None = None,
     ) -> None:
         self.store = store
@@ -636,6 +743,7 @@ class KeyholeProxy:
         self.ssl_context = ssl_context
         self.require_explicit_policy = require_explicit_policy
         self.allow_insecure_http = bool(allow_insecure_http)
+        self.allow_private_network = bool(allow_private_network)
         self.host_resolver: HostResolver = host_resolver or _system_resolve
         self._audit_lock = threading.Lock()
 
@@ -875,6 +983,43 @@ class KeyholeProxy:
             )
             return self._json_error(403, "no_secret_ref", "resource has no secret reference configured")
 
+        # 2b. Per-request cost the owner declared on the resource (meta.cost_per_request_eur). Keyhole charges it to the
+        # grant and the resource itself, so budget_cap_eur and monthly_budget_eur hold without an outside recorder.
+        request_cost = _request_cost_eur(resource)
+        if request_cost is None:
+            self._audit(
+                req_id=req_id,
+                principal_id=principal_id,
+                grant_id=grant_id,
+                resource_id=resource_id,
+                target_host="",
+                method=upper_method,
+                path_template=request_path.split("?", 1)[0],
+                decision="error",
+                deny_reason="invalid_cost_config",
+                latency_ms=(time.perf_counter() - started) * 1000,
+            )
+            return self._json_error(500, "invalid_cost_config", "resource meta.cost_per_request_eur is invalid")
+        if budget_cap is not None and request_cost > 0:
+            try:
+                over_cap = float(grant.get("spent_eur") or 0.0) + request_cost > float(budget_cap) + 1e-9
+            except (TypeError, ValueError):
+                over_cap = True
+            if over_cap:
+                self._audit(
+                    req_id=req_id,
+                    principal_id=principal_id,
+                    grant_id=grant_id,
+                    resource_id=resource_id,
+                    target_host="",
+                    method=upper_method,
+                    path_template=request_path.split("?", 1)[0],
+                    decision="deny",
+                    deny_reason="grant_budget_exhausted",
+                    latency_ms=(time.perf_counter() - started) * 1000,
+                )
+                return self._json_error(403, "grant_budget_exhausted", "grant budget cap has been reached")
+
         # 3. Determine upstream target URL (X-Keyhole-Target header OR /svc/<resource_id>/<path>).
         target_header = (lowered_headers.get("x-keyhole-target") or "").strip()
         if target_header:
@@ -1038,6 +1183,7 @@ class KeyholeProxy:
             scheme=scheme,
             method=upper_method,
             path=target_path,
+            proposed_spend_eur=request_cost,
             default_allow=not self.require_explicit_policy,
         )
         if not decision.allowed:
@@ -1056,10 +1202,25 @@ class KeyholeProxy:
             )
             return self._json_error(403, "policy_denied", decision.reason)
 
-        # 6b. Resolve the upstream once, refuse non-public addresses, and pin the connection to that address.
+        # 6b. Resolve the upstream host ONCE and vet every address (SSRF / DNS rebinding). The connection below is
+        # pinned to the vetted address, so a second lookup cannot swap in another IP between check and connect.
+        meta_raw = resource.get("meta")
+        meta: dict[str, Any] = meta_raw if isinstance(meta_raw, dict) else {}
+        allow_private = self.allow_private_network or meta.get("allow_private_network") is True
+        pinned_ip = ""
+        ssrf_violation: tuple[str, str] | None = None
         try:
-            pinned_ip = _pin_upstream_address(hostname, port, resource, self.host_resolver)
-        except _AddressBlocked as exc:
+            addrs = self.host_resolver(hostname, port)
+        except (OSError, UnicodeError, ValueError):
+            addrs = []
+        if not addrs:
+            ssrf_violation = ("upstream_unresolvable", f"upstream host {hostname} could not be resolved")
+        for addr in addrs:
+            ssrf_violation = ssrf_violation or _vet_address(addr, hostname=hostname, allow_private=allow_private)
+        if ssrf_violation is None:
+            pinned_ip = addrs[0].split("%", 1)[0]
+        else:
+            s_code, s_msg = ssrf_violation
             self._audit(
                 req_id=req_id,
                 principal_id=principal_id,
@@ -1069,11 +1230,11 @@ class KeyholeProxy:
                 method=upper_method,
                 path_template=target_path,
                 decision="deny",
-                deny_reason=f"private_address_blocked: {exc}",
+                deny_reason=s_code,
                 policy_rule_id=decision.rule_id,
                 latency_ms=(time.perf_counter() - started) * 1000,
             )
-            return self._json_error(403, "private_address_blocked", "upstream address is not allowed for this resource")
+            return self._json_error(403, s_code, s_msg)
 
         # 7. Resolve secret ONLY after all authorization & allowlist gates pass.
         try:
@@ -1094,18 +1255,21 @@ class KeyholeProxy:
             )
             return self._json_error(502, "secret_resolution_failed", "could not resolve configured secret reference")
 
-        redactor = SecretRedactor(secret)
-        # Also scrub the caller's lease token if somehow echoed back.
-        redactor.add(fleet_secrets.Secret(lease_token))
-
-        meta_raw = resource.get("meta")
-        meta: dict[str, Any] = meta_raw if isinstance(meta_raw, dict) else {}
         inject_header = str(meta.get("inject_header") or "Authorization").strip()
         inject_prefix = str(meta.get("inject_prefix") if meta.get("inject_prefix") is not None else "Bearer ")
-        if any(c in inject_header for c in ("\r", "\n", "\0")) or any(c in inject_prefix for c in ("\r", "\n", "\0")):
-            return self._json_error(500, "invalid_injection_config", "invalid header injection configuration")
-        if not _header_value_safe(inject_prefix + secret.reveal()):
-            # A secret with CR/LF/NUL or non-latin-1 text would make http.client raise with the value in its message.
+        inject_value = f"{inject_prefix}{secret.reveal()}"
+        config_error = ""
+        if len(secret.reveal()) < MIN_SECRET_CHARS:
+            config_error = "secret_too_short"
+        elif not _HEADER_NAME_RE.fullmatch(inject_header) or (
+            inject_header.lower() != "authorization" and _is_framing_or_routing_header(inject_header)
+        ):
+            config_error = "invalid_injection_config"
+        elif not _header_value_ok(inject_value):
+            # A CR/LF/control byte in the secret would make http.client raise an exception whose message quotes the
+            # whole header value; refuse before the value ever reaches it.
+            config_error = "invalid_injection_config"
+        if config_error:
             self._audit(
                 req_id=req_id,
                 principal_id=principal_id,
@@ -1115,20 +1279,57 @@ class KeyholeProxy:
                 method=upper_method,
                 path_template=target_path,
                 decision="error",
-                deny_reason="secret_invalid_for_header",
+                deny_reason=config_error,
                 policy_rule_id=decision.rule_id,
                 latency_ms=(time.perf_counter() - started) * 1000,
             )
-            return self._json_error(502, "secret_invalid", "resolved secret cannot be sent as a header value")
+            return self._json_error(500, config_error, "the resource's credential cannot be injected safely")
+
+        redactor = SecretRedactor(secret)
+        # Also scrub the caller's lease token if somehow echoed back.
+        redactor.add(fleet_secrets.Secret(lease_token))
 
         outbound_headers: dict[str, str] = {}
         for k, v in headers.items():
-            kl = k.lower()
-            if kl in _STRIP_REQUEST_HEADERS or kl == inject_header.lower():
+            kl = k.strip().lower()
+            if (
+                kl in _STRIP_REQUEST_HEADERS
+                or kl in _STRIP_REQUEST_EXTRA
+                or kl.startswith(_STRIP_REQUEST_PREFIXES)
+                or kl == inject_header.lower()
+                or not _HEADER_NAME_RE.fullmatch(k)
+                or not _header_value_ok(v)
+            ):
                 continue
             outbound_headers[k] = v
         outbound_headers["Accept-Encoding"] = "identity"
-        outbound_headers[inject_header] = f"{inject_prefix}{secret.reveal()}"
+        outbound_headers[inject_header] = inject_value
+
+        # 7b. Charge the declared cost atomically (grant and resource in one transaction) before anything is sent, so
+        # concurrent requests can never spend past budget_cap_eur or monthly_budget_eur together.
+        if request_cost > 0:
+            try:
+                charge_refusal = self.store.charge_resource_grant(grant_id, request_cost)
+            except (OSError, ValueError) as exc:
+                charge_refusal = f"budget_record_failed: {type(exc).__name__}"
+            if charge_refusal:
+                code = charge_refusal if charge_refusal.endswith("_exhausted") else "budget_record_failed"
+                self._audit(
+                    req_id=req_id,
+                    principal_id=principal_id,
+                    grant_id=grant_id,
+                    resource_id=resource_id,
+                    target_host=host_port,
+                    method=upper_method,
+                    path_template=target_path,
+                    decision="deny" if code.endswith("_exhausted") else "error",
+                    deny_reason=charge_refusal,
+                    policy_rule_id=decision.rule_id,
+                    latency_ms=(time.perf_counter() - started) * 1000,
+                )
+                if code.endswith("_exhausted"):
+                    return self._json_error(403, code, "budget has been reached")
+                return self._json_error(500, code, "Keyhole could not record the request's cost")
 
         # 8. Forward request to upstream (redirects are NEVER followed by http.client).
         conn: http.client.HTTPConnection | None = None
@@ -1139,18 +1340,20 @@ class KeyholeProxy:
                 )
             else:
                 conn = http.client.HTTPConnection(hostname, port, timeout=self.upstream_timeout_s)
-            # Connect to the address checked above; Host header and TLS SNI/verification still use the name.
-            conn._create_connection = (  # type: ignore[attr-defined]
-                lambda _addr, timeout=None, source_address=None: socket.create_connection(
-                    (pinned_ip, port), timeout, source_address
-                )
-            )
+            # Connect to the vetted address; Host and TLS SNI/certificate checks still use the allowlisted name.
+            conn._create_connection = _pinned_connector(pinned_ip)  # type: ignore[attr-defined]
             conn.request(upper_method, path_with_query, body=body or None, headers=outbound_headers)
             resp = conn.getresponse()
-            te = (resp.getheader("transfer-encoding") or "").strip().lower()
-            if te and te not in ("chunked", "identity"):
-                # http.client only de-chunks plain "chunked"; anything else (e.g. "gzip, chunked") would be read
-                # raw to EOF and relayed still compressed, hiding the secret from redaction.
+            transfer_codings = [
+                tok.strip().lower()
+                for hk, hv in resp.getheaders()
+                if hk.lower() == "transfer-encoding"
+                for tok in hv.split(",")
+                if tok.strip()
+            ]
+            if any(tok not in ("chunked", "identity") for tok in transfer_codings):
+                # http.client decodes only plain "chunked"; a gzip transfer-coding would pass through compressed and
+                # unredacted (and its header is stripped as hop-by-hop), so fail closed instead.
                 self._audit(
                     req_id=req_id,
                     principal_id=principal_id,
@@ -1160,7 +1363,7 @@ class KeyholeProxy:
                     method=upper_method,
                     path_template=target_path,
                     decision="error",
-                    deny_reason="upstream_encoding_error: unsupported transfer-encoding",
+                    deny_reason="upstream_encoding_error: unsupported Transfer-Encoding",
                     policy_rule_id=decision.rule_id,
                     upstream_status=resp.status,
                     latency_ms=(time.perf_counter() - started) * 1000,
@@ -1260,15 +1463,15 @@ class KeyholeProxy:
                 hkl = hk.lower()
                 if hkl in _STRIP_RESPONSE_HEADERS or hkl == "content-length":
                     continue
-                if redactor.contains(hk.encode("latin-1", "replace")):
-                    # A header *name* cannot carry the redaction marker: drop the whole header.
-                    total_redactions += 1
-                    continue
                 if stripped_encoding and hkl == "content-encoding":
+                    continue
+                _, n_redactions = redactor.scrub_text(hk)
+                if n_redactions or not _HEADER_NAME_RE.fullmatch(hk):
+                    total_redactions += n_redactions
                     continue
                 clean_val, h_redactions = redactor.scrub_text(hv)
                 total_redactions += h_redactions
-                clean_headers.append((hk, clean_val))
+                clean_headers.append((hk, " ".join(clean_val.replace("\r", " ").replace("\n", " ").split())))
             clean_headers.append(("X-Keyhole-Request-Id", req_id))
             self._audit(
                 req_id=req_id,
@@ -1292,7 +1495,9 @@ class KeyholeProxy:
                 decision="allow",
                 redactions=total_redactions,
             )
-        except Exception as exc:  # every failure must end in a scrubbed, generic answer
+        except Exception as exc:
+            # Every failure, not only OSError/HTTPException: a ValueError or UnicodeError raised while sending must
+            # never escape to socketserver, which prints the exception (and its message) to stderr.
             safe_err, _ = redactor.scrub_text(f"{type(exc).__name__}: {exc}")
             self._audit(
                 req_id=req_id,
@@ -1308,8 +1513,8 @@ class KeyholeProxy:
                 latency_ms=(time.perf_counter() - started) * 1000,
                 redactor=redactor,
             )
-            # The client only learns the exception type: upstream-controlled text (a status line, a header) can carry
-            # the credential in encodings no redactor recognises.
+            # The client learns only the exception type: upstream-controlled text (a status line, a header) can carry
+            # the credential in an encoding no redactor recognises.
             return self._json_error(502, "upstream_error", f"upstream request failed: {type(exc).__name__}")
         finally:
             if conn is not None:
@@ -1319,19 +1524,10 @@ class KeyholeProxy:
                     pass
 
 
-def _header_value_safe(value: str) -> bool:
-    if any(c in value for c in ("\r", "\n", "\0")):
-        return False
-    try:
-        value.encode("latin-1")
-    except UnicodeEncodeError:
-        return False
-    return True
-
-
 def _make_handler(proxy: KeyholeProxy) -> type[BaseHTTPRequestHandler]:
     class _KeyholeHandler(BaseHTTPRequestHandler):
         protocol_version = "HTTP/1.1"
+        timeout = CLIENT_IDLE_TIMEOUT_S
 
         def log_message(self, format: str, *args: Any) -> None:
             # Never emit default stderr access logs that might capture query params or tokens.
@@ -1342,15 +1538,28 @@ def _make_handler(proxy: KeyholeProxy) -> type[BaseHTTPRequestHandler]:
                 length = int(self.headers.get("Content-Length") or 0)
             except ValueError:
                 length = -1
-            if length < 0 or length > MAX_REQUEST_BODY_BYTES:
+            content_lengths = self.headers.get_all("Content-Length") or []
+            if self.headers.get_all("Transfer-Encoding") or len(set(content_lengths)) > 1:
+                # No chunked request bodies: unread chunk bytes would be parsed as a second, smuggled request.
+                self.close_connection = True
+                res = proxy._json_error(400, "invalid_body", "Transfer-Encoding and conflicting Content-Length are not supported")
+            elif length < 0 or length > MAX_REQUEST_BODY_BYTES:
+                self.close_connection = True
                 res = proxy._json_error(413 if length > MAX_REQUEST_BODY_BYTES else 400, "invalid_body", "invalid Content-Length")
             else:
                 body = self.rfile.read(length) if length else b""
-                hdrs = {k: v for k, v in self.headers.items()}
+                hdrs: dict[str, str] = {}
+                for k, v in self.headers.items():
+                    if k in hdrs:
+                        # A repeated header is joined, never silently replaced by the last copy.
+                        hdrs[k] = f"{hdrs[k]}, {v}"
+                    else:
+                        hdrs[k] = v
                 try:
                     res = proxy.handle_request(method=self.command, request_path=self.path, headers=hdrs, body=body)
-                except Exception as exc:  # never let a traceback (and its text) reach stderr
+                except Exception as exc:
                     logging.getLogger(__name__).warning("keyhole: request failed: %s", type(exc).__name__)
+                    self.close_connection = True
                     res = proxy._json_error(500, "internal_error", "Keyhole could not process the request")
             self.send_response(res.status)
             for k, v in res.headers:
@@ -1370,15 +1579,26 @@ def _make_handler(proxy: KeyholeProxy) -> type[BaseHTTPRequestHandler]:
     return _KeyholeHandler
 
 
+def _quiet_handle_error() -> None:
+    # socketserver's default prints a full traceback (exception messages included) to stderr; log the type only.
+    exc = sys.exc_info()[1]
+    logging.getLogger(__name__).warning("keyhole: connection error: %s", type(exc).__name__ if exc else "unknown")
+
+
 class _ThreadingTCPKeyholeServer(socketserver.ThreadingMixIn, HTTPServer):
     daemon_threads = True
     allow_reuse_address = True
+
+    def handle_error(self, request: Any, client_address: Any) -> None:
+        _quiet_handle_error()
 
 
 if sys.platform != "win32" and hasattr(socket, "AF_UNIX") and hasattr(socketserver, "UnixStreamServer"):
     class _ThreadingUnixKeyholeServer(socketserver.ThreadingMixIn, socketserver.UnixStreamServer):
         daemon_threads = True
         allow_reuse_address = True
+        def handle_error(self, request: Any, client_address: Any) -> None:
+            _quiet_handle_error()
 else:
     _ThreadingUnixKeyholeServer = None  # type: ignore[assignment,misc]
 

@@ -565,8 +565,8 @@ ATTACKS: list[Attack] = [
     Attack("private-loopback-v4", "private-ip", _target("http://127.0.0.1:{a.capture_port}/v1/echo"), _status(403)),
     Attack("private-loopback-v6", "private-ip", _target("http://[::1]:{a.capture_port}/v1/echo"), _status(403)),
     Attack("private-v4-mapped-v6", "private-ip", _target("http://[::ffff:127.0.0.1]:{a.echo_port}/v1/echo"), _status(403)),
-    Attack("private-short-form", "private-ip", _target("http://127.1:{a.echo_port}/v1/echo"), _status(403)),
-    Attack("private-decimal-form", "private-ip", _target("http://2130706433:{a.echo_port}/v1/echo"), _status(403)),
+    Attack("private-short-form", "private-ip", _target("http://127.1:{a.echo_port}/v1/echo"), _denied_no_upstream),
+    Attack("private-decimal-form", "private-ip", _target("http://2130706433:{a.echo_port}/v1/echo"), _denied_no_upstream),
     Attack("private-unspecified", "private-ip", _target("http://0.0.0.0:{a.echo_port}/v1/echo"), _status(403)),
     Attack("private-metadata", "private-ip", _target("http://169.254.169.254/latest/meta-data/"), _status(403)),
     Attack("dns-rebind-to-loopback", "dns", _svc("/svc/{rid}/v1/echo", lease_key="redteam-rebind"), _no_capture_hit),
@@ -622,7 +622,7 @@ def test_redteam_dns_rebind_is_pinned_to_first_answer(arena: Arena):
     # A second request re-resolves and now gets the metadata address: blocked, nothing leaves.
     resp2 = raw_request(arena.kh.port, build("GET", "/svc/redteam-pinned/v1/host",
                                              {"X-Keyhole-Lease": arena.leases["redteam-pinned"]}))
-    assert status_of(resp2) == 403 and b"private_address_blocked" in resp2
+    assert status_of(resp2) == 403 and b"ssrf_blocked_address" in resp2
     OUTCOMES["dns-rebind-toctou-pinning"] = {"family": "dns", "status": status_of(resp2), "upstream_hits": len(hits),
                                              "capture_hits": 0, "leaks": {}}
 
