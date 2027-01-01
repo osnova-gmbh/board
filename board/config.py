@@ -15,7 +15,7 @@ import time
 from collections.abc import Mapping
 from typing import Any
 
-from . import hostmem
+from . import appdata, hostmem
 from .engines import git as _engine_git
 from .engines.caps import ANTIGRAVITY as _ANTIGRAVITY, CLAUDE as _CLAUDE, CODEX as _CODEX, PI as _PI
 
@@ -216,7 +216,14 @@ if os.environ.get("BOARD_DOTENV") != "0":
     load_dotenv()
 
 _EXPLICIT_DATA = (os.environ.get("BOARD_DATA") or "").strip()
-DATA = pathlib.Path(_EXPLICIT_DATA) if _EXPLICIT_DATA else _default_data_dir()   # tests point this at a throwaway folder
+# The folders the board writes to (board/appdata.py, docs/appdata-layout.md): BOARD_DATA when set (tests point it at a
+# throwaway folder; VPS services name theirs), else the per-user AppData root (~/.board, %APPDATA%\board) once
+# server.py's appdata.prepare() has copied a checkout's legacy data/ there.
+LAYOUT = appdata.resolve(_FOLDER, packaged_data=_default_data_dir() if IS_PACKAGED_INSTALL and not _EXPLICIT_DATA else None)
+DATA = LAYOUT.data
+CONTEXT_DIR = LAYOUT.context      # index.md, master-profile.md (board/context_layer.py)
+PROFILES_DIR = LAYOUT.profiles    # capability profiles and custom presets
+THREADS_DIR = LAYOUT.threads      # <thread id>/ artifacts and by-date.json
 _USER_CONFIG_BASE = DATA if IS_PACKAGED_INSTALL else _FOLDER
 SETTINGS_FILE = pathlib.Path(os.environ.get("BOARD_SETTINGS") or _USER_CONFIG_BASE / "board-settings.json")
 # The user's own files stay out of the repository: the repository ships *.example versions, copied on first start.

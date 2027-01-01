@@ -5151,6 +5151,11 @@ def file_verdict(tool: str, inp: Any, cwd: str, data_folder: str = "") -> Verdic
     default_data = str(_USER_CONFIG_BASE) if IS_PACKAGED_INSTALL else str(HERE / "data")
     data_folder = data_folder or os.environ.get("BOARD_DATA") or default_data
     data_roots = never_forms(data_folder)
+    # The AppData layout (board/appdata.py): <root>/data is the data folder, and its siblings (context/, profiles/,
+    # threads/) are the board's live state just the same, so the whole root is protected.
+    data_parent = pathlib.Path(data_folder).parent
+    if pathlib.Path(data_folder).name == "data" and (data_parent / "layout.json").is_file():
+        data_roots = never_forms(str(data_parent))
     rights_paths: list[pathlib.Path] = [
         POLICY_FILE,
         _USER_CONFIG_BASE / "policy.json",

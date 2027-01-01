@@ -110,9 +110,23 @@ def env_port(repo_dir: pathlib.Path) -> int:
     return int(raw)
 
 
+def _checkout_data(repo_dir: pathlib.Path) -> pathlib.Path:
+    """A checkout without BOARD_DATA: the per-user AppData data folder once its legacy data/ was copied there
+    (board/appdata.py), else <repo>/data."""
+    try:
+        sys.path.insert(0, str(repo_dir))
+        from board import appdata
+    except ImportError:
+        return repo_dir / "data"
+    finally:
+        with suppress(ValueError):
+            sys.path.remove(str(repo_dir))
+    return appdata.checkout_data(repo_dir)
+
+
 def env_data(repo_dir: pathlib.Path) -> pathlib.Path:
     raw = load_dir_env(repo_dir).get("BOARD_DATA")
-    p = pathlib.Path(raw) if raw else (repo_dir / "data")
+    p = pathlib.Path(raw) if raw else _checkout_data(repo_dir)
     if not p.is_absolute():
         p = repo_dir / p
     return p.resolve()

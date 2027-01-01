@@ -37,7 +37,7 @@ import threading
 import time
 from typing import Any
 
-from . import config, peers, store
+from . import appdata, config, peers, store
 
 EVERY_S = 3600
 FIRST_AFTER_S = 300          # the first round: a few minutes after the start, not in the start's own rush
@@ -263,7 +263,7 @@ def _is_board_environment(folder: pathlib.Path, root: pathlib.Path | None = None
     temp = _real(root or temp_root())
     if not _inside(folder, temp):
         try:
-            if (folder / "data" / "board.lock").is_file():
+            if (folder / "data" / "board.lock").is_file() or (appdata.checkout_data(folder) / "board.lock").is_file():
                 return True
         except OSError:
             return True
@@ -349,7 +349,7 @@ def _children(pid: int, cmds: dict[int, str], folder: str = "", marked: Any = ()
             out.append(q)
             continue
         if mine is not None and script == mine:
-            if not _inside(script.parent, temp) and _lock_held(script.parent / "data") and pid not in (peers.ancestry(q) or []):
+            if not _inside(script.parent, temp) and (_lock_held(script.parent / "data") or _lock_held(appdata.checkout_data(script.parent))) and pid not in (peers.ancestry(q) or []):
                 continue
             out.append(q)
     return out

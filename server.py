@@ -14,6 +14,15 @@ HERE = pathlib.Path(__file__).resolve().parent
 if str(HERE) not in sys.path:                    # `python -I` doesn't put this folder on sys.path
     sys.path.insert(0, str(HERE))
 
+if __name__ == "__main__":
+    # First run: a checkout's legacy data/ is copied into the per-user AppData folder (board/appdata.py), before any
+    # module reads config.DATA. Child processes (hooks, the bridge, restarts) inherit the folder through BOARD_DATA.
+    import os
+    from board import appdata
+    _layout = appdata.prepare(HERE)
+    if _layout.hybrid:
+        os.environ.setdefault("BOARD_DATA", str(_layout.data))
+
 from board import app  # noqa: E402
 
 if __name__ == "__main__":
