@@ -7,6 +7,7 @@ lock and does no I/O; the route calls it on the request thread from a snapshot.
 """
 from __future__ import annotations
 
+import bisect
 import math
 import time
 from typing import Any
@@ -29,13 +30,15 @@ def _num(v: Any) -> float | None:
     return float(v) if isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v) and v >= 0 else None
 
 
-def _starts(period: str, now: float) -> tuple[list[float], int]:
+def _bounds(period: str, now: float) -> tuple[list[float], int]:
+    """The n+1 edges of the period's n buckets: local midnights for days (a day is 23 or 25 hours across a clock
+    change, so an edge is never a fixed 86400 seconds from the last), whole hours for the day view."""
     n, size = usage.PERIODS.get(period, usage.PERIODS["week"])
     lt = time.localtime(now)
     if size == 3600:
         top = time.mktime((lt.tm_year, lt.tm_mon, lt.tm_mday, lt.tm_hour, 0, 0, 0, 0, -1))
-        return [top - (n - 1 - i) * 3600 for i in range(n)], size
-    return [time.mktime((lt.tm_year, lt.tm_mon, lt.tm_mday - (n - 1 - i), 0, 0, 0, 0, 0, -1)) for i in range(n)], size
+        return [top - (n - 1 - i) * 3600 for i in range(n + 1)], size
+    return [time.mktime((lt.tm_year, lt.tm_mon, lt.tm_mday - (n - 1 - i), 0, 0, 0, 0, 0, -1)) for i in range(n + 1)], size
 
 
 def _label(at: float, size: int) -> str:
@@ -46,14 +49,12 @@ def report(runs: dict[str, dict[str, Any]], decisions: list[dict[str, Any]], per
            now: float | None = None) -> dict[str, Any]:
     period = period if period in usage.PERIODS else "week"
     now = time.time() if now is None else now
-    starts, size = _starts(period, now)
-    begin, finish = starts[0], starts[-1] + size
+    edges, size = _bounds(period, now)
+    starts = edges[:-1]
     n = len(starts)
 
     def bucket(at: float) -> int | None:
-        if not begin <= at < finish:
-            return None
-        return max(0, min(n - 1, int((at - begin) // size)))
+        return bisect.bisect_right(edges, at) - 1 if edges[0] <= at < edges[-1] else None
 
     started = [0] * n
     finished = [0] * n
@@ -62,24 +63,28 @@ def report(runs: dict[str, dict[str, Any]], decisions: list[dict[str, Any]], per
     engines: dict[str, dict[str, Any]] = {}
     for r in list((runs or {}).values()):
         at = _num(r.get("at"))
-        b = None if at is None else bucket(at)
-        if at is None or b is None:
+        if at is None:
             continue
-        started[b] += 1
-        eng = str(r.get("engine") or "(unknown)")
-        row = engines.setdefault(eng, {"engine": eng, "runs": 0, "finished": 0, "failed": 0, "secs": []})
-        row["runs"] += 1
         outcome = str(r.get("outcome") or "")
         end = _num(r.get("end"))
-        if end is not None or outcome:
+        done = end is not None or bool(outcome)
+        bad = outcome in FAILED
+        # a start and a finish are each counted in the bucket of their own time: a run that began before the window
+        # and ended inside it is one finish and no start
+        sb = bucket(at)
+        fb = bucket(end if end is not None else at) if done else None
+        if fb is not None:
+            finished[fb] += 1
+            failed[fb] += bad
+        if sb is None:
+            continue
+        started[sb] += 1
+        row = engines.setdefault(str(r.get("engine") or "(unknown)"),
+                                 {"engine": str(r.get("engine") or "(unknown)"), "runs": 0, "finished": 0, "failed": 0, "secs": []})
+        row["runs"] += 1          # engine health follows the runs that started in the window
+        if done:
             row["finished"] += 1
-            eb = bucket(end) if end is not None else b
-            if eb is not None:
-                finished[eb] += 1
-            if outcome in FAILED:
-                row["failed"] += 1
-                if eb is not None:
-                    failed[eb] += 1
+            row["failed"] += bad
             if end is not None and end >= at:
                 row["secs"].append(end - at)
     every: list[float] = []

@@ -94,7 +94,7 @@ def page_run(body):
       return {style:{setProperty:noop}, dataset:{}, children:[], value:"", innerHTML:"",
         classList:{toggle:noop,add:noop,remove:noop,contains:()=>false},
         listeners:{}, addEventListener(name,fn){this.listeners[name]=fn},
-        setAttribute:noop, removeAttribute:noop, appendChild:noop, append(...nodes){this.children.push(...nodes)},
+        setAttribute:noop, removeAttribute:noop, appendChild:noop, append:noop,
         closest:()=>element(), remove:noop, focus:noop, getBoundingClientRect:()=>({width:100,height:30}),
         querySelectorAll:()=>[], querySelector:id=>children[id]??=element()};
     }
@@ -1962,6 +1962,22 @@ class CompareView(unittest.TestCase):
                   "cmpRecord().then(()=>console.log(JSON.stringify({sent,loads,baseline:cmpQ.baseline,list:cmpList})));")
         self.assertEqual(got["sent"], ["/api/stats/baseline", {"name": "week on sonnet", "from": "2026-12-14", "to": "2026-12-21"}])
         self.assertEqual((got["loads"], got["baseline"], got["list"]), (1, "2026-12-21-week-on-sonnet", None))
+
+
+@unittest.skipUnless(NODE, "node is not installed")
+class DeepAppLinks(unittest.TestCase):
+    """A deep link (#app/<app>/<tab>, or #<app>/<tab> for the four apps) names a canvas app and its tab; a thread's
+    address (#T42, a uuid) is no app link; tab aliases resolve to the app's own tab names."""
+
+    def test_links_name_an_app_and_a_tab(self):
+        body = const("APP_TAB_ALIAS") + const("DEEP_APPS") + func("deepLinkTarget") + (
+            "console.log(JSON.stringify(['#app/stats/morning-report','#settings/appearance','#app/boards/all','#app/threads/needs',"
+            "'#threads/needs-you','#APP/Stats','#app/stats/','#T42','#00000000-0000-4000-8000-000000000042','#app/nope/x','','#app/settings/a/b']"
+            ".map(h=>{ const d=deepLinkTarget(h); return d&&[d.app,d.tab,d.href]; })));")
+        self.assertEqual(run(body), [["stats", "morning", "#app/stats/morning-report"], ["settings", "appearance", "#app/settings/appearance"],
+                                     ["boards", "all", "#app/boards/all"], ["threads", "need", "#app/threads/needs"],
+                                     ["threads", "need", "#app/threads/needs-you"], ["stats", "", "#app/stats"], ["stats", "", "#app/stats"],
+                                     None, None, ["nope", "x", "#app/nope/x"], None, None])
 
 
 @unittest.skipUnless(NODE, "node is not installed")

@@ -1902,7 +1902,7 @@
         +(p.lastError?`<p class="plugin-err">${esc(p.lastError)}</p>`:"")
         +`</div>`;
     }).join("") : `<p class="who-note">${pluginsState.busy?"Loading plugins…":pluginsState.err?"":"No plugins registered."}</p>`;
-    box.innerHTML=`<article class="settings-card"><div class="handover-head"><h3>Installed plugins</h3><a href="#plugin/routes">Routes</a><div class="handover-acts"><span class="panel-drawer-pill">${esc(sum.total||0)} total · ${esc(sum.enabled||0)} enabled · ${esc(sum.running||0)} running</span><button type="button" class="button" id="plugins-reload" data-plugin-reload${pluginsState.busy?" disabled":""}>Reload plugins</button></div></div>`
+    box.innerHTML=`<article class="settings-card"><div class="handover-head"><h3>Installed plugins</h3><div class="handover-acts"><button type="button" class="button" data-open-routes>Routes</button><span class="panel-drawer-pill">${esc(sum.total||0)} total · ${esc(sum.enabled||0)} enabled · ${esc(sum.running||0)} running</span><button type="button" class="button" id="plugins-reload" data-plugin-reload${pluginsState.busy?" disabled":""}>Reload plugins</button></div></div>`
       +(pluginsState.err?`<p class="plugin-err" role="alert">${esc(pluginsState.err)}</p>`:"")
       +(pluginsState.status?`<p class="who-note" id="plugins-status" role="status">${esc(pluginsState.status)}</p>`:`<p class="who-note" id="plugins-status" role="status">Toggle built-in or discovered plugins. External plugins stay disabled until enabled here.</p>`)
       +`<div class="plugin-list">${rows}</div></article>`
@@ -2058,6 +2058,7 @@
   document.addEventListener("click",e=>{
     if(e.target.closest("[data-handover-refresh]")){ loadHandover(false); return; }
     if(e.target.closest("[data-handover-check]")){ loadHandover(true); return; }
+    if(e.target.closest("[data-open-routes]")){ location.hash="#plugin/routes"; return; }
     if(e.target.closest("[data-plugin-reload]")){ reloadPlugins(); return; }
   });
   document.addEventListener("change",e=>{
@@ -2627,14 +2628,13 @@
     if(!matchMedia("(max-width:820px)").matches) return;
     const pane=$("rchat"); (pane&&!pane.hidden?pane:document.querySelector(".panel")).scrollIntoView({block:"start",behavior});
   }
-  function goHash(){ if(location.hash.startsWith("#app/")){ openDeepLink(location.hash); return; } const h=hashThread(); if(h&&(S.threads[h]||(/^(?:T\d+|[a-f0-9-]{36})$/i.test(h)&&S.tabCounts))){ selectThread(h); revealPhonePanel(); } }
+  function goHash(){ if(deepLinkTarget(location.hash)){ openDeepLink(location.hash); return; } const h=hashThread(); if(h&&(S.threads[h]||(/^(?:T\d+|[a-f0-9-]{36})$/i.test(h)&&S.tabCounts))){ selectThread(h); revealPhonePanel(); } }
   window.addEventListener("hashchange",goHash);
   // Plugin canvases share hash navigation and the native modal focus boundary.
   const canvases = new Map();
   const canvas = document.createElement("dialog");
   canvas.className = "plugin-canvas";
   canvas.innerHTML = '<header><h2></h2><button class="button">Close</button></header><section></section>';
-  document.body.append(canvas);
   canvas.querySelector("button").onclick = ()=>canvas.close();
   canvas.onclose = ()=>{ if(location.hash.startsWith("#plugin/")) location.hash=""; };
   function openCanvas(){
@@ -2645,6 +2645,7 @@
     }
     const app = canvases.get(plugin);
     canvas.querySelector("h2").textContent = app.name;
+    if(!canvas.isConnected) document.body.append(canvas);
     if(!canvas.open) canvas.showModal();
     app.render(id);
   }
@@ -2665,6 +2666,10 @@
         return response.json();
       });
       if(request!==revision || !canvas.open) return;
+      if(action?.action==="create" && data.createdId){
+        location.hash = "#plugin/routes/"+encodeURIComponent(data.createdId);
+        return;
+      }
       const routes = data.routes;
       const next = JSON.stringify([id,routes]);
       if(refresh && (dirty || snapshot===next || pane.contains(document.activeElement))) return;
@@ -3426,7 +3431,6 @@
       if(e.defaultPrevented||e.altKey||e.ctrlKey||e.metaKey||e.isComposing||e.repeat) return;
       if(isTypingTarget(e.target)||isTypingTarget(document.activeElement)) return;
       if(ctx||snoozeOpen||(document.querySelector&&document.querySelector("dialog[open]"))) return;
-      const bm=$("board-menu"); if(bm&&!bm.hidden) return;
       const idx=optKeyIndex(e.key); if(idx<0) return;
       const btn=triageShortcutButton(idx); if(!btn) return;
       e.preventDefault(); btn.click();
@@ -4012,6 +4016,7 @@ ${note}${d.scorecard?"</details>":""}
   const statsPrefix="#plugin/stats/";
   function statsRoute(){
     const hash=location.hash;
+    if(hash.startsWith("#app/stats")){ const tab=(deepLinkTarget(hash)||{}).tab||"overview"; return DASH_TABS.includes(tab)?tab:"overview"; }   // the app link names the same tabs
     if(!hash.startsWith(statsPrefix)) return "";
     const slug=hash.slice(statsPrefix.length);
     if(slug==="morning-report") return "morning";
@@ -4023,10 +4028,11 @@ ${note}${d.scorecard?"</details>":""}
       dashTab=tab;
       if(dashOn) dashTabSet(tab);
       else dashShow(true);
-    }else if(dashOn) dashShow(false);
+    }else if(dashOn&&!deepLinkTarget(location.hash)) dashShow(false);   // another app's link is opened by openDeepLink
   }
   function dashTabSet(t){ if(!DASH_TABS.includes(t)) t="overview"; dashTab=t;
-    if(dashOn) history.replaceState(null,"",statsPrefix+(t==="morning"?"morning-report":t));
+    // the address follows the tab in the form it was opened by: an app link (#app/stats/...) or the plugin route
+    if(dashOn&&!location.hash.startsWith("#app/stats")) history.replaceState(null,"",statsPrefix+(t==="morning"?"morning-report":t));
     const s=$("dash"); if(s) s.dataset.tab=t;
     document.querySelectorAll(".stats-tabs [data-stab-go]").forEach(b=>b.setAttribute("aria-selected",String(b.dataset.stabGo===t)));
     const m=$("dash-morning"); if(m) m.hidden=t!=="morning";
@@ -4152,14 +4158,22 @@ ${note}${d.scorecard?"</details>":""}
   // (boards, threads, stats) and tab in place, with no pop-up and no reply sent, and acks the process's run, which settles
   // its thread until the next run. the same link in the address opens it too (goHash). stats' "morning-report" is its
   // "morning" tab; a threads tab is one of its filters
-  const APP_TAB_ALIAS={stats:{"morning-report":"morning"}};
-  function openDeepLink(href){ const m=/^#app\/([a-z0-9][a-z0-9-]*)(?:\/([a-z0-9][a-z0-9-]*))?$/.exec(href||""); if(!m) return false;
-    const app=m[1], tab=(APP_TAB_ALIAS[app]||{})[m[2]]||m[2]||"";
-    if(!["boards","threads","stats"].includes(app)){ status("this board has no app "+app,true); return false; }
+  // settings is a canvas app too (#app/settings/appearance); the short form #<app>/<tab> names one of the four apps;
+  // "needs" and "needs-you" are the threads' "needs you" tab
+  const APP_TAB_ALIAS={stats:{"morning-report":"morning"},threads:{needs:"need","needs-you":"need"}};
+  const DEEP_APPS=["boards","threads","stats","settings"];
+  function deepLinkTarget(href){ const h=String(href||""), m=/^#(app\/)?([a-z0-9][a-z0-9-]*)(?:\/([a-z0-9][a-z0-9-]*))?\/?$/i.exec(h); if(!m) return null;
+    const app=m[2].toLowerCase(), raw=(m[3]||"").toLowerCase();
+    if(!m[1]&&!DEEP_APPS.includes(app)) return null;   // #T42 is a thread, not an app
+    return {app,tab:(APP_TAB_ALIAS[app]||{})[raw]||raw,href:"#app/"+app+(raw?"/"+raw:"")}; }
+  function openDeepLink(href){ const d=deepLinkTarget(href); if(!d) return false;
+    const {app,tab}=d;
+    if(!DEEP_APPS.includes(app)){ status("this board has no app "+app,true); return false; }
+    if(app==="settings"&&tab&&typeof settingsPanels==="object"&&settingsPanels[tab]) selectSettingsTab(tab);   // opens on the linked tab
     setMainView(app);
     if(app==="stats") dashTabSet(tab||"overview");
     else if(app==="threads"&&tab){ const t=document.querySelector(`.toolbar .threads-tabs .tab[data-f="${CSS.escape(tab)}"]`); if(t) t.click(); }
-    history.replaceState(null,"",href); return true; }
+    history.replaceState(null,"",d.href); return true; }
   function followDeepLink(o){ if(!openDeepLink(o.deep_link)) return;
     if(o.process) post("/api/processes/"+encodeURIComponent(o.process)+"/ack",{}).catch(err=>status(err.message,true)); }
   // the board page reloads itself when static/index.html, board.js or board.css changes, so an open tab never runs old code.
@@ -4303,6 +4317,6 @@ ${note}${d.scorecard?"</details>":""}
   let checkPageBusy=false;
   checkPage(); setInterval(checkPage,4000);
   const newsTimer=setInterval(()=>{ if(connected) showNews(); },3000);
-  if(location.hash.startsWith("#app/")) openDeepLink(location.hash);
+  if(deepLinkTarget(location.hash)) openDeepLink(location.hash);
   connect(); tick();
 })();

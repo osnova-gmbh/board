@@ -41,6 +41,68 @@ class Percentile(unittest.TestCase):
         self.assertEqual(perfstats.percentile([3, 1, 2], 0.5), 2)
 
 
+class Edges(unittest.TestCase):
+    def test_a_run_that_began_before_the_window_still_finishes_inside_it(self):
+        edge = perfstats.report({}, [], "day", NOW)["buckets"][0]["at"]
+        runs = {"x": run(edge - 1, 2)}                       # starts one second before, ends one second inside
+        out = perfstats.report(runs, [], "day", NOW)
+        self.assertEqual(sum(b["started"] for b in out["buckets"]), 0)
+        self.assertEqual(sum(b["finished"] for b in out["buckets"]), 1)
+        self.assertEqual(out["buckets"][0]["finished"], 1)
+        self.assertEqual(out["engines"], [])                 # health follows the runs that started in the window
+        failing = perfstats.report({"y": run(edge - 1, 2, outcome="failed")}, [], "day", NOW)
+        self.assertEqual(failing["buckets"][0]["failed"], 1)
+
+    def test_a_run_that_ends_after_the_window_is_a_start_only(self):
+        out = perfstats.report({"x": run(NOW - 5, 7200)}, [], "day", NOW)
+        self.assertEqual((sum(b["started"] for b in out["buckets"]), sum(b["finished"] for b in out["buckets"])), (1, 0))
+
+
+@unittest.skipUnless(hasattr(time, "tzset"), "needs time.tzset")
+class ClockChanges(unittest.TestCase):
+    def setUp(self):
+        self._tz = os.environ.get("TZ")
+        os.environ["TZ"] = "America/New_York"
+        time.tzset()
+        self.addCleanup(self._restore)
+
+    def _restore(self):
+        if self._tz is None:
+            os.environ.pop("TZ", None)
+        else:
+            os.environ["TZ"] = self._tz
+        time.tzset()
+
+    def local(self, y, mo, d, h=0, mi=0):
+        return time.mktime((y, mo, d, h, mi, 0, 0, 0, -1))
+
+    def check(self, now, days):
+        """An event just after each local midnight is in that day's bucket, one just before it in the day before's."""
+        out = perfstats.report({}, [], "week", now)
+        labels = [b["label"] for b in out["buckets"]]
+        runs = {}
+        for i, (y, mo, d) in enumerate(days):
+            runs[f"a{i}"] = run(self.local(y, mo, d, 0, 10), 1)
+            runs[f"b{i}"] = run(self.local(y, mo, d, 23, 50), 1)
+        out = perfstats.report(runs, [], "week", now)
+        self.assertEqual(labels[-len(days):], [time.strftime("%b %d", time.localtime(self.local(*d, 12))) for d in days])
+        for b in out["buckets"][-len(days):]:
+            self.assertEqual(b["started"], 2, out["buckets"])          # the 00:10 and the 23:50 of that one day
+        self.assertEqual(sum(b["started"] for b in out["buckets"]), 2 * len(days))
+
+    def test_spring_forward_day_of_23_hours(self):
+        self.check(self.local(2026, 3, 10, 12), [(2026, 3, 7), (2026, 3, 8), (2026, 3, 9), (2026, 3, 10)])
+
+    def test_fall_back_day_of_25_hours(self):
+        self.check(self.local(2026, 11, 3, 12), [(2026, 10, 31), (2026, 11, 1), (2026, 11, 2), (2026, 11, 3)])
+
+    def test_the_last_bucket_reaches_the_next_local_midnight(self):
+        now = self.local(2026, 11, 1, 12)                    # the 25-hour day itself
+        late = self.local(2026, 11, 1, 23, 59)
+        out = perfstats.report({"z": run(late, 1)}, [], "week", now)
+        self.assertEqual(out["buckets"][-1]["started"], 1)
+
+
 class Report(unittest.TestCase):
     def test_throughput_health_and_latency(self):
         runs = {"a": run(NOW - HOUR * 2, 600), "b": run(NOW - HOUR * 2 + 5, 60, "codex", "failed"),
