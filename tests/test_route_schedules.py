@@ -336,6 +336,80 @@ class Route(Isolated):
                          "reused the plugin's report")
 
 
+class Robustness(Isolated):
+    """The routes file is never written over when it can't be read; the route thread is not ORCH's to move; the built-in
+    follows the report hour setting unless its schedule was set by hand."""
+
+    def test_a_damaged_routes_file_is_kept_as_it_is_and_the_thread_id_survives(self) -> None:
+        tid = routes.run_route(routes.MORNING, "manual", now_s=utc(2027, 1, 1, 8))["thread"]
+        routes.create_route({"id": "night-check"})
+        f = self.dir / "routes.json"
+        good = f.read_bytes()
+        damaged = good[:-5]                                   # truncated, as by a crash or a bad hand edit
+        f.write_bytes(damaged)
+        with self.assertRaises(routes.RoutesFileError):
+            routes.list_routes()
+        self.assertEqual(routes.tick(utc(2099, 1, 1), background=False), [], "the watch runs nothing on a damaged file")
+        with self.assertRaises(routes.RoutesFileError):
+            routes.run_route(routes.MORNING, "manual")
+        self.assertEqual(f.read_bytes(), damaged, "nothing was seeded or written over the damaged file")
+        self.assertEqual(self.route_threads(), [tid], "no new thread was made")
+        f.write_bytes(good)                                   # repaired: everything is back, the same thread
+        self.assertEqual([r["id"] for r in routes.list_routes()], ["morning-report", "night-check"])
+        self.assertEqual(routes.get_route(routes.MORNING)["thread"], tid)
+        self.assertEqual(routes.run_route(routes.MORNING, "manual", now_s=utc(2027, 1, 2, 8))["thread"], tid)
+
+    def test_a_file_that_is_not_a_routes_file_is_kept_too(self) -> None:
+        f = self.dir / "routes.json"
+        for bad in ("[1, 2]", '{"routes": "x"}'):
+            f.write_text(bad, encoding="utf-8")
+            with self.subTest(bad=bad), self.assertRaises(routes.RoutesFileError):
+                routes.get_route(routes.MORNING)
+            self.assertEqual(f.read_text(encoding="utf-8"), bad)
+
+    def test_orchs_review_round_leaves_the_route_thread_alone(self) -> None:
+        from board import rounds
+        tid = routes.run_route(routes.MORNING, "manual", now_s=utc(2027, 1, 1, 8))["thread"]
+        with store.lock:
+            t = store.state["threads"][tid]
+            self.assertIsNone(rounds.thread_items(tid, t, time.time()))
+            t["status"] = "working"                           # even a row left "working" is not an idle-working item
+            self.assertFalse(rounds.idle_working(tid, t, time.time() + 86400))
+            self.assertIsNone(rounds.thread_items(tid, t, time.time() + 86400))
+            t["status"] = "need"
+        self.assertNotIn(tid, [a["thread"] for a in rounds.attention()])
+
+    def _report_hour(self, hour: int | None) -> None:
+        f = config.SETTINGS_FILE
+        was = f.read_text(encoding="utf-8") if f.exists() else None
+        self.addCleanup(lambda: f.write_text(was, encoding="utf-8") if was is not None else f.unlink(missing_ok=True))
+        cur = json.loads(was) if was else {}
+        if hour is None:
+            cur.pop("morning_report_hour", None)
+        else:
+            cur["morning_report_hour"] = hour
+        f.write_text(json.dumps(cur), encoding="utf-8")
+
+    def test_the_built_in_follows_a_changed_report_hour(self) -> None:
+        self._report_hour(8)
+        self.assertEqual(routes.get_route(routes.MORNING)["schedule"], {"daily": "08:00", "tz": "local"})
+        self._report_hour(10)
+        view = routes.get_route(routes.MORNING)
+        self.assertEqual(view["schedule"], {"daily": "10:00", "tz": "local"})
+        self.assertEqual(datetime.datetime.fromtimestamp(store.ts(view["nextRunAt"])).strftime("%H:%M"), "10:00")
+        self.assertEqual(view["adaptations"][-1]["kind"], "schedule-follows-setting")
+        stored = json.loads((self.dir / "routes.json").read_text(encoding="utf-8"))["routes"]["morning-report"]
+        self.assertEqual(stored["schedule"]["daily"], "10:00", "kept, not worked out again at every read")
+
+    def test_a_schedule_set_by_hand_is_kept_when_the_report_hour_changes(self) -> None:
+        self._report_hour(8)
+        routes.update_route(routes.MORNING, {"schedule": {"cron": "15 7 * * 1-5", "tz": "local"}})
+        self._report_hour(11)
+        view = routes.get_route(routes.MORNING)
+        self.assertEqual(view["schedule"], {"cron": "15 7 * * 1-5", "tz": "local"})
+        self.assertNotIn("schedule-follows-setting", [a["kind"] for a in view["adaptations"]])
+
+
 class Scheduler(Isolated):
     def test_on_fresh_data_the_built_in_slot_is_kept_and_comes_due(self) -> None:
         # nothing lists the routes first: the watch alone must find the seeded slot again, not a new one after "now"
@@ -504,6 +578,12 @@ class Api(Isolated):
         self.assertEqual(_http(self.port, "PATCH", "/api/routes/morning-report", {"handler": "x"})[0], 400)
         self.assertEqual(_http(self.port, "PATCH", "/api/send", {"text": "x"})[0], 405)
         self.assertEqual(_http(self.port, "PATCH", "/api/routes/morning-report/run", {})[0], 405)
+        (self.dir / "routes.json").write_text("{broken", encoding="utf-8")
+        st, got = _http(self.port, "GET", "/api/routes")
+        self.assertEqual(st, 503)
+        self.assertIn("kept as it is", got["error"])
+        self.assertEqual(_http(self.port, "POST", "/api/routes/morning-report/run", {})[0], 503)
+        self.assertEqual((self.dir / "routes.json").read_text(encoding="utf-8"), "{broken")
         self.assertEqual(_http(self.port, "GET", "/api/routes/morning-report/run")[0], 405)
         self.assertEqual(self.route_threads(), [])
 
