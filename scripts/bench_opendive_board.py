@@ -101,19 +101,15 @@ def actions(page: Any) -> list[tuple[str, Callable[[], None], str, Callable[[], 
 
     def settings() -> None:
         page.locator("#menu-btn").click()
-        page.locator('[data-menu="settings"]').click()
 
     def back_tab() -> None:
         page.locator('.toolbar .tab[data-f="need"]').click()
-
-    def close_any() -> None:
-        page.keyboard.press("Escape")
 
     return [
         ("click_tab", tab, "document.querySelector('.toolbar .tab[data-f=all]').getAttribute('aria-selected')==='true'", back_tab),
         ("open_thread", thread, "(()=>{const t=window.__bench.target;const r=t&&document.querySelector('#rows tr[data-t=\"'+t+'\"]');return !!r&&r.getAttribute('aria-selected')==='true'})()", lambda: None),
         ("switch_bridge_view", bridge, "document.getElementById('panel-view').getAttribute('aria-pressed')==='true'", bridge),
-        ("toggle_settings", settings, "!!document.querySelector('#tab-runs')&&document.querySelector('#tab-runs').offsetParent!==null", close_any),
+        ("toggle_settings", settings, "!document.getElementById('who').hidden&&document.getElementById('menu-btn').getAttribute('aria-pressed')==='true'", settings),
     ]
 
 
