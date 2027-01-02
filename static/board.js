@@ -4239,6 +4239,7 @@ ${note}${d.scorecard?"</details>":""}
     setMainView(app);
     if(app==="stats") dashTabSet(tab||"overview");
     else if(app==="threads"&&tab){ const t=document.querySelector(`.toolbar .threads-tabs .tab[data-f="${CSS.escape(tab)}"]`); if(t) t.click(); }
+    if(mainView!==app) return false;                       // the view did not open: nothing was delivered
     history.replaceState(null,"",d.href); return true; }
   // ---- routes (board/routes.py): every scheduled route as a first-class card, its permanent route id, its ordered
   // stations with the last run's status and timings, its KPI feedback, its runs and its live adaptations.
@@ -4273,11 +4274,18 @@ ${note}${d.scorecard?"</details>":""}
       try{ await post("/api/routes/"+encodeURIComponent(b.dataset.prRun)+"/run",{},SLOW_WAIT); }catch(err){ status(err.message,true); }
       await prLoad(); }); }
   // a #plugin/<plugin>/<tab> link goes to the address (the plugins' own routers take it: the stats' tabs, a plugin's canvas)
-  function openPluginLink(href){ if(!/^#plugin\/[a-z0-9][a-z0-9-]*(?:\/[a-z0-9][a-z0-9-]*)?$/.test(href||"")) return false;
-    if(location.hash===href){ if(href.startsWith(statsPrefix)) followStatsRoute(); }
-    else location.hash=href;
+  // only a plugin this page has: the stats (a tab it knows) or a plugin canvas. true once it is open
+  function openPluginLink(href){ const m=/^#plugin\/([a-z0-9][a-z0-9-]*)(?:\/([a-z0-9][a-z0-9-]*))?$/.exec(href||""); if(!m) return false;
+    if(m[1]==="stats"){ const tab=m[2]==="morning-report"?"morning":(m[2]||"overview"); if(!DASH_TABS.includes(tab)) return false;
+      if(!dashOn) dashShow(true);
+      dashTabSet(tab); return dashOn&&dashTab===tab; }
+    if(!canvases.has(m[1])) return false;
+    if(location.hash!==href) location.hash=href; else openCanvas();
     return true; }
-  function followDeepLink(o){ if(!(openPluginLink(o.deep_link)||openDeepLink(o.deep_link))) return;
+  // the run is acked (its deliver station done, its thread settled) only when the link really opened something
+  function followDeepLink(o){
+    const opened=String(o.deep_link||"").startsWith("#plugin/")?openPluginLink(o.deep_link):openDeepLink(o.deep_link);
+    if(!opened){ status("this board can't open "+o.deep_link+": the run stays open",true); return; }
     if(o.route) post("/api/routes/"+encodeURIComponent(o.route)+"/ack",{}).catch(err=>status(err.message,true)); }
   // the board page reloads itself when static/index.html, board.js or board.css changes, so an open tab never runs old code.
   // it waits while you're typing, editing a waiting message, selecting text, using the right-click menu or the "who decides" panel.
