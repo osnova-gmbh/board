@@ -56,7 +56,6 @@ TAG_RE = re.compile(r"^[a-z0-9][a-z0-9_.:-]{0,63}$")
 MAX_PLUGIN_ARCHIVE_BYTES = 50 * 1024 * 1024
 MAX_PLUGIN_ARCHIVE_FILES = 500
 _IGNORED_COPY_NAMES = frozenset({"__pycache__", ".git", ".DS_Store"})
-_SETTINGS_WRITE_LOCK = threading.Lock()
 _INSTALL_LOCK = threading.Lock()
 
 
@@ -424,6 +423,9 @@ class _PluginRecord:
     last_error: str = ""
     tick_count: int = 0
     extra: dict[str, Any] = field(default_factory=dict)
+    # Serializes this plugin's start/stop (and a toggle's save with it). The registry lock is never held while plugin
+    # code runs, so a slow start() or stop() blocks only its own plugin, not reads, webhooks or the other plugins.
+    lifecycle: threading.RLock = field(default_factory=threading.RLock, repr=False, compare=False)
 
 
 def _read_settings_for_write() -> tuple[dict[str, Any], str]:
@@ -449,7 +451,7 @@ def _read_settings_for_write() -> tuple[dict[str, Any], str]:
 
 def _persist_plugin_enabled(plugin_id: str, enabled: bool) -> str:
     """Atomically save ``plugins.<plugin_id>.enabled`` in ``board-settings.json``; returns error string or ``''``."""
-    with _SETTINGS_WRITE_LOCK:
+    with config.SETTINGS_WRITE_LOCK:
         raw, err = _read_settings_for_write()
         if err:
             return err
@@ -501,10 +503,9 @@ class PluginRegistry:
             if manifest.id in self._records and not replace:
                 raise ValueError(f"plugin already registered: {manifest.id}")
             old = self._records.get(manifest.id)
-            if old is not None and old.running:
-                self._stop_record_locked(old, time.time())
             self._records[manifest.id] = _PluginRecord(plugin=plugin)
         if old is not None:
+            self._stop_record(old, time.time())
             _forget_routes(manifest.id)              # a replaced plugin's mounted handlers must not keep answering
 
     def unregister(self, plugin_id: str) -> bool:
@@ -513,8 +514,7 @@ class PluginRegistry:
             rec = self._records.pop(plugin_id, None)
             if rec is None:
                 return False
-            if rec.running:
-                self._stop_record_locked(rec, time.time())
+        self._stop_record(rec, time.time())
         _forget_routes(plugin_id)
         return True
 
@@ -556,35 +556,43 @@ class PluginRegistry:
         raw = cfg.get("enabled")
         return raw if isinstance(raw, bool) else default_enabled
 
-    def _start_record_locked(self, rec: _PluginRecord, now: float) -> bool:
-        if rec.running:
-            return True
-        ctx = self._ctx(rec.plugin.manifest.id)
-        try:
-            rec.plugin.start(ctx)
-        except Exception as exc:
-            rec.running = False
-            rec.last_error = f"start failed: {type(exc).__name__}: {exc}"
-            return False
-        rec.running = True
-        rec.started_at = now
-        rec.last_error = ""
+    def _start_record(self, rec: _PluginRecord, now: float) -> bool:
+        """Start one plugin under its own lifecycle lock; call without holding the registry lock."""
+        with rec.lifecycle:
+            if rec.running:
+                return True
+            ctx = self._ctx(rec.plugin.manifest.id)
+            try:
+                rec.plugin.start(ctx)
+            except Exception as exc:
+                with self._lock:
+                    rec.running = False
+                    rec.last_error = f"start failed: {type(exc).__name__}: {exc}"
+                return False
+            with self._lock:
+                rec.running = True
+                rec.started_at = now
+                rec.last_error = ""
         event_bus.emit(event_bus.PLUGIN_STARTED, {"id": rec.plugin.manifest.id, "at": now})
         return True
 
-    def _stop_record_locked(self, rec: _PluginRecord, now: float) -> bool:
-        if not rec.running:
-            return True
-        ctx = self._ctx(rec.plugin.manifest.id)
-        try:
-            rec.plugin.stop(ctx)
-        except Exception as exc:
-            rec.running = False
-            rec.stopped_at = now
-            rec.last_error = f"stop failed: {type(exc).__name__}: {exc}"
-            return False
-        rec.running = False
-        rec.stopped_at = now
+    def _stop_record(self, rec: _PluginRecord, now: float) -> bool:
+        """Stop one plugin under its own lifecycle lock; call without holding the registry lock."""
+        with rec.lifecycle:
+            if not rec.running:
+                return True
+            ctx = self._ctx(rec.plugin.manifest.id)
+            try:
+                rec.plugin.stop(ctx)
+            except Exception as exc:
+                with self._lock:
+                    rec.running = False
+                    rec.stopped_at = now
+                    rec.last_error = f"stop failed: {type(exc).__name__}: {exc}"
+                return False
+            with self._lock:
+                rec.running = False
+                rec.stopped_at = now
         event_bus.emit(event_bus.PLUGIN_STOPPED, {"id": rec.plugin.manifest.id, "at": now})
         return True
 
@@ -604,14 +612,15 @@ class PluginRegistry:
             rec = self._records.get(plugin_id)
             if rec is None:
                 raise KeyError(plugin_id)
+        with rec.lifecycle:                          # two toggles of one plugin: saved and applied in one order
             if persist:
                 err = _persist_plugin_enabled(plugin_id, enabled)
                 if err:
                     raise RuntimeError(err)
             if enabled:
-                self._start_record_locked(rec, ts)
+                self._start_record(rec, ts)
             else:
-                self._stop_record_locked(rec, ts)
+                self._stop_record(rec, ts)
         self._ctx(plugin_id).log_decision(
             "plugin-toggle",
             f"plugin {plugin_id} {'enabled' if enabled else 'disabled'}",
@@ -636,8 +645,8 @@ class PluginRegistry:
                 continue
             with self._lock:
                 rec = self._records.get(pid)
-                if rec is not None and not rec.running and self._start_record_locked(rec, ts):
-                    started.append(pid)
+            if rec is not None and not rec.running and self._start_record(rec, ts):
+                started.append(pid)
         return started
 
     def stop_all(self, *, now: float | None = None) -> list[str]:
@@ -645,11 +654,10 @@ class PluginRegistry:
         ts = time.time() if now is None else now
         stopped: list[str] = []
         with self._lock:
-            for pid in sorted(self._records):
-                rec = self._records[pid]
-                if rec.running:
-                    self._stop_record_locked(rec, ts)
-                    stopped.append(pid)
+            running = [(pid, self._records[pid]) for pid in sorted(self._records) if self._records[pid].running]
+        for pid, rec in running:
+            self._stop_record(rec, ts)
+            stopped.append(pid)
         return stopped
 
     def _effective_interval(self, plugin_id: str, default_interval: float) -> float:
@@ -685,20 +693,18 @@ class PluginRegistry:
             except KeyError:
                 continue
 
-            if not enabled:
-                with self._lock:
-                    rec = self._records.get(pid)
-                    if rec is not None and rec.running:
-                        self._stop_record_locked(rec, ts)
-                continue
-
             with self._lock:
                 rec = self._records.get(pid)
-                if rec is None:
-                    continue
-                if not rec.running and not self._start_record_locked(rec, ts):
-                    errors[pid] = rec.last_error
-                    continue
+            if rec is None:
+                continue
+            if not enabled:
+                if rec.running:
+                    self._stop_record(rec, ts)
+                continue
+            if not rec.running and not self._start_record(rec, ts):
+                errors[pid] = rec.last_error
+                continue
+            with self._lock:
                 if not force and rec.last_tick_at is not None and ts - rec.last_tick_at < interval:
                     continue
 

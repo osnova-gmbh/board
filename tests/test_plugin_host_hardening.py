@@ -303,3 +303,91 @@ class RoutesFollowThePlugin(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class SettingsWritersShareOneLock(unittest.TestCase):
+    """A plugin toggle and a Settings save landing together both survive in board-settings.json."""
+
+    def test_concurrent_plugin_toggles_and_settings_saves_lose_nothing(self) -> None:
+        from board import runsettings
+        data = pathlib.Path(tempfile.mkdtemp(prefix="board-hardening-settings-"))
+        old = config.SETTINGS_FILE
+        config.SETTINGS_FILE = data / "board-settings.json"
+        config.SETTINGS_FILE.write_text("{}", encoding="utf-8")
+        errors: list[str] = []
+        modes = ["off", "boundary", "pre_idle", "both"]
+        start = threading.Barrier(8)
+
+        def toggle(n: int) -> None:
+            start.wait()
+            for i in range(25):
+                errors.append(host._persist_plugin_enabled(f"p{n}", i % 2 == 0))
+
+        def save(n: int) -> None:
+            start.wait()
+            for i in range(25):
+                errors.append(runsettings.save("compaction.mode", modes[(n + i) % len(modes)]))
+
+        try:
+            threads = [threading.Thread(target=toggle, args=(n,)) for n in range(4)]
+            threads += [threading.Thread(target=save, args=(n,)) for n in range(4)]
+            for t in threads:
+                t.start()
+            for t in threads:
+                t.join(timeout=60)
+            self.assertEqual([e for e in errors if e], [])
+            final = json.loads(config.SETTINGS_FILE.read_text(encoding="utf-8"))
+            self.assertEqual({f"p{n}": {"enabled": True} for n in range(4)},
+                             {k: v for k, v in final.get("plugins", {}).items()})
+            self.assertIn(final["compaction"]["mode"], modes)
+            self.assertIs(runsettings._save_lock, config.SETTINGS_WRITE_LOCK)
+        finally:
+            config.SETTINGS_FILE = old
+
+
+class SlowPluginStartBlocksOnlyItself(unittest.TestCase):
+    """A plugin whose start() hangs (Key Vault, network, a first import) leaves the registry answering."""
+
+    def test_registry_reads_and_other_plugins_proceed_while_one_start_hangs(self) -> None:
+        data = pathlib.Path(tempfile.mkdtemp(prefix="board-hardening-slowstart-"))
+        old = config.SETTINGS_FILE
+        config.SETTINGS_FILE = data / "board-settings.json"
+        config.SETTINGS_FILE.write_text("{}", encoding="utf-8")
+        entered, release = threading.Event(), threading.Event()
+        reg = host.PluginRegistry(data_root=data)
+
+        class Slow(host.BasePlugin):
+            manifest = host.PluginManifest(id="slow-start", name="Slow", version="1.0.0", description="d")
+
+            def start(self, ctx: host.PluginContext) -> None:
+                entered.set()
+                # a start() that waits on another thread which itself asks the registry must not deadlock
+                probe = threading.Thread(target=reg.list_ids)
+                probe.start()
+                probe.join(timeout=5)
+                assert not probe.is_alive(), "the registry lock was held while start() ran"
+                release.wait(timeout=30)
+
+        class Quick(host.BasePlugin):
+            manifest = host.PluginManifest(id="quick", name="Quick", version="1.0.0", description="d")
+
+        reg.register(Slow())
+        reg.register(Quick())
+        toggler = threading.Thread(target=reg.set_enabled, args=("slow-start", True))
+        try:
+            toggler.start()
+            self.assertTrue(entered.wait(timeout=10))
+            t0 = time.monotonic()
+            self.assertEqual(reg.list_ids(), ["quick", "slow-start"])
+            self.assertFalse(reg.describe_one("slow-start")["running"])
+            self.assertTrue(reg.set_enabled("quick", True)["running"])
+            self.assertLess(time.monotonic() - t0, 5.0)
+            release.set()
+            toggler.join(timeout=10)
+            self.assertFalse(toggler.is_alive())
+            self.assertTrue(reg.describe_one("slow-start")["running"])
+            self.assertEqual(reg.stop_all(), ["quick", "slow-start"])
+        finally:
+            release.set()
+            reg.stop_all()
+            config.SETTINGS_FILE = old

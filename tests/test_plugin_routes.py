@@ -119,7 +119,8 @@ class _HookPlugin(host.BasePlugin):
     def routes(self) -> list[dict]:
         return [{"method": "GET", "path": "hello", "handler": lambda q: (200, {"hello": q.q("name", "world")}),
                  "page_only": False, "summary": "say hello"},
-                {"method": "POST", "path": "echo", "handler": lambda q: (200, {"echo": dict(q.body)})}]
+                {"method": "POST", "path": "echo", "handler": lambda q: (200, {"echo": dict(q.body)})},
+                {"method": "GET", "path": "private", "handler": lambda q: (200, {"private": True})}]
 
 
 class LiveServerRoutes(unittest.TestCase):
@@ -252,10 +253,14 @@ class LiveServerRoutes(unittest.TestCase):
         self.assertEqual(self.call("GET", "/api/plugin/route-demo/hello?name=ada"), (200, {"hello": "ada"}))
         self.assertEqual(self.call("POST", "/api/plugin/route-demo/echo", {"k": "v"}), (200, {"echo": {"k": "v"}}))
         self.assertEqual(self.call("POST", "/api/plugin/route-demo/echo", {"k": "v"}, cookie=False)[0], 403)
+        # a page-only GET route answers the signed-in page, and nobody without the cookie
+        self.assertEqual(self.call("GET", "/api/plugin/route-demo/private"), (200, {"private": True}))
+        self.assertIn(self.call("GET", "/api/plugin/route-demo/private", cookie=False)[0], (401, 403))
         st, body = self.call("GET", "/api/plugins/routes")
         self.assertEqual(st, 200)
         mounted = [(r["method"], r["path"]) for r in body["routes"] if r["owner"] == "plugin:route-demo"]
-        self.assertCountEqual(mounted, [("GET", "/api/plugin/route-demo/hello"), ("POST", "/api/plugin/route-demo/echo")])
+        self.assertCountEqual(mounted, [("GET", "/api/plugin/route-demo/hello"), ("POST", "/api/plugin/route-demo/echo"),
+                                        ("GET", "/api/plugin/route-demo/private")])
         self.assertEqual(self.call("POST", "/api/plugins/toggle", {"id": "route-demo", "enabled": False})[0], 200)
         for method, path in mounted:
             self.assertEqual(self.call(method, path)[0], 409)

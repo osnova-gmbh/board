@@ -10,7 +10,6 @@ import math
 import os
 import re
 import tempfile
-import threading
 from typing import Any
 
 from .plugins.builtin import fleet_plugin   # light: loads no federation or fleet code until used
@@ -21,7 +20,7 @@ def _choices() -> list[str]:
 
 
 
-_save_lock = threading.Lock()
+_save_lock = config.SETTINGS_WRITE_LOCK     # shared with plugin toggles (board/plugins/host.py)
 
 # Three top-level bulk presets for Settings -> Decisions.
 # Each preset sets sensible defaults across policy.json and board-settings.json
