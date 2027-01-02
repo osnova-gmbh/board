@@ -776,3 +776,22 @@ class RealServerStandardPluginE2ETests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+def test_plugin_controls_validate_and_preserve_private_settings(tmp_path, monkeypatch):
+    path = tmp_path / "settings.json"
+    monkeypatch.setattr(config, "SETTINGS_FILE", path)
+    path.write_text(json.dumps({"plugins": {"demo": {"internal": 42, "enabled": True}}}))
+    registry = plugins.PluginRegistry(data_root=tmp_path)
+    plugin = plugins.BasePlugin()
+    plugin.manifest = plugins.PluginManifest(
+        id="demo", name="Demo", version="1", description="Demo",
+        settings_schema={"properties": {"count": {"type": "integer", "minimum": 1, "default": 2}}},
+    )
+    registry.register(plugin)
+    assert registry.configure("demo", None) == {"count": 2}
+    for change in ({"enabled": False}, {"count": True}, {"count": 0}, {"internal": 0}):
+        with unittest.TestCase().assertRaises(ValueError):
+            registry.configure("demo", change)
+    assert registry.configure("demo", {"count": 3}) == {"count": 3}
+    assert json.loads(path.read_text())["plugins"]["demo"] == {"internal": 42, "enabled": True, "count": 3}

@@ -1,18 +1,17 @@
 (function(){
   const $=id=>document.getElementById(id);
+  const bootHash=location.hash;   // syncView drops an app link that does not match the view it draws first; the link on load is opened from this copy
 
-  // The head script applies the saved theme before paint; read the actual class, as Academy does.
+  // The head script applies the saved theme before paint; the dark-mode switch lives in the settings app (appearance tab).
   {
-    const button=$("theme-toggle"), root=document.documentElement;
-    function syncTheme(){
+    const sw=$("theme-toggle"), root=document.documentElement;
+    const syncTheme=()=>{
       const dark=root.classList.contains("dark");
-      const label=dark?"Switch to light version":"Switch to dark version";
-      button.setAttribute("aria-label",label);
-      button.title=label;
+      if(sw) sw.checked=dark;
       document.querySelector('meta[name="theme-color"]').content=dark?"#090b09":"#f4f2eb";
-    }
-    button.addEventListener("click",()=>{
-      const dark=root.classList.toggle("dark");
+    };
+    if(sw) sw.addEventListener("change",()=>{
+      const dark=root.classList.toggle("dark",sw.checked);
       try{localStorage.setItem("theme",dark?"dark":"light");}catch(e){/* blocked storage: this page still switches */}
       syncTheme();
     });
@@ -51,7 +50,7 @@
     });
   })();
   let S={threads:{},messages:[],permissions:[]}, threads=[], filter="need", tagFilter="", repoFilter="", sel=null, connected=false, dataAt=null, sending=false;
-  let mainView="threads";   // the workspace view the hairline bridge picks: boards, threads or stats (setMainView)
+  let mainView="threads";   // the workspace view the hairline bridge picks: boards, threads, stats or settings (setMainView)
   let fleet={role:"off",nodes:[],threads:[]};   // a master board's nodes and their threads (fleetRows, loadFleet)
   const loadedTabs=typeof Set!=="undefined"?new Set():{has:()=>false,add:()=>{},delete:()=>{},clear:()=>{}};
   const hydrating=typeof Set!=="undefined"?new Set():{has:()=>false,add:()=>{},delete:()=>{},clear:()=>{}};
@@ -376,7 +375,7 @@
   function fileClose(popped){ ++fileSeq; const d=$("fv"); if(!fileOpen) return; const {from,tid,fromPath}=fileOpen; fileOpen=null;
     if(d&&d.open) d.close();
     if(!popped&&history.state&&history.state.fv){ try{ fileBacking=true; clearTimeout(fileBackTimer); fileBackTimer=setTimeout(fileBackFinish,600); history.back(); }catch(e){ fileBackFinish(); } }
-    const target=from&&from.isConnected?from:(fromPath&&[...document.querySelectorAll('[data-fpath][data-fok="1"]')].find(el=>el.dataset.fpath===fromPath&&fileTid(el)===tid));
+    const target=from&&from.isConnected?from:(fromPath&&[...document.querySelectorAll('[data-fpath][data-fok="1"]')].find(el=>el.dataset.fpath===fromPath&&fileTid(el)===tid&&el.getClientRects().length));
     if(target) try{ target.focus({preventScroll:true}); }catch(e){} }
   const fileHit=e=>{ const el=e.target.closest&&e.target.closest('[data-fpath][data-fok="1"]'); if(!el) return;
     e.preventDefault(); e.stopPropagation(); fileShow(fileTid(el),el.dataset.fpath,el); };
@@ -511,7 +510,7 @@
     const rowOff = rowHide(t);   // the orchestrator's row: no button its latest answer closed or a thread's row asks
     // a button already sent (or on its way) says so and can't be sent twice, here as in the chat (optMark)
     const optBtns = (t.options||[]).map((o,i)=>{ if(dropOpt(t,o)||rowOff.has(i)) return ""; const mk=optMark(t.id,o.text||o.label);
-      return `<button class="act${o.rec&&!t.complete&&!mk?" primary":""}${o.review?" review":""}${mk?" sent":""}" data-act-opt="${i}" data-thread="${esc(t.id)}" title="${esc(o.text||o.label)}"${onBoard&&!mk?"":" disabled"}>${mk?esc(mk)+" ":""}${esc(o.label)}${o.grants&&o.grants.length?` <span class="grants">· ${esc(o.grants.join(", "))}</span>`:""}</button>`; }).join("");
+      return `<button class="act${o.rec&&!t.complete&&!mk?" primary":""}${o.review?" review":""}${mk?" sent":""}" data-act-opt="${i}" data-thread="${esc(t.id)}" title="${esc(o.text||o.label)}"${(onBoard||o.deep_link)&&!mk?"":" disabled"}>${mk?esc(mk)+" ":""}${esc(o.label)}${o.grants&&o.grants.length?` <span class="grants">· ${esc(o.grants.join(", "))}</span>`:""}</button>`; }).join("");
     const doneBtn = `<button class="act${t.complete?" primary accept-button":""}" data-act-status="done" data-thread="${esc(t.id)}" title="${t.complete?"the goal is reached; accept it (the other buttons are optional extras)":"close this thread"}">${t.complete?"accept":"move to done"}</button>`;
     const acts = perms.length
       ? `<button class="act primary" data-act-perm="${esc(perms[0].id)}" data-allow="1">allow</button><button class="act" data-act-perm="${esc(perms[0].id)}" data-allow="0">deny</button>`
@@ -547,8 +546,12 @@
     if(fleet.role!=="master"&&fleet.role!=="hybrid") return;
     fleet.nodes.forEach(n=>{ if(n.self) return; const o=document.createElement("option"); o.value="board:"+n.board; o.dataset.node=n.board;
       o.textContent=`board ${n.board} · its cloud`+(n.healthy?"":" (not reached yet)"); box.appendChild(o); }); }
-  async function loadFleet(){ try{ const r=await fetchWithin("/api/fleet/threads",{cache:"no-store"},5000); if(!r.ok) return;
-      const was=JSON.stringify(fleet); fleet=await r.json(); if(JSON.stringify(fleet)!==was){ fleetOptions(); renderTable(); if(typeof fcRender==="function") fcRender(); } }catch(_){} }
+  let fleetAvailable=false;
+  async function loadFleet(){ try{ const r=await fetchWithin("/api/fleet/threads",{cache:"no-store"},5000); if(!r.ok) throw Error();
+      const was=JSON.stringify(fleet); fleet=await r.json();
+      fleetAvailable=true;
+      refreshPeers();
+       if(JSON.stringify(fleet)!==was){ fleetOptions(); renderTable(); if(typeof fcRender==="function") fcRender(); } }catch(_){ fleetAvailable=false; refreshPeers(); } }
   function renderTable(){ const _y=window.scrollY, _tc=document.querySelector(".table-container"), _ty=_tc?_tc.scrollTop:0, _tx=_tc?_tc.scrollLeft:0; try{ renderTable0(); } finally { if(_tc){ _tc.scrollTop=_ty; _tc.scrollLeft=_tx; } if(Math.abs(window.scrollY-_y)>1) window.scrollTo(window.scrollX,_y); } }
   function renderTable0(){
     const c={need:0,working:0,paused:0,waiting:0,done:0};
@@ -967,6 +970,7 @@
   let keyWant=null;   // the run state a click on the play/stop key asked for, until the board reports it
   function renderPanel(){
     const t=S.threads[sel];
+    renderRchat();
     const ta=$("msg"), orb=$("orb");
     const key=$("runkey");
     let running=!!(t&&t.run==="running");
@@ -981,7 +985,7 @@
     // a cloud task's question takes only the user's written answer: the server refuses "continue" there
     key.disabled = !connected || !t || t.driver!=="board" || (!running && (!hasConv || cloudAsks(t)));
     const meta=$("panel-meta"), pth=$("panel-thread");
-    if(!t){ if(meta) meta.hidden=true; if(typeof syncPanelExtras==="function") syncPanelExtras(null,true); $("p-sub").textContent="pick a thread on the right."; $("conv").innerHTML=""; convDrawn=""; convSel=null; ta.disabled=true; orb.disabled=true; return; }
+    if(!t){ if(meta) meta.hidden=true; if(typeof syncPanelExtras==="function") syncPanelExtras(null); $("p-sub").textContent="pick a thread on the right."; $("conv").innerHTML=""; convDrawn=""; convSel=null; ta.disabled=true; orb.disabled=true; return; }
     // a different thread: start again at its last PAGE messages and open at its latest answer
     const sw=t.id!==convSel;
     if(sw){
@@ -1007,7 +1011,7 @@
       meta.hidden=false;
       pth.textContent=(orchRow?"ORCH":t.id)+(t.cloud?" · cloud":"");
       pth.title=t.title?(orchRow?"ORCH · "+t.title:t.id+" · "+t.title):pth.textContent;
-      if(typeof syncPanelExtras==="function") syncPanelExtras(t,sw,hasConv);
+      if(typeof syncPanelExtras==="function") syncPanelExtras(t);
     }
     // the primary Super channel: the same chat and text box, talking to Super instead of ORCH
     if(typeof superChannelOn==="function"&&superChannelOn(t)){
@@ -1106,7 +1110,7 @@
     const fixedWait=tabOf(t)==="waiting"&&waitFixed(t);
     const qBtns=doneQ+(fixedWait?[]:t.options||[]).map((o,i)=>{ if(dropOpt(t,o)||hideOpt.has(i)) return ""; const u=optMark(t.id,o.text||o.label,all);
       const idx=qSlot<OPT_KEYS.length?qSlot++:-1, hint=idx>=0&&!u&&onBoard?OPT_KEYS[idx]:"";
-      return `<button class="button${o.rec&&!u&&!doneQ?" primary":""}${o.review?" review":""}${u?" sent":""}" data-i="${i}" title="${esc(o.text||o.label)}"${idx>=0?` data-kbd-idx="${idx}" data-kbd="${esc(OPT_KEYS[idx])}"`:""} ${u||!onBoard?"disabled":""}>${hint?`<kbd class="kbd-hint" aria-hidden="true">${esc(hint)}</kbd>`:""}${u?esc(u)+" ":""}${esc(o.label)}${o.grants&&o.grants.length?` <span class="grants">· ${esc(o.grants.join(", "))}</span>`:""}</button>`; }).join("")
+      return `<button class="button${o.rec&&!u&&!doneQ?" primary":""}${o.review?" review":""}${u?" sent":""}" data-i="${i}" title="${esc(o.text||o.label)}"${idx>=0?` data-kbd-idx="${idx}" data-kbd="${esc(OPT_KEYS[idx])}"`:""} ${u||!(onBoard||o.deep_link)?"disabled":""}>${hint?`<kbd class="kbd-hint" aria-hidden="true">${esc(hint)}</kbd>`:""}${u?esc(u)+" ":""}${esc(o.label)}${o.grants&&o.grants.length?` <span class="grants">· ${esc(o.grants.join(", "))}</span>`:""}</button>`; }).join("")
       +(redecidable(t)?againBtn(t.id):"");   // where its row has it: "decide again", quietly, after the thread's own buttons
     // the orchestrator's buttons can be hidden when you dealt with them elsewhere
     const notNow=orchT&&ansRec>=0 ? `<button class="qb" data-dismiss="${esc(all[ansRec].id)}" title="hide these buttons: you've dealt with it">not now ✕</button>` : "";
@@ -1282,11 +1286,15 @@
     document.body.dataset.mainView=mainView;
     document.querySelectorAll("#bridge [data-view-go]").forEach(b=>b.setAttribute("aria-pressed",String(b.dataset.viewGo===mainView)));
     if(mainView==="boards") renderBoards();
+    const app=$("who"); if(app){ const was=!app.hidden; app.hidden=mainView!=="settings";
+      if(mainView==="settings"&&!was) settingsEnter(); }
   }
   function setMainView(v){
-    if(!["boards","threads","stats"].includes(v)) v="threads";
+    if(!["boards","threads","stats","settings"].includes(v)) v="threads";
+    // leaving the app an app link named drops the link from the address (openDeepLink sets it again when it opens one)
+    if(location.hash.startsWith("#app/")&&!location.hash.startsWith("#app/"+v+"/")&&location.hash!=="#app/"+v) history.replaceState(null,"",sel?"#"+sel:location.pathname+location.search);
     mainView=v;
-    try{ localStorage.setItem(MAIN_VIEW_KEY,v==="stats"?"threads":v); }catch(_){}   // the stats keep their own memory (dashKeep)
+    try{ localStorage.setItem(MAIN_VIEW_KEY,v==="stats"||v==="settings"?"threads":v); }catch(_){}   // the stats keep their own memory (dashKeep)
     if(typeof dashShow==="function"&&(v==="stats")!==!!dashOn){ dashShow(v==="stats"); return; }   // dashShow syncs the view
     syncView();
   }
@@ -1723,24 +1731,10 @@
     return !c.on ? "review round: off (settings menu)" : `review round every ${c.every} min · `+(l?`last ${hm(l.at)}: ${l.result}`:"none yet"); }
   function roundsLabel(){ const c=roundsCfg(); return c.on?`review round: every ${c.every} min`:"review round: off"; }
 
-  // settings menu (top right): who decides what, the review round, restart the board, stop every running agent
-  { const btn=$("menu-btn"), menu=$("board-menu"), note=$("menu-note");
-    const shut=()=>{ menu.hidden=true; btn.setAttribute("aria-expanded","false"); note.hidden=true; };
+  // board actions (settings app, general tab): restart the board, update and restart
+  { const menu=$("board-menu"), note=$("menu-note");
     const say=t=>{ note.textContent=t; note.hidden=false; };
-    btn.addEventListener("click",e=>{ e.stopPropagation(); const open=menu.hidden; shut(); if(open){ menu.hidden=false; btn.setAttribute("aria-expanded","true"); } });
-    document.addEventListener("click",e=>{ if(!menu.hidden&&!e.target.closest(".bridge-settings")) shut(); });
-    document.addEventListener("keydown",e=>{ if(e.key==="Escape"&&!menu.hidden){ shut(); btn.focus(); } });
     menu.addEventListener("click",async e=>{ const it=e.target.closest("[data-menu]"); if(!it) return; e.stopPropagation();
-      if(it.dataset.menu==="settings"){
-        // the panel opens only with the policy in hand: an older server (no /api/policy) gets a note here instead
-        say("opening…"); try{ await whoOpen(); shut(); }catch(err){ say(err.message); }
-        return; }
-      if(it.dataset.menu==="stop-all"){
-        const n=Object.values(S.threads).filter(t=>t.run==="running").length;
-        if(!n){ say("no agent is running."); return; }
-        if(!confirm(`Stop all ${n} running agent${n>1?"s":""}?`)) return;
-        try{ const j=await post("/api/stop-all",{},SLOW_WAIT); const stopped=j.stopped||[], held=stopped.filter(id=>id!=="ORCH"); stopped.forEach(id=>markStopping(id)); render(); say(`stopping: ${stopped.join(", ")||"none"}.${held.length?" work threads stay on hold until you write to them.":""}${stopped.includes("ORCH")?" ORCH stays ready for your next message.":""}`); }catch(err){ say(err.message); }
-        return; }
       if(it.dataset.menu==="update"){
         // the board's folder takes main now (a fast-forward) and restarts when Python code changed
         say("updating…");
@@ -1759,7 +1753,6 @@
         await new Promise(r=>{setTimeout(r,1000);}); }
       say("the board didn't come back within a minute: start it with start-board.cmd.");
     }
-    btn.addEventListener("click",()=>{ if(!menu.hidden) loadUpdate(); });
   }
 
   // keeping the board current (board/selfupdate.py): only show pending/held/disabled update state (never running commit SHA)
@@ -1783,7 +1776,10 @@
     ["pointerdown","keydown","wheel"].forEach(ev=>document.addEventListener(ev,seen,{capture:true,passive:true})); }
 
   let settingsData=null;
-  const settingsPanels={"Runs":"settings-runs","Reviews":"settings-reviews","Limits & Safety":"settings-limits","Decisions":"settings-decisions","Plugins":"settings-plugins"};
+  // the settings app's tabs (the shared canvas tab skeleton) and where each server group of settings is drawn
+  const settingsPanels={general:"settings-general",engines:"settings-engines",federation:"settings-federation",plugins:"settings-plugins",appearance:"settings-appearance"};
+  const settingsGroups={"Runs":"settings-runs","Reviews":"settings-reviews","Limits & Safety":"settings-limits"};
+  const settingsOn=()=>mainView==="settings";
   const engineOptions=(value)=>["codex","claude","antigravity","pi"].map(e=>`<option${e===value?" selected":""}>${e}</option>`).join("");
   function routeRow(from="codex",to="claude") { return `<div class="settings-route"><select aria-label="From engine">${engineOptions(from)}</select><span>→</span><select aria-label="To engine">${engineOptions(to)}</select><button type="button" class="qb" data-remove-route aria-label="Remove route">×</button></div>`; }
   function envOverrideHtml(it){
@@ -1909,14 +1905,19 @@
         +(p.description?`<p class="plugin-desc">${esc(p.description)}</p>`:"")
         +(caps.length?`<div class="plugin-caps">${caps.map(c=>`<span class="panel-drawer-pill">${esc(c)}</span>`).join("")}</div>`:"")
         +(card&&card.headline?`<div class="plugin-card-line">${esc(card.headline)}${details.length?" · "+details.map(x=>esc(x)).join(" · "):""}</div>`:"")
+        +(Object.keys(p.settingsSchema?.properties||{}).length?`<button type="button" class="button" data-configure${pluginsState.busy?" disabled":""}>Configure</button><div class="plugin-fields"></div>`:"")
         +(p.lastError?`<p class="plugin-err">${esc(p.lastError)}</p>`:"")
         +`</div>`;
     }).join("") : `<p class="who-note">${pluginsState.busy?"Loading plugins…":pluginsState.err?"":"No plugins registered."}</p>`;
-    box.innerHTML=`<article class="settings-card"><div class="handover-head"><h3>Installed plugins</h3><div class="handover-acts"><span class="panel-drawer-pill">${esc(sum.total||0)} total · ${esc(sum.enabled||0)} enabled · ${esc(sum.running||0)} running</span><button type="button" class="button" id="plugins-reload" data-plugin-reload${pluginsState.busy?" disabled":""}>Reload plugins</button></div></div>`
+    box.innerHTML=`<article class="settings-card"><div class="handover-head"><h3>Installed plugins</h3><div class="handover-acts"><button type="button" class="button" data-open-routes>Routes</button><span class="panel-drawer-pill">${esc(sum.total||0)} total · ${esc(sum.enabled||0)} enabled · ${esc(sum.running||0)} running</span><button type="button" class="button" id="plugins-reload" data-plugin-reload${pluginsState.busy?" disabled":""}>Reload plugins</button></div></div>`
       +(pluginsState.err?`<p class="plugin-err" role="alert">${esc(pluginsState.err)}</p>`:"")
       +(pluginsState.status?`<p class="who-note" id="plugins-status" role="status">${esc(pluginsState.status)}</p>`:`<p class="who-note" id="plugins-status" role="status">Toggle built-in or discovered plugins. External plugins stay disabled until enabled here.</p>`)
       +`<div class="plugin-list">${rows}</div></article>`
       +`<form class="settings-card" id="plugin-install-form"><h3>Install plugin</h3><p class="who-note">Install a plugin from a local path or package spec (optional server capability).</p><div class="settings-inline"><input id="plugin-install-spec" name="spec" autocomplete="off" spellcheck="false" aria-label="Plugin path or package spec" placeholder="path/to/plugin.py or package spec" value="${esc(pluginsState.installDraft||"")}"><button type="submit" class="button" id="plugin-install-btn"${pluginsState.installBusy?" disabled":""}>Install</button></div><p class="who-note" id="plugin-install-status" role="status">${esc(pluginsState.installStatus||"")}</p></form>`;
+    for(const button of box.querySelectorAll("[data-configure]")){
+      const row=button.closest(".plugin-row");
+      button.onclick=()=>configurePlugin(button,list.find(p=>p.id===row.dataset.pluginId));
+    }
     const form=$("plugin-install-form");
     if(form) form.onsubmit=async e=>{
       e.preventDefault();
@@ -1944,6 +1945,49 @@
       }
       pluginsState.installBusy=false; renderPlugins();
     };
+  }
+  async function configurePlugin(button,plugin){
+    const area=button.nextElementSibling;
+    button.disabled=true;
+    area.textContent="Loading…";
+    try{
+      const {values}=await post("/api/plugins/configure",{id:plugin.id});
+      const form=document.createElement("form");
+      const inputs=new Map();
+      for(const [key,value] of Object.entries(values)){
+        const spec=plugin.settingsSchema.properties[key];
+        const label=document.createElement("label");
+        label.className="settings-field";
+        label.textContent=spec.title||key;
+        const field=document.createElement("input");
+        field.type=spec.type==="boolean"?"checkbox":spec.type==="string"?"text":"number";
+        if(field.type==="checkbox") field.checked=value===true;
+        else field.value=value??"";
+        if(field.type==="number"){
+          field.required=true;
+          field.step=spec.type==="integer"?"1":"any";
+        }
+        inputs.set(key,field);
+        label.append(field);
+        form.append(label);
+      }
+      const save=document.createElement("button"), note=document.createElement("output");
+      save.className="button";
+      save.textContent="Save settings";
+      form.append(save,note);
+      form.onsubmit=async event=>{
+        event.preventDefault();
+        save.disabled=true;
+        note.textContent="Saving…";
+        try{
+          const changes=Object.fromEntries(Array.from(inputs,([key,f])=>[key,f.type==="checkbox"?f.checked:f.type==="number"?f.valueAsNumber:f.value]));
+          await post("/api/plugins/configure",{id:plugin.id,changes});
+          note.textContent="Saved";
+        }catch(error){ note.textContent=error.message; }
+        finally{ save.disabled=false; }
+      };
+      area.replaceChildren(inputs.size?form:"No editable settings");
+    }catch(error){ area.textContent=error.message; button.disabled=false; }
   }
   async function loadPlugins(statusMsg){
     pluginsState={...pluginsState,busy:true,err:""}; if(statusMsg!==undefined) pluginsState.status=statusMsg;
@@ -1988,11 +2032,12 @@
     if(!r.ok) throw new Error("Could not load Settings");
     if(!u.ok) throw new Error("Could not load usage ledger");
     settingsData=await r.json();
-    for(const [name,id] of Object.entries(settingsPanels)){
-      if(name==="Decisions"||name==="Plugins") continue;
-      const fields=settingsData.groups.filter(g=>g.name===name).flatMap(g=>g.items).map(settingField).join("");
+    const isFed=it=>String(it.key).startsWith("federation.");
+    for(const [name,id] of Object.entries(settingsGroups)){
+      const fields=settingsData.groups.filter(g=>g.name===name).flatMap(g=>g.items).filter(it=>!isFed(it)).map(settingField).join("");
       $(id).innerHTML=fields;
     }
+    drawFederation(settingsData.groups.flatMap(g=>g.items).filter(isFed));
     renderDecisionSettings();
     $("settings-runs").insertAdjacentHTML("afterbegin",`<p id="settings-local-count">${settingsData.local_running} active local runs on this PC</p><p class="who-note" id="settings-runs-note"></p>`);
     const syncRunsSummary=()=>{
@@ -2035,16 +2080,41 @@
       finally{ btn.disabled=false; }
     };
     $("settings-update").onclick=async()=>{try{const d=await post("/api/update-now",{},SLOW_WAIT);$("settings-status").textContent=d.why||d.state;if(d.state==="restarting")setTimeout(()=>location.reload(),3000);}catch(e){$("settings-status").textContent=e.message;}};
-    selectSettingsTab("Runs");
     return pol;
   }
-  setInterval(async()=>{if(!$("who").open)return;try{const r=await fetchWithin("/api/run-settings",{cache:"no-store"},5000);if(r.ok){const d=await r.json();$("settings-local-count").textContent=`${d.local_running} active local runs on this PC`;}}catch(_){}},5000);
-  function selectSettingsTab(name){ for(const [n,id] of Object.entries(settingsPanels)) $(id).hidden=n!==name;
+  setInterval(async()=>{if(!settingsOn())return;try{const r=await fetchWithin("/api/run-settings",{cache:"no-store"},5000);if(r.ok){const d=await r.json();const lc=$("settings-local-count"); if(lc) lc.textContent=`${d.local_running} active local runs on this PC`;}}catch(_){}},5000);
+  // federation tab: this board's role (a setting) and the boards it is federated with (the fleet, as loadFleet keeps it)
+  function drawFederation(items){
+    const box=$("settings-federation"); if(!box) return;
+    box.innerHTML=`<article class="settings-card"><h3>Fleet federation</h3><p id="fed-mode"></p>`+items.map(settingField).join("")+`</article>
+      <article class="settings-card"><h3>Boards</h3><ul class="fed-list" id="fed-health"></ul></article>
+      <article class="settings-card"><h3>Pre-flight</h3><p id="fed-check" role="status"></p></article>`;
+    refreshPeers();
+  }
+  function refreshPeers(){
+    if(!$("fed-health")) return;
+    const nodes=fleetAvailable && Array.isArray(fleet.nodes)?fleet.nodes:[];
+    const peers=nodes.filter(n=>!n.self);
+    const healthy=peers.filter(n=>n.healthy===true).length;
+    $("fed-mode").textContent="Active mode · "+(fleetAvailable?fleet.role:"unknown");
+    $("fed-health").innerHTML=nodes.map(n=>`<li class="fed-node"><b>${esc(n.board)}</b> · ${n.self?"this board":"peer"} · ${n.healthy===true?"connected":n.healthy===false?"unreachable":"unknown"}</li>`).join("") || "<li>No peer data</li>";
+    $("fed-check").textContent=!fleetAvailable?"Fleet status unavailable":fleet.role==="off"?"Federation off":
+      !peers.length?"No peers to check":(healthy===peers.length?"Ready":"Check peers")+" · "+healthy+" of "+peers.length+" peers healthy";
+  }
+  function selectSettingsTab(name){ if(!settingsPanels[name]) name="general";
+    for(const [n,id] of Object.entries(settingsPanels)) $(id).hidden=n!==name;
     document.querySelectorAll("[data-settings-tab]").forEach(b=>{b.setAttribute("aria-selected",String(b.dataset.settingsTab===name)); b.tabIndex=b.dataset.settingsTab===name?0:-1;});
     $("settings-status").classList.remove("err");
-    if(name==="Decisions"&&whoPol) whoFoot();
-    else if(name==="Plugins"){ $("settings-status").textContent="Plugin changes apply immediately."; loadPlugins(); }
+    if(name==="general"&&whoPol) whoFoot();
+    else if(name==="plugins"){ $("settings-status").textContent="Plugin changes apply immediately."; loadPlugins(); }
+    else if(name==="appearance") $("settings-status").textContent="Appearance applies at once and is saved in this browser.";
     else $("settings-status").textContent="Changes apply to the next run.";
+  }
+  // entering the settings view loads the settings (never blocks the page: a failure is said in the status line)
+  async function settingsEnter(){
+    selectSettingsTab(document.querySelector('[data-settings-tab][aria-selected="true"]')?.dataset.settingsTab||"general");
+    try{ await whoOpen(); }
+    catch(err){ const st=$("settings-status"); st.textContent=err.message||String(err); st.classList.add("err"); }
   }
   document.querySelectorAll("[data-settings-tab]").forEach(b=>{
     b.addEventListener("click",()=>selectSettingsTab(b.dataset.settingsTab));
@@ -2053,6 +2123,7 @@
   document.addEventListener("click",e=>{
     if(e.target.closest("[data-handover-refresh]")){ loadHandover(false); return; }
     if(e.target.closest("[data-handover-check]")){ loadHandover(true); return; }
+    if(e.target.closest("[data-open-routes]")){ location.hash="#plugin/routes"; return; }
     if(e.target.closest("[data-plugin-reload]")){ reloadPlugins(); return; }
   });
   document.addEventListener("change",e=>{
@@ -2203,14 +2274,14 @@
   }
   async function whoOpen(){ const dlg=$("who"), body=$("who-body"); if(!dlg||!body) return;
     whoPol=await settingsOpen(); whoAsk=null; whoLooked=null; whoNote={again:[]};
-    body.innerHTML=""; whoDraw(); if(!dlg.open) dlg.showModal(); body.scrollTop=0; }
+    body.innerHTML=""; whoDraw(); }
   // the line at the bottom always says whether what you see is saved: a request on its way, a change the server
   // refused, a number or a name typed and not entered yet, or everything saved (with the time of the last save)
   const whoState=(saving,note,typing)=>saving ? ["","saving…"] : note.err ? ["err","not saved: "+note.err] : typing ? ["err","not saved yet: press enter"]
     : note.at ? ["ok","saved ✓ "+hm(note.at)] : ["","saved · every change here saves at once"];
   function whoFoot(){ const f=$("who-foot"), body=$("who-body"); if(!f||!body) return;
     const [cls,line]=whoState(whoSaving,whoNote,!!body.querySelector("[data-dirty]")), again=whoSaving?"":whoAgain(whoNote.again);
-    if($("tab-decisions").getAttribute("aria-selected")==="true"){
+    if($("tab-general").getAttribute("aria-selected")==="true"){
       $("settings-status").textContent=line; $("settings-status").classList.toggle("err",cls==="err");
     }
     f.className="who-foot"; f.innerHTML=again?`<span class="who-again">${esc(again)}</span>`:""; }
@@ -2253,12 +2324,7 @@
   { const dlg=$("who"), body=$("who-body");
     if(dlg&&body){
       const cls=(p,id)=>whoAll(p).find(c=>c.id===id)||{};
-      const beside=e=>{ const r=dlg.getBoundingClientRect(); return e.target===dlg&&(e.clientX<r.left||e.clientX>r.right||e.clientY<r.top||e.clientY>r.bottom); };
-      let downBeside=false;
-      dlg.addEventListener("pointerdown",e=>{ downBeside=beside(e); });
-      dlg.addEventListener("close",()=>{ whoAsk=null; const b=$("menu-btn"); if(b) b.focus(); });
       dlg.addEventListener("click",e=>{
-        if(e.target.closest("#who-x")||(downBeside&&beside(e))){ dlg.close(); return; }   // ✕, or a click beside the panel
         const el=e.target.closest("button"), d=el&&el.dataset; if(!el||!body.contains(el)||!whoPol) return;
         whoNote.err=""; whoFoot();                       // an entry that was refused is said until the next thing you do here
         if(d.whoLook!=null) whoLook(el);
@@ -2363,9 +2429,9 @@
   }
   document.addEventListener("click",e=>{ const x=e.target.closest("[data-att-x]"); if(!x) return; const list=pendingAtt[sel]||[]; list[+x.dataset.attX]?.remove(); renderTray(); });
   document.addEventListener("paste",e=>{ if(e.target.id!=="msg") return; const files=[...(e.clipboardData&&e.clipboardData.files||[])]; if(files.length){ e.preventDefault(); uploadFiles(files); } });
-  document.addEventListener("dragover",e=>{ if(e.target.closest&&e.target.closest(".panel")&&[...(e.dataTransfer&&e.dataTransfer.types||[])].includes("Files")){ e.preventDefault(); document.querySelector(".composer").classList.add("drop"); } });
-  document.addEventListener("dragleave",e=>{ if(!e.relatedTarget) document.querySelector(".composer").classList.remove("drop"); });
-  document.addEventListener("drop",e=>{ document.querySelector(".composer").classList.remove("drop"); if(e.target.closest&&e.target.closest(".panel")&&e.dataTransfer&&e.dataTransfer.files.length){ e.preventDefault(); uploadFiles([...e.dataTransfer.files]); } });
+  document.addEventListener("dragover",e=>{ if(e.target.closest&&e.target.closest(".panel,.rchat")&&[...(e.dataTransfer&&e.dataTransfer.types||[])].includes("Files")){ e.preventDefault(); $("composer").classList.add("drop"); } });
+  document.addEventListener("dragleave",e=>{ if(!e.relatedTarget) $("composer").classList.remove("drop"); });
+  document.addEventListener("drop",e=>{ $("composer").classList.remove("drop"); if(e.target.closest&&e.target.closest(".panel,.rchat")&&e.dataTransfer&&e.dataTransfer.files.length){ e.preventDefault(); uploadFiles([...e.dataTransfer.files]); } });
   // a next-step button (in a row or under an answer): its text goes to the thread. the button says "sending…" at once,
   // and after that what became of it ("queued ✓", "running ✓", "sent ✓": optMark), through every redraw; a refusal
   // or no answer says why under the panel's title and the button can be clicked again
@@ -2425,7 +2491,7 @@
       if(sentAtts) clearAttachments(tid,atts); $("orb").dataset.state="sent"; $("orb-dot").textContent="✓";
       scrWritten(tid,text);
       render();
-      if(backToOrch&&sel===tid&&S.threads.ORCH){ sel="ORCH"; render(); $("msg").focus({preventScroll:true}); }
+      if(backToOrch&&sel===tid) $("msg").focus({preventScroll:true});
       status(j.steered ? "sent into the running turn." : j.intake ? "taken by parallel intake." : (j.queued && S.threads[tid]?.run==="running") ? "it's busy; this starts as soon as the current run ends." : "started.");
       setTimeout(()=>{ $("orb").dataset.state="idle"; $("orb-dot").textContent=""; },2000);
     }catch(e){ $("orb").dataset.state="idle"; status(e.message,true); }
@@ -2584,7 +2650,34 @@
   window.addEventListener("resize",revealPhoneTab);
   window.addEventListener("resize",closeCtx);
   document.addEventListener("selectionchange",()=>{ if(convPending&&!ctx&&!selInConv()) renderPanel(); });
-  function selectThread(tid){ sel=tid;
+  // ---- the right canvas: every chat the user opens (a thread row, ORCH, a link to a thread) gets a tab there, next to
+  // the bridge; the left panel never leaves Super. closing the last tab folds the canvas away
+  let rchatOpen=false; const rchatTabs=[];
+  function openRchat(tid){ if(!tid) return; if(!rchatTabs.includes(tid)) rchatTabs.push(tid); rchatOpen=true; }
+  function closeRchatTab(tid){
+    const i=rchatTabs.indexOf(tid); if(i>=0) rchatTabs.splice(i,1);
+    if(tid!==sel&&rchatOpen) return renderRchat();
+    if(rchatTabs.length) return selectThread(rchatTabs[Math.min(i,rchatTabs.length-1)]);
+    rchatOpen=false; history.replaceState(null,"",location.pathname+location.search); renderRchat();
+  }
+  function renderRchat(){
+    const pane=$("rchat"); if(!pane) return;
+    for(let i=rchatTabs.length-1;i>=0;i--) if(!S.threads[rchatTabs[i]]&&!/^(?:T\d+|[a-f0-9-]{36})$/i.test(rchatTabs[i])) rchatTabs.splice(i,1);
+    const show=rchatOpen&&!!sel&&view!=="screens";
+    if(pane.hidden===show) pane.hidden=!show;
+    document.querySelector(".frame")?.classList.toggle("rchat-open",show);
+    const tabs=$("rchat-tabs"); if(!tabs) return;
+    const html=rchatTabs.map(id=>{ const t=S.threads[id], on=id===sel, name=t&&isOrch(t)?"ORCH":id;
+      return `<span class="rchat-tab${on?" on":""}" role="presentation"><button type="button" role="tab" aria-selected="${on}" data-rchat-tab="${esc(id)}" title="${esc(t&&t.title?name+" · "+t.title:name)}">${esc(name)}</button><button type="button" class="rchat-x" data-rchat-close="${esc(id)}" aria-label="close ${esc(name)}'s chat">×</button></span>`; }).join("");
+    if(tabs._h!==html){ tabs._h=html; tabs.innerHTML=html; }
+  }
+  document.addEventListener("click",e=>{
+    const op=e.target.closest("[data-rchat-open]"); if(op){ const id=op.dataset.rchatOpen; if(view==="screens") setView("chat"); if(S.threads[id]) selectThread(id); return; }
+    const tb=e.target.closest("[data-rchat-tab]"); if(tb){ selectThread(tb.dataset.rchatTab); return; }
+    const cx=e.target.closest("[data-rchat-close]"); if(cx){ e.stopPropagation(); closeRchatTab(cx.dataset.rchatClose); return; }
+    if(e.target.closest("#rchat-close")){ closeRchatTab(sel); }
+  });
+  function selectThread(tid){ sel=tid; if(view!=="screens") openRchat(tid);
     history.replaceState(null,"","#"+tid);
     if(S.threads[tid]&&S.threads[tid].lazyStub) hydrateThread(tid);
     else if(!S.threads[tid]&&S.tabCounts) hydrateThread(tid);
@@ -2597,10 +2690,122 @@
   // Native restoration can scroll back to the phone table even after the first render.
   if(location.hash&&matchMedia("(max-width:820px)").matches) history.scrollRestoration="manual";
   function revealPhonePanel(behavior="auto"){
-    if(matchMedia("(max-width:820px)").matches) document.querySelector(".panel").scrollIntoView({block:"start",behavior});
+    if(!matchMedia("(max-width:820px)").matches) return;
+    const pane=$("rchat"); (pane&&!pane.hidden?pane:document.querySelector(".panel")).scrollIntoView({block:"start",behavior});
   }
-  function goHash(){ const h=hashThread(); if(h&&(S.threads[h]||(/^(?:T\d+|[a-f0-9-]{36})$/i.test(h)&&S.tabCounts))){ selectThread(h); revealPhonePanel(); } }
+  function goHash(){ if(deepLinkTarget(location.hash)){ openDeepLink(location.hash); return; } const h=hashThread(); if(h&&(S.threads[h]||(/^(?:T\d+|[a-f0-9-]{36})$/i.test(h)&&S.tabCounts))){ selectThread(h); revealPhonePanel(); } }
   window.addEventListener("hashchange",goHash);
+  // Plugin canvases share hash navigation and the native modal focus boundary.
+  const canvases = new Map();
+  const canvas = document.createElement("dialog");
+  canvas.className = "plugin-canvas";
+  canvas.innerHTML = '<header><h2></h2><button class="button">Close</button></header><section></section>';
+  canvas.querySelector("button").onclick = ()=>canvas.close();
+  canvas.onclose = ()=>{ if(location.hash.startsWith("#plugin/")) location.hash=""; };
+  function openCanvas(){
+    const [,plugin,id=""] = location.hash.split("/");
+    if(!location.hash.startsWith("#plugin/") || !canvases.has(plugin)){
+      if(canvas.open) canvas.close();
+      return;
+    }
+    const app = canvases.get(plugin);
+    canvas.querySelector("h2").textContent = app.name;
+    if(!canvas.isConnected) document.body.append(canvas);
+    if(!canvas.open) canvas.showModal();
+    app.render(id);
+  }
+
+  const pane = canvas.querySelector("section");
+  const endpoint = "/api/plugins/routes";
+  let revision = 0;
+  let saving = false;
+  let snapshot = "";
+  let dirty = false;
+  pane.oninput = ()=>{ dirty = true; };
+  async function renderRoutes(id, action=null, refresh=false){
+    const request = ++revision;
+    if(action) saving = true;
+    try{
+      const data = action ? await post(endpoint,action) : await fetchWithin(endpoint,{cache:"no-store"},POST_WAIT).then(async response=>{
+        if(!response.ok) throw new Error("Cannot load routes");
+        return response.json();
+      });
+      if(request!==revision || !canvas.open) return;
+      if(action?.action==="create" && data.createdId){
+        location.hash = "#plugin/routes/"+encodeURIComponent(data.createdId);
+        return;
+      }
+      const routes = data.routes;
+      const next = JSON.stringify([id,routes]);
+      if(refresh && (dirty || snapshot===next || pane.contains(document.activeElement))) return;
+      dirty = false;
+      snapshot = next;
+      const route = id ? routes.find(item=>item.id===id) : routes[0];
+      const links = routes.map(item=>`<a href="#plugin/routes/${encodeURIComponent(item.id)}"
+        aria-current="${item===route}">${esc(item.name)}<br><code>${esc(item.id)}</code> · ${item.paused?"Paused":"Active"}</a>`).join("");
+      const create = `<details ${routes.length?"":"open"}><summary>New route</summary>
+        <form data-action="create"><input required name="name" aria-label="Route name" placeholder="Route name" maxlength="120">
+        <textarea required name="stations" aria-label="Stations" placeholder="One station per line"></textarea>
+        <button class="button">Create route</button></form></details>`;
+      pane.innerHTML = `<nav aria-label="Routes">${links}${create}</nav><article></article>`;
+      const detail = pane.querySelector("article");
+      if(!route){
+        detail.textContent = id?"Route not found":"Create a route to start your first run.";
+        return;
+      }
+      const latest = route.runs[0];
+      const running = latest && !latest.finished;
+      const stations = route.stations.map((station,index)=>{
+        let state = "Waiting";
+        if(index<latest?.completed) state="Done";
+        if(index===latest?.completed) state=route.paused?"Paused":"Current";
+        return `<li data-state="${state}">${esc(station)} · ${state}</li>`;
+      });
+      const history = route.runs.map(run=>`<p>${esc(new Date(run.started*1000).toLocaleString())} ·
+        ${run.finished?"Complete":route.paused?"Paused":"Running"} · ${run.completed}/${route.stations.length}
+        <br><code>${esc(run.id)}</code><br>${esc(run.feedback)}</p>`);
+      detail.innerHTML = `<h3>${esc(route.name)}</h3><code>${esc(route.id)}</code>
+        <ol>${stations.join("")}</ol>
+        <button class="button" data-action="${route.paused?"resume":"pause"}">${route.paused?"Resume":"Pause"}</button>
+        <button class="button" data-action="${running?"advance":"trigger"}" ${route.paused?"disabled":""}>${running?"Complete station":"Trigger"}</button>
+        <form data-action="adapt"><label>Feedback for next run<textarea required maxlength="2000" name="feedback">${esc(route.feedback)}</textarea></label>
+        <button class="button">Adapt next run</button></form>
+        <h3>Run history</h3>${history.join("")||"No runs yet"}`;
+      pane.onclick = event=>{
+        const actionName = event.target.closest("button")?.dataset.action;
+        if(actionName && !saving) renderRoutes(route.id,{action:actionName,id:route.id,run:latest?.id,station:latest?.completed});
+      };
+    }catch(error){
+      if(request!==revision) return;
+      let alert = pane.querySelector('[role="alert"]');
+      if(!alert){
+        alert = document.createElement("p");
+        alert.role = "alert";
+        pane.prepend(alert);
+      }
+      alert.textContent = error.message;
+    }finally{
+      if(action) saving = false;
+    }
+  }
+  pane.onsubmit = event=>{
+    event.preventDefault();
+    if(saving) return;
+    const form = event.target;
+    const fields = Object.fromEntries(new FormData(form));
+    if(fields.stations) fields.stations = fields.stations.split("\n").filter(line=>line.trim());
+    const id = location.hash.split("/")[2] || pane.querySelector('[aria-current=true]')?.hash.split("/")[2];
+    renderRoutes(id,{action:form.dataset.action,id,...fields});
+  };
+  canvases.set("routes",{name:"Routes",render:renderRoutes});
+  window.addEventListener("hashchange",openCanvas);
+  openCanvas();
+  setInterval(()=>{
+    if(canvas.open && !document.hidden && !saving && !pane.contains(document.activeElement)
+      && !pane.querySelector("details[open]") && !dirty){
+      renderRoutes(location.hash.split("/")[2]||"",null,true);
+    }
+  },5000);
 
   document.addEventListener("click",e=>{ const g=e.target.closest("[data-goto]"); if(!g) return; e.preventDefault(); if(S.threads[g.dataset.goto]){ selectThread(g.dataset.goto); } });
   document.addEventListener("click",async e=>{
@@ -2627,6 +2832,7 @@
       try{ await scrPost(tid,"/api/stop",{thread:tid},SLOW_WAIT); status(tid+": stopping. it ends its turn first."); }catch(err){ stopAsked.delete(tid); renderTable(); status(err.message,true); } return; }
     const ap=e.target.closest("[data-act-perm]"); if(ap){ e.stopPropagation(); ap.disabled=true; try{ await scrPost(ap.closest("[data-t]")?.dataset.t,"/api/permission",{id:ap.dataset.actPerm,allow:ap.dataset.allow==="1",always:false}); }catch(err){ ap.disabled=false; status(err.message,true); } return; }
     const ao=e.target.closest("[data-act-opt]"); if(ao){ e.stopPropagation(); const t=S.threads[ao.dataset.thread]; const o=t&&(t.options||[])[+ao.dataset.actOpt]; if(!o) return;
+      if(o.deep_link){ followDeepLink(o); return; }
       if(sel!==t.id){ selectThread(t.id); } sendOpt(t.id,o.text||o.label); return; }
     // "decide again" on a waiting row or under an open thread's answer; an older server has no /api/redecide (404)
     const rd=e.target.closest("[data-redecide]"); if(rd){ e.stopPropagation(); const id=rd.dataset.redecide; rd.disabled=true;
@@ -2645,6 +2851,7 @@
     const qb=e.target.closest(".quick .button"); if(qb&&(qb.dataset.i!=null||qb.dataset.oi!=null)){ const t=S.threads[sel]; if(!t) return;
       const m=qb.dataset.oi!=null&&msgById(qb.dataset.mid);
       const o=qb.dataset.oi!=null ? m&&(m.options||[])[+qb.dataset.oi] : (t.options||[])[+qb.dataset.i];
+      if(o&&o.deep_link){ followDeepLink(o); return; }
       if(o) sendOpt(t.id,o.text||o.label); return; }
     const ol=e.target.closest("[data-older]"); if(ol){ loadOlder(ol.dataset.older,ol); return; }
     const dx=e.target.closest("[data-dismiss]"); if(dx){ dismissed.add(dx.dataset.dismiss); saveDismissed(); renderPanel(); return; }
@@ -2743,34 +2950,24 @@
   // ---- the primary Super channel. In ORCH's row the pill switches the left rail between ORCH's conversation and the
   // user's own conversation with Super (GET/POST /api/super/chat): a calm header (mode, real escalations in Needs You,
   // orchestrator updates kept out of sight), critical Tier 2 alerts, then the direct chat. var: read before this runs
-  var superChannel=false, superChat=null, superChatAt=0, superChatBusy=false;
-  try{ superChannel=sessionStorage.getItem("board.superChannel")==="1"; }catch(_){}
-  function superChannelOn(t){ return !!(superChannel&&t&&isOrch(t)&&superAvailable!==false); }
-  function updateChannelPill(){
-    const cp=$("superchannel-pill"); if(!cp) return;
-    cp.textContent="channel: "+(superChannel?"super":"orch");
-    cp.setAttribute("aria-pressed",String(!!superChannel));
-    cp.title=superChannel?"you are talking to Super: click to go back to ORCH's conversation":"talk to Super, your primary channel above every orchestrator";
-  }
-  function toggleSuperChannel(){
-    superChannel=!superChannel;
-    try{ sessionStorage.setItem("board.superChannel",superChannel?"1":"0"); }catch(_){}
-    updateChannelPill(); convDrawn="";
-    if(superChannel) loadSuperChat();
-    renderPanel();
-  }
+  var superChat=null, superChatAt=0, superChatBusy=false, superSending=false;
+  // the left panel always talks to Super: no thread's chat takes its place (the thread chats open in the right canvas)
+  function superChannelOn(){ return false; }
   async function loadSuperChat(){
     if(superChatBusy) return;
     superChatBusy=true;
     try{
       const r=await fetchWithin("/api/super/chat?limit=60",{cache:"no-store"},10000);
-      if(r.status===404){ superAvailable=false; superChannel=false; }
+      if(r.status===404){ superAvailable=false; }
       else{ const j=await r.json().catch(()=>null); if(r.ok&&j){ superChat=j; if(j.mode==="shadow"||j.mode==="active"){ superMode=j.mode; updateSuperPill(); } } }
     }catch(_){}
-    finally{ superChatAt=Date.now(); superChatBusy=false; if(superChannelOn(S.threads[sel])) renderPanel(); else updateChannelPill(); }
+    finally{ superChatAt=Date.now(); superChatBusy=false; renderSuperChannel(); }
   }
+  let superDrawn="";
   function renderSuperChannel(force){
-    const conv=$("conv"); if(!conv) return;
+    const conv=$("super-conv"); if(!conv) return;
+    if(superAvailable===false){ const off=`<div class="screen welcome"><div class="sc-h"><span>Super is not available</span></div><p>this board's server has no Super channel yet (no /api/super/chat). open ORCH's chat on the right instead.</p></div>`;
+      if(superDrawn!==off){ superDrawn=off; conv.innerHTML=off; } const sm=$("super-msg"), so=$("super-orb"); if(sm) sm.disabled=true; if(so) so.disabled=true; return; }
     if(!superChatBusy&&(!superChat||Date.now()-superChatAt>20000)) loadSuperChat();
     const c=superChat||{}, tri=c.needs_you_triage||{}, os=c.orchestrators_summary||{};
     const real=Number(tri.real_escalations||0), routine=Number(tri.routine_settleable||0), noise=Number(c.noise_filtered||0);
@@ -2784,11 +2981,10 @@
     const msgs=Array.isArray(c.messages)?c.messages:[];
     const ico='<svg class="sc-ico" viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="6"/><circle cx="8" cy="8" r="2" fill="currentColor" stroke="none"/></svg>';
     const body=msgs.length?msgs.map(m=>`<div class="message ${m.role==="user"?"user":"super"} super-turn"><span class="who">${m.role==="user"?"you":"super"}${esc(whenSuffix(m.at))}</span>${esc(m.text||"")}</div>`).join("")
-      :`<div class="screen welcome"><div class="sc-h">${ico}<span>welcome to Super</span></div><p>i sit above every orchestrator, keep their chatter out of your way and bring you only what needs your decision.</p><p class="sc-now">ask for status, say spawn 3 cloud orchestrators, settle routine, or task: … to hand work to ORCH.</p></div>`;
+      :`<div class="screen welcome super-welcome"><div class="sc-h">${ico}<span>welcome to Super</span></div><p>i sit above every orchestrator, keep their chatter out of your way and bring you only what needs your decision.</p><p class="sc-now">ask for status, say spawn 3 cloud orchestrators, settle routine, or task: … to hand work to ORCH.</p></div>`;
     const html=head+alerts+`<div class="super-chat" id="super-chat">${body}</div>`+(superChatBusy&&!superChat?`<div class="older">loading Super…</div>`:"");
-    const key="super:"+html;
-    if(!force&&key===convDrawn&&conv.childElementCount) return;
-    convDrawn=key; conv.innerHTML=html; conv.scrollTop=conv.scrollHeight;
+    if(!force&&html===superDrawn&&conv.childElementCount) return;
+    superDrawn=html; conv.innerHTML=html; conv.scrollTop=conv.scrollHeight;
   }
   // Messages written while Super is still answering queue up here and go out one by one, in the order typed:
   // the box clears at once, so the user keeps typing short follow-ups without waiting or losing any.
@@ -2796,23 +2992,29 @@
   async function sendSuper(text,fromBox){
     text=(text||"").trim();
     if(!text){ status("type a message for Super first",true); return; }
-    if(fromBox){ const ta=$("msg"); if(ta.value.trim()===text){ ta.value=""; delete drafts.SUPER; saveDrafts(); } }
-    if(sending){ superQueue.push(text); status("queued ("+superQueue.length+"): Super answers in order."); return; }
-    sending=true;
+    const box=$("super-msg"), orb=$("super-orb");
+    if(fromBox&&box&&box.value.trim()===text){ box.value=""; delete drafts.SUPER; saveDrafts(); }
+    if(superSending){ superQueue.push(text); status("queued ("+superQueue.length+"): Super answers in order."); return; }
+    superSending=true;
     try{
       for(let next=text; next!==undefined; next=superQueue.shift()){
-        $("orb").dataset.state="sending"; status("sending to Super…"+(superQueue.length?" ("+superQueue.length+" queued)":""));
+        orb.dataset.state="sending"; status("sending to Super…"+(superQueue.length?" ("+superQueue.length+" queued)":""));
         try{
           const j=await post("/api/super/chat",{text:next},20000);
           if(j&&j.chat){ superChat=j.chat; superChatAt=Date.now(); if(j.chat.mode==="shadow"||j.chat.mode==="active"){ superMode=j.chat.mode; updateSuperPill(); } }
-          convDrawn=""; renderPanel();
-        }catch(e){ status(e.message||String(e),true); superQueue.length=0; $("orb").dataset.state="idle"; return; }
+          renderSuperChannel(true);
+        }catch(e){ status(e.message||String(e),true); superQueue.length=0; orb.dataset.state="idle"; return; }
       }
-      $("orb").dataset.state="sent"; status("Super answered.");
-      setTimeout(()=>{ $("orb").dataset.state="idle"; },1500);
+      const dot=orb.querySelector(".orb-dot"); orb.dataset.state="sent"; if(dot) dot.textContent="✓"; status("Super answered.");
+      setTimeout(()=>{ orb.dataset.state="idle"; if(dot) dot.textContent=""; },1500);
     }
-    finally{ sending=false; convDrawn=""; renderPanel(); }
+    finally{ superSending=false; renderSuperChannel(true); }
   }
+  document.addEventListener("keydown",e=>{ if(e.target&&e.target.id==="super-msg"&&e.key==="Enter"&&!e.shiftKey&&!e.isComposing){ e.preventDefault(); sendSuper(e.target.value,true); } });
+  document.addEventListener("click",e=>{ if(e.target.closest("#super-orb")) sendSuper(($("super-msg")||{}).value,true); });
+  // Super's chat stays current while the page is open
+  setInterval(()=>{ if(!document.hidden&&superAvailable!==false&&!superSending&&Date.now()-superChatAt>20000) loadSuperChat(); },5000);
+  setTimeout(()=>{ renderSuperChannel(true); updateSuperPill(); },0);
   async function spawnFromDrawer(btn){
     const n=Math.max(1,Math.min(64,parseInt(($("orch-spawn-count")||{}).value||"1",10)||1));
     const cloud=(($("orch-spawn-where")||{}).value)==="cloud", summary=((($("orch-spawn-summary")||{}).value)||"").trim();
@@ -2858,17 +3060,9 @@
     }catch(_){}
     return null;
   }
-  function syncPanelExtras(t,sw,hasConv){
-    const sp=$("supermode-pill"), ok=$("orchdrawer-key");
-    if(sw||!t) closePanelDrawers();
-    const cp=$("superchannel-pill");
-    if(!t){ renderPanelTags(null); if(sp) sp.hidden=true; if(ok) ok.hidden=true; if(cp) cp.hidden=true; return; }
-    const orchRow=isOrch(t);
-    if(cp){ cp.hidden=!orchRow||!superAvailable; updateChannelPill(); }
-    renderPanelTags(t);
-    if(sp){ sp.hidden=!orchRow||!superAvailable; if(orchRow) updateSuperPill(); }
-    if(ok) ok.hidden=!orchRow;
-    if(orchRow&&connected&&(sw||!superFeedLoadedAt)) loadSuperFeed(false);
+  function syncPanelExtras(t){
+    renderPanelTags(t||null);
+    const sp=$("supermode-pill"); if(sp){ sp.hidden=!superAvailable; updateSuperPill(); }
   }
   function renderOrchDrawer(){
     const dr=$("panel-orch-drawer"), btn=$("orchdrawer-key"); if(!dr) return;
@@ -2950,7 +3144,6 @@
   document.addEventListener("click",async e=>{
     if(e.target.closest("#orchdrawer-key")){ toggleOrchDrawer(); return; }
     if(e.target.closest("#supermode-pill")){ toggleSuperMode(); return; }
-    if(e.target.closest("#superchannel-pill")){ toggleSuperChannel(); return; }
     const settle=e.target.closest("[data-super-settle]");
     if(settle){ settle.disabled=true; sendSuper("settle routine",false); return; }
     const spawn=e.target.closest("[data-spawn-orch]");
@@ -3054,7 +3247,7 @@
       // message on the card and is never preselected: its short label alone could hide what it sends
       (t.options||[]).forEach((o,i)=>{ if(dropOpt(t,o)||hide.has(i)) return; const mk=optMark(t.id,o.text||o.label);
         const risky=DESTRUCTIVE.test((o.label||"")+" "+(o.text||"")); if((risky||o.gen)&&!mk) warn.push(`“${o.label}” sends: ${o.text||o.label}`);
-        acts.push({grants:o.grants, label:(mk?mk+" ":"")+o.label, title:o.text||o.label, primary:!!o.rec&&!t.complete&&!mk&&!risky&&!o.gen, off:!onBoard||!!mk, path:"/api/send", body:{thread:t.id,text:o.text||o.label,by:"you",via:"button"}}); });
+        acts.push({grants:o.grants, label:(mk?mk+" ":"")+o.label, title:o.text||o.label, primary:!!o.rec&&!t.complete&&!mk&&!risky&&!o.gen, off:!(onBoard||o.deep_link)||!!mk, path:"/api/send", body:{thread:t.id,text:o.text||o.label,by:"you",via:"button"}, ...(o.deep_link?{deep:o}:{})}); });
       // a cloud task's question: no "continue" (the server refuses it), the chat takes the written answer
       if(!acts.length&&onBoard&&!base.orch&&!t.startWhen&&!t.held&&!cloudAsks(t)&&(tab!=="waiting"||(!onHold(t)&&!t.complete))) acts.push({label:"continue", primary:tab!=="waiting", path:"/api/continue", body:{thread:t.id}}); }
     // "open the chat" only when the card has no other button: the thread's id at the card's top already opens it
@@ -3170,6 +3363,12 @@
   function scrRender(force){
     const box=$("screens"), feed=$("scr-feed"); if(!box||!feed) return;
     const on=view==="screens"; box.hidden=!on; $("scr-actions").hidden=!on; document.body.classList.toggle("in-screens",on);
+    // the status line and the text box go with the cards into the left panel, and back to the right canvas after
+    { const foot=$("panel-foot"), sub=$("p-sub"), home=on?document.querySelector(".panel"):$("rchat");
+      if(home&&typeof home.insertBefore==="function"){
+        if(foot&&foot.parentElement!==home) home.appendChild(foot);
+        if(sub&&sub.parentElement!==home) home.insertBefore(sub,on?$("screens"):$("conv")); }
+      const sp=$("super-pane"); if(sp) sp.hidden=on; renderRchat(); }
     // the panel's own key: an icon, always called "screens"; pressed while the screens show
     { const sw=$("panel-view"); if(sw){ sw.setAttribute("aria-pressed",String(on)); sw.dataset.view=on?"chat":"screens"; } }
     for(const id of scrSnoozedAway) if(snoozed(S.threads[id])) scrSnoozedAway.delete(id);
@@ -3241,6 +3440,7 @@
     const s=scrList.find(x=>x.key===key); if(!s) return false;
     const a=k>=0 ? s.acts[k] : {path:"/api/send",body:{thread:s.tid,text,by:"you",via:"typed"}}; if(!a||a.off) return false;
     if(a.local==="chat"){ selectThread(s.tid); setView("chat"); return true; }
+    if(a.deep){ followDeepLink(a.deep); return true; }
     if(s.state!=="open") return false;
     if(scrPending.has(key)) return false;
     scrPending.add(key); scrActions(scrIndex());
@@ -3249,7 +3449,7 @@
     finally{ scrPending.delete(key); scrActions(scrIndex()); } }
   function setView(v){ view=v==="screens"?"screens":"chat"; try{ localStorage.setItem(VIEW_KEY,view); }catch(e){} scrFresh=true;
     if(view==="screens"){ scrPin=sel&&!isOrch(S.threads[sel])?sel:null; scrRender(true); const f=$("scr-feed"); if(f) f.focus({preventScroll:true}); }
-    else { scrRender(true); convSel=null; renderPanel(); } }   // back in the chat: it opens at the latest answer
+    else { if(sel&&S.threads[sel]) openRchat(sel); scrRender(true); convSel=null; renderPanel(); } }   // back in the chat: the card's thread opens on the right, at its latest answer
   // left and right: one card, clamped to the deck; home and end: the first and the last card;
   // enter: the preselected button
   function scrStep(d,key){ const f=$("scr-feed"); if(!f) return; scrActions(scrIndex());
@@ -3296,7 +3496,6 @@
       if(e.defaultPrevented||e.altKey||e.ctrlKey||e.metaKey||e.isComposing||e.repeat) return;
       if(isTypingTarget(e.target)||isTypingTarget(document.activeElement)) return;
       if(ctx||snoozeOpen||(document.querySelector&&document.querySelector("dialog[open]"))) return;
-      const bm=$("board-menu"); if(bm&&!bm.hidden) return;
       const idx=optKeyIndex(e.key); if(idx<0) return;
       const btn=triageShortcutButton(idx); if(!btn) return;
       e.preventDefault(); btn.click();
@@ -3375,7 +3574,7 @@
         if(filter==="done"||filter==="all") ensureTabLoaded(filter);
         if(view==="chat"&&sel&&d.threads.del.includes(sel)) hydrateThread(sel);
       }
-      if(!sel){ const h=hashThread(); if(h&&S.threads[h]){ sel=h; if(S.threads[h].lazyStub) hydrateThread(h); if(view==="screens"&&!isOrch(S.threads[h])) scrPin=h; } else if(h&&/^(?:T\d+|[a-f0-9-]{36})$/i.test(h)&&S.tabCounts){ sel=h; if(view==="screens") scrPin=h; hydrateThread(h); } else if(S.threads.ORCH) sel="ORCH"; else { const first=Object.values(S.threads).sort((a,b)=>a.id.localeCompare(b.id)).find(t=>t.status==="need"); if(first) sel=first.id; } }
+      if(!sel){ const h=hashThread(); if(h&&S.threads[h]){ sel=h; if(view!=="screens") openRchat(h); if(S.threads[h].lazyStub) hydrateThread(h); if(view==="screens"&&!isOrch(S.threads[h])) scrPin=h; } else if(h&&/^(?:T\d+|[a-f0-9-]{36})$/i.test(h)&&S.tabCounts){ sel=h; if(view==="screens") scrPin=h; else openRchat(h); hydrateThread(h); } else if(S.threads.ORCH) sel="ORCH"; else { const first=Object.values(S.threads).sort((a,b)=>a.id.localeCompare(b.id)).find(t=>t.status==="need"); if(first) sel=first.id; } }
       if(first){
         render();
         // Reload can restore the phone's document scroll down at the table.
@@ -3415,7 +3614,7 @@
     o+=`<polyline class="dash-thr" points="${pts}"/>`+bs.map((b,i)=>`<circle class="dash-thr-dot" cx="${(L+i*bw+bw/2).toFixed(1)}" cy="${y(thr[i]).toFixed(1)}" r="2.6"><title>${esc(b.label)}: ${thr[i]} thread${thr[i]===1?"":"s"}</title></circle>`).join("");
     return o+"</svg>"; }
   // the stats' metrics (board/stats.py): each a 7-day moving average, with its value 7 days before and its series
-  const STAT_WHY=[["engine","decision engine asked"],["orchestrator","orchestrator asked"],["card","permission card"],["failed","failed run"],["done","accept as done"]];
+  const STAT_WHY=[["permission","Permission cards"],["thread","Thread questions"],["super","Super questions"],["owner","Other owner actions"]];
   function statFmt(v,k){ if(v==null) return "–"; if(k==="tokensPerThread") return v>=1e6?(v/1e6).toFixed(1)+"M":v>=1e3?Math.round(v/1e3)+"k":String(v);
     if(k==="complexity") return v.toFixed(1); return String(+(+v).toFixed(v<1?2:1)); }
   function statTrend(now,before,goodUp){ if(now==null||before==null) return `<span class="st-trend">no week before to compare</span>`;
@@ -3432,8 +3631,8 @@
   function statsHtml(m){ if(!m||!m.now) return ""; const n=m.now, f=(v,k)=>statFmt(v,k);
     const size=n.complexity==null?"":n.complexity<1.5?"mostly small":n.complexity<2.5?"mostly medium":n.complexity<3.5?"mostly large":"mostly hierarchical";
     const kinds=Object.entries(n.reviewsBy||{}).map(([k,v])=>`${v} ${esc(k)}`).join(" · ");
-    const why=STAT_WHY.map(([k,l])=>{ const c=(n.decisionsBy||{})[k]||0, w=n.decisions?100*c/n.decisions:0;
-      return `<div class="st-why"><span class="st-why-l">${l}</span><span class="st-why-b"><i style="width:${w.toFixed(1)}%"></i></span><span class="st-why-n">${c}</span></div>`; }).join("");
+    const why=STAT_WHY.map(([k,l])=>{ const row=n.decisionsBySource?.[k], c=row?.count||0, w=n.decisions?100*c/n.decisions:0;
+      return `<div class="st-why"><span class="st-why-l">${l}<br>${f(row?.perHour)} / hour · ${f(row?.perDay)} / day · ${f(row?.perThread)} / thread</span><span class="st-why-b"><i style="width:${w.toFixed(1)}%"></i></span><span class="st-why-n">${c}</span></div>`; }).join("");
     return `<div class="st-top">
 ${statCard(m,"threadsPerDay","threads per day",true,`${f(n.threadsPerHour)} per hour · ${n.threads} threads worked on in the last 7 days`,true)}
 ${statCard(m,"decisionsPerThread","your decisions per thread",false,`${f(n.decisionsPerHour)} per hour · ${f(n.decisionsPerWorkHour)} per hour of agent work · ${n.decisions} in the last 7 days`,true)}
@@ -3690,7 +3889,7 @@ ${accs.length?`<div class="sc-scroll"><table class="cy-quota"><thead><tr><th>Acc
     const armTable=arms.length?`<div class="sc-scroll"><table class="cy-stages"><thead><tr><th>Arm</th><th>Compactions</th><th>Warm / Cold</th><th>Overhead</th><th>Token share</th></tr></thead><tbody>${arms.map(a=>{ const at=Number((a.overhead_tokens&&typeof a.overhead_tokens==="object"?a.overhead_tokens.total:a.overhead_tokens)||0); return `<tr><td>${esc(a.arm||"(default)")}</td><td>${esc(a.compactions||0)} (${esc(a.ok||0)} ok)</td><td>${esc(a.warm||0)} / ${esc(a.cold||0)}</td><td>${esc(ft(at))} · $${esc((Number(a.overhead_usd)||0).toFixed(2))}</td><td>${esc((100*(Number(a.compaction_token_share)||0)).toFixed(1))}%</td></tr>`; }).join("")}</tbody></table></div>`:"";
     return `<section class="sc-engines cy" data-cy="compaction">${head}<div class="usage-compaction-row"><span>${esc(tot.compactions||0)} compaction${tot.compactions===1?"":"s"} (${esc(tot.ok||0)} ok${tot.failed?", "+esc(tot.failed)+" failed":""})</span><span>warm ${esc(tot.warm||0)} / cold ${esc(tot.cold||0)}</span><span>overhead ${esc(ft(ovTok))} tokens ($${esc(ovUsd.toFixed(2))})</span><span>token share ${esc((100*share).toFixed(1))}%${outShare?` · output ${esc((100*outShare).toFixed(1))}%`:""}</span></div>${armTable}</section>`;
   }
-  function cyRender(){ const box=$("dash-cy"); if(box) box.innerHTML=cycleHtml(cyData,dashQ.cycStage||"endToEnd")+quotaHtml(qtData)+statsCompactionHtml(usData)+`<div id="dash-handover">${handoverCardHtml(handoverState)}</div>`; }
+  function cyRender(){ const box=$("dash-cy"); if(box) box.dataset.stab="latency"; if(box) box.innerHTML=cycleHtml(cyData,dashQ.cycStage||"endToEnd")+quotaHtml(qtData)+statsCompactionHtml(usData)+`<div id="dash-handover">${handoverCardHtml(handoverState)}</div>`; }
   async function cyLoad(){ const seq=++cySeq;
     const get=async u=>{ const r=await fetch(u,{cache:"no-store"}); const j=await r.json().catch(()=>({})); if(!r.ok) throw new Error(j.error||("HTTP "+r.status)); return j; };
     const [c,q,u]=await Promise.allSettled([get("/api/stats/cycle-times"),get("/api/quota"),get("/api/usage")]);
@@ -3774,13 +3973,138 @@ ${note}${d.scorecard?"</details>":""}
     try{ const j=await post("/api/stats/baseline",{name,from:a.get("from"),to:a.get("to")}); cmpList=null; cmpQ.baseline=j.id||""; }
     catch(e){ alert("couldn't record the baseline: "+(e.message||e)); }
     cmpLoad(); }
+  // ---- the performance and latency tabs of the stats (board/perfstats.py: GET /api/stats/performance; the tokens and
+  // spend come from GET /api/stats/tokens). Inline SVG in the page's own colours (the theme's variables, so light and
+  // dark follow the page), a tooltip on hover and on keyboard focus, no library and nothing fetched from elsewhere.
+  let pfData=null, pfTok=null, pfErr="", pfSeq=0, pfTries=0;
+  const pfSecs=v=>v==null?"–":v<1?Math.round(v*1000)+" ms":v<90?String(+v.toFixed(v<10?1:0))+" s":Math.round(v/60)+" min";
+  const pfInt=n=>{ n=Number(n)||0; return n>=1e9?(n/1e9).toFixed(1)+"B":n>=1e6?(n/1e6).toFixed(1)+"M":n>=1e3?Math.round(n/1e3)+"K":String(Math.round(n)); };
+  function pfAxis(max){ const raw=(max||1)/4, mag=Math.pow(10,Math.floor(Math.log10(raw))), step=[1,2,5,10].map(m=>m*mag).find(s=>s>=raw);
+    return {step,top:Math.max(step,Math.ceil(max/step)*step)}; }
+  function pfGrid(W,H,L,R,T,B,top,step,fmt,bs,xs){ let o="";
+    for(let v=0;v<=top+step/1e6;v+=step){ const y=T+(H-T-B)*(1-v/top); o+=`<line class="dash-grid" x1="${L}" x2="${W-R}" y1="${y.toFixed(1)}" y2="${y.toFixed(1)}"/><text class="dash-ax" x="${L-6}" y="${(y+3).toFixed(1)}" text-anchor="end">${esc(fmt(v))}</text>`; }
+    const every=bs.length>12?3:1;
+    bs.forEach((b,i)=>{ if(i%every===0) o+=`<text class="dash-ax" x="${xs(i).toFixed(1)}" y="${H-B+14}" text-anchor="middle">${esc(b.label)}</text>`; });
+    return o; }
+  const pfW=()=>{ const w=($("pf-"+dashTab)||{}).clientWidth||720; return Math.max(300,Math.min(720,Math.round(w))); };
+  function pfThroughput(bs){ const W=pfW(),H=W<500?200:230,L=34,R=8,T=10,B=34, n=bs.length||1, max=Math.max(1,...bs.map(b=>Math.max(b.started,b.finished)));
+    const {top,step}=pfAxis(max), y=v=>T+(H-T-B)*(1-v/top), bw=(W-L-R)/n, cx=i=>L+i*bw+bw/2, pad=Math.min(6,bw*0.18);
+    let o=`<svg class="dash-svg pf-svg" viewBox="0 0 ${W} ${H}" role="img" aria-label="runs started and finished per ${bs.length>12?"hour":"day"}">`+pfGrid(W,H,L,R,T,B,top,step,String,bs,cx);
+    bs.forEach((b,i)=>{ const ok=Math.max(0,b.finished-b.failed), x=L+i*bw+pad, w=Math.max(1,bw-2*pad);
+      if(ok) o+=`<rect class="pf-ok" x="${x.toFixed(1)}" y="${y(ok).toFixed(1)}" width="${w.toFixed(1)}" height="${Math.max(.5,y(0)-y(ok)).toFixed(1)}"/>`;
+      if(b.failed) o+=`<rect class="pf-bad" x="${x.toFixed(1)}" y="${y(ok+b.failed).toFixed(1)}" width="${w.toFixed(1)}" height="${Math.max(.5,y(ok)-y(ok+b.failed)).toFixed(1)}"/>`; });
+    o+=`<polyline class="dash-thr" points="${bs.map((b,i)=>`${cx(i).toFixed(1)},${y(b.started).toFixed(1)}`).join(" ")}"/>`;
+    bs.forEach((b,i)=>{ o+=`<rect class="pf-hit" tabindex="0" x="${(L+i*bw).toFixed(1)}" y="${T}" width="${bw.toFixed(1)}" height="${H-T-B}" data-pf-tip="${esc(`${b.label}: ${b.started} started, ${b.finished} finished, ${b.failed} failed`)}" aria-label="${esc(`${b.label}: ${b.started} started, ${b.finished} finished, ${b.failed} failed`)}"/>`; });
+    return o+"</svg>"; }
+  function pfLatency(bs){ const W=pfW(),H=W<500?200:230,L=W<500?44:46,R=8,T=10,B=34, n=bs.length||1, vals=bs.flatMap(b=>[b.p50,b.p95]).filter(v=>v!=null), max=Math.max(1,...vals);
+    const {top,step}=pfAxis(max), y=v=>T+(H-T-B)*(1-v/top), bw=(W-L-R)/n, cx=i=>L+i*bw+bw/2;
+    let o=`<svg class="dash-svg pf-svg" viewBox="0 0 ${W} ${H}" role="img" aria-label="decision latency, median and 95th percentile, per ${bs.length>12?"hour":"day"}">`+pfGrid(W,H,L,R,T,B,top,step,pfSecs,bs,cx);
+    const line=(k,cls)=>{ let seg=[], o2=""; const flush=()=>{ if(seg.length>1) o2+=`<polyline class="${cls}" points="${seg.join(" ")}"/>`; seg=[]; };
+      bs.forEach((b,i)=>{ if(b[k]==null){ flush(); return; } seg.push(`${cx(i).toFixed(1)},${y(b[k]).toFixed(1)}`); }); flush();
+      return o2+bs.map((b,i)=>b[k]==null?"":`<circle class="${cls}-dot" cx="${cx(i).toFixed(1)}" cy="${y(b[k]).toFixed(1)}" r="3"/>`).join(""); };
+    o+=line("p95","pf-p95")+line("p50","pf-p50");
+    bs.forEach((b,i)=>{ const t=b.decisions?`${b.label}: p50 ${pfSecs(b.p50)}, p95 ${pfSecs(b.p95)}, ${b.decisions} decision${b.decisions===1?"":"s"}`:`${b.label}: no decisions`;
+      o+=`<rect class="pf-hit" tabindex="0" x="${(L+i*bw).toFixed(1)}" y="${T}" width="${bw.toFixed(1)}" height="${H-T-B}" data-pf-tip="${esc(t)}" aria-label="${esc(t)}"/>`; });
+    return o+"</svg>"; }
+  // rows of bars: each { label, parts:[[value,colour index,name]], note, tip }
+  function pfRows(rows,aria){ const W=pfW(), wide=W>=560, L=wide?190:4, R=wide?230:4, RH=wide?28:46, H=Math.max(RH,rows.length*RH)+4, max=Math.max(1,...rows.map(r=>r.parts.reduce((a,p)=>a+p[0],0)));
+    let o=`<svg class="dash-svg pf-svg pf-rows" viewBox="0 0 ${W} ${H}" role="img" aria-label="${esc(aria)}">`;
+    rows.forEach((r,i)=>{ const y=2+i*RH, by=wide?y+5:y+20, bh=wide?RH-12:RH-26; let x=L;
+      const lab=r.label.length>(wide?30:42)?r.label.slice(0,wide?29:41)+"…":r.label;
+      o+=wide?`<text class="dash-ax pf-lab" x="${L-8}" y="${y+RH/2+3}" text-anchor="end">${esc(lab)}</text>`:`<text class="dash-ax pf-lab" x="${L}" y="${y+13}">${esc(lab)}</text><text class="dash-ax" x="${W-R}" y="${y+13}" text-anchor="end">${esc(r.note)}</text>`;
+      r.parts.forEach(([v,k])=>{ const w=(W-L-R)*v/max; if(w<=0) return; o+=`<rect x="${x.toFixed(1)}" y="${by}" width="${Math.max(1,w).toFixed(1)}" height="${bh}" fill="${DASH_COLORS[k%DASH_COLORS.length]}"/>`; x+=w; });
+      if(wide) o+=`<text class="dash-ax" x="${(W-R+8).toFixed(1)}" y="${y+RH/2+3}">${esc(r.note)}</text>`;
+      o+=`<rect class="pf-hit" tabindex="0" x="0" y="${y}" width="${W}" height="${RH}" data-pf-tip="${esc(r.tip)}" aria-label="${esc(r.tip)}"/>`; });
+    return o+"</svg>"; }
+  function pfTokenRows(tok,period){ const w=(tok&&tok.windows||[]).find(x=>x.key===(period==="day"?"1d":"7d"))||null; if(!w) return "";
+    const rows=(w.rows||[]).map(r=>{ const t=(r.new||0)+(r.cacheWrite||0)+(r.output||0), sp=r.spend==null?"spend unknown":"$"+Number(r.spend).toFixed(2);
+      return {label:`${r.engine} · ${r.model||"?"}`, parts:[[r.new||0,0,"new input"],[r.cacheWrite||0,2,"cache writes"],[r.output||0,1,"output"]], note:`${pfInt(t)} tokens · ${sp}`,
+        tip:`${r.engine} ${r.model||""}: ${pfInt(r.new)} new input, ${pfInt(r.cacheWrite)} cache writes, ${pfInt(r.output)} output, ${pfInt(r.cacheRead)} cache reads (left out of the bar); ${sp}`}; });
+    if(!rows.length) return `<p class="dash-note">no measured tokens in this period.</p>`;
+    return pfRows(rows,"tokens and estimated spend per engine and model")+`<div class="dash-legend"><span class="dash-key"><i style="background:${DASH_COLORS[0]}"></i>new input</span><span class="dash-key"><i style="background:${DASH_COLORS[2]}"></i>cache writes</span><span class="dash-key"><i style="background:${DASH_COLORS[1]}"></i>output</span></div>`; }
+  function pfHealthRows(engines){ const rows=(engines||[]).map(e=>{ const rate=e.failRate==null?"no finished runs":Math.round(100*e.failRate)+"% failed";
+      return {label:e.engine, parts:[[Math.max(0,e.finished-e.failed),0,"ok"],[e.failed,1,"failed"]], note:`${e.runs} runs · ${rate}`,
+        tip:`${e.engine}: ${e.runs} runs, ${e.finished} finished, ${e.failed} failed (${rate}); run time median ${pfSecs(e.medianSecs)}, p95 ${pfSecs(e.p95Secs)}`}; });
+    return rows.length?pfRows(rows,"runs and failures per engine")+`<div class="dash-legend"><span class="dash-key"><i style="background:${DASH_COLORS[0]}"></i>finished</span><span class="dash-key"><i style="background:${DASH_COLORS[1]}"></i>failed</span></div>`:`<p class="dash-note">no runs in this period.</p>`; }
+  function pfHtml(tab,d,tok,err,period){
+    const per=[["day","24 hours"],["week","7 days"]].map(([k,l])=>`<button class="dash-chip" data-pf-period="${k}" aria-pressed="${period===k}">${l}</button>`).join("");
+    const head=`<div class="dash-head"><strong class="dash-title">${esc(tab)}</strong><div class="dash-per">${per}</div></div>`;
+    if(err&&!d) return head+`<div class="empty"><strong>couldn't load the numbers</strong><p>${esc(err)}</p></div>`;
+    if(!d) return head+`<div class="empty"><strong>counting</strong><p>reading the runs and decisions.</p></div>`;
+    const bs=d.buckets||[], unit=period==="day"?"hour":"day";
+    if(tab==="latency"){ const l=d.latency||{};
+      return head+`<div class="pf-tiles"><div class="st-card"><div class="st-label">decision latency · p50</div><div class="st-val" data-pf-val="p50">${esc(pfSecs(l.p50))}</div></div><div class="st-card"><div class="st-label">decision latency · p95</div><div class="st-val" data-pf-val="p95">${esc(pfSecs(l.p95))}</div></div><div class="st-card"><div class="st-label">decisions measured</div><div class="st-val">${esc(l.n||0)}</div></div></div>`
+        +(l.n?pfLatency(bs)+`<div class="dash-legend"><span class="dash-key"><i style="background:var(--green)"></i>p50</span><span class="dash-key"><i style="background:var(--orange)"></i>p95</span></div>`:`<div class="empty"><strong>no decisions measured</strong><p>the decision engine has not answered in this period.</p></div>`)
+        +`<p class="dash-note">how long the decision engine took to answer, per ${unit}; a run's own time is under performance.</p>`; }
+    const tot=bs.reduce((a,b)=>({s:a.s+b.started,f:a.f+b.finished,x:a.x+b.failed}),{s:0,f:0,x:0});
+    return head+`<div class="st-label">runs per ${unit}: ${tot.s} started, ${tot.f} finished, ${tot.x} failed</div>`+pfThroughput(bs)
+      +`<div class="dash-legend"><span class="dash-key"><i class="pf-k-ok"></i>finished</span><span class="dash-key"><i class="pf-k-bad"></i>failed</span><span class="dash-key"><i class="dash-key-thr"></i>started</span></div>`
+      +`<div class="st-label">tokens and estimated spend</div>`+(pfTokenRows(tok,period)||`<p class="dash-note">${tok?"no figures for this period.":"token figures unavailable."}</p>`)
+      +`<div class="st-label">engine health</div>`+pfHealthRows(d.engines); }
+  function pfRender(){ for(const tab of ["performance","latency"]){ const box=$("pf-"+tab); if(!box) continue;
+      box.innerHTML=pfHtml(tab,pfData,pfTok,pfErr,dashQ.period)+`<div class="pf-tip" role="status" hidden></div>`; } pfLastW=pfW(); }
+  async function pfLoad(){ if(dashTab!=="performance"&&dashTab!=="latency") return; const seq=++pfSeq;
+    const get=async u=>{ const r=await fetch(u,{cache:"no-store"}); const j=await r.json().catch(()=>({})); if(!r.ok) throw new Error(j.error||("HTTP "+r.status)); return j; };
+    const [p,t]=await Promise.allSettled([get("/api/stats/performance?period="+encodeURIComponent(dashQ.period)),get("/api/stats/tokens")]);
+    if(seq!==pfSeq) return;
+    if(p.status==="fulfilled"){ if(p.value.building){ pfErr=""; if(pfTries++<20) setTimeout(()=>{ if(seq===pfSeq&&dashOn) pfLoad(); },700); } else { pfData=p.value; pfErr=""; pfTries=0; } }
+    else pfErr=p.reason?.message||String(p.reason);
+    pfTok=t.status==="fulfilled"?t.value:null; pfRender(); }
+  let pfRaf=0, pfLastW=0;
+  window.addEventListener("resize",()=>{ if(!dashOn||(dashTab!=="performance"&&dashTab!=="latency")) return; cancelAnimationFrame(pfRaf); pfRaf=requestAnimationFrame(()=>{ const w=pfW(); if(w!==pfLastW){ pfLastW=w; pfRender(); } }); });
+  function pfTip(e){ const box=e.currentTarget, tip=box.querySelector(".pf-tip"); if(!tip) return; const h=e.target.closest&&e.target.closest("[data-pf-tip]");
+    if(!h){ tip.hidden=true; return; }
+    tip.textContent=h.dataset.pfTip; tip.hidden=false;
+    const b=box.getBoundingClientRect(), r=h.getBoundingClientRect(), px=e.clientX||r.left+r.width/2, py=e.clientY||r.top;
+    tip.style.left=Math.max(4,Math.min(b.width-tip.offsetWidth-4,px-b.left-tip.offsetWidth/2))+"px"; tip.style.top=Math.max(4,py-b.top-tip.offsetHeight-12)+"px"; }
+  // the tabs themselves are the stats' own (dashTabSet): its "dash-tab" event loads the numbers of these two
+  { const s=$("dash"); if(s){ s.addEventListener("dash-tab",e=>{ if(e.detail==="performance"||e.detail==="latency"){ pfRender(); pfLoad(); } });
+      s.addEventListener("click",e=>{ const p=e.target.closest("[data-pf-period]"); if(p){ dashQ.period=p.dataset.pfPeriod; pfData=null; dashKeep(); pfRender(); pfLoad(); dashLoad(); } });
+      for(const tab of ["performance","latency"]){ const box=$("pf-"+tab); if(!box) continue;
+        for(const ev of ["pointermove","pointerover","focusin"]) box.addEventListener(ev,pfTip);
+        for(const ev of ["pointerleave","focusout"]) box.addEventListener(ev,()=>{ const t=box.querySelector(".pf-tip"); if(t) t.hidden=true; }); } } }
   let dashOn=false, dashSeq=0;
   const dashQ={period:"week",by:"engine",f:{},open:{},baseline:"",sort:null};
   // the page reloads itself when the board's files change (checkPage below): the stats stay open across it, with their
   // period, breakdown and filters (13 Dec: "until I clicked on it once again, it did nothing")
   const DASH_KEY="board-stats";
-  function dashKeep(){ try{ sessionStorage.setItem(DASH_KEY,JSON.stringify({on:dashOn,q:dashQ})); }catch(_){} }
+  function dashKeep(){ try{ sessionStorage.setItem(DASH_KEY,JSON.stringify({on:dashOn,q:dashQ,tab:dashTab})); }catch(_){} }
   function dashKept(){ try{ const k=JSON.parse(sessionStorage.getItem(DASH_KEY)||"null"); return k&&typeof k==="object"?k:null; }catch(_){ return null; } }
+  // the stats' own tabs (the shared .tabs skeleton in the toolbar): each stats section carries data-stab; the morning report
+  // is its own panel, drawn in place (no pop-up)
+  const DASH_TABS=["overview","performance","quality","latency","morning","routes"];
+  let dashTab="overview";
+  const DASH_EVIDENCE_TAB={measures:"performance",tokens:"performance",delivery:"performance",leading:"quality",cycle:"latency"};
+  function dashTag(){ const box=$("dash-body"); if(!box) return;
+    for(const el of box.children){ if(el.id==="dash-cy") el.dataset.stab="latency"; else if(el.classList.contains("sc-runs")) el.dataset.stab="performance";
+      else if(el.classList.contains("sc")) for(const c of el.children) c.dataset.stab=DASH_EVIDENCE_TAB[c.dataset.evidence]||"overview"; } }
+  const statsPrefix="#plugin/stats/";
+  function statsRoute(){
+    const hash=location.hash;
+    if(hash.startsWith("#app/stats")){ const tab=(deepLinkTarget(hash)||{}).tab||"overview"; return DASH_TABS.includes(tab)?tab:"overview"; }   // the app link names the same tabs
+    if(!hash.startsWith(statsPrefix)) return "";
+    const slug=hash.slice(statsPrefix.length);
+    if(slug==="morning-report") return "morning";
+    return DASH_TABS.includes(slug)?slug:"";
+  }
+  function followStatsRoute(){
+    const tab=statsRoute();
+    if(tab){
+      dashTab=tab;
+      if(dashOn) dashTabSet(tab);
+      else dashShow(true);
+    }else if(dashOn&&!deepLinkTarget(location.hash)) dashShow(false);   // another app's link is opened by openDeepLink
+  }
+  function dashTabSet(t){ if(!DASH_TABS.includes(t)) t="overview"; dashTab=t;
+    // the address follows the tab in the form it was opened by: an app link (#app/stats/...) or the plugin route
+    if(dashOn&&!location.hash.startsWith("#app/stats")) history.replaceState(null,"",statsPrefix+(t==="morning"?"morning-report":t));
+    const s=$("dash"); if(s) s.dataset.tab=t;
+    document.querySelectorAll(".stats-tabs [data-stab-go]").forEach(b=>b.setAttribute("aria-selected",String(b.dataset.stabGo===t)));
+    const m=$("dash-morning"); if(m) m.hidden=t!=="morning";
+    const pp=$("dash-routes"); if(pp) pp.hidden=t!=="routes";
+    const b=$("dash-body"); if(b) b.hidden=t==="morning"||t==="routes";
+    dashKeep();
+    if(s&&dashOn) s.dispatchEvent(new CustomEvent("dash-tab",{detail:t})); }
   const DASH_REFRESH_MS=700, DASH_REFRESH_MAX=10;
   let dashRefreshes=0;
   async function dashLoad(refresh){ const box=$("dash-body"); if(!box) return; const seq=++dashSeq; dashKeep();
@@ -3795,7 +4119,7 @@ ${note}${d.scorecard?"</details>":""}
         setTimeout(()=>{if(seq===dashSeq&&dashOn) dashLoad();},700); return;
       }
       const focus=document.activeElement, key=["data-dash-period","data-dash-f","data-sc-baseline"].find(k=>focus.hasAttribute(k));
-      box.innerHTML=dashHtml(j,dashQ); cyRender();
+      box.innerHTML=dashHtml(j,dashQ); cyRender(); dashTag();
       if(key) Array.from(box.querySelectorAll("["+key+"]")).find(x=>x.getAttribute(key)===focus.getAttribute(key))?.focus({preventScroll:true});
       if(dashQ.open.runs||!j.scorecard) cmpLoad();
       if(refresh!==true) cyLoad();
@@ -3806,21 +4130,28 @@ ${note}${d.scorecard?"</details>":""}
     catch(e){ if(seq===dashSeq) box.innerHTML=`<div class="empty"><strong>couldn't load the numbers</strong><p>${esc(e.message||String(e))}</p></div>`; }
     finally{ if(seq===dashSeq) box.removeAttribute("aria-busy"); } }
   function dashShow(on){ dashOn=!!on; const s=$("dash"), b=$("dash-open"); if(!s) return;
+    if(!dashOn&&statsRoute()) history.replaceState(null,"",location.pathname+location.search);
     s.hidden=!dashOn; document.body.classList.toggle("in-dash",dashOn);
     mainView=dashOn?"stats":(mainView==="stats"?"threads":mainView); syncView();
     dashKeep();
     // opened from far down the table, the page would stay scrolled into the stats' lower half: it starts at its top
-    if(dashOn){ const top=s.getBoundingClientRect().top; if(top<0||top>innerHeight*0.6) (document.querySelector(".toolbar")||s).scrollIntoView({block:"start"}); dashLoad(); } }
+    if(dashOn){ dashTabSet(dashTab); const top=s.getBoundingClientRect().top; if(top<0||top>innerHeight*0.6) (document.querySelector(".toolbar")||s).scrollIntoView({block:"start"}); dashLoad(); } }
   { const b=$("dash-open"), s=$("dash");
     // the stats button is one of the hairline bridge's views: its click goes through setMainView ("hairline bridge wiring")
     const kept=dashKept();
-    if(kept&&kept.on){ const q=kept.q||{};
+    if(kept&&kept.on){ const q=kept.q||{}; if(DASH_TABS.includes(kept.tab)) dashTab=kept.tab;
       dashQ.open=q.open||{}; dashQ.baseline=q.baseline||""; if(typeof q.cycStage==="string"&&q.cycStage in CY_STAGES) dashQ.cycStage=q.cycStage; dashQ.sort=q.sort&&Number.isInteger(q.sort.col)&&[-1,1].includes(q.sort.dir)?{col:q.sort.col,dir:q.sort.dir}:null;
       if(["day","week"].includes(q.period)) dashQ.period=q.period;
       if(DASH_DIMS.some(d=>d[0]===q.by)) dashQ.by=q.by;
       for(const [k] of DASH_DIMS) if(q.f&&typeof q.f[k]==="string") dashQ.f[k]=q.f[k];
-      dashShow(true); }
+    }
+    window.addEventListener("hashchange",followStatsRoute);
+    if(statsRoute()||kept?.on){ dashTab=statsRoute()||dashTab; dashShow(true); }
     const tabs=document.querySelector(".toolbar .threads-tabs"); if(tabs) tabs.addEventListener("click",e=>{ if(dashOn&&e.target.closest(".tab")) dashShow(false); },true);
+    const stabs=document.querySelector(".toolbar .stats-tabs"); if(stabs){
+      stabs.addEventListener("click",e=>{ const t=e.target.closest("[data-stab-go]"); if(t) dashTabSet(t.dataset.stabGo); });
+      stabs.addEventListener("keydown",e=>{ if(e.key!=="ArrowRight"&&e.key!=="ArrowLeft") return; const i=DASH_TABS.indexOf(dashTab), n=DASH_TABS[(i+(e.key==="ArrowRight"?1:DASH_TABS.length-1))%DASH_TABS.length];
+        e.preventDefault(); dashTabSet(n); const b=stabs.querySelector(`[data-stab-go="${n}"]`); if(b) b.focus(); }); }
     if(s){ s.addEventListener("toggle",e=>{
         const id=e.target.dataset.evidence; if(!id||!e.target.isConnected) return;
         dashQ.open[id]=e.target.open; dashKeep(); if(id==="runs"&&e.target.open) cmpLoad();
@@ -3859,7 +4190,7 @@ ${note}${d.scorecard?"</details>":""}
       if(ctx||document.querySelector("dialog[open]")) return;
       const go={"1":"boards","2":"threads","3":"stats"}[e.key];
       if(go){ e.preventDefault(); setMainView(go); peek(); return; }
-      if(e.key===","){ const mb=$("menu-btn"); if(!mb) return; e.preventDefault(); mb.click(); mb.focus(); }
+      if(e.key===","){ const mb=$("menu-btn"); if(!mb) return; e.preventDefault(); setMainView(mainView==="settings"?"threads":"settings"); peek(); mb.focus(); }
     });
     let saved=""; try{ saved=localStorage.getItem(MAIN_VIEW_KEY)||""; }catch(_){}
     if(saved==="boards"&&!dashOn) setMainView("boards"); else syncView();
@@ -3873,18 +4204,89 @@ ${note}${d.scorecard?"</details>":""}
       open.onclick=async()=>{ say(NOTE,false); if(!dlg.open) dlg.showModal(); $("nb-name").focus();
         try{ const r=await fetch("/api/folders",{cache:"no-store"}); if(r.ok){ const info=await r.json(); list.innerHTML=folderOptions(info); if(!cwd.value) cwd.value=info.default||""; } }catch(_){} };
       $("nb-x").onclick=()=>dlg.close();
+      const backend=$("nb-backend"), syncBackend=()=>{ const box=backend.value==="sandbox"; $("nb-sandbox").hidden=!box; $("nb-size-l").hidden=box; };
+      backend.onchange=syncBackend; form.addEventListener("reset",()=>setTimeout(syncBackend));
       let making=false;
       form.onsubmit=async e=>{ e.preventDefault(); if(making) return;
         const f=Object.fromEntries(new FormData(form)), name=String(f.name||"").trim(); if(!name){ say("give the board a name",true); return; }
-        const where=String(f.cwd||"").trim(), peer=f.role==="peer", notes=String(f.notes||"").trim();
-        const text=`set up a new board named "${name}"${where?` in the folder ${where}`:""}, `+(peer?"joined to this board's fleet as a peer (federation).":"as a standalone board.")
-          +" use the board's own setup and federation docs, never put a key or token into a file in git, and ask me for anything you need."+(notes?`\n\nwhat it is for: ${notes}`:"");
+        const where=String(f.cwd||"").trim();
+        // the server checks the spec (board/provisioner.py) and writes the setup thread's first message from it
+        const provision={name,backend:f.backend,role:f.role,cwd:where,notes:String(f.notes||"").trim()};
+        if(f.backend==="sandbox") Object.assign(provision,{vcpu:f.vcpu,memory_gib:f.memory_gib,idle_stop_minutes:f.idle_stop_minutes}); else provision.size=f.size;
         making=true; go.disabled=true; say("creating…",false);
-        try{ const body={via:"typed",first_message:text,tags:"boards"}; if(where) body.cwd=where;
+        try{ const body={via:"typed",provision,tags:"boards"}; if(where) body.cwd=where;
           const j=await post("/api/threads/new",body,SLOW_WAIT); form.reset(); dlg.close();
           status(`board "${name}": setup thread ${j.thread||j.id||""} started`.trim(),false); }
         catch(err){ say(err.message,true); } finally{ making=false; go.disabled=false; } };
     } }
+  // ---- deep links: a button may carry deep_link "#plugin/<plugin>/<tab>" (board/routes.py; an older "#app/<app>/<tab>" too).
+  // its click opens that plugin
+  // (boards, threads, stats, settings) and tab in place, with no pop-up and no reply sent, and acks the route's run, which settles
+  // its thread until the next run. the same link in the address opens it too (goHash). stats' "morning-report" is its
+  // "morning" tab; a threads tab is one of its filters
+  // settings is a canvas app too (#app/settings/appearance); the short form #<app>/<tab> names one of the four apps;
+  // "needs" and "needs-you" are the threads' "needs you" tab
+  const APP_TAB_ALIAS={stats:{"morning-report":"morning"},threads:{needs:"need","needs-you":"need"}};
+  const DEEP_APPS=["boards","threads","stats","settings"];
+  function deepLinkTarget(href){ const h=String(href||""), m=/^#(app\/)?([a-z0-9][a-z0-9-]*)(?:\/([a-z0-9][a-z0-9-]*))?\/?$/i.exec(h); if(!m) return null;
+    const app=m[2].toLowerCase(), raw=(m[3]||"").toLowerCase();
+    if(!m[1]&&!DEEP_APPS.includes(app)) return null;   // #T42 is a thread, not an app
+    return {app,tab:(APP_TAB_ALIAS[app]||{})[raw]||raw,href:"#app/"+app+(raw?"/"+raw:"")}; }
+  function openDeepLink(href){ const d=deepLinkTarget(href); if(!d) return false;
+    const {app,tab}=d;
+    if(!DEEP_APPS.includes(app)){ status("this board has no app "+app,true); return false; }
+    if(app==="settings"&&tab&&typeof settingsPanels==="object"&&settingsPanels[tab]) selectSettingsTab(tab);   // opens on the linked tab
+    setMainView(app);
+    if(app==="stats") dashTabSet(tab||"overview");
+    else if(app==="threads"&&tab){ const t=document.querySelector(`.toolbar .threads-tabs .tab[data-f="${CSS.escape(tab)}"]`); if(t) t.click(); }
+    if(mainView!==app) return false;                       // the view did not open: nothing was delivered
+    history.replaceState(null,"",d.href); return true; }
+  // ---- routes (board/routes.py): every scheduled route as a first-class card, its permanent route id, its ordered
+  // stations with the last run's status and timings, its KPI feedback, its runs and its live adaptations.
+  // GET /api/routes, POST /api/routes/<key>/run. the stats plugin's "routes" tab (#plugin/stats/routes)
+  const prMs=v=>v==null?"—":v<1000?v+" ms":(v/1000).toFixed(1)+" s";
+  const prPct=v=>v==null?"—":Math.round(v*100)+"%";
+  const prDur=v=>v==null?"—":v<90?v+" s":v<5400?Math.round(v/60)+" min":(v/3600).toFixed(1)+" h";
+  function prRoute(p){
+    const last=p.lastRun||{}, byId={}; for(const st of (last.stations||[])) byId[st.id]=st;
+    const stations=(p.stations||[]).map((st,i)=>{ const r=byId[st.id]||{}; const s=r.status||"idle";
+      return `<li class="pr-st s-${esc(s)}" data-station="${esc(st.id)}" title="${esc(st.label)}${r.note?" · "+esc(r.note):""}">${i+1}. ${esc(st.id)} <i>${esc(s)}${r.ms!=null&&s==="ok"?" · "+prMs(r.ms):""}</i></li>`; }).join("");
+    const k=p.kpis||{};
+    const kpi=(label,v,key)=>`<div class="pr-kpi" data-kpi="${key}"><span>${esc(label)}</span><b>${esc(String(v))}</b></div>`;
+    const runs=(p.runs||[]).slice().reverse().map(r=>`<tr data-run="${r.n}"><td>#${r.n}</td><td>${esc(String(r.at||"").replace("T"," ").slice(0,16))}</td><td>${esc(r.trigger||"")}</td><td class="s-${esc(r.status||"ok")}">${esc(r.status||"ok")}</td><td>${prMs(r.ms)}</td><td>${r.acked?"opened":"—"}</td><td>${esc(clip(r.summary||"",90))}</td></tr>`).join("");
+    const adapt=(p.adaptations||[]).slice().reverse().map(a=>`<li data-adapt="${esc(a.kind)}">${esc(String(a.at||"").replace("T"," ").slice(0,16))} · ${esc(a.kind)}: ${esc(a.why||"")}</li>`).join("");
+    return `<article class="pr-route" data-route="${esc(p.routeId)}"><div class="pr-head"><h3>${esc(p.title)}</h3><span class="pr-id">${esc(p.routeId)}</span>`
+      +`<span class="pr-meta">${esc(p.schedulePlain||"")} · ${p.enabled?"next "+esc(String(p.nextRunAt||"").replace("T"," ").slice(0,16))+" utc":"paused"}${p.thread?` · thread <a href="#" data-goto="${esc(p.thread)}">${esc(p.thread)}</a>`:""}${p.deepLink?` · <a href="${esc(p.deepLink)}">${esc(p.deepLink)}</a>`:""}</span>`
+      +`<button type="button" class="button" data-pr-run="${esc(p.id)}">run now</button></div>`
+      +`<ol class="pr-stations" aria-label="stations in order">${stations}</ol>`
+      +`<div class="pr-kpis">${kpi("runs",k.runs||0,"runs")}${kpi("success",prPct(k.successRate),"success")}${kpi("mean run",prMs(k.meanMs),"meanMs")}${kpi("opened",prPct(k.ackRate),"ack")}${kpi("time to open",prDur(k.meanAckS),"ackS")}</div>`
+      +(runs?`<table class="pr-runs"><thead><tr><th>run</th><th>at (utc)</th><th>trigger</th><th>status</th><th>took</th><th>delivery</th><th>summary</th></tr></thead><tbody>${runs}</tbody></table>`:`<p class="who-note">no runs yet.</p>`)
+      +(adapt?`<ul class="pr-adapt" aria-label="adaptations">${adapt}</ul>`:"")+`</article>`; }
+  async function prLoad(){ const box=$("dash-routes"); if(!box) return;
+    try{ const r=await fetch("/api/routes",{cache:"no-store"}); const j=await r.json().catch(()=>({}));
+      if(!r.ok) throw new Error(r.status===404?"this board has no routes yet: restart it from the menu":(j.error||"no answer"));
+      box.innerHTML=(j.routes||[]).map(prRoute).join("")||`<p class="who-note">no scheduled routes.</p>`; }
+    catch(e){ box.innerHTML=`<div class="empty"><strong>couldn't load the routes</strong><p>${esc(e.message||String(e))}</p></div>`; } }
+  { const d=$("dash"), box=$("dash-routes");
+    if(d) d.addEventListener("dash-tab",e=>{ if(e.detail==="routes") prLoad(); });
+    if(dashOn&&dashTab==="routes") prLoad();      // opened before this listener existed (a fresh page on the tab)
+    if(box) box.addEventListener("click",async e=>{ const b=e.target.closest("[data-pr-run]"); if(!b) return; b.disabled=true;
+      try{ await post("/api/routes/"+encodeURIComponent(b.dataset.prRun)+"/run",{},SLOW_WAIT); }catch(err){ status(err.message,true); }
+      await prLoad(); }); }
+  // a #plugin/<plugin>/<tab> link goes to the address (the plugins' own routers take it: the stats' tabs, a plugin's canvas)
+  // only a plugin this page has: the stats (a tab it knows) or a plugin canvas. true once it is open
+  function openPluginLink(href){ const m=/^#plugin\/([a-z0-9][a-z0-9-]*)(?:\/([a-z0-9][a-z0-9-]*))?$/.exec(href||""); if(!m) return false;
+    if(m[1]==="stats"){ const tab=m[2]==="morning-report"?"morning":(m[2]||"overview"); if(!DASH_TABS.includes(tab)) return false;
+      if(!dashOn) dashShow(true);
+      dashTabSet(tab); return dashOn&&dashTab===tab; }
+    if(!canvases.has(m[1])) return false;
+    if(location.hash!==href) location.hash=href; else openCanvas();
+    return true; }
+  // the run is acked (its deliver station done, its thread settled) only when the link really opened something
+  function followDeepLink(o){
+    const opened=String(o.deep_link||"").startsWith("#plugin/")?openPluginLink(o.deep_link):openDeepLink(o.deep_link);
+    if(!opened){ status("this board can't open "+o.deep_link+": the run stays open",true); return; }
+    if(o.route) post("/api/routes/"+encodeURIComponent(o.route)+"/ack",{}).catch(err=>status(err.message,true)); }
   // the board page reloads itself when static/index.html, board.js or board.css changes, so an open tab never runs old code.
   // it waits while you're typing, editing a waiting message, selecting text, using the right-click menu or the "who decides" panel.
   let pageSig=null, noPageSig=false;
@@ -3904,7 +4306,7 @@ ${note}${d.scorecard?"</details>":""}
         sig=texts.map(sigOf).join("|"); }
       if(pageSig===null){ pageSig=sig; return; }
       if(sig===pageSig) return;
-      const busy=$("msg").value.trim()||$("q-edit")||ctx||selInConv()||($("who")||{}).open||($("nt")||{}).open;
+      const busy=$("msg").value.trim()||$("q-edit")||ctx||selInConv()||($("who")||{}).hidden===false||($("nt")||{}).open;
       if(busy||(typeof pendingAtt!=="undefined"&&Object.values(pendingAtt).some(list=>list.length))
           ||(typeof sending!=="undefined"&&sending)||(typeof optOnWay!=="undefined"&&optOnWay.size)) return;
       if(sel) history.replaceState(null,"","#"+sel);   // come back to the same thread
@@ -3914,7 +4316,7 @@ ${note}${d.scorecard?"</details>":""}
   // morning report (board/morning_report.py), two layers: the executive summary (KPI strip with the change against the
   // previous period, 5 to 7 feature bullets, incidents) and the drill-down (click a bullet for its PRs, a board for its threads,
   // models, tokens, cost and open decision points with quick actions: POST /api/morning-report/action)
-  { const dlg=$("morning-report-view"), open=$("morning-report-btn");
+  { const dlg=$("dash-morning"), dash=$("dash");
     let mrTag="", mrRep=null, mrBusy=false;
     const MR_LABEL={merge:"merge",retry:"retry",close:"close",snooze:"snooze"};
     const mrSay=(text,ok)=>{ const f=$("mr-foot"); f.textContent=text||""; f.className="who-foot"+(text?(ok?" ok":" err"):""); };
@@ -3993,9 +4395,9 @@ ${note}${d.scorecard?"</details>":""}
       }catch(e){ mrSay(String(e.message||e),false); }
       finally{ mrBusy=false; $("mr-refresh").disabled=false; }
     }
-    if(dlg&&open){
-      open.addEventListener("click",()=>{ if(!dlg.open) dlg.showModal(); mrLoad(false); });
-      $("mr-close").addEventListener("click",()=>dlg.close());
+    if(dlg&&dash){
+      dash.addEventListener("dash-tab",e=>{ if(e.detail==="morning") mrLoad(false); });
+      if(!dash.hidden&&dash.dataset.tab==="morning") mrLoad(false);
       $("mr-refresh").addEventListener("click",()=>mrLoad(true));
       dlg.addEventListener("click",async e=>{
         const tv=e.target.closest("[data-mr-toggle]");
@@ -4026,5 +4428,6 @@ ${note}${d.scorecard?"</details>":""}
   let checkPageBusy=false;
   checkPage(); setInterval(checkPage,4000);
   const newsTimer=setInterval(()=>{ if(connected) showNews(); },3000);
+  if(deepLinkTarget(bootHash)) openDeepLink(bootHash);
   connect(); tick();
 })();

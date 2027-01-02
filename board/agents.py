@@ -163,7 +163,7 @@ def fixture_enabled() -> bool:
     return fixture_agent.enabled()
 
 
-def work_engines() -> tuple[str, ...]:
+def _work_engines() -> tuple[str, ...]:
     return engines.names(work=True, include_synthetic=fixture_enabled())
 
 
@@ -205,7 +205,7 @@ def orch_engines() -> list[str]:
 def agents_setting() -> str:
     """board-settings.json "agents": an engine name (Codex by default), or "fixture-agent" when enabled."""
     v = config.settings().get("agents")
-    return v if isinstance(v, str) and v in work_engines() else engines.CODEX
+    return v if isinstance(v, str) and v in _work_engines() else engines.CODEX
 
 
 def agents_engine() -> str:
@@ -222,7 +222,7 @@ def agents_engine() -> str:
     if cont_any:
         return cont_any[0]
     s = agents_setting()
-    return s if engines.caps_of(s).own_runs else engines.CLAUDE
+    return engines.CLAUDE if s in WORK_ONLY else s
 
 
 _DEFAULT_AGENTS_ENGINE = agents_engine
@@ -261,7 +261,7 @@ def pick_engine(engine: Any, model: Any = None) -> tuple[str, str, str]:
     eng = threads_engine() if engine in (None, "") else str(engine).strip().lower()
     allowed = engines.names(work=True, include_synthetic=True)
     if eng not in allowed:
-        return "", "", f"engine must be one of {', '.join(work_engines())} (got {str(engine)[:40]!r})"
+        return "", "", f"engine must be one of {', '.join(ENGINES)} (got {str(engine)[:40]!r})"
     m = "" if model is None else " ".join(str(model).split())
     if m and eng == engines.CLAUDE:
         # its default follows the work's size (claude_route): a model given here overrides that for this thread

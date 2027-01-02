@@ -79,8 +79,6 @@ def machine(tmp_path, monkeypatch):
 
     home = tmp_path / "home"
     home.mkdir()
-    # The provisioning login shell can reset PATH in /etc/profile. Keep uv inside the fixture.
-    (home / ".bash_profile").write_text('export PATH="$SHIMS:$PATH"\n')
     git(home, "clone", "-q", str(origin), "board")
     (home / "board/.venv/bin").mkdir(parents=True)
     os.symlink(sys.executable, home / "board/.venv/bin/python")

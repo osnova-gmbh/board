@@ -127,6 +127,7 @@ def main(argv: list[str]) -> int:
         user_data = str(ud)
 
     size = (a.type or os.environ.get("BOARD_VPS_SIZE", "") or getattr(vps, "DEFAULT_SIZE", "")).strip()
+    size = getattr(vps, "SIZE_TIERS", {}).get(size, size)   # a tier (small, medium, large) or the provider's own type
     locations_raw = (a.location or os.environ.get("BOARD_VPS_LOCATIONS", "") or getattr(vps, "DEFAULT_LOCATIONS", "")).strip()
     locations = [x.strip() for x in locations_raw.split(",") if x.strip()]
     image = (a.image or os.environ.get("BOARD_VPS_IMAGE", "")).strip() or None

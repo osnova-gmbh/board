@@ -6,14 +6,12 @@ experiment fleet and drive them only over HTTP, as a standalone plugin would.
 from __future__ import annotations
 
 import datetime
-import http.server
 import json
 import os
 import pathlib
 import subprocess
 import sys
 import tempfile
-import threading
 import unittest
 from typing import Any
 
@@ -149,8 +147,8 @@ class DagPlanAndGuardTests(unittest.TestCase):
             "big": {**arms["big"], "prompt_prefix": "Be brief.", "max_wave_width": 1},
         }))
         tasks = [{"id": "t1", "prompt": "one"}, {"id": "t2", "prompt": "two"}, {"id": "t3", "prompt": "three", "depends_on": ["t1"]}]
-        dag = build_dag_payload(spec, "big", spec.arms["big"], tasks, target_board="board-2", federated_boards=["board-1", "board-2"])
-        self.assertEqual((dag["target_board"], dag["federated_boards"], dag["waves"]), ("board-2", ["board-1", "board-2"], 3))
+        dag = build_dag_payload(spec, "big", spec.arms["big"], tasks)
+        self.assertEqual(dag["waves"], 3)
         by = {n["task_id"]: n for n in dag["nodes"]}
         self.assertEqual([by[t]["wave"] for t in ("t1", "t2", "t3")], [0, 1, 2])
         self.assertEqual(by["t3"]["depends_on"], ["big:t1"])
@@ -201,56 +199,6 @@ class DagPlanAndGuardTests(unittest.TestCase):
         self.assertIn("refusing production board port 7820", refused.stderr)
 
 
-class _MasterBoard(http.server.ThreadingHTTPServer):
-    """A master board's /api/dag/dispatch route (staging boards do not ship it yet): it places each node on the
-    target board named in the payload through that real board's /api/threads/new and answers with the thread ids."""
-
-    def __init__(self, boards: dict[str, HttpDagAdapter]) -> None:
-        super().__init__(("127.0.0.1", 0), _MasterHandler)
-        self.boards = boards
-        self.payloads: list[dict[str, Any]] = []
-
-
-class _MasterHandler(http.server.BaseHTTPRequestHandler):
-    server: _MasterBoard
-
-    def log_message(self, *args: Any) -> None:
-        return None
-
-    def _send(self, code: int, body: dict[str, Any], cookie: str = "") -> None:
-        raw = json.dumps(body).encode()
-        self.send_response(code)
-        self.send_header("Content-Type", "application/json")
-        if cookie:
-            self.send_header("Set-Cookie", cookie)
-        self.send_header("Content-Length", str(len(raw)))
-        self.end_headers()
-        self.wfile.write(raw)
-
-    def do_GET(self) -> None:
-        self._send(200, {"ok": True}, cookie=f"board_session_{self.server.server_address[1]}=master")
-
-    def do_POST(self) -> None:
-        if self.path != "/api/dag/dispatch" or "board_session_" not in (self.headers.get("Cookie") or ""):
-            self._send(404, {"error": "not found"})
-            return
-        payload = json.loads(self.rfile.read(int(self.headers.get("Content-Length") or 0)))
-        self.server.payloads.append(payload)
-        target = self.server.boards[payload["target_board"]]
-        placed: dict[str, dict[str, Any]] = {}
-        for node in payload["nodes"]:
-            body = {k: node[k] for k in ("title", "goal", "first_message", "where", "engine", "model", "effort", "size", "cloud") if k in node}
-            deps = [{"thread": placed[d]["thread"], "is": "goal_reached"} for d in node["depends_on"]]
-            if deps:
-                body["start_when"] = deps
-            code, made = target.request("POST", "/api/threads/new", body)
-            if code != 200:
-                self._send(code, made)
-                return
-            placed[node["id"]] = {"thread": made["thread"], "board": payload["target_board"], "board_url": target.base_url}
-        self._send(200, {"ok": True, "nodes": placed})
-
-
 class LiveFederationTests(unittest.TestCase):
     home: pathlib.Path
     boards: list[dict[str, Any]]
@@ -259,12 +207,9 @@ class LiveFederationTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls) -> None:
         cls.home = TMP / "fleet"
-        # xdist may run this class on several workers. Each plans both ports before binding.
-        worker = os.environ.get("PYTEST_XDIST_WORKER", "gw0")
-        start = 7950 + 20 * int(worker.removeprefix("gw"))
         cls.boards = exp_fleet.up(
             exp_id="E-302", arms={"b1": {}, "b2": {}}, fleet_home=cls.home, repo_root=ROOT,
-            use_fixture=True, use_fake_gh=True, port_start=start, port_end=start + 19,
+            use_fixture=True, use_fake_gh=True, port_start=7950, port_end=7969,
         )
         cls.urls = {b["arm"]: f"http://127.0.0.1:{b['port']}" for b in cls.boards}
         cls.data = {b["arm"]: pathlib.Path(b["data_dir"]) for b in cls.boards}
@@ -283,7 +228,7 @@ class LiveFederationTests(unittest.TestCase):
     def thread_ids(self, arm: str) -> set[str]:
         return set(self.adapter(arm)._state())
 
-    def test_federated_arms_on_two_boards_via_dag_dispatch_harvest_real_metrics(self) -> None:
+    def test_federated_arms_on_two_boards_via_threads_new_harvest_real_metrics(self) -> None:
         spec = spec_from_dict(bundle_raw())
         tasks = [{"id": "t1", "title": "first", "prompt": "Do the first step."},
                  {"id": "t2", "title": "second", "prompt": "Do the second step.", "depends_on": ["t1"]}]
@@ -292,8 +237,8 @@ class LiveFederationTests(unittest.TestCase):
         res = run_dag_experiment(spec, tasks, adapter=fed, ledger_path=self.ledger, exp_dir=self.tmp / "exp", timeout_s=120)
         self.assertNotEqual(res.verdict, "invalid", res.reason)
         nums = res.numbers
-        # the board has /api/dag/dispatch (board/dag_dispatch.py): each arm goes there natively, no per-wave fallback
-        self.assertEqual(nums["routes"], {"small": "dag/dispatch", "big": "dag/dispatch"})
+        # each arm is placed wave by wave through the board's /api/threads/new
+        self.assertEqual(nums["routes"], {"small": "threads/new", "big": "threads/new"})
         for arm, board in (("small", "b1"), ("big", "b2")):
             new = self.thread_ids(board) - before[board]
             self.assertEqual(set(nums["threads"][arm].values()), new, f"{arm} threads live on {board} only")
@@ -320,27 +265,6 @@ class LiveFederationTests(unittest.TestCase):
         self.assertTrue((self.tmp / "exp" / "result.yaml").is_file())
         rows = [json.loads(x) for x in self.ledger.read_text(encoding="utf-8").splitlines()]
         self.assertEqual([r["status"] for r in rows], ["running", "decided"])
-
-    def test_master_dag_dispatch_route_places_arms_on_federated_boards(self) -> None:
-        master = _MasterBoard({"b1": self.adapter("b1"), "b2": self.adapter("b2")})
-        threading.Thread(target=master.serve_forever, daemon=True).start()
-        try:
-            url = f"http://127.0.0.1:{master.server_address[1]}"
-            fed = FederatedExperimentAdapter(master=HttpDagAdapter(url, poll_interval_s=0.3),
-                                             arm_targets={"small": "b1", "big": "b2"}, federated_boards=["b1", "b2"])
-            spec = spec_from_dict(bundle_raw(id="E-303"))
-            before = self.thread_ids("b2")
-            res = run_dag_experiment(spec, [{"id": "t1", "prompt": "Only step."}], adapter=fed, ledger_path=self.ledger,
-                                     timeout_s=120)
-            self.assertNotEqual(res.verdict, "invalid", res.reason)
-            self.assertEqual(res.numbers["routes"], {"small": "dag/dispatch", "big": "dag/dispatch"})
-            self.assertEqual(sorted(p["target_board"] for p in master.payloads), ["b1", "b2"])
-            self.assertTrue(all(p["federated_boards"] == ["b1", "b2"] for p in master.payloads))
-            self.assertIn(res.numbers["threads"]["big"]["t1"], self.thread_ids("b2") - before)
-            self.assertEqual(res.numbers["arms"]["big"]["tasks_passed"], 1)
-        finally:
-            master.shutdown()
-            master.server_close()
 
     def test_budget_stops_before_dispatch_and_between_arms(self) -> None:
         tasks = [{"id": "t1", "prompt": "Only step."}]

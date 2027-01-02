@@ -18,10 +18,10 @@ HERE = pathlib.Path(__file__).resolve().parent.parent
 BOARD = HERE / "board"
 RANK = {"core": 0, "authority": 1, "engines": 1, "orchestration": 2, "surface": 3}
 LAYER = {
-    "core": "hostmem retries senders db skills thread_ids startwhen_models quiet fsguard cleanup stray_servers storage fence shapes config store textrules stops ghcalls periods pricing usage stats generations quality statscache statsview tokenstats measurements cycle scorecard statsimport cloudturns systemd fleet fleet_secrets fleet_autoscale fleet_lifecycle housekeeping memjobs diskjobs reset_schedule agy_vm_limit supervisor_handover compaction resources result_cards capabilities context_layer tags super_playbook",
+    "core": "hostmem retries senders db skills thread_ids startwhen_models quiet cleanup stray_servers storage fence shapes config store textrules stops ghcalls periods pricing usage stats generations quality statscache statsview perfstats tokenstats measurements cycle scorecard statsimport cloudturns systemd fleet fleet_secrets openbao_vault fleet_autoscale fleet_lifecycle housekeeping memjobs diskjobs reset_schedule agy_vm_limit supervisor_handover compaction resources result_cards capabilities context_layer tags super_playbook provisioner",
     "authority": "actor policy permissions grants useronly peers ownbranches drivers classifier mobile_auth federation_crypto federation_guard tailnet production keyhole taint",
     "engines": "agents steer session_attach",
-    "orchestration": "dag_dispatch branchmerge cloudcensus cloudend assessments delivery local_worktree scratch adopt followups openwork cloudhelper cloudmerge cloudoverflow cloudobserve winverify pr_recovery pr_scope hotfixsweep pr_replacements pr_sweep mergequeue trunk_webhooks skills_check runs orch multi_orch super_agent intake limits holds waits startwhen ciwatch claims continuity comeback quota parked settle selfupdate probes steps threads status discard cloud events orders decider decisions brakes summaries reviewgate reviews visual_review rounds prompts buttons batches watchdog federation_transport federation threadcontrol plugins metrics_feedback conv_links morning_report cogit_plugins decision_models",
+    "orchestration": "routes branchmerge cloudcensus cloudend assessments delivery local_worktree scratch adopt followups openwork cloudhelper cloudmerge cloudoverflow cloudobserve winverify pr_recovery pr_scope hotfixsweep pr_replacements pr_sweep mergequeue trunk_webhooks skills_check runs orch multi_orch super_agent intake limits holds waits startwhen ciwatch claims continuity comeback quota parked settle selfupdate probes steps threads status discard cloud events orders decider decisions brakes summaries reviewgate reviews visual_review rounds prompts buttons batches watchdog federation_transport federation threadcontrol plugins metrics_feedback conv_links morning_report cogit_plugins decision_models",
     "surface": "brief filelinks relay web payload pagefiles app runsettings federation_http cli",
 }
 LAYER_OF = {m: layer for layer, names in LAYER.items() for m in names.split()}
@@ -63,42 +63,14 @@ def module_imports(path: pathlib.Path) -> set[str]:
     return out
 
 
-# Packages that take a layer as one module: every file in them counts, and imports inside the package are its own.
-LAYERED_PACKAGES = ("plugins",)
-
-
 def modules() -> list[str]:
-    flat = {p.stem for p in BOARD.glob("*.py") if p.stem != "__init__"}
-    return sorted(flat | {name for name in LAYERED_PACKAGES if (BOARD / name / "__init__.py").is_file()})
-
-
-def package_imports(pkg: str) -> set[str]:
-    """The board modules any file of board/<pkg>/ (at any depth) imports at module level, outside the package itself."""
-    out: set[str] = set()
-    root = BOARD / pkg
-    for path in sorted(root.rglob("*.py")):
-        parts = [pkg, *path.relative_to(root).parent.parts]          # the package the file lives in, below board/
-        for node in ast.parse(path.read_text(encoding="utf-8")).body:
-            if not isinstance(node, ast.ImportFrom) or node.level == 0:
-                continue
-            base = parts[:len(parts) - (node.level - 1)]
-            if node.level - 1 > len(parts):
-                continue
-            targets = [[*base, *node.module.split(".")]] if node.module else [[*base, a.name] for a in node.names]
-            for t in targets:
-                if t and t[0] != pkg:
-                    out.add(t[0])
-    return out
-
-
-def imports_of(m: str) -> set[str]:
-    return package_imports(m) if m in LAYERED_PACKAGES and (BOARD / m).is_dir() else module_imports(BOARD / f"{m}.py")
+    return sorted(p.stem for p in BOARD.glob("*.py") if p.stem != "__init__")
 
 
 def upward() -> set[str]:
     found = set()
     for m in modules():
-        for imp in imports_of(m):
+        for imp in module_imports(BOARD / f"{m}.py"):
             if imp in LAYER_OF and m in LAYER_OF and RANK[LAYER_OF[imp]] > RANK[LAYER_OF[m]]:
                 found.add(f"{m} -> {imp}")
     return found
@@ -141,59 +113,16 @@ class Layers(unittest.TestCase):
                              f"board/engines/{name}.py must stay pure and import nothing from board outside board/engines/")
 
     def test_builtin_plugins_do_not_import_surface_layer(self):
-        pkg = BOARD / "plugins" / "builtin"
-        self.assertTrue(pkg.is_dir(), "missing board/plugins/builtin package")
-        for imp in package_imports("plugins"):
-            if imp in LAYER_OF:
-                self.assertLessEqual(RANK[LAYER_OF[imp]], RANK["orchestration"],
-                                     f"board/plugins/ must not import surface module {imp}")
-        shim = BOARD / "plugins_builtin"
-        self.assertTrue((shim / "__init__.py").is_file(), "keep the board/plugins_builtin compatibility shim")
-        for p in sorted(shim.glob("*.py")):
-            self.assertEqual(module_imports_in_package(p), set(), f"board/plugins_builtin/{p.name} is a shim only")
-
-    def test_plugins_package_is_registered_and_lazy(self):
-        pkg = BOARD / "plugins"
-        expected = {"__init__", "cli", "cogit", "event_bus", "host", "registry", "routes"}
-        self.assertEqual({p.stem for p in pkg.glob("*.py")}, expected, "register new board/plugins modules here")
-        self.assertEqual({p.stem for p in (pkg / "builtin").glob("*.py")},
-                         {"__init__", "agent_runtime_plugin", "fleet", "fleet_plugin", "history", "manifests", "morning_report", "stats", "stats_plugin", "storage_manager"})
-        # The package root imports nothing at runtime: every host name resolves on first use.
-        self.assertEqual(module_imports(pkg / "__init__.py"), set())
-        for light in ("event_bus", "routes"):
-            self.assertEqual(module_imports_in_package(pkg / f"{light}.py"), set(),
-                             f"board/plugins/{light}.py imports no board module at module level (cheap to import)")
-
-    def test_package_imports_resolve_relative_levels(self):
-        with tempfile.TemporaryDirectory(prefix="board-layer-test-") as tmp:
-            folder = pathlib.Path(tmp)
-            (folder / "plugins" / "builtin").mkdir(parents=True)
-            (folder / "plugins" / "__init__.py").write_text("", encoding="utf-8")
-            (folder / "plugins" / "host.py").write_text("from .. import store, config\nfrom . import registry\n",
-                                                          encoding="utf-8")
-            (folder / "plugins" / "builtin" / "x.py").write_text("from ... import web\nfrom ..host import A\n",
-                                                                   encoding="utf-8")
-            with mock.patch(__name__ + ".BOARD", folder):
-                self.assertEqual(package_imports("plugins"), {"store", "config", "web"})
-
-    def test_fleet_subsystem_loads_only_through_its_plugin(self):
-        """Federation and fleet provisioning are one lazy plugin (board/plugins/builtin/fleet_plugin.py): no module
-        outside them imports one at module level, and the plugin itself imports none of them at any level."""
-        fleet = set(FLEET_MODULES)
-        for m in modules():
-            if m in fleet:
-                continue
-            self.assertEqual(imports_of(m) & fleet, set(),
-                             f"{m} imports the fleet at module level: reach it through fleet_plugin, inside a function")
-        for name in ("fleet_plugin.py", "fleet.py"):
-            plugin = BOARD / "plugins" / "builtin" / name
-            self.assertEqual(any_board_imports_in_package(plugin) & fleet, set(), name)
-        # The light helpers import only config from the board (level 3 from board/plugins/builtin/): never the host.
-        helpers = ast.parse((BOARD / "plugins" / "builtin" / "fleet_plugin.py").read_text(encoding="utf-8")).body
-        self.assertEqual({(n.level, n.module, tuple(a.name for a in n.names)) for n in helpers
-                          if isinstance(n, ast.ImportFrom) and n.level}, {(3, None, ("config",))})
-        for p in sorted((BOARD / "experiments").glob("*.py")):
-            self.assertEqual(any_board_imports_in_package(p) & (fleet | {"plugins_builtin"}), set(), p.name)
+        pkg = BOARD / "plugins_builtin"
+        self.assertTrue(pkg.is_dir(), "missing board/plugins_builtin package")
+        for p in sorted(pkg.glob("*.py")):
+            for imp in module_imports_in_package(p):
+                if imp in LAYER_OF:
+                    self.assertLessEqual(
+                        RANK[LAYER_OF[imp]],
+                        RANK["orchestration"],
+                        f"board/plugins_builtin/{p.name} must not import surface module {imp}",
+                    )
 
     def test_experiments_package_stays_below_orchestration_and_surface(self):
         pkg = BOARD / "experiments"
@@ -211,8 +140,6 @@ class Layers(unittest.TestCase):
                     )
 
 
-FLEET_MODULES = ("federation", "federation_crypto", "federation_http", "federation_transport", "fleet", "fleet_autoscale",
-                 "fleet_lifecycle")
 PURE_ENGINE_MODULES = ("caps", "cloudreceipts", "codex_paths", "events", "gate", "git", "handover", "host", "limits", "pricing", "quota",
                        "text", "usage", "wording")
 
