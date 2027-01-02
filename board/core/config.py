@@ -9,6 +9,7 @@ import secrets
 import shutil
 import socket
 import stat
+import threading
 import subprocess
 import sys
 import time
@@ -58,7 +59,7 @@ PROBE_ENGINE: dict[str, Any] = {"engine": _CLAUDE, "steering": False}
 # The levels and the rules (derived from authority.md) live in board-settings.json, read fresh each time;
 # these defaults only apply when that file is missing or broken.
 # env BOARD_SETTINGS / BOARD_AUTHORITY name other files (the tests: a path that doesn't exist, so the examples apply).
-_PKG_DIR = pathlib.Path(__file__).resolve().parent.parent   # board/, above this board/core/ package
+_PKG_DIR = pathlib.Path(__file__).resolve().parent.parent
 _FOLDER = _PKG_DIR.parent
 _PACKAGED_ASSETS = _PKG_DIR / "_assets"
 IS_PACKAGED_INSTALL = not (_FOLDER / "server.py").is_file() and not (_FOLDER / ".git").exists() and _PACKAGED_ASSETS.is_dir()
@@ -219,6 +220,9 @@ _EXPLICIT_DATA = (os.environ.get("BOARD_DATA") or "").strip()
 DATA = pathlib.Path(_EXPLICIT_DATA) if _EXPLICIT_DATA else _default_data_dir()   # tests point this at a throwaway folder
 _USER_CONFIG_BASE = DATA if IS_PACKAGED_INSTALL else _FOLDER
 SETTINGS_FILE = pathlib.Path(os.environ.get("BOARD_SETTINGS") or _USER_CONFIG_BASE / "board-settings.json")
+# Every read-modify-write of board-settings.json (Settings saves, plugin toggles) holds this one lock, so two writers
+# never lose each other's change.
+SETTINGS_WRITE_LOCK = threading.Lock()
 # The user's own files stay out of the repository: the repository ships *.example versions, copied on first start.
 AUTHORITY_FILE = pathlib.Path(os.environ.get("BOARD_AUTHORITY") or _USER_CONFIG_BASE / "authority.md")
 LOCAL_FILES = ((SETTINGS_FILE, asset_path("board-settings.example.json")),
@@ -486,7 +490,7 @@ DEFAULT_EVENTS = {
                  "batch": "soon", "followups": "soon"},
 }
 
-HERE = pathlib.Path(__file__).resolve().parents[2]   # the board's own folder, above the board/ package
+HERE = pathlib.Path(__file__).resolve().parent.parent.parent   # the board's own folder , above this package
 RUNNERS = _PKG_DIR / "runners"   # the scripts a run starts by path (python -I board/runners/<name>.py)
 # skills.py by path, as before it moved into board/ (standard library only, no board imports)
 _spec = _ilu.spec_from_file_location("board_skills", _PKG_DIR / "skills.py")

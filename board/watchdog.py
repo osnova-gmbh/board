@@ -27,8 +27,31 @@ import time
 from collections.abc import Callable
 from typing import Any
 
-from . import ciwatch, cloud, cloudmerge, cloudobserve, cloudturns, decisions, delivery, engines, holds, limits, measurements, mergequeue, ownbranches, policy, pr_recovery, pr_sweep, production, rounds, runs, senders, status, store, textrules, trunk_webhooks
-from .core import config
+from . import (
+    ciwatch,
+    cloud,
+    cloudmerge,
+    cloudobserve,
+    cloudturns,
+    config,
+    delivery,
+    engines,
+    holds,
+    limits,
+    measurements,
+    mergequeue,
+    ownbranches,
+    policy,
+    pr_recovery,
+    pr_sweep,
+    production,
+    runs,
+    senders,
+    status,
+    store,
+    textrules,
+    trunk_webhooks,
+)
 from .db import SqliteBoardStore
 from .engines import codex_cloud
 
@@ -140,6 +163,7 @@ def check_pr_recovery(now_s: float | None = None, *, limit: int = PR_BATCH) -> d
     Reuses pr_recovery, pr_sweep, trunk_webhooks, and rounds.prs_of without full-repo scans.
     Never holds store.lock across git, SQLite, or GitHub CLI I/O.
     """
+    from .plugins.core.orchestration import decisions, rounds
     from . import ghcalls, startwhen, waits
     now = CLOCK() if now_s is None else now_s
     budget = max(1, int(limit))
@@ -859,6 +883,7 @@ def check_stalled_threads(now_s: float | None = None, *, limit: int = THREAD_BAT
     - Clears dangling waitingReview / waitingProbe links and resurfaces long-idle phantom 'working' threads.
     - Runs the decision engine's pass over finished-but-open threads (decisions.reconcile_complete_threads).
     """
+    from .plugins.core.orchestration import decisions, rounds
     now = CLOCK() if now_s is None else now_s
     budget = max(1, int(limit))
     report: dict[str, Any] = {

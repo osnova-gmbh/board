@@ -40,6 +40,19 @@ MORNING_PR_REPORT = PluginManifest(
     source="builtin",
 )
 
+STATS = PluginManifest(
+    id="stats",
+    name="Stats",
+    version="1.0.0",
+    description="Stats metrics and scorecard service with the Morning Report tab; loads only when used",
+    default_enabled=True,
+    tick_interval_s=3600.0,
+    capabilities=("stats_metrics", "scorecard", "morning_report_tab"),
+    source="builtin",
+    tier="core",
+    ui_slots=("tab:morning-report",),
+)
+
 FLEET = PluginManifest(
     id="fleet",
     name="Fleet",
@@ -61,15 +74,41 @@ HISTORY = PluginManifest(
     capabilities=("conversation_history", "context_index", "compaction"),
     source="builtin",
     tier="core",
+    on_demand=True,
 )
 
-# id -> (manifest, "module:attr" relative to board.plugins.builtin): the registry's lazy import targets.
+EXPERIMENTS = PluginManifest(
+    id="experiments",
+    name="Experiments",
+    version="1.0.0",
+    description="Operational experimentation: hypotheses, model/task setups, trajectories and comparison metrics",
+    default_enabled=False,
+    tick_interval_s=3600.0,
+    capabilities=("experiments.hypotheses", "experiments.setups", "experiments.trajectories", "experiments.compare"),
+    source="builtin",
+)
+
+ORCHESTRATION = PluginManifest(
+    id="orchestration",
+    name="Orchestration",
+    version="1.0.0",
+    description="Orchestrator turns, review rounds, decision reconciliation and Supervisor channels.",
+    default_enabled=True,
+    tier="core",
+    capabilities=("turns", "reviews", "reconciliation", "supervisor"),
+)
+
+
+# id -> (manifest, "module:attr" relative to board.plugins): the registry's lazy import targets.
 BUILTIN_SPECS: dict[str, tuple[PluginManifest, str]] = {
-    AGENT_RUNTIME.id: (AGENT_RUNTIME, "agent_runtime_plugin:AgentRuntimePlugin"),
-    STORAGE_MANAGER.id: (STORAGE_MANAGER, "storage_manager:StorageManagerPlugin"),
-    MORNING_PR_REPORT.id: (MORNING_PR_REPORT, "morning_report:MorningReportPlugin"),
-    FLEET.id: (FLEET, "fleet:FleetPlugin"),
-    HISTORY.id: (HISTORY, "history:HistoryPlugin"),
+    AGENT_RUNTIME.id: (AGENT_RUNTIME, "builtin.agent_runtime_plugin:AgentRuntimePlugin"),
+    STORAGE_MANAGER.id: (STORAGE_MANAGER, "builtin.storage_manager:StorageManagerPlugin"),
+    MORNING_PR_REPORT.id: (MORNING_PR_REPORT, "builtin.morning_report:MorningReportPlugin"),
+    ORCHESTRATION.id: (ORCHESTRATION, "core.orchestration.plugin:OrchestrationPlugin"),
+    STATS.id: (STATS, "builtin.stats:StatsPlugin"),
+    FLEET.id: (FLEET, "builtin.fleet:FleetPlugin"),
+    HISTORY.id: (HISTORY, "builtin.history:HistoryPlugin"),
+    EXPERIMENTS.id: (EXPERIMENTS, "builtin.experiments:ExperimentsPlugin"),
 }
 
 
@@ -116,6 +155,17 @@ MORNING_PR_REPORT_SPEC: dict[str, object] = {
     ],
 }
 
+STATS_SPEC: dict[str, object] = {
+    "name": STATS.id,
+    "summary": STATS.description,
+    "operations": [
+        {"name": "metrics", "summary": "read the latest stats snapshot", "readOnly": True,
+         "params": [{"name": "period", "type": "str", "choices": ["day", "week", "month"]}]},
+        {"name": "morning_report_tab", "summary": "read the saved report with metrics", "readOnly": True,
+         "params": [{"name": "tag", "type": "str"}, {"name": "period", "type": "str", "choices": ["day", "week", "month"]}]},
+    ],
+}
+
 FLEET_SPEC: dict[str, object] = {
     "name": FLEET.id,
     "summary": FLEET.description,
@@ -158,10 +208,43 @@ HISTORY_SPEC: dict[str, object] = {
     ],
 }
 
+_HYPOTHESIS = {"name": "hypothesis", "type": "str", "required": True, "help": "the hypothesis id"}
+
+EXPERIMENTS_SPEC: dict[str, object] = {
+    "name": EXPERIMENTS.id,
+    "summary": EXPERIMENTS.description,
+    "operations": [
+        {"name": "hypothesis_add", "summary": "record a new hypothesis", "readOnly": False,
+         "params": [{"name": "id", "type": "str", "required": True, "help": "the hypothesis id"},
+                    {"name": "statement", "type": "str", "required": True, "help": "what is expected"},
+                    {"name": "metric", "type": "str", "help": "the metric that decides it"}]},
+        {"name": "hypothesis_update", "summary": "change a hypothesis' status or notes", "readOnly": False,
+         "params": [{"name": "id", "type": "str", "required": True, "help": "the hypothesis id"},
+                    {"name": "status", "type": "str", "choices": ["open", "supported", "refuted", "inconclusive"]},
+                    {"name": "notes", "type": "str"}]},
+        {"name": "hypotheses", "summary": "list hypotheses", "readOnly": True,
+         "params": [{"name": "status", "type": "str", "help": "only this status"}]},
+        {"name": "setups", "summary": "list model/task setups", "readOnly": True,
+         "params": [{"name": "kind", "type": "str", "help": "only this kind"}]},
+        {"name": "trajectories", "summary": "list recorded trajectories", "readOnly": True,
+         "params": [{"name": "hypothesis", "type": "str", "help": "only this hypothesis"},
+                    {"name": "limit", "type": "int", "help": "at most this many"}]},
+        {"name": "compare", "summary": "comparison metrics of a hypothesis' arms", "readOnly": True,
+         "params": [_HYPOTHESIS, {"name": "baseline", "type": "str", "help": "the baseline arm"}]},
+    ],
+}
+
 BUILTIN_DESCRIBE: dict[str, dict[str, object]] = {
     AGENT_RUNTIME.id: AGENT_RUNTIME_SPEC,
     STORAGE_MANAGER.id: STORAGE_MANAGER_SPEC,
     MORNING_PR_REPORT.id: MORNING_PR_REPORT_SPEC,
     FLEET.id: FLEET_SPEC,
+    ORCHESTRATION.id: {
+        "name": ORCHESTRATION.id,
+        "summary": ORCHESTRATION.description,
+        "operations": [{"name": "status", "summary": "show orchestration watch health", "readOnly": True, "params": []}],
+    },
+    STATS.id: STATS_SPEC,
     HISTORY.id: HISTORY_SPEC,
+    EXPERIMENTS.id: EXPERIMENTS_SPEC,
 }

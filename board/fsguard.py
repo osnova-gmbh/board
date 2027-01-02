@@ -11,7 +11,7 @@ import shutil
 import tempfile
 from typing import Any
 
-from .core import config
+from . import config
 
 
 def temp_root() -> pathlib.Path:

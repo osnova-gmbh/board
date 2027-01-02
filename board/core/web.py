@@ -25,8 +25,8 @@ from . import quiet
 from .. import capabilities, local_worktree, session_attach
 from .. import cloudend
 from .. import federation_guard
-from .. import cycle, measurements, scorecard, statscache, threadcontrol
-from .. import agents, batches, brief, cleanup, cloud, conv_links, decisions, discard, events, followups, grants, holds, intake, multi_orch, openwork, orch, orders, peers, periods, relay, result_cards, runsettings, permissions, policy, probes, reviewgate, rounds, runs, scratch, selfupdate, startwhen, status, steer, stats, store, super_agent, tags, tailnet, taint, textrules, threads, trunk_webhooks, usage, waits
+from .. import cycle, measurements, threadcontrol
+from .. import agents, batches, brief, cleanup, cloud, conv_links, discard, events, followups, grants, holds, intake, openwork, orders, peers, relay, result_cards, runsettings, permissions, policy, probes, runs, scratch, selfupdate, startwhen, status, steer, store, tags, tailnet, taint, textrules, threads, trunk_webhooks, usage, waits
 from . import config, payload
 from .. import engines
 from ..engines.caps import ANTIGRAVITY, CLAUDE, CODEX, PI
@@ -103,6 +103,7 @@ _STATS_TTL = 60.0
 
 
 def _stats_payload(period: str, by: str, filters: dict[str, list[str]], facts=None) -> dict[str, Any]:
+    from .. import stats, statscache
     with _STATS_LOCK:
         if facts is None and not store.CANARY:
             usage.ensure_backfill()
@@ -135,25 +136,6 @@ def _stats_payload(period: str, by: str, filters: dict[str, list[str]], facts=No
             _STATS_CACHE.clear()
         _STATS_CACHE[cache_key] = (time.monotonic(), out)
     return out
-
-
-STATS_WARM_DELAY_S = 90.0   # after a start: the page reconnects and reloads first, the stats warm-up waits
-
-
-def warm_stats(delay: float | None = None) -> None:
-    """Pre-warm backfill and the default stats view in the background so the first click on stats is instant. Waits
-    STATS_WARM_DELAY_S first: the warm-up parses the whole decisions log and the state for seconds of pure Python, and
-    right after a start (every self-update restarts the board) it made the page's own requests wait for the GIL; the
-    cookie handoff took 2-3 s on a 1,200-thread board. Opening the stats before then starts the builder at once."""
-    wait = STATS_WARM_DELAY_S if delay is None else delay
-    if wait > 0:
-        time.sleep(wait)
-    try:
-        usage.summary()
-        statscache.start()
-        # The builder precomputes the default scorecards without a competing ledger scan.
-    except Exception as error:
-        logging.getLogger(__name__).warning("warm_stats failed (%s)", type(error).__name__)
 
 
 # The only POST endpoints a caller without the session may use (ORCH's curl, helper scripts): sending a message (marked
@@ -398,6 +380,7 @@ def _after_send(tid, msg):
         guard = _send_locks.setdefault(tid, threading.Lock())
 
     def work():
+        from ..plugins.core.orchestration import orch
         with guard:
             try:
                 from .. import delivery
@@ -763,7 +746,7 @@ class H(BaseHTTPRequestHandler):
         """The metrics feedback loop's reads (board/metrics_feedback.py): release boundaries, the latest (or a fresh,
         read-only) release evaluation, and the federated fleet metrics. Counts, thread ids and titles, never what a
         thread said."""
-        from .. import metrics_feedback
+        from .. import metrics_feedback, periods
         first = lambda k: (pq.get(k) or [""])[0].strip()
         try:
             if path == "/api/metrics/feedback/boundaries":
@@ -792,7 +775,7 @@ class H(BaseHTTPRequestHandler):
             return self._json(500, {"error": f"metrics feedback failed: {type(e).__name__}"})
 
     def _metrics_feedback_evaluate(self, body: dict[str, Any]) -> None:
-        from .. import metrics_feedback
+        from .. import metrics_feedback, periods
         mode = str(body.get("mode") or "deterministic")
         try:
             window = None
@@ -846,6 +829,7 @@ class H(BaseHTTPRequestHandler):
         """POST /api/super/inbox {"sender", "message", "kind", "severity", "refs"}: an orchestrator reports to Super.
         The page and a signed relay name the sender; ORCH's own run may report as ORCH or for a scoped orchestrator
         (which has no loop of its own yet); a scoped orchestrator's run only as itself. A worker thread gets 403."""
+        from ..plugins.core.orchestration import supervisor
         named = str(body.get("sender") or body.get("sender_id") or "").strip()
         if self._page_or_supervisor():
             sender = named or "BOARD"
@@ -853,16 +837,16 @@ class H(BaseHTTPRequestHandler):
             who = self._agent()
             if who == "ORCH":
                 sender = named or "ORCH"
-            elif who and super_agent.orchestrator_sender(who) == who and who not in ("ORCH", "BOARD"):
+            elif who and supervisor.orchestrator_sender(who) == who and who not in ("ORCH", "BOARD"):
                 sender = who
                 if named and named != who:
-                    return self._json(403, {"error": super_agent.INBOX_REFUSAL})
+                    return self._json(403, {"error": supervisor.INBOX_REFUSAL})
             else:
                 self._agent_refused(who or "", ("a worker thread" if who else "a caller the board can't name")
                                     + " tried to report to Super at")
-                return self._json(403, {"error": super_agent.INBOX_REFUSAL})
+                return self._json(403, {"error": supervisor.INBOX_REFUSAL})
         try:
-            res = super_agent.ingest_orchestrator_message(
+            res = supervisor.ingest_orchestrator_message(
                 sender, str(body.get("message") or ""), kind=str(body.get("kind") or "report"),
                 severity=str(body.get("severity") or "info"), refs=body.get("refs"))
         except PermissionError as exc:
@@ -930,6 +914,7 @@ class H(BaseHTTPRequestHandler):
         return True
 
     def do_GET(self):
+        from ..plugins.core.orchestration import multi_orch, orch, supervisor
         self._received = time.perf_counter()
         if quiet.RESTARTING.is_set():
             return self._json(503, {"error": "restarting"})
@@ -1012,9 +997,17 @@ class H(BaseHTTPRequestHandler):
             if not self._agent():
                 return self._json(403, {"error": "the context index is read by the board page and the board's own agents"})
             open_read = True
+        relay_read = False
         if not native and not open_read and not self._signed_in():
-            return self._json(401, {"error": "no board cookie: reload the board page"})
-        agent = None if native or open_read or context_read else self._agent()     # a cookie an agent got hold of reads nothing either
+            header = str(self.headers.get(relay.HEADER) or "")
+            if header and url.path.startswith("/api/"):     # `board` CLI reads: the user's own signed session, never an agent run
+                refused = self._relay_refusal(header, b"", "GET")
+                if refused:
+                    return self._json(403, {"error": refused})
+                relay_read = True
+            else:
+                return self._json(401, {"error": "no board cookie: reload the board page"})
+        agent = None if native or open_read or context_read or relay_read else self._agent()     # a cookie an agent got hold of reads nothing either
         if agent:
             self._agent_refused(agent, "an agent read with the board's cookie at")
             if url.path in ("/", "/index.html"):
@@ -1109,7 +1102,7 @@ class H(BaseHTTPRequestHandler):
         elif self.path == "/api/fleet/threads":
             # a master's nodes and their threads, read-only, from its own mirror (board/federation.py)
             from ..plugins.builtin import fleet_plugin
-            self._json(200, fleet_plugin.federation().fleet_view())
+            self._json(200, fleet_plugin.fleet_view())
         elif self.path == "/api/usage":
             self._json(200, usage.summary_with_compaction())
         elif url.path == "/api/file":
@@ -1190,6 +1183,7 @@ class H(BaseHTTPRequestHandler):
             except Exception as e:
                 return self._json(500, {"error": f"couldn't count the tokens: {type(e).__name__}"})
         elif url.path in ("/api/stats", "/api/stats/quality"):
+            from .. import scorecard, statscache
             # the stats page: runs and threads by dimension (board/usage.py) and the 7-day metrics (board/stats.py),
             # counts only, never what a run said. ?period=day|week|month&by=<dimension>&engine=claude&repo=...
             pq = parse_qs(url.query)
@@ -1218,6 +1212,7 @@ class H(BaseHTTPRequestHandler):
         elif url.path.startswith("/api/metrics/feedback/") and url.path in AGENT_READS:
             return self._metrics_feedback_get(url.path, parse_qs(url.query))
         elif url.path in ("/api/stats/period", "/api/stats/compare", "/api/stats/baselines"):
+            from .. import periods
             # comparing periods (board/periods.py), the same numbers the stats page shows, as JSON for agents too:
             # /api/stats/period?from=2026-12-06&to=2026-12-13 (or ?days=7), /api/stats/compare?...&baseline=<id>,
             # /api/stats/baselines (the recorded ones)
@@ -1305,7 +1300,13 @@ class H(BaseHTTPRequestHandler):
             # Attach to a session that runs (or ran) without a window: the page's and mobile's only (never AGENT_READS)
             return self._session_attach_get(url)
         elif (mounted := plugin_routes.match_lazy("GET", url.path)) is not None:
-            # /api/plugins, /api/plugins/events, ... and plugin-declared /api/plugin/<id>/* (board/plugins/routes.py)
+            # /api/plugins, /api/plugins/events, ... and plugin-declared /api/plugin/<id>/* (board/plugins/routes.py).
+            # A page-only route needs the page itself: a paired phone (already _authed), or the cookie on this PC from
+            # a caller no agent run started, the same test do_POST makes (an agent holding the cookie counts for nothing)
+            # (computed afresh: a kept-alive connection may carry an earlier request's _authed)
+            if not native:
+                self._authed = bool(mounted.page_only and self._signed_in() and not self.headers.get(relay.HEADER)
+                                    and self._agent() == "")
             return self._mounted_route(mounted, url.path, url.query, None)
         elif url.path == "/api/state":
             # what the page shows (board/payload.py), not the whole state.json (?lazy=1 omits done and stubs waiting)
@@ -1410,7 +1411,7 @@ class H(BaseHTTPRequestHandler):
                     return self._json(400, {"error": "tier must be 0, 1, or 2"})
             inc_cf = (pq.get("include_counterfactuals") or ["1"])[0].lower() not in ("0", "false", "no")
             critical_only = (pq.get("critical_only") or ["0"])[0].lower() in ("1", "true", "yes")
-            self._json(200, super_agent.get_feed(limit=limit, tier=tier_val, include_counterfactuals=inc_cf,
+            self._json(200, supervisor.get_feed(limit=limit, tier=tier_val, include_counterfactuals=inc_cf,
                                                  critical_only=critical_only))
         elif url.path == "/api/super/chat":
             pq = parse_qs(url.query)
@@ -1419,7 +1420,7 @@ class H(BaseHTTPRequestHandler):
             except ValueError:
                 return self._json(400, {"error": "limit must be an integer"})
             try:
-                self._json(200, super_agent.get_chat(limit=limit, fork=(pq.get("fork") or [""])[0]))
+                self._json(200, supervisor.get_chat(limit=limit, fork=(pq.get("fork") or [""])[0]))
             except KeyError:
                 return self._json(404, {"error": "no such fork"})
         elif url.path == "/api/supervisor/handover":
@@ -1499,6 +1500,7 @@ class H(BaseHTTPRequestHandler):
 
     def _accept_done(self, selected):
         """Close only the completed versions the signed-in page showed when the user clicked."""
+        from ..plugins.core.orchestration import orch
         if not isinstance(selected, dict):
             return self._json(400, {"error": "threads must map ids to update times"})
         closed = []
@@ -1538,6 +1540,7 @@ class H(BaseHTTPRequestHandler):
         """Move a thread to done ("accept as done", also the user's words "close this") or back to needs you. Answers
         the request. A verified supervisor acts in its own name. Only a closed card may be reopened this way.
         A supervisor cannot close a running thread or dismiss a pending user message."""
+        from ..plugins.core.orchestration import orch
         if actor:
             by, acceptance = None, ""
         manual_done = to == "done" and (by == "you" or bool(acceptance))
@@ -1753,6 +1756,7 @@ class H(BaseHTTPRequestHandler):
         is: the thread completes, "accept as done" for the user), "fix" (one more review; text, else the last review's
         must-fix items, goes to the thread) or "change" (text is the new task, a fresh count of reviews).
         Clears the stop; logged in the thread's history. The user (the page) and the orchestrator call this."""
+        from ..plugins.core.orchestration import orch, reviewgate
         if not self._may_orchestrate("decide a review limit at"):       # an agent or a caller it can't name: refused
             return self._json(403, {"error": "only the orchestrator and the user decide a review limit"})
         by = self._creator()
@@ -1807,6 +1811,7 @@ class H(BaseHTTPRequestHandler):
         action "change" sets new conditions (start_when, as for /api/threads/new), "start" starts it now, "discard"
         (cancel) sends it to done without ever running. The user (the page) and the orchestrator call this; a work
         thread's agent is refused."""
+        from ..plugins.core.orchestration import orch
         if not self._may_orchestrate("change a waiting thread at"):
             return self._json(403, {"error": "only the orchestrator and the user change a waiting thread"})
         by = self._creator()
@@ -1970,7 +1975,7 @@ class H(BaseHTTPRequestHandler):
             with store.lock:
                 already = holds.hold_of(store.state["threads"].get(tid))
             if not already:
-                from .. import decisions
+                from ..plugins.core.orchestration import decisions
                 got = decisions.mark_complete_if_ready(tid, reason=f"finished: {why}"[:200], source=by, finished=True)
                 if got.get("complete") or got.get("auto_accepted"):
                     store.log_decision({"thread": tid, "decision": "hold-finished", "source": by, "reason": why,
@@ -2105,6 +2110,7 @@ class H(BaseHTTPRequestHandler):
     def _waiting_run_all(self, body: dict[str, Any]) -> None:
         """POST /api/waiting/run-all {confirm: true}: release held Waiting threads and force-start runnable
         Waiting threads including those waiting on startWhen / waitFor dependencies."""
+        from ..plugins.core.orchestration import orch
         if body.get("confirm") is not True:
             return self._json(400, {"error": "explicit confirmation required (confirm: true) to force-start waiting threads"})
         only_raw = body.get("threads")
@@ -2212,6 +2218,7 @@ class H(BaseHTTPRequestHandler):
             return self._post()
 
     def _post(self):
+        from ..plugins.core.orchestration import decisions, orch, rounds
         path_only = self.path.split("?", 1)[0]
         if path_only in ("/webhooks/trunk", "/webhooks/github"):
             # Svix HMAC-SHA256 authenticated webhook endpoint (fail closed when secret is missing or invalid).
@@ -2375,6 +2382,7 @@ class H(BaseHTTPRequestHandler):
         if self.path == "/api/stats/baseline":
             if not self._may_orchestrate("record a baseline at"):
                 return self._json(403, {"error": "only the orchestrator and the user record baselines"})
+            from .. import periods
             # record the numbers of a period as a baseline to compare later periods against (data/baselines)
             try:
                 q = {k: [str(body[k])] for k in ("from", "to", "days") if body.get(k) not in (None, "")}
@@ -2881,6 +2889,7 @@ class H(BaseHTTPRequestHandler):
         return self._json(code, result)
 
     def _command_result(self, body, thread_id, message_text, request_id, repository, seq):
+        from ..plugins.core.orchestration import orch
         if self.path == "/api/status":
             return self._status_result(thread_id, body.get("status"), body.get("by"),
                                        actor=self._creator() if self._relayed else "",
@@ -3077,6 +3086,7 @@ class H(BaseHTTPRequestHandler):
 
             def admit(text):
                 """Under store.lock, return a new message or an immediate (status, body) reply."""
+                from ..plugins.core.orchestration import decisions
                 if key:
                     previous = next((m for m in reversed(store.state["messages"]) if m.get("sendKey") == key), None)
                     if previous:
@@ -3633,6 +3643,7 @@ class H(BaseHTTPRequestHandler):
         return self._json(200, {"ok": True, "thread": tid, "tags": new})
 
     def _other_post(self, body, thread_id):
+        from ..plugins.core.orchestration import multi_orch, orch, supervisor
         if self.path == "/api/threads/follow-ups":
             # the digest and recommended actions of a finished thread that ended without its own list (board/followups.py):
             # anyone may record it the first time, the user and the orchestrator may change one
@@ -4153,7 +4164,7 @@ class H(BaseHTTPRequestHandler):
             if not self._page_or_supervisor():
                 return self._json(403, {"error": "only the board page or a signed supervisor writes to Super"})
             try:
-                return self._json(200, super_agent.post_chat(body.get("text"), actor=self._creator(),
+                return self._json(200, supervisor.post_chat(body.get("text"), actor=self._creator(),
                                                              fork=str(body.get("fork") or "")))
             except KeyError:
                 return self._json(404, {"error": "no such fork"})
@@ -4163,10 +4174,10 @@ class H(BaseHTTPRequestHandler):
             if not self._page_or_supervisor():
                 return self._json(403, {"error": "only the board page or a signed supervisor forks the Super conversation"})
             if body.get("drop"):
-                gone = super_agent.drop_fork(str(body.get("drop")), actor=self._creator())
+                gone = supervisor.drop_fork(str(body.get("drop")), actor=self._creator())
                 return self._json(200 if gone else 404, {"ok": gone} if gone else {"error": "no such fork"})
             try:
-                return self._json(200, super_agent.fork_chat(from_turn=str(body.get("from_turn") or ""),
+                return self._json(200, supervisor.fork_chat(from_turn=str(body.get("from_turn") or ""),
                                                              parent=str(body.get("parent") or ""),
                                                              label=str(body.get("label") or ""), actor=self._creator()))
             except KeyError:
@@ -4180,7 +4191,7 @@ class H(BaseHTTPRequestHandler):
             if isinstance(raw_count, bool) or not isinstance(raw_count, int):
                 return self._json(400, {"error": "count must be an integer"})
             try:
-                made = super_agent.spawn_orchestrators(
+                made = supervisor.spawn_orchestrators(
                     raw_count, specs=body.get("specs"), cloud=body.get("cloud", False),
                     engine=body.get("engine") or "", model=body.get("model") or "",
                     summary=str(body.get("summary") or ""), tags=body.get("tags"),
@@ -4192,18 +4203,18 @@ class H(BaseHTTPRequestHandler):
             except ValueError as exc:
                 return self._json(400, {"error": str(exc)})
             return self._json(200, {"ok": True, "count": len(made), "orchestrators": made,
-                                    "summary": super_agent.orchestrators_summary()})
+                                    "summary": supervisor.orchestrators_summary()})
         if self.path == "/api/super/tick":
             if not self._page_or_supervisor():
                 return self._json(403, {"error": "only the board page or a signed supervisor triggers Super ticks"})
             force_digest = bool(body.get("force_digest", False))
-            res = super_agent.tick(force_digest=force_digest)
+            res = supervisor.tick(force_digest=force_digest)
             return self._json(200, {"ok": True, **res})
         if self.path == "/api/super/mode":
             if not self._page_or_supervisor():
                 return self._json(403, {"error": "only the board page or a signed supervisor changes Super mode"})
             try:
-                res = super_agent.set_mode(str(body.get("mode") or ""), actor=self._creator())
+                res = supervisor.set_mode(str(body.get("mode") or ""), actor=self._creator())
             except ValueError as exc:
                 return self._json(400, {"error": str(exc)})
             return self._json(200, {"ok": True, **res})

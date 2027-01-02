@@ -23,8 +23,7 @@ import pathlib
 from collections.abc import Callable
 from typing import Any
 
-from . import fsguard
-from .core import config
+from . import config, fsguard
 from .memjobs import Ctx, act, leave, norm, result
 
 

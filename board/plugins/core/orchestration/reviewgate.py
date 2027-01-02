@@ -29,8 +29,7 @@ import re
 import subprocess
 from typing import Any
 
-from . import engines, ownbranches, status, store, textrules, visual_review
-from .core import config
+from .... import config, engines, ownbranches, status, store, textrules, visual_review
 
 SIZES = ("small", "medium", "large")
 # the orchestrator's "hierarchical" is large work split further: reviewed as large
@@ -480,7 +479,7 @@ def pr_diff(cwd: str, number: str, repo: str = "") -> dict[str, Any]:
     pr_num = parsed_num or str(number).strip()
     if not pr_num:
         return {}
-    from . import ghcalls                            # counted with the board's other GitHub calls
+    from .... import ghcalls                            # counted with the board's other GitHub calls
     repo_args = ["-R", target_repo] if target_repo else []
     j = ghcalls.json_call("review", ["pr", "view", pr_num, *repo_args, "--json",
                                      "files,additions,deletions,headRefName,headRefOid,state,url,statusCheckRollup"],
@@ -497,7 +496,7 @@ def pr_diff(cwd: str, number: str, repo: str = "") -> dict[str, Any]:
     resolved_repo = url_repo or target_repo
     head = str(j.get("headRefOid") or "")
     where = f"PR #{pr_num} ({resolved_repo})" if target_repo else f"PR #{pr_num}"
-    from . import policy
+    from .... import policy
     return {"files": len(per), "lines": int(j.get("additions") or 0) + int(j.get("deletions") or 0), "paths": list(per),
             "per_file": per, "added": "\n".join(by.values()), "added_by": by, "sig": "pr:" + head,
             "diffHash": hashlib.sha256(raw.encode()).hexdigest() if raw else "", "head": head,
@@ -508,7 +507,7 @@ def pr_diff(cwd: str, number: str, repo: str = "") -> dict[str, Any]:
 
 def ci_of(rollup: Any) -> str:
     """A pull request's checks (gh's statusCheckRollup): "red" when one failed, "green" when all passed, else pending or unknown."""
-    from . import policy
+    from .... import policy
     states = [str(c.get("conclusion") or c.get("state") or "").upper() for c in rollup or []
               if isinstance(c, dict) and not policy.repair_status(c)]
     if any(x in ("FAILURE", "ERROR", "CANCELLED", "TIMED_OUT", "ACTION_REQUIRED", "STARTUP_FAILURE") for x in states):
@@ -682,7 +681,7 @@ def work_of(tid: str, t: dict[str, Any]) -> dict[str, Any]:
         d = diff_of(wt[0])
         if d and d.get("files"):
             parts.append({**d, "where": wt[0], "src": [{"kind": "wt", "where": wt[0], "head": d.get("head", "")}]})
-    from . import pr_scope
+    from .... import pr_scope
     scope = pr_scope.of(tid, t)
     promotion_repos = pr_scope.promotion_repositories(tid)
     promotion_repo = next(iter(promotion_repos)) if len(promotion_repos) == 1 else "" if promotion_repos else None
@@ -699,7 +698,7 @@ def work_of(tid: str, t: dict[str, Any]) -> dict[str, Any]:
         bnum = bound_pr.get("number") or bound_pr.get("pr")
         brepo = str(bound_pr.get("repo") or "").strip().lower()
         if isinstance(bnum, int) and bnum > 0 and not scope.is_reference(brepo, str(bnum)):
-            from . import policy as _policy
+            from .... import policy as _policy
             default_repo = _policy.repo_identity(cwd) if any(not repo for repo, _ in pr_refs) else ""
             if not any(n == str(bnum) and (repo.lower() or default_repo) == brepo for repo, n in pr_refs):
                 pr_refs.append((brepo, str(bnum)))
@@ -787,7 +786,7 @@ def assess(tid: str, t: dict[str, Any], diff: dict[str, Any] | None = None) -> d
     work = last_work(tid)
     report = (work or {}).get("answer") or ""
     if not diff.get("files"):
-        from . import pr_scope
+        from .... import pr_scope
         report = pr_scope.of(tid, t).delivery_text(report)
     return {**judge(diff, report, str(t.get("size") or "")), "work": (work or {}).get("id", "")}
 
@@ -847,7 +846,7 @@ def compare_prs(repo: str, a: str, b: str) -> dict[str, Any]:
     """The change between two commits of a GitHub repository (gh api compare): {} when gh can't tell."""
     if not (repo and a and b):
         return {}
-    from . import ghcalls                            # two commits compare the same for good: kept
+    from .... import ghcalls                            # two commits compare the same for good: kept
     j = ghcalls.json_call("review", ["api", f"repos/{repo}/compare/{a}...{b}"], timeout=60,
                           final=lambda x: isinstance(x, dict) and len(a) == len(b) == 40)
     if not isinstance(j, dict):
@@ -1039,7 +1038,7 @@ def gate(tid: str, t: dict[str, Any]) -> dict[str, Any]:
     # A pass (including one borrowed from another thread) is not evidence that checks finished.
     # A documented adverse assessment result is not a pending implementation
     # check. Measured code/CI and all reviews above keep their existing gates.
-    from . import assessments
+    from .... import assessments
     report = last_work(tid) or {}
     assessment = assessments.delivered(tid, str(report.get("answer") or ""), textrules.note_of(report))
     if pending_checks(a, assessment):
@@ -1100,7 +1099,7 @@ def empty_exhausted(t: dict[str, Any], kind: str, head: str) -> bool:
 def empty_verdict(t: dict[str, Any], key: str) -> int:
     """A review ended without a verdict: counted for its kind and commit. Returns the count. Under the lock."""
     box = t.setdefault("reviewEmpty", {})
-    from . import retries
+    from .... import retries
     scope = "verdict:" + key
     box[key] = retries.count(t, scope, int(box.get(key) or 0)) + 1
     retries.record(t, scope, "empty-verdict", box[key], store.now() if box[key] < EMPTY_MAX else "")
@@ -1273,7 +1272,7 @@ def decide_limit(tid: str, t: dict[str, Any], choice: str, text: str, why: str, 
         return 'a "change" decision needs the new task in "text"', ""
     if choice in ("fix", "change") and (tid in store.procs or t.get("run") == "running"):
         return f"{tid} is running: send the decision when its run has ended", ""
-    from . import delivery
+    from .... import delivery
     if choice == "accept" and delivery.pending(tid):
         return "user message pending", ""
     t.pop("handoff", None)

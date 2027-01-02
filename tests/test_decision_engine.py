@@ -25,6 +25,7 @@ from board import (agents, brakes, config, decider, decisions, events, limits, o
                    shapes, store, summaries, textrules, threads, useronly, web)
 BOARD = [importlib.import_module("board." + f.stem) for f in sorted((HERE / "board").glob("*.py"))
          if f.stem != "__init__"]           # every module of the board (this file's fresh copies)
+BOARD.extend([decisions, decider, orch, reviews])
 assert config.DATA == TMP, "tests must never touch the real data folder"
 # usage-limit tests here wait for the reset: continuity stays off whatever the folder's board-settings.json says
 # (on the live board it is on, and a run at the limit would move to the next engine instead; tests/test_continuity.py)
@@ -35,8 +36,8 @@ agents.agents_engine = lambda: "codex"
 
 
 def board_source():
-    """The board's own code, as one text: every module of the board package and of board/core/ (where server.py lives)."""
-    return "\n".join(f.read_text(encoding="utf-8") for f in [*sorted((HERE / "board").glob("*.py")), *sorted((HERE / "board" / "core").glob("*.py"))])
+    """The board's own code, as one text: server.py and every module of the board package."""
+    return "\n".join(f.read_text(encoding="utf-8") for f in [HERE / "server.py", *sorted((HERE / "board").glob("*.py")), *sorted((HERE / "board/plugins/core/orchestration").glob("*.py"))])
 
 
 def stamp(ago_s=0):

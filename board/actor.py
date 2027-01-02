@@ -1,33 +1,33 @@
-"""Identity after authentication. No principal confers permissions by itself."""
-from dataclasses import dataclass
-from typing import Protocol
+"""Moved to board/security/actor.py. This name delegates every read, write and delete to that module, so no caller or patch breaks."""
+import sys
+import importlib
+import types
+from typing import TYPE_CHECKING, Any
+
+if TYPE_CHECKING:       # what the type checker reads
+    from .security.actor import *  # noqa: F403
 
 
-class VerifiedDriver(Protocol):
-    driver: str
-
-
-@dataclass(frozen=True)
-class Principal:
-    issuer: str
-    subject: str
+class _Alias(types.ModuleType):
+    """Thread-safe by having no state: a thread that imports this name while another still runs it holds this very object,
+    so it can't be swapped out for the real module (sys.modules replacement would leave that thread a bare shim)."""
 
     @property
-    def id(self) -> str:
-        return f"{self.issuer}:{self.subject}"
+    def __dict__(self) -> dict[str, Any]:       # type: ignore[override]
+        """The moved module's namespace: vars(), dir(), import * and pytest's monkeypatch read the module from here."""
+        return importlib.import_module("board.security.actor").__dict__
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(importlib.import_module("board.security.actor"), name)
+
+    def __setattr__(self, name: str, value: Any) -> None:
+        if name.startswith("__"):
+            super().__setattr__(name, value)
+        else:
+            setattr(importlib.import_module("board.security.actor"), name, value)
+
+    def __delattr__(self, name: str) -> None:
+        delattr(importlib.import_module("board.security.actor"), name)
 
 
-def resolve(*, browser: bool = False, peer: str | None = None, relay: str = "",
-            driver: VerifiedDriver | None = None) -> Principal:
-    """Use only verified server-side evidence. An agent outranks a presented cookie."""
-    if peer:
-        return Principal("peer", peer)
-    if driver is not None:
-        return Principal("driver", driver.driver)
-    if relay:
-        if peer is None:
-            raise ValueError("unverified relay origin")
-        return Principal("relay", relay)
-    if browser:
-        return Principal("browser", "owner")
-    return Principal("local", "unknown" if peer is None else "unattributed")
+sys.modules[__name__].__class__ = _Alias

@@ -9,8 +9,7 @@ import re
 import threading
 from typing import Any
 from . import fence, useronly
-from . import brakes, decider, grants, permissions, policy, status, store, textrules
-from .core import config
+from . import brakes, config, grants, permissions, policy, status, store, textrules
 
 STEPS_PER_RUN = 15          # on-the-spot decisions one run may ask for; after that the fallback applies
 # A second look (the rules keep the step for the user; the orchestrator checks whether they misread it) has a cap of its
@@ -62,7 +61,7 @@ SCRIPTS_SHOWN = 3          # script files of one command the engine is shown
 
 def script_lines(req: dict[str, Any], t: dict[str, Any], marker: str) -> list[str]:
     """The script files the step's command runs, read by the board, as fenced prompt lines: the engine reads no files
-    itself (decider.step_check), so a step that runs `sh /c/x/scratch/steps/02_start.sh` was answered with "couldn't
+    itself (decision_engine.step_check), so a step that runs `sh /c/x/scratch/steps/02_start.sh` was answered with "couldn't
     read 02_start.sh" (22 Dec). The path is found as the rules find it: Git Bash's /c/... on Windows, a relative one in
     the folder the command runs in. When the board finds none, the engine is told so: it decides on the command."""
     inp = req.get("input") or {}
@@ -183,7 +182,7 @@ def about_classes(req: dict[str, Any]) -> list[str]:
 def recorded_lines(t: dict[str, Any], req: dict[str, Any], classes: list[str]) -> list[str]:
     """The thread's earlier decisions on this step's kind and resource (decisions.recorded_lines): an approval the owner
     or a supervisor gave stands until the thread closes, and the engine is told so instead of asking again."""
-    from . import decisions
+    from .plugins.core.orchestration import decisions
     return decisions.recorded_lines(t, req, classes)
 
 
@@ -381,6 +380,7 @@ def _refuse_incomplete(rid: str) -> bool:
 
 
 def _decide(rid: str) -> None:
+    from .plugins.core.orchestration import engine as decision_engine
     if _refuse_incomplete(rid):
         return
     with store.lock:
@@ -399,8 +399,8 @@ def _decide(rid: str) -> None:
     info: dict[str, Any] = {}
     if not over:
         try:
-            with decider.step_check():                  # on Claude: no tools, no prompt cache (decider.step_check)
-                text, info = decider.ENGINE(prompt, cwd)
+            with decision_engine.step_check():                  # on Claude: no tools, no prompt cache (decision_engine.step_check)
+                text, info = decision_engine.ENGINE(prompt, cwd)
         except Exception as e:
             text, info = "", {"error": f"{type(e).__name__}: {textrules.short(str(e), 120)}"}
         info = info or {}
@@ -408,12 +408,12 @@ def _decide(rid: str) -> None:
             inputs = {"run": run, "request": rid}
             if not info.get("skipped"):
                 # a real try that met the limit. An engine already known to be out was not called at all
-                # (decider.known_limit): no retry happened, so none is logged; the order goes on at once
+                # (decision_engine.known_limit): no retry happened, so none is logged; the order goes on at once
                 store.log_decision({"thread": tid, "decision": "engine-retry", "error": "usage limit",
                                     "usage_limit": info["usage_limit"], "engine_secs": info.get("secs"),
                                     **brakes.cost_fields(info), "inputs": inputs})
-            with decider.step_check():
-                text, info = decider.fallback_after_limit(tid, prompt, cwd, info, inputs, step_failure)
+            with decision_engine.step_check():
+                text, info = decision_engine.fallback_after_limit(tid, prompt, cwd, info, inputs, step_failure)
     d = parse_step(text)
     reason = d["reason"] or ""
     with store.lock:

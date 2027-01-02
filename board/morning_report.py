@@ -35,9 +35,8 @@ import time
 from collections.abc import Iterable, Mapping
 from typing import Any
 
-from . import fsguard, store, tags
-from .core import config
-from .db import DatabaseError, SqliteBoardStore
+from . import config, fsguard, store, tags
+from .db import SqliteBoardStore
 
 PLUGIN_ID = "morning-pr-report"
 CATEGORIES = ("merged", "retried_merged", "not_merged", "stale")
@@ -166,10 +165,12 @@ def _thread_snapshot() -> dict[str, dict[str, Any]]:
 
 def _recovery_rows() -> dict[tuple[str, int], dict[str, Any]]:
     """PR recovery history by (repo, number), read-only; {} when the table does not exist yet."""
-    path = config.DATA / "pr-recovery.sqlite3"
-    if not path.is_file():
-        return {}
-    return SqliteBoardStore.read_pr_recovery(path)
+    out: dict[tuple[str, int], dict[str, Any]] = {}
+    for row in SqliteBoardStore.read_only_pr_recovery(config.DATA):
+        out[(str(row["repo"]).lower(), int(row["pr"]))] = {
+            "tid": row["tid"] or "", "attempts": int(row["attempts"] or 0),
+            "ejected": bool(row["ejected"]), "escalated": bool(row["escalated"])}
+    return out
 
 
 def _receipts() -> dict[tuple[str, int], dict[str, Any]]:
@@ -933,7 +934,7 @@ def execute_action(item_id: str, action: str, *, actor: str = "user", params: Ma
         if is_pr:
             result["recoveryTrigger"] = True
             if not dry:
-                with contextlib.suppress(DatabaseError, OSError):
+                with contextlib.suppress(*SqliteBoardStore.telemetry_errors):
                     SqliteBoardStore.signal_prs(config.DATA, repo, {number}, now)
         if "via" not in result and not is_pr:
             raise ValueError("nothing to retry: no owning thread and no PR")

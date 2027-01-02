@@ -8,9 +8,9 @@ import threading
 import time
 from collections.abc import Collection
 from typing import Any
-from .shapes import Message, Thread
-from . import agents, cloud, continuity, decisions, engines, events, fence, grants, holds, prompts, reviewgate, runs, startwhen, status, store, textrules, threads, usage, useronly, visual_review
-from .core import config
+from ....shapes import Message, Thread
+from .... import agents, cloud, config, continuity, engines, events, fence, grants, holds, prompts, runs, startwhen, status, store, textrules, threads, usage, useronly, visual_review
+from . import decisions, reviewgate
 
 # Independent reviews at decision points. Each kind runs one of the user's own skills, in a fresh read-only agent
 # that did not do the work. The board decides WHEN (its rules plus the agent's CHECKPOINT line); the kind decides WHICH.
@@ -136,7 +136,7 @@ def review_candidates(
             if not review_ready(e) or (visual and e == engines.PI):
                 continue
         order.append(e)
-    from . import quota
+    from .... import quota
     order = quota.prefer(order)       # Yellow/Red: the greenest engines only, before the matrix or the hash picks one
     own = continuity.account(reviewed) if reviewed else ""
     return [e for e in order if e != own and e != engines.PI] + [e for e in order if e == own and e != engines.PI] + [e for e in order if e == engines.PI]
@@ -181,7 +181,7 @@ def reviewer_engine(t=None, visual=False):
         fallback_order = [own_eng if own_eng in REVIEW_ENGINES else FIRST]
     # nobody is ready: the first configured reviewer, never a supervisor engine kept for supervision by its usage
     # reserve; '' when that leaves none (spawn_review then starts no review)
-    from . import quota
+    from .... import quota
     return next((e for e in fallback_order if not quota.kept_for_supervision(e, "review")), "")
 
 
@@ -214,7 +214,7 @@ def launch_without_session(rt: Thread, msg: Message) -> bool:
     The engine did not fail, so nothing is marked out and no other engine is tried: the same review is launched again
     through the launch queue, LAUNCH_TRIES times in all; after that the review is reported once as "launch failed"
     (review_handback). True when it is queued again. Under the lock."""
-    from . import retries
+    from .... import retries
     tries = retries.count(rt, "launch") + 1
     due = tries < LAUNCH_TRIES
     retries.record(rt, "launch", "no-session", tries, store.now() if due else "")
@@ -276,7 +276,7 @@ def engine_fallback(
         index = order.index(old)
         candidates = [e for e in order[index + 1:] + order[:index] if e in candidates]
     new = next(iter(candidates), "")
-    from . import retries
+    from .... import retries
     rt["engineTries"] = tried
     retries.record(rt, "review", str((sig or {}).get("kind") or "review-failure"), len(tried),
                    store.now() if new else "")
@@ -334,7 +334,7 @@ def reusable_pass(t, msg, kind):
         return False
     if kind != "quality" or not msg.get("recoveryHead"):
         return True
-    from . import cloudmerge
+    from .... import cloudmerge
     return cloudmerge.approved(t, msg["recoveryRepo"], msg["recoveryPr"], msg["recoveryHead"])
 
 
@@ -405,7 +405,7 @@ def spawn_review(tid, msg, kind):
             route_empty_review(tid, t, msg, kind, seen, revision)
     if spent:
         store.save_and_push()
-        from . import limits
+        from .... import limits
         limits.flush_rest_events()
         return ""
     key = json.dumps([repo, work, seen["snapshot_digest"], kind])
@@ -650,13 +650,13 @@ def review_handback(rtid, t, msg):
     t["reviewReturning"] = True
     t["reviewDone"], t["complete"], t["status"], t["options"] = True, True, "done", []
     if t.get("launchFailed"):
-        from . import retries
+        from .... import retries
         t.update(status="need", complete=False, reviewDone=False)
         retries.exhaust(rtid, t, msg, "launch", "no-session", retries.count(t, "launch") or 1,
                         f"The review of {t.get('reviewOf') or rtid} could not start a cloud session after {LAUNCH_TRIES} launches. "
                         "Launch it again or route it.", "launch failed")
     elif t.get("reviewExhausted"):
-        from . import retries
+        from .... import retries
         t.update(status="need", complete=False, reviewDone=False)
         retries.exhaust(rtid, t, msg, "review", "review-failure", len(t.get("engineTries") or []) or 1,
                         f"All reviewer engines failed for {t.get('reviewOf') or rtid}. Route the review.",
@@ -695,7 +695,7 @@ def route_empty_review(tid: str, t: Thread, msg: Message, kind: str, seen: dict[
     if t.get("run") == "running" or any(m["thread"] == tid and not m.get("review") and m.get("state") == "queued"
                                         for m in store.state["messages"]):
         return False
-    from . import stops
+    from .... import stops
     if stops.pending_ask(t) or any(p.get("thread") == tid and p.get("state") in ("waiting", "deciding")
                                    for p in store.state.get("permissions", [])):
         return False
@@ -703,7 +703,7 @@ def route_empty_review(tid: str, t: Thread, msg: Message, kind: str, seen: dict[
         t.pop("limit", None)       # the review decision supersedes this automatic no-progress wake-up
     routed = t.setdefault("reviewEmptyRouted", {})
     if key not in routed:
-        from . import limits
+        from .... import limits
         reviewgate.mark_limit(t, kind)
         t["reviewLimit"]["emptyKey"] = key
         reason = reviewgate.empty_reason(kind)
@@ -806,7 +806,7 @@ def _deliver_summary(parent, rtid, kind, s, answer, failed, *, probe=False):
             reviewgate.refund(pt, MAX_BROKEN)
         empties = reviewgate.empty_verdict(pt, reviewgate.empty_key(kind, seen)) if cause else 0
     if pm and pm.get("summarizing"):
-        from . import summaries
+        from .... import summaries
         threading.Thread(target=summaries.summarize_then_settle, args=(pm,), daemon=True).start()
     # the review's outcome, for the stats (board/stats.py): how many must-fix and should-fix items it named, on which
     # level, and whether it broke off. Whether a fix followed is logged when the findings' run ends ("review-fixed").
@@ -835,7 +835,7 @@ def _deliver_summary(parent, rtid, kind, s, answer, failed, *, probe=False):
             routed = (reviewgate.empty_key(kind, current_seen) == reviewgate.empty_key(kind, seen)
                       and pm is not None and route_empty_review(parent, pt, pm, kind, current_seen, revision))
         if routed:
-            from . import limits
+            from .... import limits
             store.save_and_push()
             limits.flush_rest_events()
             return

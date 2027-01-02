@@ -6,10 +6,6 @@ is not in LAYER fails the test, so a new module has to choose its layer.
 Layers, lowest first: core (state, settings, plain helpers) < authority and engines (may this step happen; how an agent
 CLI is driven: they ask each other through one function, the command check) < orchestration (what happens to a thread over time: runs, the decisions after a run, reviews,
 the timers) < surface (the page and the API).
-
-board/core/ holds app, cli, config, payload, quiet, server and web; each keeps its layer above, and each but server keeps a
-shim of its old name in board/ that is the same module (board/core/__init__.py alias). The repository root holds no code:
-its .py files are one-line launchers kept for the units, scripts and running boards that name them.
 Run:  python -I tests\\test_layers.py
 """
 import ast
@@ -25,8 +21,8 @@ LAYER = {
     "core": "hostmem retries senders db skills thread_ids startwhen_models quiet fsguard cleanup stray_servers storage fence shapes config store textrules stops ghcalls periods pricing usage stats generations quality statscache statsview tokenstats measurements cycle scorecard statsimport cloudturns systemd fleet fleet_secrets fleet_autoscale fleet_lifecycle housekeeping memjobs diskjobs reset_schedule agy_vm_limit supervisor_handover compaction resources result_cards capabilities context_layer tags super_playbook",
     "authority": "actor policy permissions grants useronly peers ownbranches drivers classifier mobile_auth federation_crypto federation_guard tailnet production keyhole taint",
     "engines": "agents steer session_attach",
-    "orchestration": "dag_dispatch branchmerge cloudcensus cloudend assessments delivery local_worktree scratch adopt followups openwork cloudhelper cloudmerge cloudoverflow cloudobserve winverify pr_recovery pr_scope hotfixsweep pr_replacements pr_sweep mergequeue trunk_webhooks skills_check runs orch multi_orch super_agent intake limits holds waits startwhen ciwatch claims continuity comeback quota parked settle selfupdate probes steps threads status discard cloud events orders decider decisions brakes summaries reviewgate reviews visual_review rounds prompts buttons batches watchdog federation_transport federation threadcontrol plugins metrics_feedback conv_links morning_report cogit_plugins decision_models",
-    "surface": "brief filelinks relay web payload pagefiles app runsettings federation_http cli server",
+    "orchestration": "dag_dispatch branchmerge cloudcensus cloudend assessments delivery local_worktree scratch adopt followups openwork cloudhelper cloudmerge cloudoverflow cloudobserve winverify pr_recovery pr_scope hotfixsweep pr_replacements pr_sweep mergequeue trunk_webhooks skills_check runs intake limits holds waits startwhen ciwatch claims continuity comeback quota parked selfupdate probes steps threads status discard cloud events orders brakes summaries visual_review prompts buttons batches watchdog federation_transport federation threadcontrol plugins metrics_feedback conv_links morning_report cogit_plugins decision_models",
+    "surface": "server brief filelinks relay web payload pagefiles app runsettings federation_http cli cli_dynamic",
 }
 LAYER_OF = {m: layer for layer, names in LAYER.items() for m in names.split()}
 
@@ -112,8 +108,6 @@ def package_imports(pkg: str) -> set[str]:
                 continue
             targets = [[*base, *node.module.split(".")]] if node.module else [[*base, a.name] for a in node.names]
             for t in targets:
-                if t[:1] == [CORE]:
-                    t = t[1:]                                           # board.core.<m> counts as <m>
                 if t and t[0] != pkg:
                     out.add(t[0])
     return out
@@ -138,6 +132,14 @@ class Layers(unittest.TestCase):
         self.assertEqual(missing, [], "a new module chooses its layer in tests/test_layers.py")
         self.assertEqual([m for m in LAYER_OF if m not in modules()], [], "a layer lists a module that is gone")
 
+    def test_core_import_of_order_history_is_detected(self):
+        with tempfile.TemporaryDirectory(prefix="board-layer-test-") as tmp:
+            folder = pathlib.Path(tmp)
+            (folder / "store.py").write_text("from . import orders\n", encoding="utf-8")
+            (folder / "orders.py").write_text("from . import store\n", encoding="utf-8")
+            with mock.patch(__name__ + ".BOARD", folder):
+                self.assertEqual(upward(), {"store -> orders"})
+
     def test_moved_core_modules_keep_their_old_names_as_the_same_module(self):
         import importlib
         import sys
@@ -159,14 +161,6 @@ class Layers(unittest.TestCase):
             self.assertEqual(len(lines), 1, f"{p.name}: code goes in board/, the root keeps one-line launchers only")
             self.assertIn("run_path", lines[0], f"{p.name} only launches a file in board/")
 
-    def test_core_import_of_order_history_is_detected(self):
-        with tempfile.TemporaryDirectory(prefix="board-layer-test-") as tmp:
-            folder = pathlib.Path(tmp)
-            (folder / "store.py").write_text("from . import orders\n", encoding="utf-8")
-            (folder / "orders.py").write_text("from . import store\n", encoding="utf-8")
-            with mock.patch(__name__ + ".BOARD", folder):
-                self.assertEqual(upward(), {"store -> orders"})
-
     def test_no_new_import_goes_up(self):
         new = sorted(upward() - KNOWN_UPWARD)
         self.assertEqual(new, [], "a module imports one of a higher layer at module level: import inside the function that needs "
@@ -175,6 +169,20 @@ class Layers(unittest.TestCase):
     def test_the_list_of_known_ones_only_shrinks(self):
         gone = sorted(KNOWN_UPWARD - upward())
         self.assertEqual(gone, [], "fixed: delete these lines from KNOWN_UPWARD")
+
+    def test_security_package_keeps_its_layers_and_its_shims(self):
+        pkg = BOARD / "security"
+        names = {p.stem for p in pkg.glob("*.py")} - {"__init__"}
+        self.assertEqual(names, set(SECURITY_MODULES), "register new board/security modules in tests/test_layers.py")
+        for name in SECURITY_MODULES:
+            shim = (BOARD / f"{name}.py").read_text(encoding="utf-8")
+            self.assertIn(f'importlib.import_module("board.security.{name}")', shim, f"board/{name}.py must stay a shim")
+            self.assertIn("sys.modules[__name__].__class__ = _Alias", shim, f"board/{name}.py must delegate to the moved module")
+            self.assertNotIn("\ndef ", shim, f"board/{name}.py must hold no code of its own")
+            for imp in module_imports_in_package(pkg / f"{name}.py"):
+                if imp in LAYER_OF and name in LAYER_OF:
+                    self.assertLessEqual(RANK[LAYER_OF[imp]], RANK[LAYER_OF[name]],
+                                         f"board/security/{name}.py imports the higher layer module {imp}")
 
     def test_engines_do_not_import_the_layers_above_them(self):
         for p in sorted((BOARD / "engines").glob("*.py")):
@@ -206,7 +214,10 @@ class Layers(unittest.TestCase):
         expected = {"__init__", "cli", "cogit", "event_bus", "host", "registry", "routes"}
         self.assertEqual({p.stem for p in pkg.glob("*.py")}, expected, "register new board/plugins modules here")
         self.assertEqual({p.stem for p in (pkg / "builtin").glob("*.py")},
-                         {"__init__", "agent_runtime_plugin", "fleet", "fleet_plugin", "history", "manifests", "morning_report", "storage_manager"})
+                         {"__init__", "agent_runtime_plugin", "experiments", "fleet", "fleet_plugin", "history", "manifests", "morning_report", "stats", "stats_plugin", "storage_manager"})
+        self.assertEqual({p.stem for p in (pkg / "core/orchestration").glob("*.py")},
+                         {"__init__", "plugin", "decisions", "engine", "multi_orch", "orch", "resolution", "reviewgate",
+                          "reviews", "rounds", "supervisor"})
         # The package root imports nothing at runtime: every host name resolves on first use.
         self.assertEqual(module_imports(pkg / "__init__.py"), set())
         for light in ("event_bus", "routes"):
@@ -237,10 +248,10 @@ class Layers(unittest.TestCase):
         for name in ("fleet_plugin.py", "fleet.py"):
             plugin = BOARD / "plugins" / "builtin" / name
             self.assertEqual(any_board_imports_in_package(plugin) & fleet, set(), name)
-        # The light helpers import only config from the board (from ...core import config in board/plugins/builtin/): never the host.
+        # The light helpers import only config from the board (level 3 from board/plugins/builtin/): never the host.
         helpers = ast.parse((BOARD / "plugins" / "builtin" / "fleet_plugin.py").read_text(encoding="utf-8")).body
         self.assertEqual({(n.level, n.module, tuple(a.name for a in n.names)) for n in helpers
-                          if isinstance(n, ast.ImportFrom) and n.level}, {(3, CORE, ("config",))})
+                          if isinstance(n, ast.ImportFrom) and n.level}, {(3, None, ("config",))})
         for p in sorted((BOARD / "experiments").glob("*.py")):
             self.assertEqual(any_board_imports_in_package(p) & (fleet | {"plugins_builtin"}), set(), p.name)
 
@@ -260,6 +271,7 @@ class Layers(unittest.TestCase):
                     )
 
 
+SECURITY_MODULES = ("actor", "capabilities", "drivers", "keyhole", "mobile_auth", "peers", "relay", "tailnet")
 FLEET_MODULES = ("federation", "federation_crypto", "federation_http", "federation_transport", "fleet", "fleet_autoscale",
                  "fleet_lifecycle")
 PURE_ENGINE_MODULES = ("caps", "cloudreceipts", "codex_paths", "events", "gate", "git", "handover", "host", "limits", "pricing", "quota",
@@ -271,10 +283,10 @@ def module_imports_in_package(path: pathlib.Path) -> set[str]:
     out: set[str] = set()
     for node in ast.parse(path.read_text(encoding="utf-8")).body:
         if isinstance(node, ast.ImportFrom) and node.level == 2:
-            parts = node.module.split(".") if node.module else []
-            if parts[:1] == [CORE]:
-                parts = parts[1:]                                           # from ..core import config: config
-            out.update({parts[0]} if parts else {a.name for a in node.names})
+            if node.module is None:
+                out.update(a.name for a in node.names)
+            else:
+                out.add(node.module.split(".")[0])
     return out
 
 

@@ -19,8 +19,26 @@ import time
 from typing import Any
 from urllib.parse import parse_qs, unquote, urlsplit
 
-from . import agents, cleanup, db, fence, intake, mobile_auth, peers, permissions, scorecard, statscache, stats, status, store, super_agent, threadcontrol, threads, usage
-from .core import config, payload
+from . import (
+    agents,
+    cleanup,
+    config,
+    db,
+    fence,
+    intake,
+    mobile_auth,
+    payload,
+    peers,
+    permissions,
+    scorecard,
+    statscache,
+    stats,
+    status,
+    store,
+    threadcontrol,
+    threads,
+    usage,
+)
 from .engines.caps import CODEX, FIXTURE
 from .federation import QuotaDigestManager
 from .federation_crypto import (
@@ -660,6 +678,7 @@ class RemoteFederationHandler(BaseHTTPRequestHandler):
         return 200, {"board_id": self.server.board_id, "ok": True, "thread_id": tid, "force": force_raw, **res}
 
     def _gateway_super_feed(self, envelope: dict[str, Any]) -> tuple[int, dict[str, Any]]:
+        from .plugins.core.orchestration import supervisor
         try:
             limit = _int_param(envelope.get("limit"), default=20, lo=1, hi=200, clamp=True)
         except ValueError:
@@ -674,7 +693,7 @@ class RemoteFederationHandler(BaseHTTPRequestHandler):
         inc_cf = envelope.get("include_counterfactuals", True)
         if not isinstance(inc_cf, bool):
             return 400, {"error": "include_counterfactuals must be a boolean"}
-        feed = super_agent.get_feed(limit=limit, tier=tier_val, include_counterfactuals=inc_cf)
+        feed = supervisor.get_feed(limit=limit, tier=tier_val, include_counterfactuals=inc_cf)
         return 200, {"board_id": self.server.board_id, **feed}
 
     def _gateway_stats_summary(self, envelope: dict[str, Any]) -> tuple[int, dict[str, Any]]:

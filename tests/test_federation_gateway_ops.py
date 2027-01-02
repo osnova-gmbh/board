@@ -27,7 +27,8 @@ sys.path.insert(0, str(ROOT))
 for _mod in [k for k in sys.modules if k == "board" or k.startswith("board.")]:
     del sys.modules[_mod]
 
-from board import config, federation, federation_http, store, super_agent, threadcontrol
+from board import config, federation, federation_http, store, threadcontrol
+from board.plugins.core.orchestration import supervisor
 from board.db import SqliteBoardStore, canonical
 from board.federation_crypto import FederationKeyStore, generate_keypair, sign_envelope
 from board.federation_transport import (
@@ -326,7 +327,7 @@ def test_gateway_state_snapshot_engines_super_feed_and_stats_summary(gateway_har
     assert all("name" in row and "missing" in row for row in eng["engines"])
 
     # 3) board.super.feed
-    super_agent.set_mode("shadow", actor="user")
+    supervisor.set_mode("shadow", actor="user")
     code_sf, sf = transport.invoke_operation(
         peer_target,
         operation="board.super.feed",

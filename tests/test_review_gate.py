@@ -70,7 +70,7 @@ class Base(unittest.TestCase):
             for worker in threading.enumerate():
                 target = getattr(worker, "_target", None)
                 if worker not in self._workers_before and getattr(target, "__module__", "") in (
-                    "board.decisions", "board.summaries",
+                    "board.plugins.core.orchestration.decisions", "board.summaries",
                 ):
                     worker.join(max(0, deadline - time.monotonic()))
                     self.assertFalse(worker.is_alive(), f"review worker still running: {worker.name}")

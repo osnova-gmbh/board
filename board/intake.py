@@ -47,8 +47,7 @@ import time
 import uuid
 from typing import Any
 
-from . import agents, continuity, engines, fence, orch, peers, runs, steer, store, summaries, textrules, usage
-from .core import config
+from . import agents, config, continuity, engines, fence, peers, runs, steer, store, summaries, textrules, usage
 from .engines import events
 
 LANE = "ORCH_intake"          # its runs' mark (board/peers.py); the board's routes read it as the orchestrator
@@ -129,6 +128,7 @@ def board_kind(m: dict[str, Any]) -> bool:
 def threads_of(m: dict[str, Any] | None) -> set[str]:
     """The board's threads a message to ORCH is about: its "about" list, else the thread ids its text names. Under the
     lock."""
+    from .plugins.core.orchestration import orch
     if not m:
         return set()
     known = store.state["threads"]
@@ -494,6 +494,7 @@ def context_note(o: dict[str, Any], main_msg: dict[str, Any] | None, forked: boo
 
 
 def start(rid: str, msgs: list[dict[str, Any]], fork: bool = True) -> bool:
+    from .plugins.core.orchestration import orch
     with store.lock:
         cur = _active(rid)
         if not cur:
@@ -849,3 +850,11 @@ def recover_at_start() -> None:
             m.update(state="queued", live="")
             for k in ("lane", "merged", "mergedInto"):
                 m.pop(k, None)
+
+
+def __getattr__(name: str) -> Any:
+    """Preserve access to the shared collaborators without loading them at startup."""
+    if name == "orch":
+        from importlib import import_module
+        return import_module(f".plugins.core.orchestration.{name}", __package__)
+    raise AttributeError(name)

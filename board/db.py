@@ -337,9 +337,6 @@ class SnapshotRows(list):
         return positions, removed
 
 
-DatabaseError = sqlite3.Error  # for callers that read through SqliteBoardStore and must not import sqlite3
-
-
 class SqliteBoardStore:
     """All SQL, connection setup and migrations stay inside this adapter.
 
@@ -803,44 +800,6 @@ class SqliteBoardStore:
     def thread_ids(self) -> dict[str, str]:
         with self._connection() as con:
             return self._ids(con)
-
-    @staticmethod
-    def read_pr_recovery(path: Path) -> dict[tuple[str, int], dict[str, Any]]:
-        """PR recovery history by (repo, number), read-only; {} when the table is absent or unreadable."""
-        out: dict[tuple[str, int], dict[str, Any]] = {}
-        try:
-            with closing(sqlite3.connect(f"file:{path.as_posix()}?mode=ro", uri=True, timeout=2)) as con:
-                con.row_factory = sqlite3.Row
-                for row in con.execute("SELECT repo, pr, tid, attempts, ejected, escalated FROM prs"):
-                    out[(str(row["repo"]).lower(), int(row["pr"]))] = {
-                        "tid": row["tid"] or "", "attempts": int(row["attempts"] or 0),
-                        "ejected": bool(row["ejected"]), "escalated": bool(row["escalated"])}
-        except sqlite3.Error:
-            return {}
-        return out
-
-    @staticmethod
-    def open_readonly(folder: Path) -> sqlite3.Connection | None:
-        """Read-only connection to folder/board.db, or None when it is absent or unreadable.
-
-        mode=ro still creates the -wal and -shm side files of a WAL database when they are missing. They exist
-        while the board has the database open (read through them); without them nobody writes, and the file is
-        read as immutable so nothing appears beside it.
-        """
-        path = folder / "board.db"
-        if not path.is_file():
-            return None
-        live = path.with_name(path.name + "-wal").exists()
-        try:
-            con = sqlite3.connect(path.resolve().as_uri() + ("?mode=ro" if live else "?mode=ro&immutable=1"), uri=True, timeout=5)
-            con.execute("SELECT 1 FROM sqlite_master LIMIT 1")
-            return con
-        except sqlite3.Error:
-            return None
-
-    @staticmethod
-    def table_columns(con: sqlite3.Connection, table: str) -> set[str]:
-        return {r[1] for r in con.execute(f"PRAGMA table_info({table})")}
 
     @contextmanager
     def _connection(self) -> Iterator[sqlite3.Connection]:
@@ -1914,6 +1873,60 @@ class SqliteBoardStore:
         return event
 
     @staticmethod
+    def _open_metrics_db(path: Path) -> sqlite3.Connection | None:
+        if not path.is_file():
+            return None
+        # mode=ro still makes the -wal and -shm side files of a WAL database when they are missing. They are there while
+        # the board has the database open (a writer may be at work: read through them); without them nobody writes, and
+        # the file is read as immutable, so nothing at all appears beside it.
+        live = path.with_name(path.name + "-wal").exists()
+        con = None
+        try:
+            con = sqlite3.connect(path.resolve().as_uri() + ("?mode=ro" if live else "?mode=ro&immutable=1"), uri=True, timeout=5)
+            con.execute("SELECT 1 FROM sqlite_master LIMIT 1")
+            return con
+        except sqlite3.Error:
+            if con is not None:
+                con.close()
+            return None
+
+    @staticmethod
+    def _thread_code_column(con: sqlite3.Connection) -> str:
+        # Older databases used the thread id itself as the display code.
+        cols = {r[1] for r in con.execute("PRAGMA table_info(threads)")}
+        return "display_id" if "display_id" in cols else "id"
+
+    @staticmethod
+    def read_only_permission_bodies(path: Path) -> list[tuple[str, str | None]] | None:
+        """None selects the state file fallback. An open database without permissions yields an empty list."""
+        con = SqliteBoardStore._open_metrics_db(path)
+        if con is None:
+            return None
+        with closing(con):
+            try:
+                key = SqliteBoardStore._thread_code_column(con)
+                return list(con.execute(
+                    f"SELECT p.body_json, t.{key} FROM permissions p LEFT JOIN threads t ON t.id = p.thread_id"))  # noqa: S608
+            except sqlite3.Error:
+                return []
+
+    @staticmethod
+    def iter_thread_bodies_readonly(path: Path, codes: list[str]) -> Iterator[tuple[str, str]]:
+        """Yield matching display codes and bodies without creating a database or migrating old schemas."""
+        con = SqliteBoardStore._open_metrics_db(path)
+        if con is None:
+            return
+        with closing(con):
+            try:
+                key = SqliteBoardStore._thread_code_column(con)
+                for i in range(0, len(codes), 500):
+                    chunk = codes[i:i + 500]
+                    marks = ",".join("?" * len(chunk))
+                    yield from con.execute(f"SELECT {key}, body_json FROM threads WHERE {key} IN ({marks})", chunk)  # noqa: S608
+            except sqlite3.Error:
+                return
+
+    @staticmethod
     def read_thread_bodies_readonly(path: Path) -> list[tuple[str, str]] | None:
         """(display id, body JSON) of every thread of a board.db opened read-only (another board's, maybe), or None
         when it cannot be read. Nothing is written, no table is made."""
@@ -1949,6 +1962,19 @@ class SqliteBoardStore:
                 return threads, events, rows
         except sqlite3.Error:
             return None
+
+    @staticmethod
+    def read_only_pr_recovery(root: Path) -> list[dict[str, Any]]:
+        """Read existing recovery history without creating the database or initializing its schema."""
+        path = root / "pr-recovery.sqlite3"
+        if not path.is_file():
+            return []
+        try:
+            with closing(sqlite3.connect(f"file:{path.as_posix()}?mode=ro", uri=True, timeout=2)) as db:
+                db.row_factory = sqlite3.Row
+                return [dict(row) for row in db.execute("SELECT repo, pr, tid, attempts, ejected, escalated FROM prs")]
+        except sqlite3.Error:
+            return []
 
     @staticmethod
     @contextmanager

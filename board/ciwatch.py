@@ -10,13 +10,12 @@ import time
 from collections.abc import Callable
 from contextlib import ExitStack
 from typing import Any
-from . import branchmerge, claims, cloud, fence, ghcalls, holds, mergequeue, ownbranches, policy, pr_sweep, production, rounds, startwhen, status, store, textrules, threads, waits
-from .core import config
+from . import branchmerge, claims, cloud, config, fence, ghcalls, holds, mergequeue, ownbranches, policy, pr_sweep, production, startwhen, status, store, textrules, threads, waits
 
 EVERY_MIN = 3                   # minutes between two looks
 NIGHTLY_POLL_S = 180.0          # minimum seconds between watchdog nightly CI polls unless forced
 PR_RED_MIN = 10                 # a pull request red at least this long (and its thread not running) is sent
-RED = rounds.RED
+RED = {"FAILURE", "ERROR", "CANCELLED", "TIMED_OUT", "ACTION_REQUIRED", "STARTUP_FAILURE"}
 ERROR_LINES = 6                 # first error lines of a failing job, at most
 REPOS_PER_LOOK = 12             # repositories looked up in one look, at most
 PR_PAUSE_MAX_MIN = 12           # a repository's pull requests all green and unchanged: asked at least this often
@@ -218,6 +217,7 @@ def running(tid: str) -> bool:
 
 def watched(now_s: float | None = None) -> dict[str, dict[str, Any]]:
     """Only open/recent work selects repositories. Older answers can still identify a PR owner."""
+    from .plugins.core.orchestration import rounds
     cutoff = (time.time() if now_s is None else now_s) - 86400 * pr_sweep.threshold("pr_recent_days", 7)
     with store.lock:
         scope_threads = {tid: dict(t) for tid, t in store.state["threads"].items()}
@@ -487,6 +487,7 @@ def _errors(errors: str) -> str:
 
 
 def orch_busy() -> bool:
+    from .plugins.core.orchestration import rounds
     return rounds.orch_busy()
 
 
@@ -1125,9 +1126,6 @@ def open_items() -> list[dict[str, Any]]:
     if not on():
         return []
     return [{"key": k, **v} for k, v in {**box()["open"], **box().get("hanging", {})}.items()]
-
-
-rounds.CI_OPEN = open_items                          # the review round lists them too
 
 
 def due(now_s: float | None = None) -> bool:

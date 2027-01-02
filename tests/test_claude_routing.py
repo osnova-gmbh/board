@@ -26,6 +26,7 @@ OPUS, SONNET = "claude-opus-5-5", "claude-sonnet-5-5"
 
 
 def settings(**kw):
+    kw.setdefault("local_free_mb_min", 0)          # a start must not wait on this host's free memory (a loaded CI worker)
     return mock.patch.object(config, "setting", lambda name, default=None: kw.get(name, default))
 
 
@@ -87,7 +88,13 @@ class Route(unittest.TestCase):
 class Start(unittest.TestCase):
     def setUp(self):
         usage.LEDGER = TMP / f"usage-{self._testMethodName}.jsonl"
+        # The stand-in has no reader thread to release its local slot when the test ends.
+        self.addCleanup(store.procs.clear)
         store.state["threads"], store.state["messages"] = {}, []
+        # runs another test file left in this process would fill the local slots and make the start wait
+        store.procs.clear()
+        runs._reserved.clear()
+        runs._starting.clear()
 
     def start(self, t):
         store.state["threads"][t["id"]] = t
@@ -99,6 +106,13 @@ class Start(unittest.TestCase):
         with mock.patch.object(runs, "spawn", return_value=P()), mock.patch.object(runs.threading, "Thread"), \
                 mock.patch.object(store, "save_and_push"):
             runs.start_run(t["id"], msg)
+        if "runId" not in t:                       # say why the start was skipped (shared process state, a hold, a gate)
+            from board import quiet
+            self.fail(f"start_run did not start {t['id']}: restarting={quiet.RESTARTING.is_set()} "
+                      f"starting={dict(runs._starting)} reserved={sorted(runs._reserved)} msg={msg.get('state')!r} "
+                      f"thread={ {k: t.get(k) for k in ('run', 'status', 'hold', 'cloud', 'cloudPaused', 'engine')} } "
+                      f"data={config.DATA} settings={config.SETTINGS_FILE.read_text(encoding='utf-8')[:300] if config.SETTINGS_FILE.is_file() else None!r} "
+                      f"decisions={[d.get('decision') + ':' + str(d.get('reason'))[:80] for d in store.state.get('decisions', [])[-3:]]}")
         rid = t["runId"]
         cfg = json.loads((config.DATA / "runs" / f"{t['id']}-{rid}" / "run.json").read_text(encoding="utf-8"))
         return rid, cfg, msg

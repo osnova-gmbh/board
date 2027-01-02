@@ -346,6 +346,8 @@ def test_additive_ui_surfaces_live_desktop_and_mobile(tmp_path):
         with page.expect_response(lambda r: r.url.endswith("/api/plugins/reload") and r.ok):
             plugins_panel.locator("#plugins-reload").click()
         expect(plugins_panel.locator("#plugins-status")).to_contain_text("Reloaded plugins")
+        # rendered like every other board button (lowercase), not like the handover card it borrows its header from
+        expect(plugins_panel.locator("#plugins-reload")).to_have_css("text-transform", "lowercase")
         page.screenshot(path=OUT / "phase-b-plugins-desktop-1440.png", animations="disabled")
         page.locator("#who-x").click()
 
@@ -591,7 +593,9 @@ def test_rolling_endpoints_and_xss_scheme_rejection(tmp_path):
 @pytest.mark.parametrize("width", [1440, 390])
 def test_plugin_install_draft_survives_reload_and_clears_on_install(tmp_path, width):
     """Install from disk through the real page, then check persistence after restart."""
-    from board.plugins.builtin.manifests import BUILTIN_SPECS   # here, not at collection: it loads the plugin host and store
+    # Import the plugin host only after collection, when board data is isolated.
+    from board.plugins.builtin.manifests import BUILTIN_SPECS
+
     _seed_board(tmp_path)
     source = tmp_path / "sample"
     source.mkdir()
@@ -618,6 +622,7 @@ def test_plugin_install_draft_survives_reload_and_clears_on_install(tmp_path, wi
                 page.locator('#who [data-settings-tab="Plugins"]').click()
             assert response.value.ok
             rows = response.value.json()["plugins"]
+            from board.plugins.builtin.manifests import BUILTIN_SPECS      # here: importing it at collection time opens the default store
             assert BUILTIN_SPECS.keys() <= {row["id"] for row in rows}
             panel = page.locator("#settings-plugins")
             expect(panel.locator("[data-plugin-id]")).to_have_count(len(rows))

@@ -34,8 +34,7 @@ import threading
 import time
 from typing import Any
 
-from . import fsguard, peers, store
-from .core import config
+from . import config, fsguard, peers, store
 from .fsguard import is_test_data, owned_name, owned_prefixes, rmtree, temp_root  # noqa: F401  (owned_prefixes, rmtree: kept for callers of cleanup)
 
 _inside = fsguard.inside

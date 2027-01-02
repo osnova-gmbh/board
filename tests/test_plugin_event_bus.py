@@ -7,6 +7,8 @@ Run:  uv run pytest tests/test_plugin_event_bus.py -q -s
 from __future__ import annotations
 
 import asyncio
+import contextlib
+import io
 import statistics
 import threading
 import time
@@ -72,7 +74,8 @@ class TypedTopicsAndRouting(BusCase):
 
     def test_one_subscriber_sees_events_in_publish_order(self) -> None:
         seen: list[int] = []
-        self.bus.subscribe("seq", lambda e: seen.append(e.payload))
+        # Test ordering independently of worker scheduling and the default drop-oldest policy.
+        self.bus.subscribe("seq", lambda e: seen.append(e.payload), max_queue=5000)
         for i in range(5000):
             self.bus.publish("seq", i)
         self.assertTrue(self.bus.flush())
@@ -170,7 +173,42 @@ class IsolationAndAsync(BusCase):
         self.assertEqual(good, list(range(50)))
         subs = {s["name"]: s for s in self.bus.stats()["subscriptions"]}
         self.assertEqual(subs["bad"]["errors"], 50)
-        self.assertIn("plugin bug", subs["bad"]["lastError"])
+        self.assertEqual(subs["bad"]["lastError"], "RuntimeError")
+
+    def test_worker_and_loop_survive_callback_exit_and_unprintable_errors(self) -> None:
+        class BrokenError(Exception):
+            def __str__(self) -> str:
+                raise RuntimeError("formatting failed")
+
+        def callback(event: Event[int]) -> None:
+            if event.payload == 0:
+                raise BrokenError()
+            if event.payload == 1:
+                raise SystemExit("private value")
+            if event.payload == 2:
+                raise asyncio.CancelledError()
+
+        class AsyncCallback:
+            async def __call__(self, event: Event[int]) -> None:
+                await asyncio.sleep(0)
+                callback(event)
+
+        bus = EventBus(workers=1)
+        self.addCleanup(bus.close, 1)
+        seen: list[int] = []
+        sync = bus.subscribe("e", callback)
+        async_sub = bus.subscribe("e", AsyncCallback())
+        bus.subscribe("e", lambda e: seen.append(e.payload))
+        with contextlib.redirect_stderr(io.StringIO()) as log:
+            for i in range(4):
+                bus.publish("e", i)
+            self.assertTrue(bus.flush(2))
+        self.assertEqual(seen, list(range(4)))
+        for sub in (sync, async_sub):
+            self.assertEqual((sub.errors, sub.delivered), (3, 1))
+            self.assertEqual(sub.last_error, "CancelledError")
+        self.assertEqual(log.getvalue().count("BrokenError"), 2)
+        self.assertNotIn("private value", log.getvalue())
 
     def test_a_slow_subscriber_does_not_slow_the_publisher_or_a_fast_subscriber(self) -> None:
         entered, release, drained = threading.Event(), threading.Event(), threading.Event()

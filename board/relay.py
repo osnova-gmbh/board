@@ -1,136 +1,33 @@
-"""Signed supervisor requests. Each assistant uses its own driver identity.
-The signature authenticates the driver. Its messages never count as user consent.
+"""Moved to board/security/relay.py. This name delegates every read, write and delete to that module, so no caller or patch breaks."""
+import sys
+import importlib
+import types
+from typing import TYPE_CHECKING, Any
 
-How it works. The board keeps a relay key in its data folder (runtime/relay-key, made on first use); each driver (who relays: "via")
-has a key of its own derived from it. scripts/relay.py, which the user's assistant session runs, signs each request with
-its driver's key: HMAC-SHA256 over who relays (via), the time, a
-nonce, the method, the path and the hash of the body. The board accepts the request as the user's relay only when
-  1. the signature is right, fresh (two minutes) and has not been seen before, and
-  2. the caller is not an agent run the board started (a thread's agent, the orchestrator and its intake run: peers.py
-     names them by job object and process ancestry, whatever they carry), and the lookup worked.
-So the key alone is not enough: an agent that read the key file is still named as an agent and refused, and the board's
-command hook cards the data folder's runtime part for agent commands. A process no agent run started and that has no
-key (a stray one, a script an agent started through the shell's own services) stays a sender the board can't name.
-
-A verified supervisor may use delegated program routes (see web.AGENT_PATHS).
-Its messages carry principal supervisor:<via> and the original relay metadata.
-
-What it does not protect against. The board asks before a direct read of the runtime key. Attribution remains necessary.
-Where the board can't name callers at all (neither Windows
-nor Linux), the relay is off. Agents run under the same Windows account as the user's assistant session, so a
-file is no secret from a process that is allowed to read it: a program an agent starts outside the board's job objects
-(a scheduled task, a service, WMI, a parent-spoofing CreateProcess) can read the key and is not named as an agent. This
-is the same limit as the agent marks (board/peers.py, "Known limits"); the key makes it deliberate work instead of a
-mistake or a stray text. Nothing here is a wall against an agent set on getting round the board."""
-import hashlib
-import hmac
-import json
-import os
-import re
-import secrets
-import threading
-import time
-from .core import config
-
-VERSION = "v1"
-HEADER = "X-Board-Relay"
-MAX_AGE = 120                       # seconds a signed request stays good (either side of the board's clock)
-VIA_RE = re.compile(r"^[a-z0-9][a-z0-9-]{0,31}$")        # who relays, as the assistant names itself: "claude-desktop"
-_key: dict[str, str] = {}           # data folder -> key, read once
-_seen: dict[str, float] = {}        # nonce -> signature expiry, for the replay check
-_lock = threading.Lock()
+if TYPE_CHECKING:       # what the type checker reads
+    from .security.relay import *  # noqa: F403
 
 
-def key_file():
-    return config.DATA / "runtime" / "relay-key"
+class _Alias(types.ModuleType):
+    """Thread-safe by having no state: a thread that imports this name while another still runs it holds this very object,
+    so it can't be swapped out for the real module (sys.modules replacement would leave that thread a bare shim)."""
+
+    @property
+    def __dict__(self) -> dict[str, Any]:       # type: ignore[override]
+        """The moved module's namespace: vars(), dir(), import * and pytest's monkeypatch read the module from here."""
+        return importlib.import_module("board.security.relay").__dict__
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(importlib.import_module("board.security.relay"), name)
+
+    def __setattr__(self, name: str, value: Any) -> None:
+        if name.startswith("__"):
+            super().__setattr__(name, value)
+        else:
+            setattr(importlib.import_module("board.security.relay"), name, value)
+
+    def __delattr__(self, name: str) -> None:
+        delattr(importlib.import_module("board.security.relay"), name)
 
 
-def key() -> str:
-    """This board's relay key (kept in its data folder, so it outlives a restart): made on first use."""
-    with _lock:
-        got = _key.get(str(config.DATA))
-        if got:
-            return got
-        f = key_file()
-        try:
-            got = f.read_text(encoding="utf-8").strip()
-        except FileNotFoundError:
-            got = ""
-        except OSError:
-            got = secrets.token_hex(32)                # unreadable now: a key for this run only, never over the file
-            _key[str(config.DATA)] = got
-            return got
-        if len(got) < 32:
-            got = secrets.token_hex(32)
-            try:
-                f.parent.mkdir(parents=True, exist_ok=True)
-                try:
-                    fd = os.open(f, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)     # never readable by others, even briefly
-                except FileExistsError:                                               # empty or short: replace it
-                    fd = os.open(f, os.O_WRONLY | os.O_TRUNC, 0o600)
-                with os.fdopen(fd, "w", encoding="utf-8") as out:
-                    out.write(got)
-            except OSError:
-                pass                                   # a key that can't be kept: relays work until the next restart
-        _key[str(config.DATA)] = got
-        return got
-
-
-def driver_key(via: str) -> str:
-    """The key of one driver (one assistant session, one remote agent): derived from the board's key and its name, so
-    each driver holds a credential of its own that shows nothing of the board's key or of another driver's. A key
-    vault can hand a remote driver exactly this value; the board only ever checks a signature against it."""
-    return hmac.new(key().encode(), b"relay-driver:" + via.encode(), hashlib.sha256).hexdigest()
-
-
-def payload(via: str, ts: str, nonce: str, method: str, path: str, body: bytes) -> bytes:
-    return "\n".join([VERSION, via, ts, nonce, method.upper(), path, hashlib.sha256(body).hexdigest()]).encode()
-
-
-def sign(secret: str, via: str, method: str, path: str, body: bytes, ts: float | None = None,
-         nonce: str | None = None) -> str:
-    """The header value for a request: v1.<via>.<unix time>.<nonce>.<signature>, signed with secret, the driver's
-    own key (driver_key). (scripts/relay.py has the same few lines, so that it needs nothing of the board.)"""
-    stamp, once = str(int(ts if ts is not None else time.time())), nonce or secrets.token_hex(8)
-    sig = hmac.new(secret.encode(), payload(via, stamp, once, method, path, body), hashlib.sha256).hexdigest()
-    return f"{VERSION}.{via}.{stamp}.{once}.{sig}"
-
-
-def verify(header: str, method: str, path: str, body: bytes, now: float | None = None) -> tuple[str, str]:
-    """(via, "") when the header is a good signature for this request, else ("", why). A good one is used up: the same
-    nonce counts once."""
-    parts = (header or "").strip().split(".")
-    if len(parts) != 5 or parts[0] != VERSION:
-        return "", "not a relay signature"
-    _v, via, stamp, nonce, sig = parts
-    if not VIA_RE.fullmatch(via) or not (stamp.isascii() and stamp.isdigit() and len(stamp) <= 12)             or not re.fullmatch(r"[0-9a-f]{8,64}", nonce) or not re.fullmatch(r"[0-9a-fA-F]{64}", sig):
-        return "", "not a relay signature"             # (any other signature text would also fail the comparison below)
-    clock = now if now is not None else time.time()
-    if abs(clock - int(stamp)) > MAX_AGE:
-        return "", "the signature is out of date (check the clocks)"
-    want = hmac.new(driver_key(via).encode(), payload(via, stamp, nonce, method, path, body), hashlib.sha256).hexdigest()
-    if not hmac.compare_digest(want, sig.lower()):
-        return "", "the signature does not match this request"
-    with _lock:
-        ledger = key_file().with_name("relay-nonces.json")
-        try:
-            try:
-                saved = json.loads(ledger.read_text(encoding="utf-8"))
-            except FileNotFoundError:
-                saved = {}
-            if not isinstance(saved, dict):
-                raise ValueError("invalid nonce ledger")
-            # A future-dated signature stays valid until its signed timestamp + MAX_AGE.
-            recent = {n: expiry for n, expiry in saved.items() if expiry >= clock}
-            if nonce in recent or (nonce in _seen and _seen[nonce] >= clock):
-                return "", "this signature was used before"
-            recent[nonce] = int(stamp) + MAX_AGE
-            tmp = ledger.with_suffix(f".{secrets.token_hex(8)}.tmp")
-            with tmp.open("x", encoding="utf-8") as out:
-                json.dump(recent, out)
-            tmp.replace(ledger)
-            _seen.clear()
-            _seen.update(recent)
-        except (OSError, ValueError, TypeError):
-            return "", "cannot verify the relay nonce ledger"
-    return via, ""
+sys.modules[__name__].__class__ = _Alias

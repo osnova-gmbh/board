@@ -102,7 +102,7 @@ def record_event(tid: str, kind: str, line: str, level: str | None = None, now_s
     if tid == "ORCH":
         return False
     if respect_scope:
-        from . import multi_orch
+        from .plugins.core.orchestration import multi_orch
         # a scoped inbox keeps its own copy and mirrors the event into this box, so Base ORCH still hears it
         if multi_orch.route_event_if_scoped(tid, kind, line, level, now_s=now_s, detail=detail, batch=batch) is not None:
             return True

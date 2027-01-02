@@ -32,8 +32,7 @@ import time
 from collections.abc import Callable
 from typing import Any
 
-from . import events, fence, ghcalls, mergequeue, ownbranches, policy, rounds, startwhen, status, store, textrules, threads, waits
-from .core import config
+from . import config, events, fence, ghcalls, mergequeue, ownbranches, policy, startwhen, status, store, textrules, threads, waits
 
 REPLAY_WINDOW_S = 300
 DEFAULT_RECONCILE_MINUTES = 15
@@ -623,6 +622,7 @@ def _pr_key(repo: str, pr: int) -> str:
 
 def _thread_mentions_pr(tid: str, repo_lower: str, pr: int) -> bool:
     """True when tid's own work messages/answers mention repo#pr (excluding waitFor/startWhen dependencies). Call under store.lock."""
+    from .plugins.core.orchestration import rounds
     t = store.state["threads"].get(tid) or {}
     if t.get("startWhen"):
         return False
@@ -1206,7 +1206,7 @@ def process_event(
             unlocked = startwhen.due(now_val)
             woken_waits = waits.due(now_val)
             if owner:
-                from . import decisions
+                from .plugins.core.orchestration import decisions
                 decisions.mark_complete_if_ready(
                     owner,
                     reason=f"PR {repo}#{pr} merged",

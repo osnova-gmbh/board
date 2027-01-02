@@ -6,11 +6,10 @@ import time
 import subprocess
 from typing import Any
 from collections.abc import Callable
-from . import retries
-from . import agents, brakes, continuity, engines, limits, store, textrules
-from .core import config
-from .engines import antigravity, claude, codex, fixture_agent, oneshot, pi
-from .shapes import Message, Decision
+from .... import retries
+from .... import agents, brakes, config, continuity, engines, limits, store, textrules
+from ....engines import antigravity, claude, codex, fixture_agent, oneshot, pi
+from ....shapes import Message, Decision
 
 # The decider on Claude runs in -p mode: anything not allowed here is refused. No shell at all: even an exact
 # `git status` runs the repository's core.fsmonitor program. Its git facts come from git_facts() in the prompt.

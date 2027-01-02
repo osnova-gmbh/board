@@ -5,7 +5,7 @@ import re
 import shutil
 import uuid
 
-from ..core import config
+from .. import config
 from .base import RunContext, RunPlan
 from .registry import FATT, REGISTRY
 
