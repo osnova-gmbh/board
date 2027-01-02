@@ -40,7 +40,7 @@ def test_offline_buttons(tmp_path):
                 "cloud": False, "engine": "claude", "size": "small"})
             assert response.ok, response.text()
             state = page.request.get("/api/state").json()
-            tid = next(k for k in state["threads"] if k != "ORCH")
+            tid = next(k for k in state["threads"] if k not in ("ORCH", "SUPER"))
             row = page.locator(f'#rows tr[data-t="{tid}"]')
             for label in ("Use local main", "Defer until online / later", "Stop"):
                 expect(row.get_by_role("button", name=label, exact=True)).to_be_visible()

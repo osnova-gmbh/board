@@ -3,7 +3,7 @@
 from bisect import bisect_left
 from typing import Any
 
-from . import usage
+from . import config, usage
 
 Row = dict[str, Any]
 
@@ -19,7 +19,7 @@ def matching(runs: list[Row], filters: dict[str, list[str]]) -> list[Row]:
 def work_threads(facts: Row, lo: float, hi: float, filters: dict[str, list[str]]) -> set[str]:
     times = facts["runTimes"]
     runs = facts["runList"][bisect_left(times, lo) : bisect_left(times, hi)]
-    return {r["thread"] for r in matching(runs, filters) if r.get("kind") == "work" and r.get("thread") and r["thread"] != "ORCH"}
+    return {r["thread"] for r in matching(runs, filters) if r.get("kind") == "work" and r.get("thread") and r["thread"] not in config.ORCH_LIKE}
 
 
 def review_threads(facts: Row, lo: float, hi: float, filters: dict[str, list[str]]) -> set[str]:

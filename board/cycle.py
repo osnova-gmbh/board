@@ -5,6 +5,7 @@ from collections import Counter, defaultdict
 from itertools import groupby, pairwise
 from typing import Any
 
+from . import config
 from .measurements import DAY, Row, emit, metric, number, percentile, rate, union
 
 REASONS = ("paused", "human", "upstream", "review", "CI", "running", "idle")
@@ -20,7 +21,7 @@ def transition(state: Row) -> None:
     # Pre-index latest non-review message in ONE reverse pass for threads that might satisfy asks_user().
     need_last: set[str] = set()
     for tid, t in threads.items():
-        if tid == "ORCH" or t.get("kind") in ("review", "probe") or not t.get("created") or t.get("status") == "done":
+        if tid in config.ORCH_LIKE or t.get("kind") in ("review", "probe") or not t.get("created") or t.get("status") == "done":
             continue
         if t.get("complete") or tid in waiting or t.get("deciding") or t.get("run") == "running" or t.get("localWorktreePending"):
             continue
@@ -38,7 +39,7 @@ def transition(state: Row) -> None:
                 if len(last_by_tid) == len(need_last):
                     break
     for tid, t in threads.items():
-        if tid == "ORCH" or t.get("kind") in ("review", "probe") or not t.get("created"):
+        if tid in config.ORCH_LIKE or t.get("kind") in ("review", "probe") or not t.get("created"):
             continue
         episode = t.get("episodeId", tid)
         if t.get("status") == "done":
@@ -66,7 +67,7 @@ def transition(state: Row) -> None:
 
 
 def close(tid: str, t: Row, route: str, human: bool, actor: str = "", *, rejected: bool = False) -> None:
-    if tid == "ORCH" or t.get("kind") in ("probe", "review") or t.get("status") == "done":
+    if tid in config.ORCH_LIKE or t.get("kind") in ("probe", "review") or t.get("status") == "done":
         return
     from . import status
 
@@ -91,13 +92,13 @@ def episodes(rows: list[Row], runs: list[Row], threads: dict[str, Row]) -> list[
         return result.setdefault(ep, dict(thread=tid, episodeId=ep, states=[], progress=[], work=[], prs={}, reopened=tid != ep))
 
     for tid, t in threads.items():
-        if tid != "ORCH" and t.get("kind") not in ("review", "probe") and t.get("created"):
+        if tid not in config.ORCH_LIKE and t.get("kind") not in ("review", "probe") and t.get("created"):
             e = get(tid, t.get("episodeId", tid))
             if not e["reopened"]:
                 e["created"] = store.ts(t["created"]) or None
             e["inactive"] = t.get("status") == "done"
     for r in runs:
-        if r.get("kind") == "work" and not r.get("backfilled") and r.get("thread") and r["thread"] != "ORCH":
+        if r.get("kind") == "work" and not r.get("backfilled") and r.get("thread") and r["thread"] not in config.ORCH_LIKE:
             tid = r.get("thread") or ""
             e = get(tid, r.get("episodeId") or tid)
             e["work"].append(r)
@@ -110,7 +111,7 @@ def episodes(rows: list[Row], runs: list[Row], threads: dict[str, Row]) -> list[
                 e["mixed"] = True
     for r in rows:
         tid = r.get("thread") or ""
-        if not tid or tid == "ORCH":
+        if not tid or tid in config.ORCH_LIKE:
             continue
         e = get(tid, r.get("episodeId") or tid)
         k, at = r["metric"], r["at"]

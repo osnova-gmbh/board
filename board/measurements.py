@@ -486,7 +486,7 @@ def _cycle_episodes(bodies: list[tuple[str, Any]], events: list[Row], as_of: flo
             t["outcome"] = "rejected" if t.get("rejectedAt") else "closed" if t.get("closedAt") else "open"
     for (tid, episode), t in episodes.items():
         owner = threads[tid]
-        t["cycleKind"] = "orchestrator" if tid == "ORCH" else owner.get("kind") or "work"
+        t["cycleKind"] = "orchestrator" if tid in ("ORCH", "SUPER") else owner.get("kind") or "work"   # config.ORCH_LIKE
         t["episodeOpenedAt"] = owner.get("created") if episode == tid else next(
             (e["occurred_at"] for e in grouped.get((tid, episode), ()) if e["kind"] == "reopened"), None)
         # A current, unstarted thread can still be grouped by its explicit triage.

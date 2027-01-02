@@ -6,7 +6,7 @@ from itertools import accumulate, pairwise
 from collections import Counter
 from typing import Any
 
-from . import cycle, measurements as m, periods, stats, statsview, tokenstats, usage
+from . import config, cycle, measurements as m, periods, stats, statsview, tokenstats, usage
 from .measurements import Row
 
 
@@ -169,7 +169,7 @@ def _power_of_swarm(facts: Row, rows: list[Row], lo: float, hi: float, work: set
         str(r.get("thread")): str(r.get("kind") or "work") for r in run_list if r.get("thread")}, run_list)
 
     def is_work_tid(tid: str) -> bool:
-        if not tid or tid == "ORCH":
+        if not tid or tid in config.ORCH_LIKE:
             return False
         return thread_kind.get(tid, "work") not in ("review", "probe", "orchestrator")
 

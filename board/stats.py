@@ -432,7 +432,7 @@ def window(data: dict[str, Any], lo: float, hi: float, flt: dict[str, set[str]])
     prs_m = [p for p in data["prs"] if p["merged"] and lo <= p["merged"] < hi and keep(p["thread"])]
     swarm_prs = canon_m if canon_m else prs_m
     pr_threads = {p["thread"] for p in swarm_prs if p.get("thread")}
-    comp_threads = {c["thread"] for c in data.get("completions") or [] if lo <= c["at"] < hi and keep(c["thread"]) and c["thread"] != "ORCH"}
+    comp_threads = {c["thread"] for c in data.get("completions") or [] if lo <= c["at"] < hi and keep(c["thread"]) and c["thread"] not in config.ORCH_LIKE}
     no_pr_comp = comp_threads - pr_threads
     weight_of = lambda tid: SIZE_SCORE.get(data["sizes"].get(tid, ("small", True))[0], 1)
     # a thread whose pull request merged at any time is delivered by that merge, not again by its completion
