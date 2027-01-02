@@ -88,6 +88,47 @@ class FailingCommandReleasesReservation(unittest.TestCase):
         self.assertEqual(_in_flight(), 0)
 
 
+def _row_states() -> list[str]:
+    con = sqlite3.connect(TMP / "board.db")
+    try:
+        return [r[0] for r in con.execute("SELECT state FROM inbox WHERE op='send' ORDER BY seq")]
+    finally:
+        con.close()
+
+
+class FailureAfterQueueingReleasesReservation(unittest.TestCase):
+    def setUp(self):
+        FailingCommandReleasesReservation.setUp(self)
+
+    def test_error_after_the_message_was_queued_leaves_a_row_the_snapshot_settles(self):
+        original = web.H._command_result
+        queued = []
+
+        def queued_then_failed(handler, body, thread_id, message_text, request_id, repository, seq):
+            with store.lock:
+                t = store.state["threads"][thread_id]
+                before = dict(t)
+                msg = {"id": "q" + str(seq), "thread": thread_id, "text": message_text, "principal": "user",
+                       "at": store.now(), "state": "queued"}
+                store.record_send(repository, seq, msg, before, t, {"ok": True, "id": msg["id"]})
+                store.state["messages"].append(msg)
+            queued.append(msg)
+            raise RuntimeError("command failed after its message was queued")
+
+        web.H._command_result = queued_then_failed
+        try:
+            code, body = FailingCommandReleasesReservation.send(self, "queued-then-failed")
+        finally:
+            web.H._command_result = original
+        self.assertNotEqual(code, 200, body)
+        self.assertEqual(_in_flight(), 0)
+        self.assertEqual(_row_states()[-1], "pending")     # still accepted: its message is in the queue
+        with store.lock:
+            queued[0]["state"] = "done"                    # the message was handled
+        store.save_and_push(tids=("T5",))
+        self.assertEqual(_row_states()[-1], "settled")     # the sender's slot is free again without a restart
+
+
 class ContinuityOrderShape(unittest.TestCase):
     def setUp(self):
         self.addCleanup(setattr, continuity, "settings", continuity.settings)
