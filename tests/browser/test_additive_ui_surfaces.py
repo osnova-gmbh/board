@@ -591,6 +591,9 @@ def test_rolling_endpoints_and_xss_scheme_rejection(tmp_path):
 @pytest.mark.parametrize("width", [1440, 390])
 def test_plugin_install_draft_survives_reload_and_clears_on_install(tmp_path, width):
     """Install from disk through the real page, then check persistence after restart."""
+    # Import the plugin host only after collection, when board data is isolated.
+    from board.plugins.builtin.manifests import BUILTIN_SPECS
+
     _seed_board(tmp_path)
     source = tmp_path / "sample"
     source.mkdir()

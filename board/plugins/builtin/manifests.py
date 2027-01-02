@@ -40,6 +40,19 @@ MORNING_PR_REPORT = PluginManifest(
     source="builtin",
 )
 
+STATS = PluginManifest(
+    id="stats",
+    name="Stats",
+    version="1.0.0",
+    description="Stats metrics and scorecard service with the Morning Report tab; loads only when used",
+    default_enabled=True,
+    tick_interval_s=3600.0,
+    capabilities=("stats_metrics", "scorecard", "morning_report_tab"),
+    source="builtin",
+    tier="core",
+    ui_slots=("tab:morning-report",),
+)
+
 FLEET = PluginManifest(
     id="fleet",
     name="Fleet",
@@ -68,6 +81,7 @@ BUILTIN_SPECS: dict[str, tuple[PluginManifest, str]] = {
     AGENT_RUNTIME.id: (AGENT_RUNTIME, "agent_runtime_plugin:AgentRuntimePlugin"),
     STORAGE_MANAGER.id: (STORAGE_MANAGER, "storage_manager:StorageManagerPlugin"),
     MORNING_PR_REPORT.id: (MORNING_PR_REPORT, "morning_report:MorningReportPlugin"),
+    STATS.id: (STATS, "stats:StatsPlugin"),
     FLEET.id: (FLEET, "fleet:FleetPlugin"),
     HISTORY.id: (HISTORY, "history:HistoryPlugin"),
 }
@@ -113,6 +127,17 @@ MORNING_PR_REPORT_SPEC: dict[str, object] = {
          "params": [{"name": "item_id", "type": "str", "required": True, "help": "the report item"},
                     {"name": "action", "type": "str", "required": True,
                      "choices": ["merge", "retry", "close", "snooze"], "help": "what to do"}]},
+    ],
+}
+
+STATS_SPEC: dict[str, object] = {
+    "name": STATS.id,
+    "summary": STATS.description,
+    "operations": [
+        {"name": "metrics", "summary": "read the latest stats snapshot", "readOnly": True,
+         "params": [{"name": "period", "type": "str", "choices": ["day", "week", "month"]}]},
+        {"name": "morning_report_tab", "summary": "read the saved report with metrics", "readOnly": True,
+         "params": [{"name": "tag", "type": "str"}, {"name": "period", "type": "str", "choices": ["day", "week", "month"]}]},
     ],
 }
 
@@ -163,5 +188,6 @@ BUILTIN_DESCRIBE: dict[str, dict[str, object]] = {
     STORAGE_MANAGER.id: STORAGE_MANAGER_SPEC,
     MORNING_PR_REPORT.id: MORNING_PR_REPORT_SPEC,
     FLEET.id: FLEET_SPEC,
+    STATS.id: STATS_SPEC,
     HISTORY.id: HISTORY_SPEC,
 }

@@ -518,7 +518,6 @@ def main() -> None:
     with store.lock:
         runs.refresh_local_running()
         payload.feed.update(store.state)
-    threading.Thread(target=web.warm_stats, daemon=True, name="warm-stats").start()
     print(f"the board: http://127.0.0.1:{config.PORT}", flush=True)
     if not store.CANARY:
         store.start_writer()
