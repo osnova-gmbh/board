@@ -136,6 +136,15 @@ class Launch(unittest.TestCase):
         self.assertTrue({"Edit", "MultiEdit", "Write", "NotebookEdit", "WebFetch", "WebSearch"} <= set(review))
         self.assertFalse({"WebFetch", "WebSearch"} & set(web))
 
+    def test_review_runs_claude_in_plan_mode_it_cannot_leave_so_bash_cannot_write(self):
+        with settings({}):
+            review = agents.claude_args("T1", self.thread(capability_profile="review"), "x", "r1", resume=False)
+            code = agents.claude_args("T1", self.thread(capability_profile="code"), "x", "r1", resume=False)
+        self.assertEqual(flag(review, "--permission-mode"), "plan")
+        self.assertIn("ExitPlanMode", flag(review, "--disallowedTools").split(","))
+        self.assertNotEqual(flag(code, "--permission-mode"), "plan")
+        self.assertNotIn("ExitPlanMode", flag(code, "--disallowedTools").split(","))
+
     def test_the_orchestrators_launch_and_old_callers_stay_as_they_were(self):
         with settings(CATALOG):
             args = agents.claude_args("ORCH", {"id": "ORCH", "cwd": str(TMP)}, "x", "r1", resume=False)

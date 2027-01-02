@@ -306,8 +306,12 @@ class Claude:
             t["runModel"], t["runEffort"], t["runNotes"] = model, effort, notes
         args += ["--model", model, "--effort", effort]
         args += compaction.claude_cli_args(t)
+        # a read-only thread (the review capability profile, plan mode, a probe in its parent's folder) runs in plan
+        # mode and can't leave it, as Codex runs it read-only and Pi without a shell: blocking the edit tools alone
+        # would leave Bash free to change the repository
+        read_only = tid != "ORCH" and agents.read_only(t)
         args += ["--output-format", "stream-json", "--verbose",
-                 "--permission-mode", agents.thread_mode(t), "--permission-prompts", "host",
+                 "--permission-mode", "plan" if read_only else agents.thread_mode(t), "--permission-prompts", "host",
                  "--permission-prompt-tool", "mcp__board__approve", "--mcp-config", agents.mcp_config(tid, run_id, t=t),
                  "--append-system-prompt-file", agents.system_file(tid, t, run_id)]
         profiled = capabilities.enforced(tid, t)
@@ -327,8 +331,8 @@ class Claude:
             no_tools += [x for x in capabilities.disallowed_tools_for(capabilities.profile_of(t)) if x not in no_tools]
         if t.get("kind") == "probe":
             args += ["--max-budget-usd", f"{config.PROBE_COST_CAP:.2f}"]    # the probe's cost cap, held by the CLI itself
-            if not t.get("probeScratch"):                            # in the parent's folder a probe only reads:
-                no_tools += ["Edit", "MultiEdit", "Write", "NotebookEdit", "ExitPlanMode"]   # plan mode, and it can't leave it
+        if read_only:
+            no_tools += ["Edit", "MultiEdit", "Write", "NotebookEdit", "ExitPlanMode"]   # plan mode, and it can't leave it
         args += ["--disallowedTools", ",".join(dict.fromkeys(no_tools))]
         return args
 
