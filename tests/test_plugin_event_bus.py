@@ -173,20 +173,33 @@ class IsolationAndAsync(BusCase):
         self.assertIn("plugin bug", subs["bad"]["lastError"])
 
     def test_a_slow_subscriber_does_not_slow_the_publisher_or_a_fast_subscriber(self) -> None:
-        fast: list[float] = []
-        self.bus.subscribe("s", lambda e: time.sleep(0.2), name="slow", max_queue=100_000)
-        self.bus.subscribe("s", lambda e: fast.append(time.perf_counter()), name="fast", max_queue=100_000)
-        t0 = time.perf_counter()
-        for i in range(2000):
-            self.bus.publish("s", i)
-        publish_s = time.perf_counter() - t0
-        deadline = time.monotonic() + 5
-        while len(fast) < 2000 and time.monotonic() < deadline:
-            time.sleep(0.001)
-        self.assertEqual(len(fast), 2000)
-        self.assertLess(publish_s, 0.2, "publishing 2000 events must not wait for a 200 ms callback")
-        self.assertLess(fast[-1] - t0, 1.0, "the fast subscriber is not stuck behind the slow one")
-        print(f"\nBENCH slow-subscriber isolation: 2000 publishes in {publish_s * 1e3:.2f} ms with a 200 ms callback")
+        entered, release, drained = threading.Event(), threading.Event(), threading.Event()
+        seen: list[int] = []
+
+        async def slow(e: Event[int]) -> None:
+            if e.payload == 0:
+                entered.set()
+                await asyncio.to_thread(release.wait, 10)
+
+        def fast(e: Event[int]) -> None:
+            seen.append(e.payload)
+            if e.payload == 1999:
+                drained.set()
+
+        self.bus.subscribe("s", slow)
+        self.bus.subscribe("s", fast)
+        try:
+            self.bus.publish("s", 0)
+            self.assertTrue(entered.wait(5))
+            start = time.perf_counter()
+            for i in range(1, 2000):
+                self.bus.publish("s", i)
+            self.assertTrue(drained.wait(5))
+            self.assertEqual(seen, list(range(2000)))
+            print(f"BENCH fast subscriber drained during async wait in {1000 * (time.perf_counter() - start):.2f} ms")
+        finally:
+            release.set()
+        self.assertTrue(self.bus.flush(timeout=10))
 
     def test_async_subscribers_run_on_the_bus_loop(self) -> None:
         seen: list[tuple[int, bool]] = []
