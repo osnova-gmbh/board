@@ -113,7 +113,7 @@
     <!-- fleet canvas: Option A tiles and collapsible orchestrator columns (static/board.js, "fleet canvas") -->
     <section class="fleet-canvas" id="fleet-canvas" hidden aria-label="fleet canvas"></section>
     <!-- stats: threads per day, their size, the decisions that reached the user, in place of the table (static/board.js, "stats") -->
-    <section class="dash" id="dash" data-tab="overview" hidden aria-label="stats"><div class="dash-body" id="dash-body" aria-live="polite" role="tabpanel"></div>
+    <section class="dash" id="dash" data-tab="overview" hidden aria-label="stats"><div class="dash-body pf" id="pf-performance" data-stab="performance" role="tabpanel" aria-live="polite"></div><div class="dash-body pf" id="pf-latency" data-stab="latency" role="tabpanel" aria-live="polite"></div><div class="dash-body" id="dash-body" aria-live="polite" role="tabpanel"></div>
       <!-- the morning report tab: the two-layer executive report in place (static/board.js, "morning report") -->
       <div class="dash-morning mr" id="dash-morning" role="tabpanel" aria-labelledby="stab-morning" hidden>
         <div class="mr-head"><p class="who-sum" id="mr-sum">loading the report…</p><button type="button" class="button mr-refresh" id="mr-refresh" title="make a fresh report now">refresh</button></div>
