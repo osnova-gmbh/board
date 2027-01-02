@@ -1,0 +1,140 @@
+"""Static manifests of Board's built-in plugins.
+
+The lazy registry (``board.plugins.registry``) lists, toggles and schedules a built-in plugin from its manifest alone;
+the plugin's own module (and everything it imports: storage scanners, the morning report, ...) is imported the first time
+the plugin is started, viewed, ticked or asked for an action. The plugin classes read their manifest from here, so the
+two never drift apart.
+"""
+from __future__ import annotations
+
+from ..host import PluginManifest
+
+STORAGE_MANAGER = PluginManifest(
+    id="storage-manager",
+    name="Storage Manager",
+    version="0.1.0",
+    description=(
+        "Watches free-space trends (growth over size), runs bounded disk-pressure guards, and exposes "
+        "safe storage cleanup and housekeeping jobs through one card."
+    ),
+    default_enabled=False,
+    tick_interval_s=60.0,
+    capabilities=("storage", "growth-watch", "housekeeping", "cards", "events"),
+    source="builtin",
+)
+
+MORNING_PR_REPORT = PluginManifest(
+    id="morning-pr-report",
+    name="Morning PR Report",
+    version="1.0.0",
+    description="Daily morning PR management report with project-tag grouping and quick decision actions",
+    default_enabled=True,
+    tick_interval_s=300.0,
+    capabilities=("morning_report", "pr_management"),
+    source="builtin",
+)
+
+STATS = PluginManifest(
+    id="stats",
+    name="Stats",
+    version="1.0.0",
+    description="Stats metrics and scorecard service with the Morning Report tab; loads only when used",
+    default_enabled=True,
+    tick_interval_s=3600.0,
+    capabilities=("stats_metrics", "scorecard", "morning_report_tab"),
+    source="builtin",
+    tier="core",
+    ui_slots=("tab:morning-report",),
+)
+
+FLEET = PluginManifest(
+    id="fleet",
+    name="Fleet",
+    version="1.0.0",
+    description="Federation of boards and VPS fleet provisioning, loaded only when federation or autoscale is on",
+    default_enabled=True,
+    tick_interval_s=60.0,
+    capabilities=("federation", "fleet_provisioning"),
+    source="builtin",
+)
+
+# id -> (manifest, "module:attr" relative to board.plugins.builtin): the registry's lazy import targets.
+BUILTIN_SPECS: dict[str, tuple[PluginManifest, str]] = {
+    STORAGE_MANAGER.id: (STORAGE_MANAGER, "storage_manager:StorageManagerPlugin"),
+    MORNING_PR_REPORT.id: (MORNING_PR_REPORT, "morning_report:MorningReportPlugin"),
+    STATS.id: (STATS, "stats:StatsPlugin"),
+    FLEET.id: (FLEET, "fleet:FleetPlugin"),
+}
+
+
+# Self-describing operation specs (``describe()``), read by the dynamic CLI (board/plugins/cli.py) without importing
+# the plugin: the CLI builds its subcommands from these and loads the plugin only to run one.
+_PRESSURE = {"name": "pressure", "type": "str", "choices": ["ok", "warn", "critical"],
+             "help": "pretend this disk pressure (testing the guards)"}
+_CATEGORIES = {"name": "categories", "type": "list", "help": "storage categories to include (default: all)"}
+
+STORAGE_MANAGER_SPEC: dict[str, object] = {
+    "name": STORAGE_MANAGER.id,
+    "summary": STORAGE_MANAGER.description,
+    "operations": [
+        {"name": "sample", "summary": "take one free-space sample now", "readOnly": False, "params": []},
+        {"name": "inventory", "summary": "what takes disk space, by category", "readOnly": True,
+         "params": [_CATEGORIES, _PRESSURE]},
+        {"name": "cleanup", "summary": "prune safe-to-delete storage (dry run unless --no-dry-run)", "readOnly": False,
+         "params": [{"name": "dry_run", "type": "bool", "default": True, "help": "only list what would go"},
+                    _CATEGORIES, _PRESSURE]},
+        {"name": "housekeeping_view", "summary": "the housekeeping jobs and their last runs", "readOnly": True,
+         "params": []},
+        {"name": "housekeeping_run", "summary": "run one housekeeping job (dry run unless --no-dry)", "readOnly": False,
+         "params": [{"name": "job", "type": "str", "required": True, "help": "the job's name"},
+                    {"name": "dry", "type": "bool", "default": True, "help": "only list what it would do"}]},
+    ],
+}
+
+MORNING_PR_REPORT_SPEC: dict[str, object] = {
+    "name": MORNING_PR_REPORT.id,
+    "summary": MORNING_PR_REPORT.description,
+    "operations": [
+        {"name": "generate", "summary": "make the morning PR report now", "readOnly": False,
+         "params": [{"name": "repos", "type": "list", "help": "owner/name repositories (default: the board's)"},
+                    {"name": "window_hours", "type": "float", "help": "look back this many hours (1..744)"},
+                    {"name": "include_github", "type": "bool", "help": "ask GitHub for PR states"},
+                    {"name": "tag", "type": "str", "help": "only this project tag"}]},
+        {"name": "latest", "summary": "the latest report", "readOnly": True,
+         "params": [{"name": "tag", "type": "str", "help": "only this project tag"},
+                    {"name": "refresh", "type": "bool", "default": False, "help": "refresh live states first"}]},
+        {"name": "action", "summary": "act on one report item (merge, retry, close, snooze)", "readOnly": False,
+         "params": [{"name": "item_id", "type": "str", "required": True, "help": "the report item"},
+                    {"name": "action", "type": "str", "required": True,
+                     "choices": ["merge", "retry", "close", "snooze"], "help": "what to do"}]},
+    ],
+}
+
+STATS_SPEC: dict[str, object] = {
+    "name": STATS.id,
+    "summary": STATS.description,
+    "operations": [
+        {"name": "metrics", "summary": "read the latest stats snapshot", "readOnly": True,
+         "params": [{"name": "period", "type": "str", "choices": ["day", "week", "month"]}]},
+        {"name": "morning_report_tab", "summary": "read the saved report with metrics", "readOnly": True,
+         "params": [{"name": "tag", "type": "str"}, {"name": "period", "type": "str", "choices": ["day", "week", "month"]}]},
+    ],
+}
+
+FLEET_SPEC: dict[str, object] = {
+    "name": FLEET.id,
+    "summary": FLEET.description,
+    "operations": [
+        {"name": "status", "summary": "what of the fleet runs now (loads nothing)", "readOnly": True, "params": []},
+        {"name": "restart_federation", "summary": "apply a changed federation.mode now", "readOnly": False,
+         "params": []},
+        {"name": "nodes", "summary": "the federated boards this master sees", "readOnly": True, "params": []},
+    ],
+}
+
+BUILTIN_DESCRIBE: dict[str, dict[str, object]] = {
+    STORAGE_MANAGER.id: STORAGE_MANAGER_SPEC,
+    MORNING_PR_REPORT.id: MORNING_PR_REPORT_SPEC,
+    FLEET.id: FLEET_SPEC,
+    STATS.id: STATS_SPEC,
+}

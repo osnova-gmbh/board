@@ -15,15 +15,7 @@ and the thread itself is not overflowed again for HOLD_SECS: it waits on its clo
 A thread whose run is going, or that started its task, is never moved, and none goes to an engine the user's continuity
 order leaves out.
 
-Where a full Claude cloud sends a thread is the priority "claude:cloud -> claude:local -> codex" (`order`): the local
-Claude CLI on this host comes before Codex when it is installed, signed in, its account is not out, and the host has
-headroom (fewer local runs going than the local cap, free memory over its floor). Codex is the third choice, taken when
-the local step is not ready. A thread that moved to local Claude is a local thread from then on.
-
-board-settings.json "cloud_overflow": {"enabled": true, "at": 25, "order": ["claude:cloud", "claude:local", "codex"]}
-(false or {"enabled": false} turns it off; leaving "claude:local" out of the order keeps the Codex-only overflow)."""
-import os
-import pathlib
+board-settings.json "cloud_overflow": {"enabled": true, "at": 25}  (false or {"enabled": false} turns it off)."""
 import re
 import time
 from typing import Any
@@ -37,10 +29,6 @@ BUSY = re.compile(r"(?i)too many tasks")
 BUSY_KIND = "busy"              # msg["account"] of a run Claude's cloud refused as full: no failure of the engine
 OTHER = {CLAUDE: CODEX, CODEX: CLAUDE}      # only the two subscription clouds: never Pi, never this PC
 CODEX_OUT = ("limit", "quota", "auth", "capacity")
-LOCAL = "claude:local"
-STEPS = ("claude:cloud", LOCAL, CODEX)
-ORDER = STEPS                   # default priority; the first step is the cloud the thread is on
-LOCAL_SPARE = 1                 # local slots always left free on this host for the board's other work
 
 
 def settings() -> dict[str, Any]:
@@ -57,48 +45,6 @@ def enabled() -> bool:
 def at() -> int:
     n = settings().get("at", AT)
     return n if type(n) is int and n > 0 else AT
-
-
-def order() -> list[str]:
-    """The overflow priority from the settings: known steps only, each once, Claude cloud always first."""
-    raw = settings().get("order", ORDER)
-    if not isinstance(raw, (list, tuple)):
-        return list(ORDER)
-    rest = [x for x in raw if x in STEPS and x != STEPS[0]]
-    return [STEPS[0], *dict.fromkeys(rest)]
-
-
-def _signed_in() -> bool:
-    """The local Claude CLI has credentials to use (an API key, an OAuth token or its login file)."""
-    if os.environ.get("ANTHROPIC_API_KEY") or os.environ.get("CLAUDE_CODE_OAUTH_TOKEN"):
-        return True
-    home = os.environ.get("CLAUDE_CONFIG_DIR") or str(pathlib.Path.home() / ".claude")
-    return (pathlib.Path(home) / ".credentials.json").is_file()
-
-
-def local_ready(but: str = "") -> bool:
-    """A local Claude run may take a thread of a full Claude cloud now: the CLI is installed and signed in, the Claude
-    account is not out, and this host has headroom (a free local slot beyond LOCAL_SPARE, free memory over its floor).
-    Never blocks: reads files and /proc. Takes the lock itself, only to read state."""
-    from . import agents, continuity, runs
-    if LOCAL not in order() or agents.engine_missing(CLAUDE) or not _signed_in():
-        return False
-    with store.lock:
-        if continuity.is_out(CLAUDE):
-            return False
-        n, cap = runs.local_running(but=but), runs.local_cap()
-    return n < cap - LOCAL_SPARE and not runs.memory_short()
-
-
-def next_step(t: dict[str, Any], codex_ready: bool, local_ok: bool, repo: str = "", blocked: bool = False) -> str:
-    """Where a Claude cloud thread goes when its cloud is full: "claude:local", "codex" or "" (nowhere: it waits).
-    Follows `order`; a step that is not ready is skipped, so Codex is taken only when local Claude is not."""
-    for step in order()[1:]:
-        if step == LOCAL and local_ok:
-            return step
-        if step == CODEX and codex_ready and not blocked:
-            return step
-    return ""
 
 
 def _blocked() -> dict[str, Any]:
@@ -166,13 +112,12 @@ def allowed(tid: str, t: dict[str, Any]) -> bool:
     repo = repo_of(t)
     with store.lock:
         blocked = repo_blocked(repo)
-    return bool(next_step(t, cloud.available(CODEX), local_ready(but=tid), repo, blocked))
+    return not blocked and cloud.available(CODEX)
 
 
 def _move(tid: str, t: dict[str, Any], to: str, why: str, msg: dict[str, Any] | None, requeue: bool,
-          before: dict[str, Any] | None = None, local: bool = False) -> dict[str, Any]:
-    """The thread goes to the other cloud (or, with `local`, to the local Claude CLI on this host) with the whole
-    hand-over. Under the lock."""
+          before: dict[str, Any] | None = None) -> dict[str, Any]:
+    """The thread goes to the other cloud with the whole hand-over. Under the lock."""
     from . import continuity            # (continuity imports cloud, which this module imports)
     if before is not None:
         for k in ("done", "left"):
@@ -185,14 +130,11 @@ def _move(tid: str, t: dict[str, Any], to: str, why: str, msg: dict[str, Any] | 
     continuity.keep_named(t)
     for k in cloud.KEYS:
         t.pop(k, None)                   # the other cloud's session is new: its first run gets cloud.handover too
-    if local:
-        t.pop("cloudProvider", None)     # a local thread: the cloud keys are gone above, its engine is Claude's CLI
-    else:
-        t.update(cloud=True, cloudProvider=to)
+    t.update(cloud=True, cloudProvider=to)
     t.pop(continuity.SIDS.get(to, ""), None)
     t["engine"], t["model"], t["run"] = to, continuity._cloud_default_model(tid, t, to), "idle"
-    t["handoverNote"] = continuity.handover_note(tid, t, frm, to, why, "", branch, from_cloud=True, to_cloud=not local)
-    rec = {"from": frm, "to": LOCAL if local else to, "why": why, "at": store.now(), **({"msg": msg.get("id")} if msg else {}),
+    t["handoverNote"] = continuity.handover_note(tid, t, frm, to, why, "", branch, from_cloud=True, to_cloud=True)
+    rec = {"from": frm, "to": to, "why": why, "at": store.now(), **({"msg": msg.get("id")} if msg else {}),
            **({"branch": branch} if branch else {})}
     t["overflows"] = [*(t.get("overflows") or [])[-9:], rec]
     t.pop("slotWait", None)
@@ -208,9 +150,9 @@ def _move(tid: str, t: dict[str, Any], to: str, why: str, msg: dict[str, Any] | 
             msg.pop(key, None)
         msg.update(state="queued", now=True, overflowFrom=frm)
         t["needs"] = ""
-    t["now"] = f"moved to {'local claude' if local else to + ' cloud'}: {why}"
-    store.log_decision({"thread": tid, "decision": "cloud-overflow", "from": frm, "to": LOCAL if local else to, "source": "rule",
-                        **({"branch": branch} if branch else {}), "reason": f"{frm} cloud: {why}; it goes on " + ("as a local claude run" if local else f"on {to} cloud"),
+    t["now"] = f"moved to {to} cloud: {why}"
+    store.log_decision({"thread": tid, "decision": "cloud-overflow", "from": frm, "to": to, "source": "rule",
+                        **({"branch": branch} if branch else {}), "reason": f"{frm} cloud: {why}; it goes on on {to} cloud",
                         **({"inputs": {"run": msg.get("id")}} if msg else {})})
     return rec
 
@@ -226,17 +168,15 @@ def before_start(tid: str, msg: dict[str, Any]) -> bool:
         snap = dict(t)
     own = repo_of(snap)                                            # (git and the CLI check: outside the lock)
     ready = cloud.available(CODEX)
-    local_ok = local_ready(but=tid)
     with store.lock:
         t = store.state["threads"].get(tid)
-        if not t or not eligible(tid, t) or cloud.provider(t) != CLAUDE or cloud.session(t):
+        if (not ready or not t or not eligible(tid, t) or cloud.provider(t) != CLAUDE or cloud.session(t)
+                or repo_blocked(own)):
             return False
-        step = next_step(t, ready, local_ok, own, repo_blocked(own))
         n = running(CLAUDE, but=tid)
-        if not step or n < at():
+        if n < at():
             return False
-        _move(tid, t, CLAUDE if step == LOCAL else CODEX, f"Claude's cloud is full ({n} tasks running)", msg,
-              requeue=False, local=step == LOCAL)
+        _move(tid, t, CODEX, f"Claude's cloud is full ({n} tasks running)", msg, requeue=False)
     return True
 
 
@@ -260,8 +200,7 @@ def retire_failed_launch(tid: str, t: dict[str, Any], final: str | None) -> bool
 
 
 def after_run(tid: str, t: dict[str, Any], msg: dict[str, Any], final: str | None, errored: bool, repo: str = "",
-              available_cloud: frozenset[str] | set[str] | None = None, before: dict[str, Any] | None = None,
-              local_ok: bool = False) -> bool:
+              available_cloud: frozenset[str] | set[str] | None = None, before: dict[str, Any] | None = None) -> bool:
     """A cloud run that ended because its cloud refused the launch (Claude busy, Codex unreachable or out): the thread
     and the same message go to the other cloud (True). Under the lock; `repo` (repo_of) and `available_cloud` are read
     outside it. `before`: the thread as it was before the refused run was read; where it stood (done, left) is kept
@@ -271,18 +210,14 @@ def after_run(tid: str, t: dict[str, Any], msg: dict[str, Any], final: str | Non
     frm = cloud.provider(t)
     to = OTHER[frm]
     ready = (to in available_cloud) if available_cloud is not None else cloud.available(to)
-    text = " ".join(str(final or "").split())
-    if frm == CLAUDE:
-        if not busy_refusal(t, text):
-            return False
-        step = next_step(t, ready, local_ok, repo, repo_blocked(repo))
-        if not step:
-            return False
-        _move(tid, t, CLAUDE if step == LOCAL else CODEX, "Claude's cloud refused it: too many tasks at once", msg,
-              requeue=True, before=before, local=step == LOCAL)
-        return True
     if not ready:
         return False
+    text = " ".join(str(final or "").split())
+    if frm == CLAUDE:
+        if not busy_refusal(t, text) or repo_blocked(repo):
+            return False
+        _move(tid, t, CODEX, "Claude's cloud refused it: too many tasks at once", msg, requeue=True, before=before)
+        return True
     if not overflowed_to_codex(t):
         return False                     # a thread that is on Codex cloud by itself: the user's continuity order decides
     out = msg.get("account") in CODEX_OUT or bool(msg.get("limit"))

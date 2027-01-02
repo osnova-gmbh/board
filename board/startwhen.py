@@ -434,6 +434,8 @@ def refusal(t: dict[str, Any] | None, source: str) -> str:
     sw = waiting(t)
     if not t or not sw:
         return "it doesn't wait to start (it has started, or was discarded)"
+    if isinstance(t.get("dagHold"), dict):
+        return "its DAG is still being dispatched (board/dag_dispatch.py releases it once the whole DAG is made)"
     if source != "user" and not source.startswith("supervisor:") and _unapproved_followup(t, sw):
         return followups.START_APPROVAL
     if t.get("id") in store.procs or t.get("run") == "running":

@@ -2058,7 +2058,6 @@ def _read_run(
     wip_proof = quota.verify_wip(tid, t_snap, final or "") if isinstance(red_pending, dict) and red_pending.get("msg") == msg.get("id") \
         else None
     overflow_repo = cloudoverflow.repo_of(t_snap) if need_cloud_probe else ""      # (git: outside the lock)
-    overflow_local = need_cloud_probe and errored and cloudoverflow.local_ready(but=tid)   # (CLI, auth, memory: outside the lock)
     if errored and cloud_run and not paused:
         cloudoverflow.retire_failed_launch(tid, t_snap, final)     # an overflowed Codex launch that never reached Codex
     cloud_wait = cloudturns.reason(tid, t_snap) if cloud_run else ""
@@ -2341,8 +2340,7 @@ def _read_run(
             "until": limits.until(msg.get("limit"), engine=eng)}, available_cloud=cloud_ready))
         if not closed and not moved and current and not skip_recovery and not t.get("handoff") and t.get("cloud"):
             # its cloud refused the launch (Claude full, Codex unreachable or out): the other cloud takes it over
-            moved = cloudoverflow.after_run(tid, t, msg, final, errored, overflow_repo, available_cloud=cloud_ready, before=t_snap,
-                                           local_ok=overflow_local)
+            moved = cloudoverflow.after_run(tid, t, msg, final, errored, overflow_repo, available_cloud=cloud_ready, before=t_snap)
         if not skip_recovery and not closed and not moved and t.get("kind") == "review" and not t.get("reviewDone"):
             # a review that ended without a verdict because its engine failed starts again on another engine (Claude
             # first), whether or not continuity is on; the engine is out for reviews until its reset

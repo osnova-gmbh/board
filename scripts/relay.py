@@ -22,9 +22,6 @@ Options: --via NAME (who relays, as the log and the page show it; default claude
 BOARD_PORT or 7820), --data FOLDER (default env BOARD_DATA or the board's data folder next to this script).
 The path may be given as /api/x or api/x. Git Bash rewrites a leading-slash argument into a Windows path; that form
 is recognised too, or set MSYS_NO_PATHCONV=1. A body read from standard input is read as UTF-8.
-A new thread (/api/threads/new) the board judges too big, or to bundle several deliverables, is answered with HTTP 409 and
-a challenge (challenge_id, reason, proposed_splits): split the brief into smaller threads, or post it again with
-"confirm_bundled": true. The challenge prints as a notice and the exit code is 3.
 Prints the board's answer; the exit code is 0 for a 2xx answer."""
 import argparse
 import hashlib
@@ -69,23 +66,6 @@ def api_path(path: str) -> str:
 def read_stdin() -> str:
     """Standard input as UTF-8, whatever the console's code page: a body with umlauts arrives unchanged."""
     return sys.stdin.buffer.read().decode("utf-8-sig")
-
-
-def challenge_notice(raw: str) -> str:
-    """The readable notice for a scope challenge (HTTP 409 with needs_confirmation), or "" for any other answer."""
-    try:
-        data = json.loads(raw)
-    except ValueError:
-        return ""
-    if not isinstance(data, dict) or data.get("needs_confirmation") is not True:
-        return ""
-    splits = [str(x) for x in data.get("proposed_splits") or []]
-    lines = ["NEEDS CONFIRMATION: the thread was not created.", f"Why: {data.get('reason', '')}",
-             f"Challenge: {data.get('challenge_id', '')}"]
-    if splits:
-        lines += ["Proposed splits (one thread each):", *[f"  {i}. {x}" for i, x in enumerate(splits, 1)]]
-    lines.append(str(data.get("prompt") or 'Split it, or post it again with "confirm_bundled": true.'))
-    return "\n".join(lines)
 
 
 def main(argv: list[str]) -> int:
@@ -172,10 +152,8 @@ def main(argv: list[str]) -> int:
             print(r.read().decode("utf-8", "replace"))
             return 0
     except urllib.error.HTTPError as e:
-        text = e.read().decode("utf-8", "replace")
-        notice = challenge_notice(text) if e.code == 409 else ""
-        print(notice or f"HTTP {e.code}: {text}", file=sys.stderr)
-        return 3 if notice else 1
+        print(f"HTTP {e.code}: {e.read().decode('utf-8', 'replace')}", file=sys.stderr)
+        return 1
     except OSError as e:
         print(f"the board does not answer on port {a.port}: {e}", file=sys.stderr)
         return 1

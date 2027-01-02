@@ -22,19 +22,13 @@ from typing import Any
 from unittest import mock
 
 TMP = pathlib.Path(tempfile.mkdtemp(prefix="board-cogit-bridge-"))
-os.environ["BOARD_DATA"] = str(TMP / "data")
-os.environ["BOARD_SETTINGS"] = str(TMP / "board-settings.json")
+os.environ.setdefault("BOARD_DATA", str(TMP / "data"))
+os.environ.setdefault("BOARD_SETTINGS", str(TMP / "board-settings.json"))
 os.environ.setdefault("BOARD_DOTENV", "0")
 (TMP / "data").mkdir(parents=True, exist_ok=True)
 HERE = pathlib.Path(__file__).resolve().parent.parent
 if str(HERE) not in sys.path:
     sys.path.insert(0, str(HERE))
-
-# conftest restores each file's collection snapshot. Keep the HTTP handler and
-# its lazy plugin imports in the same registry, with the same PluginManifest class.
-for name in list(sys.modules):
-    if name == "board" or name.startswith("board."):
-        del sys.modules[name]
 
 from board import cogit_plugins, config, events, fleet_secrets, plugins, web
 

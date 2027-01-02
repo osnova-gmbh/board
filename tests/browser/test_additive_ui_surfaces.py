@@ -221,7 +221,7 @@ def test_additive_ui_surfaces_live_desktop_and_mobile(tmp_path):
         expect(page.locator("#panel-meta")).to_be_visible(timeout=20000)
 
         # Defect 7: welcome card uses inline editorial SVGs, zero high-codepoint emojis.
-        welcome = page.locator("#conv .screen.welcome")
+        welcome = page.locator(".screen.welcome")
         expect(welcome).to_be_visible()
         welcome_text = welcome.inner_text()
         assert "welcome to T42" in welcome_text
@@ -325,14 +325,15 @@ def test_additive_ui_surfaces_live_desktop_and_mobile(tmp_path):
 
         # Surface 1: Settings -> Plugins tab (list, toggle, reload).
         page.locator("#menu-btn").click()
+        page.get_by_role("menuitem", name="Settings", exact=True).click()
         expect(page.locator("#who")).to_be_visible()
         # Surface 2a: Limits & Safety has Compaction telemetry + Supervisor Handover card.
-        page.locator('#who [data-settings-tab="engines"]').click()
+        page.locator('#who [data-settings-tab="Limits & Safety"]').click()
         expect(page.locator("#settings-limits [data-compaction-telemetry]")).to_be_visible()
         expect(page.locator("#settings-limits [data-supervisor-handover]")).to_be_visible()
 
         with page.expect_response(lambda r: r.url.endswith("/api/plugins") and r.ok):
-            page.locator('#who [data-settings-tab="plugins"]').click()
+            page.locator('#who [data-settings-tab="Plugins"]').click()
         plugins_panel = page.locator("#settings-plugins")
         expect(plugins_panel).to_be_visible()
         expect(plugins_panel.locator('[data-plugin-id="storage-manager"]')).to_be_visible()
@@ -345,12 +346,11 @@ def test_additive_ui_surfaces_live_desktop_and_mobile(tmp_path):
             plugins_panel.locator("#plugins-reload").click()
         expect(plugins_panel.locator("#plugins-status")).to_contain_text("Reloaded plugins")
         page.screenshot(path=OUT / "phase-b-plugins-desktop-1440.png", animations="disabled")
-        page.locator("#menu-btn").click()
+        page.locator("#who-x").click()
 
         # Surface 2b: Stats view compaction telemetry + Supervisor Handover card + desktop 0px overflow.
         with page.expect_response(lambda r: r.url.split("?", 1)[0].endswith("/api/quota") and r.ok):
             page.locator("#dash-open").click()
-        page.locator(".stats-tabs").get_by_role("tab", name="latency").click()
         expect(page.locator('[data-cy="compaction"]')).to_be_visible(timeout=20000)
         expect(page.locator("#dash-handover [data-supervisor-handover]")).to_be_visible()
         assert page.evaluate("document.documentElement.scrollWidth <= window.innerWidth"), (
@@ -396,19 +396,19 @@ def test_additive_ui_surfaces_live_desktop_and_mobile(tmp_path):
 
         # Mobile Settings tabs: all 5 tabs fit within 390px viewport width.
         mpage.locator("#menu-btn").click()
+        mpage.get_by_role("menuitem", name="Settings", exact=True).click()
         expect(mpage.locator("#who")).to_be_visible()
         for tab_btn in mpage.locator("#who .settings-tabs button").all():
             rect = tab_btn.bounding_box()
             assert rect and rect["x"] >= 0 and rect["x"] + rect["width"] <= 390, rect
-        mpage.locator('#who [data-settings-tab="plugins"]').click()
+        mpage.locator('#who [data-settings-tab="Plugins"]').click()
         expect(mpage.locator('#settings-plugins [data-plugin-id="storage-manager"]')).to_be_visible()
         mpage.screenshot(path=OUT / "phase-b-mobile-plugins-390.png", animations="disabled")
-        mpage.locator("#menu-btn").click()
+        mpage.locator("#who-x").click()
 
         # Defect 5: Mobile 390x844 Quota table readability inside .sc-scroll with 0px page overflow.
         with mpage.expect_response(lambda r: r.url.split("?", 1)[0].endswith("/api/quota") and r.ok):
             mpage.locator("#dash-open").click()
-        mpage.locator(".stats-tabs").get_by_role("tab", name="latency").click()
         quota_sec = mpage.locator('[data-cy="quota"]')
         expect(quota_sec.locator(".cy-quota")).to_be_visible(timeout=20000)
         quota_sec.scroll_into_view_if_needed()
@@ -548,7 +548,8 @@ def test_rolling_endpoints_and_xss_scheme_rejection(tmp_path):
 
         # Open Settings -> Limits & Safety: verify compaction telemetry & handover status/check.
         page.locator("#menu-btn").click()
-        page.locator('#who [data-settings-tab="engines"]').click()
+        page.get_by_role("menuitem", name="Settings", exact=True).click()
+        page.locator('#who [data-settings-tab="Limits & Safety"]').click()
         comp = page.locator("#settings-limits [data-compaction-telemetry]")
         expect(comp).to_contain_text("3 compactions (2 ok, 1 failed)")
         expect(comp).to_contain_text("23.5%")
@@ -563,7 +564,7 @@ def test_rolling_endpoints_and_xss_scheme_rejection(tmp_path):
         expect(ho).to_contain_text("next: codex")
 
         # Open Plugins tab & submit install form against live POST /api/plugins/install (missing source -> 400).
-        page.locator('#who [data-settings-tab="plugins"]').click()
+        page.locator('#who [data-settings-tab="Plugins"]').click()
         expect(page.locator("#plugin-install-form")).to_be_visible()
         page.locator("#plugin-install-spec").fill("example-plugin")
         page.locator("#plugin-install-btn").click()
@@ -602,8 +603,9 @@ def test_plugin_install_draft_survives_reload_and_clears_on_install(tmp_path):
         expect(page.locator("#panel-meta")).to_be_visible(timeout=20000)
 
         page.locator("#menu-btn").click()
+        page.get_by_role("menuitem", name="Settings", exact=True).click()
         with page.expect_response(lambda r: r.url.endswith("/api/plugins") and r.ok):
-            page.locator('#who [data-settings-tab="plugins"]').click()
+            page.locator('#who [data-settings-tab="Plugins"]').click()
         expect(page.locator('#settings-plugins [data-plugin-id="storage-manager"]')).to_be_visible()
 
         spec_input = page.locator("#plugin-install-spec")

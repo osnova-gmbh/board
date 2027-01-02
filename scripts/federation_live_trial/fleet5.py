@@ -7,10 +7,6 @@ SIGKILL of a VPS, a gateway-fronted VPS exiting after commit before the ack, and
     COGIT_GATEWAY_BIN_DIR=<dir with cogit-messaging and token-fixture> \
         .venv/bin/python -I scripts/federation_live_trial/fleet5.py
 
-This trial checks transport and recovery below the Master HTTP API. For dispatch, live
-steering, cancellation and PR rollup through the page routes, run
-    uv run pytest tests/test_federation_fleet.py::test_dispatched_runners_complete_and_take_live_controls
-
 Exits 0 only when every check passes.
 """
 

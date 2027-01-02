@@ -28,6 +28,7 @@ import os
 import pathlib
 import re
 import shutil
+import sqlite3
 import subprocess
 import tempfile
 import threading
@@ -35,8 +36,7 @@ import time
 from collections.abc import Iterable, Mapping
 from typing import Any
 
-from . import cleanup, config, store, tags
-from .db import DatabaseError, SqliteBoardStore
+from . import config, fsguard, store, tags
 
 PLUGIN_ID = "morning-pr-report"
 CATEGORIES = ("merged", "retried_merged", "not_merged", "stale")
@@ -168,7 +168,17 @@ def _recovery_rows() -> dict[tuple[str, int], dict[str, Any]]:
     path = config.DATA / "pr-recovery.sqlite3"
     if not path.is_file():
         return {}
-    return SqliteBoardStore.read_pr_recovery(path)
+    out: dict[tuple[str, int], dict[str, Any]] = {}
+    try:
+        with contextlib.closing(sqlite3.connect(f"file:{path.as_posix()}?mode=ro", uri=True, timeout=2)) as db:
+            db.row_factory = sqlite3.Row
+            for row in db.execute("SELECT repo, pr, tid, attempts, ejected, escalated FROM prs"):
+                out[(str(row["repo"]).lower(), int(row["pr"]))] = {
+                    "tid": row["tid"] or "", "attempts": int(row["attempts"] or 0),
+                    "ejected": bool(row["ejected"]), "escalated": bool(row["escalated"])}
+    except sqlite3.Error:
+        return {}
+    return out
 
 
 def _receipts() -> dict[tuple[str, int], dict[str, Any]]:
@@ -196,7 +206,7 @@ def github_default() -> bool:
         return False
     if env in ("1", "true", "yes", "on"):
         return True
-    return not cleanup.is_test_data()
+    return not fsguard.is_test_data()
 
 
 def _gh_list(repo: str) -> tuple[list[dict[str, Any]], str]:
@@ -932,7 +942,8 @@ def execute_action(item_id: str, action: str, *, actor: str = "user", params: Ma
         if is_pr:
             result["recoveryTrigger"] = True
             if not dry:
-                with contextlib.suppress(DatabaseError, OSError):
+                from .db import SqliteBoardStore
+                with contextlib.suppress(sqlite3.Error, OSError):
                     SqliteBoardStore.signal_prs(config.DATA, repo, {number}, now)
         if "via" not in result and not is_pr:
             raise ValueError("nothing to retry: no owning thread and no PR")

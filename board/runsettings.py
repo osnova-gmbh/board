@@ -13,7 +13,8 @@ import tempfile
 import threading
 from typing import Any
 
-from . import agents, agy_vm_limit, compaction, config, diskjobs, engines, federation, policy, pr_sweep, reset_schedule, rounds, runs, selfupdate, store, trunk_webhooks
+from .plugins.builtin import fleet_plugin   # light: loads no federation or fleet code until used
+from . import agents, agy_vm_limit, compaction, config, diskjobs, engines, policy, pr_sweep, reset_schedule, rounds, runs, selfupdate, store, trunk_webhooks
 
 ENGINES = [engines.CODEX, engines.CLAUDE, engines.ANTIGRAVITY, engines.PI]
 _save_lock = threading.Lock()
@@ -101,7 +102,7 @@ def catalog() -> list[dict[str, Any]]:
         _s("board_name", "Runs", "Board name for public GitHub repair claims", "text", config.repair_name()),
         _s("self_update.mode", "Runs", "Board self-update", "choice", selfupdate.mode(), options=["off", "manual", "auto"]),
         # this board's place in a fleet (board/federation.py): off unless the owner switches it here
-        _s("federation.mode", "Runs", "Fleet federation (this board's role)", "choice", "off", options=list(federation.MODES)),
+        _s("federation.mode", "Runs", "Fleet federation (this board's role)", "choice", "off", options=list(fleet_plugin.FEDERATION_MODES)),
         _s("state:rounds.on", "Runs", "Orchestrator review round", "bool", True),
         _s("state:rounds.every_min", "Runs", "Review round interval (minutes)", "int", 15, min=5, max=1440),
         _s("merge_queue.default", "Runs", "Merge queue", "choice", "direct", options=["direct", "trunk", "auto"]),
@@ -309,7 +310,7 @@ def describe() -> dict[str, Any]:
         elif s["key"] == "self_update.mode":
             v = selfupdate.mode()
         elif s["key"] == "federation.mode":
-            v = federation.mode_of(raw.get("federation"))
+            v = fleet_plugin.federation_mode_of(raw.get("federation"))
         elif s["key"] == "continuity.order.work" and not own:
             v = [primary, *[e for e in ENGINES if e != primary]]
         elif s["key"] in ("pr_unqueued_minutes", "pr_stale_hours"):
@@ -476,37 +477,6 @@ def _sync_continuity_order(raw: dict[str, Any], primary: str) -> None:
                 order[kind] = [primary, *rest]
 
 
-def _save_role(raw: dict[str, Any], setting: dict[str, Any], value: Any, reset: bool) -> str:
-    """Serialize persistence and runtime replacement under _save_lock, outside store.lock."""
-    section = raw.get("federation", {})
-    if not isinstance(section, dict):
-        return "invalid federation configuration"
-    candidate = {**raw, "federation": dict(section)}
-    _apply_key(candidate, setting, value, reset=reset)
-    try:
-        cfg = federation.load_config(candidate.get("federation", {}))
-    except (TypeError, ValueError, AttributeError):
-        return "invalid federation configuration"
-    if cfg.runs_master and not cfg.peers:
-        return "master requires a configured remote peer"
-    if cfg.enabled and not 0 <= cfg.remote_port <= 65535:
-        return "invalid federation port"
-    current_runtime = federation.active_runtime()
-    if current_runtime and current_runtime.cfg == cfg:
-        _write(candidate)
-        return ""
-    _write(candidate)
-    try:
-        runtime = federation.restart()
-        if cfg.enabled and runtime is None:
-            raise RuntimeError("federation unavailable")
-    except Exception:
-        _write(raw)
-        federation.restart()
-        return "could not start federation"
-    return ""
-
-
 def save(key: Any, value: Any = None, reset: bool = False) -> str:
     """Change one setting (reset: back to its default). '' or why not."""
     s = by_key(str(key or ""))
@@ -534,8 +504,6 @@ def save(key: Any, value: Any = None, reset: bool = False) -> str:
         raw, why = _read()                           # without a file of its own yet: the example, in force until now
         if why:
             return why
-        if s["key"] == "federation.mode":
-            return _save_role(raw, s, value, reset)
         _apply_key(raw, s, value, reset=reset)
         if s["key"] in ("continuity.yellow", "continuity.red"):
             limits = {item["key"]: current(raw, item)[0] for item in catalog()
@@ -564,6 +532,8 @@ def save(key: Any, value: Any = None, reset: bool = False) -> str:
         if s["key"] == "agents":
             _sync_continuity_order(raw, str(s["default"] if reset else value))
         _write(raw)
+    if s["key"] == "federation.mode":
+        fleet_plugin.restart_federation()            # the switch takes effect now, not at the next start
     return ""
 
 
