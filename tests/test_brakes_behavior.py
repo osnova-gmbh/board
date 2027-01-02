@@ -242,19 +242,40 @@ class DecisionsPerHourLimits(StateCase):
         wait = self.brakes.free_at(hit[1], self.decisions(), time.time()) - time.time()
         self.assertAlmostEqual(wait, self.config.BUDGET_REST_SECS, delta=5)
 
-    def test_a_limit_above_what_the_board_keeps_still_brakes(self):
-        # the engine reads at most store.INDEX_KEEP of a thread's entries: a higher limit could never be reached, and
-        # the brake would silently be off; it holds at the most the board can count instead
-        keep = self.store.INDEX_KEEP
-        self.limit(keep * 3)
+    def write(self, entries):
         with self.store.DECISIONS_LOG.open('a', encoding='utf-8') as stream:
-            for i in range(keep):
-                stream.write(json.dumps({'thread': 'T1', 'at': stamp(100 + i % 3000), 'decision': 'continue'}) + '\n')
+            for e in entries:
+                stream.write(json.dumps({'thread': 'T1', **e}) + '\n')
+
+    def test_the_boards_own_entries_never_push_counted_decisions_out_of_the_hour(self):
+        # the index keeps only store.INDEX_KEEP entries: 400 decisions and one rest after them leave 399 decisions in
+        # it, but the hour holds 400, and the brake counts the hour
+        keep = self.store.INDEX_KEEP
+        self.limit(keep)
+        self.write({'at': stamp(2000 - i), 'decision': 'continue'} for i in range(keep))
+        self.write([{'at': stamp(10), 'decision': 'rest', 'rest': 'brake'}])
         decs = self.store.recent_decisions("T1", n=400)
         self.assertEqual(len(decs), keep)
+        self.assertEqual(sum(1 for d in decs if d['decision'] == 'continue'), keep - 1)
         hit = self.brakes.brakes("T1", self.store.state["messages"], decs, time.time())
-        self.assertEqual(hit[0], "rest")
-        self.assertIn(f"limit {keep}", hit[1])
+        self.assertEqual(hit, ("rest", f"brake: {keep} engine decisions in the last hour (limit {keep})"))
         free = self.brakes.free_at(hit[1], decs, time.time()) - time.time()
-        self.assertGreater(free, 60)
-        self.assertLessEqual(free, 3600 + 30)
+        self.assertAlmostEqual(free, 3600 - 2000 + 30, delta=5)     # when the oldest of the 400 leaves the hour
+
+    def test_a_limit_above_what_the_board_keeps_in_memory_counts_exactly(self):
+        keep = self.store.INDEX_KEEP
+        self.limit(keep + 50)
+        self.write({'at': stamp(3000 - i), 'decision': 'review'} for i in range(keep + 49))
+        self.write({'at': stamp(4000 + i), 'decision': 'review'} for i in range(100))     # older than the hour
+        self.assertIsNone(self.hit())
+        self.assertEqual(len(self.brakes.hour_decisions(self.decisions(), time.time())), keep + 49)
+        self.write([{'at': stamp(5), 'decision': 'review'}])
+        self.assertEqual(self.hit(), ("rest", f"brake: {keep + 50} engine decisions in the last hour (limit {keep + 50})"))
+
+    def test_a_full_index_reaching_back_past_the_hour_is_not_read_again(self):
+        keep = self.store.INDEX_KEEP
+        self.limit(12)
+        self.write({'at': stamp(5000 - i), 'decision': 'review'} for i in range(keep))
+        decs = self.store.recent_decisions("T1", n=400)
+        self.assertEqual(len(self.brakes.hour_decisions(decs, time.time())), 0)
+        self.assertIsNone(self.brakes.brakes("T1", self.store.state["messages"], decs, time.time()))

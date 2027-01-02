@@ -133,15 +133,21 @@ def brakes(tid: str, msgs: list[Message], decs: list[dict[str, Any]], now_s: flo
 
 
 def decisions_per_hour() -> int:
-    """The per-hour brake's limit as the board can hold it: whole decisions, never more than the entries of a thread
-    the board keeps (store.INDEX_KEEP, all the engine reads). A higher limit could never be reached, and the brake
-    would silently be off. Below one it is zero: the thread makes no engine decision at all."""
-    return max(0, min(int(policy.limit("decisions_per_hour")), store.INDEX_KEEP))
+    """The per-hour brake's limit in whole decisions. Below one it is zero: the thread makes no engine decision at
+    all."""
+    return max(0, int(policy.limit("decisions_per_hour")))
 
 
 def hour_decisions(decs: list[dict[str, Any]], now_s: float) -> list[dict[str, Any]]:
-    """The engine decisions the per-hour brake counts (the board's own rests and brakes are not among them)."""
-    return [d for d in decs if d.get("decision") in COUNTED and not d.get("brake") and store.ts(d.get("at")) >= now_s - 3600]
+    """The engine decisions the per-hour brake counts (the board's own rests and brakes are not among them), over the
+    whole rolling hour. decs come from the thread's index, which keeps only its last store.INDEX_KEEP entries: when
+    all of those are inside the hour, older entries of the same hour were cut off, so the hour is read again from the
+    log itself (a run of the board's own rests must not push counted decisions out of the count)."""
+    cut = now_s - 3600
+    if (len(decs) >= store.INDEX_KEEP and store.ts(decs[0].get("at")) >= cut
+            and isinstance(decs[0].get("thread"), str)):
+        decs = store.decisions_since(decs[0]["thread"], cut)
+    return [d for d in decs if d.get("decision") in COUNTED and not d.get("brake") and store.ts(d.get("at")) >= cut]
 
 
 def free_at(reason: str, decs: list[dict[str, Any]], now_s: float) -> float:
