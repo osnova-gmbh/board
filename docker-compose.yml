@@ -1,0 +1,26 @@
+# docker compose up -d   (or: podman compose up -d)
+# Set BOARD_MOBILE_BEARER_TOKEN in the shell or a compose .env file: a peer outside the container is refused without it.
+services:
+  board:
+    build: .
+    image: board:local
+    init: true
+    restart: unless-stopped
+    ports:
+      - "${BOARD_PUBLISH:-127.0.0.1:7820}:7820"
+    environment:
+      BOARD_MOBILE_BEARER_TOKEN: ${BOARD_MOBILE_BEARER_TOKEN:?set BOARD_MOBILE_BEARER_TOKEN}
+    volumes:
+      - board-data:/data
+    stop_grace_period: 30s
+    cap_drop: [ALL]
+    security_opt:
+      - no-new-privileges:true
+    healthcheck:
+      test: ["CMD", "python", "-I", "-c", "import urllib.request as u; u.urlopen('http://127.0.0.1:7820/healthz', timeout=4)"]
+      interval: 30s
+      timeout: 5s
+      start_period: 40s
+      retries: 3
+volumes:
+  board-data:
