@@ -4,12 +4,13 @@ A reference is `openbao://<mount>/<secret-path>[#<field>]` (field defaults to `v
 `<addr>/v1/<mount>/data/<secret-path>` with a token it holds only in memory. Auth comes from the environment, never
 from the reference: `BAO_TOKEN`, or AppRole (`BAO_ROLE_ID` + `BAO_SECRET_ID`), or a TLS client certificate
 (`BAO_CLIENT_CERT` + `BAO_CLIENT_KEY`, login at `auth/cert`). `BAO_ADDR` must be https (plain http only on loopback).
-`BAO_CACERT` and `BAO_NAMESPACE` are optional. If the `cogit_secrets` package is installed and offers `read_kv2`, it
-does the read; otherwise the stdlib client here does. Every failure is a `FleetSecretsError` without a value, and a
+`BAO_CACERT` and `BAO_NAMESPACE` are optional. If the `cogit_secrets` package is installed and its `read_kv2` accepts the keywords
+in _HOOK_KWARGS, it does the read (a reader that raises fails closed); otherwise the stdlib client here does. Every failure is a `FleetSecretsError` without a value, and a
 secret is never returned unless the field is present, a non-empty string."""
 from __future__ import annotations
 
 import http.client
+import inspect
 import json
 import re
 import ssl
@@ -30,6 +31,7 @@ _LOOPBACK = {"127.0.0.1", "localhost", "::1"}
 
 # Reads one KV v2 secret: (addr, mount, path, token, namespace, ca_file, client_cert) -> the "data" dict.
 Reader = Callable[..., dict[str, Any]]
+_HOOK_KWARGS = ("addr", "mount", "path", "token", "namespace", "ca_file", "client_cert")
 
 
 class OpenBaoVaultSource:
@@ -171,16 +173,27 @@ class OpenBaoVaultSource:
             raise FleetSecretsError(f"field {field!r} of {path} in {self.name} is missing or empty")
         return Secret(value.strip())
 
-    def _read(self, path: str) -> dict[str, Any]:
-        data: Any
+    def _hook(self) -> Reader | None:
+        """`cogit_secrets.read_kv2` when that package is installed and the function accepts exactly the keywords
+        this module passes; anything else (no package, no function, another signature) is the stdlib client."""
+        if self._reader is not None:
+            return self._reader
         try:
             import cogit_secrets  # type: ignore[import-not-found]
-            reader: Reader | None = self._reader or getattr(cogit_secrets, "read_kv2", None)
-        except ImportError:
-            reader = self._reader
+            fn = getattr(cogit_secrets, "read_kv2", None)
+            if not callable(fn):
+                return None
+            inspect.signature(fn).bind(**dict.fromkeys(_HOOK_KWARGS))
+        except Exception:  # ImportError, a broken package, an unreadable or different signature
+            return None
+        return fn  # type: ignore[no-any-return]
+
+    def _read(self, path: str) -> dict[str, Any]:
+        data: Any
+        reader = self._hook()
         if reader is not None:
             try:
-                    data = reader(addr=f"{self._u.scheme}://{self._u.netloc}", mount=self.mount, path=path,
+                data = reader(addr=f"{self._u.scheme}://{self._u.netloc}", mount=self.mount, path=path,
                               token=self._auth_token(), namespace=self._ns, ca_file=self._ca,
                               client_cert=self._cert)
             except (FleetSecretsError, SecretNotFound):

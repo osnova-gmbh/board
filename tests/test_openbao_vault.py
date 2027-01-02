@@ -189,6 +189,50 @@ def test_cogit_secrets_reader_is_used_when_given(bao):
     assert calls[0]["mount"] == "kv" and calls[0]["path"] == "apps/upstream" and bao.seen == []
 
 
+def _fake_cogit(monkeypatch, **attrs):
+    import types
+    mod = types.ModuleType("cogit_secrets")
+    for k, v in attrs.items():
+        setattr(mod, k, v)
+    monkeypatch.setitem(sys.modules, "cogit_secrets", mod)
+
+
+def test_installed_cogit_secrets_with_matching_signature_is_used(bao, monkeypatch):
+    def read_kv2(*, addr, mount, path, token, namespace, ca_file, client_cert):
+        return {"value": "via-cogit"}
+
+    _fake_cogit(monkeypatch, read_kv2=read_kv2)
+    assert OpenBaoVaultSource("kv", addr=bao.addr, token=TOKEN).get("apps/upstream").reveal() == "via-cogit"
+    assert bao.seen == []
+
+
+@pytest.mark.parametrize("attrs", ["missing", "not-callable", "other-signature"])
+def test_unusable_cogit_secrets_falls_back_to_stdlib(bao, monkeypatch, attrs):
+    if attrs == "missing":
+        _fake_cogit(monkeypatch)
+    elif attrs == "not-callable":
+        _fake_cogit(monkeypatch, read_kv2="nope")
+    else:
+        _fake_cogit(monkeypatch, read_kv2=lambda secret_id: {"value": "wrong"})
+    assert OpenBaoVaultSource("kv", addr=bao.addr, token=TOKEN).get("apps/upstream").reveal() == SECRET
+    assert len(bao.seen) == 1
+
+
+def test_broken_cogit_secrets_package_falls_back_to_stdlib(bao, monkeypatch):
+    monkeypatch.setitem(sys.modules, "cogit_secrets", None)  # import raises ImportError
+    assert OpenBaoVaultSource("kv", addr=bao.addr, token=TOKEN).get("apps/upstream").reveal() == SECRET
+
+
+def test_cogit_secrets_failure_is_redacted_not_retried_blindly(bao, monkeypatch):
+    def read_kv2(**kw):
+        raise RuntimeError(SECRET)
+
+    _fake_cogit(monkeypatch, read_kv2=read_kv2)
+    with pytest.raises(fs.FleetSecretsError) as e:
+        OpenBaoVaultSource("kv", addr=bao.addr, token=TOKEN).get("apps/upstream")
+    assert SECRET not in str(e.value) and bao.seen == []
+
+
 def test_reader_exception_is_redacted(bao):
     def reader(**kw):
         raise RuntimeError(SECRET)
