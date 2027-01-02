@@ -1621,7 +1621,7 @@ def test_theme_surfaces_and_persistence(tmp_path, tmp_path_factory, width, heigh
                 page.locator('[data-evidence="runs"] > summary').click()
             expect(page.locator(".st-row")).to_be_visible()
             contrast(".st-label,.st-val,.st-sub,.dash-chip,.dash-note")
-            page.locator(".dash-svg").scroll_into_view_if_needed()
+            page.locator(".dash-svg:not(.pf-svg)").scroll_into_view_if_needed()   # the runs chart (the performance tab has its own)
             if theme == "dark" and width == 390:
                 # Dense comparisons must scroll in their own region, not squeeze labels into one-letter columns.
                 assert page.locator(".cmp-tab").first.bounding_box()["width"] >= 800

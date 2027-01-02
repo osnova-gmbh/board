@@ -36,7 +36,7 @@ from urllib.parse import quote, quote_plus, unquote, urlparse
 import uuid
 import zlib
 
-from . import config, db, fleet_secrets, resources, store
+from . import config, db, fleet_secrets, openbao_vault, resources, store
 
 REDACTED = fleet_secrets.REDACTED
 DEFAULT_CACHE_TTL_S = 300.0
@@ -429,7 +429,7 @@ SchemeHandler = Callable[[str], fleet_secrets.Secret]
 
 
 class SecretResolver:
-    """Resolve ``akv://``, ``env://``, and ``file://`` references into ``fleet_secrets.Secret`` objects.
+    """Resolve ``akv://``, ``openbao://``, ``env://``, and ``file://`` references into ``fleet_secrets.Secret`` objects.
 
     ``akv://`` delegates to ``board.fleet_secrets.KeyVaultSource`` (or an injected ``VaultSource``
     factory) with a RAM-only TTL cache (default 300s).
@@ -443,9 +443,13 @@ class SecretResolver:
         cache_ttl_s: float = DEFAULT_CACHE_TTL_S,
         clock: Callable[[], float] = time.monotonic,
         extra_handlers: Mapping[str, SchemeHandler] | None = None,
+        openbao_factory: VaultFactory | None = None,
     ) -> None:
         self._vault_factory: VaultFactory = vault_factory or (lambda vault: fleet_secrets.KeyVaultSource(vault))
         self._environ = environ
+        self._openbao_factory: VaultFactory = openbao_factory or (
+            lambda mount: openbao_vault.OpenBaoVaultSource.from_env(
+                mount, os.environ if self._environ is None else self._environ))
         self._cache_ttl_s = max(0.0, float(cache_ttl_s))
         self._clock = clock
         self._extra_handlers: dict[str, SchemeHandler] = dict(extra_handlers or {})
@@ -467,6 +471,9 @@ class SecretResolver:
         if scheme == "akv":
             vault_name, secret_name = rest.split("/", 1)
             return self._resolve_cached(normalized, lambda: self._get_akv(vault_name, secret_name))
+        if scheme == "openbao":
+            mount, secret_name = rest.split("/", 1)
+            return self._resolve_cached(normalized, lambda: self._get_openbao(mount, secret_name))
         if scheme == "env":
             return self._get_env(rest)
         if scheme == "file":
@@ -503,6 +510,21 @@ class SecretResolver:
             raise SecretResolutionError(
                 f"vault resolution failed for akv://{vault_name}/{secret_name} ({type(exc).__name__})"
             ) from None
+
+    def _get_openbao(self, mount: str, secret_name: str) -> fleet_secrets.Secret:
+        ref = f"openbao://{mount}/{secret_name}"
+        try:
+            with self._lock:
+                source = self._vaults.get(f"openbao:{mount}")
+            if source is None:
+                source = self._openbao_factory(mount)  # env read and validation only, no network
+                with self._lock:
+                    source = self._vaults.setdefault(f"openbao:{mount}", source)
+            return source.get(secret_name)  # network I/O outside the lock
+        except fleet_secrets.FleetSecretsError as exc:
+            raise SecretResolutionError(f"vault resolution failed for {ref}: {exc}") from None
+        except Exception as exc:
+            raise SecretResolutionError(f"vault resolution failed for {ref} ({type(exc).__name__})") from None
 
     def _get_env(self, var_name: str) -> fleet_secrets.Secret:
         env = os.environ if self._environ is None else self._environ
