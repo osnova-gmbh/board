@@ -138,6 +138,8 @@
     return raw; };
   const lastLines=(s,n)=>{ const l=String(s||"").split(/\r?\n/).map(x=>x.trim()).filter(Boolean); return (l.length>n?"…\n":"")+l.slice(-n).join("\n"); };
   const isOrch=t=>!!t&&t.id==="ORCH";
+  // Super (the SUPER row) lives in the left panel only: never a row of the table, never a thread card of its own
+  const isSuper=t=>!!t&&t.id==="SUPER";
   const esc=s=>String(s??"").replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;","\"":"&quot;","'":"&#39;"}[c]));
   const safeUri=(u,allowApp=false)=>{ const s=String(u||"").trim(); if(!s||/[\x00-\x1f\x7f\s]/.test(s)) return ""; if(/^https?:\/\//i.test(s)) return s; if(allowApp&&/^(?:claude|codex):\/\//i.test(s)) return s; return ""; };
   // bare links in already-escaped text: http(s) URLs open in a new tab, Windows paths use the "open" action.
@@ -1533,7 +1535,7 @@
     const parseStamp=s=>{ if(!s) return NaN; let v=stampMs.get(s); if(v===undefined){ v=Date.parse(s); if(stampMs.size>50000) stampMs.clear(); stampMs.set(s,v); } return v; };
     for(const x of (S.messages||[])){ let mx=msgAt[x.thread]||0; for(const k of ["at","startedAt","answeredAt"]){ const v=parseStamp(x[k]); if(v>mx) mx=v; } if(mx) msgAt[x.thread]=mx; }
     Object.values(S.threads).forEach(t=>{ const v=Math.max(parseStamp(t.updated)||0, parseStamp(t.lastOutputAt)||0, msgAt[t.id]||0); act[t.id]=v; key[t.id]=v; }); lastAct=act;
-    const fresh=Object.values(S.threads).sort((a,b)=>(isOrch(b)-isOrch(a)) || (key[b.id]-key[a.id]) || a.id.localeCompare(b.id));
+    const fresh=Object.values(S.threads).filter(t=>!isSuper(t)).sort((a,b)=>(isOrch(b)-isOrch(a)) || (key[b.id]-key[a.id]) || a.id.localeCompare(b.id));
     if(listHover&&listOrder.length){ const pos=new Map(listOrder.map((id,i)=>[id,i])), at=t=>pos.has(t.id)?pos.get(t.id):listOrder.length;
       threads=fresh.sort((a,b)=>at(a)-at(b)); }
     else threads=fresh;
@@ -1828,63 +1830,6 @@
     }
   }
 
-  let handoverState={loaded:false,busy:false,unavailable:false,data:null,err:"",note:""};
-  function handoverCardHtml(st=handoverState){
-    const d=st.data&&typeof st.data==="object"?st.data:null;
-    const dec=(d&&d.decision&&typeof d.decision==="object")?d.decision:d;
-    const lock=(d&&d.lock_state&&typeof d.lock_state==="object")?d.lock_state:(d&&d.lock&&typeof d.lock==="object")?d.lock:null;
-    const order=Array.isArray(d?.order)?d.order:Array.isArray(d?.supervisor_order)?d.supervisor_order:[];
-    const pill=st.busy?`<span class="panel-drawer-pill">checking…</span>`
-      :st.unavailable?`<span class="panel-drawer-pill">unavailable</span>`
-      :dec&&dec.trigger?`<span class="panel-drawer-pill warn">handover ready</span>`
-      :(lock&&lock.next_allowed_at)||(dec&&dec.next_allowed_at)?`<span class="panel-drawer-pill">lock active</span>`
-      :d?`<span class="panel-drawer-pill active">standing by</span>`
-      :`<span class="panel-drawer-pill">on demand</span>`;
-    let body="";
-    if(st.err) body=`<p class="plugin-err">${esc(st.err)}</p>`;
-    else if(st.unavailable) body=`<p class="handover-reason">${esc(st.note||"Supervisor handover endpoint is not enabled on this server yet.")}</p>`;
-    else if(!d) body=`<p class="handover-reason">Inspect supervisor quota handover readiness or run a live check against the configured supervisor order.</p>`;
-    else{
-      const parts=[];
-      const activeEng=d.active_engine||dec?.from_engine||"";
-      if(activeEng) parts.push(`active: ${activeEng}`);
-      if(dec&&dec.to_engine) parts.push(`next: ${dec.to_engine}`);
-      if(dec&&dec.remaining_pct!=null&&Number.isFinite(Number(dec.remaining_pct))) parts.push(`remaining: ${Number(dec.remaining_pct).toFixed(1).replace(/\.0$/,"")}%`);
-      if(d.threshold_pct!=null&&Number.isFinite(Number(d.threshold_pct))) parts.push(`threshold: ${Number(d.threshold_pct)}%`);
-      if(order.length) parts.push(`order: ${order.join(" → ")}`);
-      const nextAt=dec?.next_allowed_at||lock?.next_allowed_at||"";
-      if(nextAt) parts.push(`lock until: ${nextAt}`);
-      if(lock?.last_fired_at) parts.push(`last handover: ${lock.last_fired_at}`);
-      body=(parts.length?`<div class="handover-meta">${parts.map(p=>`<span>${esc(p)}</span>`).join("")}</div>`:"")
-        +(dec?.reason?`<p class="handover-reason">${esc(dec.reason)}</p>`:"")
-        +(d.brief?`<details class="handover-brief"><summary>Handover brief</summary><pre>${esc(d.brief)}</pre></details>`:"");
-    }
-    return `<article class="settings-card handover-card" data-supervisor-handover><div class="handover-head"><h3>Supervisor handover</h3><div class="handover-acts">${pill}<button type="button" class="button" data-handover-refresh${st.busy?" disabled":""}>Status</button><button type="button" class="button" data-handover-check${st.busy?" disabled":""}>Check handover</button></div></div>${body}</article>`;
-  }
-  function syncHandoverCards(){
-    const el=$("settings-handover"); if(el) el.innerHTML=handoverCardHtml(handoverState);
-    const statEl=$("dash-handover"); if(statEl) statEl.innerHTML=handoverCardHtml(handoverState);
-  }
-  async function loadHandover(check){
-    handoverState={...handoverState,busy:true,err:"",unavailable:false,note:""}; syncHandoverCards();
-    try{
-      const url=check?"/api/supervisor/handover/check":"/api/supervisor/handover";
-      const opts=check?{method:"POST",headers:{"Content-Type":"application/json"},body:"{}",cache:"no-store"}:{cache:"no-store"};
-      const r=await fetchWithin(url,opts,15000);
-      const j=await r.json().catch(()=>({}));
-      if(r.status===404||r.status===405){
-        handoverState={loaded:true,busy:false,unavailable:true,data:null,err:"",note:"Supervisor handover endpoint is not enabled on this server yet."};
-      }else if(!r.ok){
-        handoverState={...handoverState,loaded:true,busy:false,err:j.error||("HTTP "+r.status)};
-      }else{
-        handoverState={loaded:true,busy:false,unavailable:false,data:j,err:"",note:""};
-      }
-    }catch(e){
-      handoverState={...handoverState,loaded:true,busy:false,err:e.message||String(e)};
-    }
-    syncHandoverCards();
-  }
-
   let pluginsState={loaded:false,busy:false,data:null,err:"",status:"",installStatus:"",installBusy:false};
   function renderPlugins(){
     const box=$("settings-plugins"); if(!box) return;
@@ -2054,8 +1999,7 @@
     $("settings-reviews").insertAdjacentHTML("afterbegin",`<p>Auto chooses a different available subscription engine. On quota or failure, subscriptions are tried first; Pi is the last resort.</p>`);
     $("settings-reviews").insertAdjacentHTML("beforeend",`<p>Reviews match the coding tier and effort. Vision runs in the order above; Pi is disabled for vision.</p>`);
     const uJson=await u.json();
-    if(uJson&&(uJson.supervisor_handover||uJson.handover)&&!handoverState.data) handoverState={...handoverState,loaded:true,data:uJson.supervisor_handover||uJson.handover};
-    $("settings-limits").insertAdjacentHTML("afterbegin",usageHtml(uJson)+`<div id="settings-handover">${handoverCardHtml(handoverState)}</div><p>Enforced caps: Pi stops before its next run when recorded paid usage reaches either cap. Codex and Antigravity are subscriptions: their USD is an API-equivalent estimate, not a bill, and is capped only if you set cost_caps_usd for them.</p>`);
+    $("settings-limits").insertAdjacentHTML("afterbegin",usageHtml(uJson)+`<p>Enforced caps: Pi stops before its next run when recorded paid usage reaches either cap. Codex and Antigravity are subscriptions: their USD is an API-equivalent estimate, not a bill, and is capped only if you set cost_caps_usd for them.</p>`);
     settingsRules=(pol.never_touch||[]).map(r=>({...r})); drawRules();
     $("settings-status").textContent=settingsData.problem||"Changes apply to the next run.";
     const heldN=resumableHeld().length;
@@ -2115,8 +2059,6 @@
     b.addEventListener("keydown",e=>{if(!["ArrowLeft","ArrowRight","Home","End"].includes(e.key))return; e.preventDefault(); const tabs=[...document.querySelectorAll("[data-settings-tab]")], n=tabs.length; const i=e.key==="Home"?0:e.key==="End"?n-1:(tabs.indexOf(b)+(e.key==="ArrowRight"?1:n-1))%n; tabs[i].click(); tabs[i].focus();});
   });
   document.addEventListener("click",e=>{
-    if(e.target.closest("[data-handover-refresh]")){ loadHandover(false); return; }
-    if(e.target.closest("[data-handover-check]")){ loadHandover(true); return; }
     if(e.target.closest("[data-open-routes]")){ location.hash="#plugin/routes"; return; }
     if(e.target.closest("[data-plugin-reload]")){ reloadPlugins(); return; }
   });
@@ -2929,7 +2871,7 @@
   // mistake. no label above the box (8 Dec, the user: not needed; the box already says it), and no "send to the
   // orchestrator instead" link (8 Dec, the user: not needed; pick the orchestrator on the right). no "sent to ..."
   // line after a send either (9 Dec, the user: not wanted)
-  const toLabel=t=>{ if(!t) return ""; if(isOrch(t)) return "to the orchestrator"; const s=String(t.title||"").replace(/\s+/g," ").trim(); return "to "+t.id+(s?" · "+(s.length>40?s.slice(0,39).trimEnd()+"…":s):""); };
+  const toLabel=t=>{ if(!t) return ""; if(isSuper(t)) return "to Super"; if(isOrch(t)) return "to the orchestrator"; const s=String(t.title||"").replace(/\s+/g," ").trim(); return "to "+t.id+(s?" · "+(s.length>40?s.slice(0,39).trimEnd()+"…":s):""); };
   // in the Super channel the box writes to Super: a state update (render) must not put the orchestrator's name back
   const toPlace=t=>!t ? "pick a thread on the right" : typeof superChannelOn==="function"&&superChannelOn(t) ? "write to Super" : t.driver!=="board"&&!isOrch(t) ? "not run from the board yet" : "write "+toLabel(t);
   function renderTo(t){ const box=$("composer"); if(box) box.classList.toggle("to-thread",!!t&&!isOrch(t));
@@ -2968,8 +2910,9 @@
       $("full-super").click();
     }
   });
-  let superRequest;
-  var superChat=null, superChatAt=0, superChatBusy=false, superSending=false;
+  // ---- Super: the SUPER row, run like ORCH (board/super_agent.py). the left panel shows its chat (GET /api/super/chat)
+  // and sends to it the way the page sends to any thread (POST /api/send); the board queues what is sent while it works
+  var superChat=null, superChatAt=0, superChatBusy=false;
   // the left panel always talks to Super: no thread's chat takes its place (the thread chats open in the right canvas)
   function superChannelOn(){ return false; }
   async function loadSuperChat(){
@@ -2982,8 +2925,7 @@
         if(!fullSuperLoaded&&typeof j.fullScreen==="boolean"){
           fullSuperLoaded=true;
           setFullSuper(j.fullScreen,false);
-        }
-        if(j.mode==="shadow"||j.mode==="active"){ superMode=j.mode; updateSuperPill(); } } }
+        } } }
     }catch(_){}
     finally{ superChatAt=Date.now(); superChatBusy=false; renderSuperChannel(); }
   }
@@ -2993,79 +2935,40 @@
     if(superAvailable===false){ const off=`<div class="screen welcome"><div class="sc-h"><span>Super is not available</span></div><p>this board's server has no Super channel yet (no /api/super/chat). open ORCH's chat on the right instead.</p></div>`;
       if(superDrawn!==off){ superDrawn=off; conv.innerHTML=off; } const sm=$("super-msg"), so=$("super-orb"); if(sm) sm.disabled=true; if(so) so.disabled=true; return; }
     if(!superChatBusy&&(!superChat||Date.now()-superChatAt>20000)) loadSuperChat();
-    const c=superChat||{}, tri=c.needs_you_triage||{}, os=c.orchestrators_summary||{};
-    const real=Number(tri.real_escalations||0), routine=Number(tri.routine_settleable||0), noise=Number(c.noise_filtered||0);
-    const mode=c.mode||superMode, orchN=1+Number(os.active_scoped||0), plural=(n,w)=>n+" "+w+(n===1?"":"s");
-    const head=`<div class="super-head" id="super-head"><span class="panel-drawer-pill${mode==="active"?" active":""}">super · ${esc(mode)}</span>`
-      +`<span class="super-head-need" id="super-need">Needs You: ${esc(plural(real,"real escalation"))}</span>`
-      +(routine?`<button type="button" class="panel-drawer-btn" data-super-settle title="settle the finished threads that ask you nothing">Settle routine (${esc(routine)})</button>`:"")
-      +`<span class="super-head-noise" id="super-noise">${esc(plural(noise,"orchestrator update"))} tucked away</span>`
-      +`<span class="super-head-orchs">${esc(plural(orchN,"orchestrator"))}${os.cloud?" · "+esc(os.cloud)+" cloud":""}</span></div>`;
-    const alerts=(Array.isArray(c.critical_alerts)?c.critical_alerts:[]).map(a=>`<div class="super-alert" data-super-alert="${esc(a.id||"")}"><b>${esc(a.title||"critical")}</b><span>${esc(a.message||"")}</span></div>`).join("");
-    const msgs=Array.isArray(c.messages)?c.messages:[];
+    const c=superChat||{}, msgs=Array.isArray(c.messages)?c.messages:[], pend=Number(c.pending_escalations||0);
+    const head=`<div class="super-head" id="super-head"><span class="panel-drawer-pill${c.busy?" active":""}">${c.busy?"working":"idle"}</span>`
+      +(c.engine?`<span class="super-head-orchs">${esc(c.engine)}</span>`:"")
+      +(pend?`<span class="super-head-need" id="super-need">${esc(pend)} escalation${pend===1?"":"s"} for the next check-in</span>`:"")+`</div>`;
     const ico='<svg class="sc-ico" viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="6"/><circle cx="8" cy="8" r="2" fill="currentColor" stroke="none"/></svg>';
-    const body=msgs.length?msgs.map(m=>`<div class="message ${m.role==="user"?"user":"super"} super-turn"><span class="who">${m.role==="user"?"you":"super"}${esc(whenSuffix(m.at))}</span>${esc(m.text||"")}</div>`).join("")
-      :`<div class="screen welcome super-welcome"><div class="sc-h">${ico}<span>welcome to Super</span></div><p>i sit above every orchestrator, keep their chatter out of your way and bring you only what needs your decision.</p><p class="sc-now">ask for status, say spawn 3 cloud orchestrators, settle routine, or task: … to hand work to ORCH.</p></div>`;
-    const html=head+alerts+`<div class="super-chat" id="super-chat">${body}</div>`+(superChatBusy&&!superChat?`<div class="older">loading Super…</div>`:"");
+    const who=m=>m.role==="user"?"you":m.role==="board"?"board":"super";
+    const body=msgs.length?msgs.map(m=>`<div class="message ${m.role==="user"?"user":m.role==="board"?"super-board":"super"} super-turn${m.live?" live":""}"><span class="who">${who(m)}${esc(whenSuffix(m.at))}</span>${esc(m.text||"")}</div>`).join("")
+      :`<div class="screen welcome super-welcome"><div class="sc-h">${ico}<span>Super</span></div><p>your chat with the board. Super hands coding, research and reviews to ORCH, watches the fleet and brings you only what needs you.</p></div>`;
+    const html=head+`<div class="super-chat" id="super-chat">${body}</div>`+(superChatBusy&&!superChat?`<div class="older">loading Super…</div>`:"");
     if(!force&&html===superDrawn&&conv.childElementCount) return;
     superDrawn=html; conv.innerHTML=html; conv.scrollTop=conv.scrollHeight;
   }
-  // Messages written while Super is still answering queue up here and go out one by one, in the order typed:
-  // the box clears at once, so the user keeps typing short follow-ups without waiting or losing any.
-  const superQueue=[];
   async function sendSuper(text,fromBox){
     text=(text||"").trim();
     if(!text){ status("type a message for Super first",true); return; }
-    const box=$("super-msg"), orb=$("super-orb");
+    const box=$("super-msg"), orb=$("super-orb"), dot=orb&&orb.querySelector(".orb-dot");
     if(fromBox&&box&&box.value.trim()===text){ box.value=""; delete drafts.SUPER; saveDrafts(); }
-    if(superSending){ superQueue.push(text); status("queued ("+superQueue.length+"): Super answers in order."); return; }
-    superSending=true;
-    orb.dataset.mode="stop";
-    orb.title="Stop waiting and clear queued messages. Actions already accepted by Super can still finish.";
-    orb.setAttribute("aria-label",orb.title);
+    if(orb) orb.dataset.state="sending";
     try{
-      for(let next=text; next!==undefined; next=superQueue.shift()){
-        orb.dataset.state="sending"; status("sending to Super…"+(superQueue.length?" ("+superQueue.length+" queued)":""));
-        try{
-          superRequest=new AbortController();
-          const j=await post("/api/super/chat",{text:next},20000,superRequest);
-          if(j&&j.chat){ superChat=j.chat; superChatAt=Date.now(); if(j.chat.mode==="shadow"||j.chat.mode==="active"){ superMode=j.chat.mode; updateSuperPill(); } }
-          renderSuperChannel(true);
-        }catch(e){ status(e.message||String(e),true); superQueue.length=0; orb.dataset.state="idle"; return; }
-      }
-      const dot=orb.querySelector(".orb-dot"); orb.dataset.state="sent"; if(dot) dot.textContent="✓"; status("Super answered.");
-      setTimeout(()=>{ orb.dataset.state="idle"; if(dot) dot.textContent=""; },1500);
-    }
-    finally{
-      orb.dataset.mode="play";
-      orb.title="Send to Super";
-      orb.setAttribute("aria-label",orb.title);
-      superSending=false; renderSuperChannel(true); }
+      await post("/api/send",{thread:"SUPER",text,by:"you",via:"typed"},20000);
+      if(orb){ orb.dataset.state="sent"; if(dot) dot.textContent="✓"; }
+      status("sent to Super.");
+      setTimeout(()=>{ if(orb){ orb.dataset.state="idle"; if(dot) dot.textContent=""; } },1500);
+    }catch(e){ status(e.message||String(e),true); if(orb) orb.dataset.state="idle"; if(fromBox&&box&&!box.value) box.value=text; }
+    superChatAt=0; loadSuperChat();
   }
   document.addEventListener("keydown",e=>{ if(e.target&&e.target.id==="super-msg"&&e.key==="Enter"&&!e.shiftKey&&!e.isComposing){ e.preventDefault(); sendSuper(e.target.value,true); } });
-  document.addEventListener("click",e=>{ if(!e.target.closest("#super-orb")) return;
-    if(superSending){
-      superQueue.length=0;
-      superRequest.abort("stopped");
-      return;
-    }
-    sendSuper(($("super-msg")||{}).value,true); });
-  // Super's chat stays current while the page is open
-  setInterval(()=>{ if(!document.hidden&&superAvailable!==false&&!superSending&&Date.now()-superChatAt>20000) loadSuperChat(); },5000);
-  setTimeout(()=>{ renderSuperChannel(true); updateSuperPill(); },0);
-  async function spawnFromDrawer(btn){
-    const n=Math.max(1,Math.min(64,parseInt(($("orch-spawn-count")||{}).value||"1",10)||1));
-    const cloud=(($("orch-spawn-where")||{}).value)==="cloud", summary=((($("orch-spawn-summary")||{}).value)||"").trim();
-    btn.disabled=true;
-    try{
-      const j=await post("/api/super/orchestrators/spawn",{count:n,cloud,summary},20000);
-      superChatAt=0;
-      await loadOrchDrawer(`Spawned ${j.count||n} ${cloud?"cloud":"local"} orchestrator(s).`);
-    }catch(e){ orchDrawerState.err="Spawn failed: "+(e.message||String(e)); btn.disabled=false; renderOrchDrawer(); }
-  }
+  document.addEventListener("click",e=>{ if(!e.target.closest("#super-orb")) return; sendSuper(($("super-msg")||{}).value,true); });
+  // Super's chat stays current while the page is open: every few seconds while it works, else every 20
+  setInterval(()=>{ if(!document.hidden&&superAvailable!==false&&Date.now()-superChatAt>(superChat&&superChat.busy?3000:20000)) loadSuperChat(); },1500);
+  setTimeout(()=>renderSuperChannel(true),0);
 
   // ---- quiet additive thread & orchestrator drawers: Super mode & Scoped Orchestrators
-  let superMode="shadow", superFeedLoadedAt=0, superFeedData=null, superAvailable=true;
+  let superFeedLoadedAt=0, superFeedData=null, superAvailable=true;
   let orchDrawerState={open:false,busy:false,orchs:null,feed:null,err:"",note:""};
   function closePanelDrawers(){
     orchDrawerState={open:false,busy:false,orchs:null,feed:null,err:"",note:""};
@@ -3074,13 +2977,6 @@
       if(btn) btn.setAttribute("aria-expanded","false");
       if(dr){ dr.hidden=true; dr.innerHTML=""; }
     }
-  }
-  function updateSuperPill(){
-    const pill=$("supermode-pill"); if(!pill) return;
-    const active=superMode==="active";
-    pill.textContent="super: "+superMode;
-    pill.setAttribute("aria-pressed",String(active));
-    pill.title=`Super supervisor mode is ${superMode} — click to switch to ${active?"shadow":"active"}`;
   }
   async function loadSuperFeed(force=false){
     if(!superAvailable&&!force) return null;
@@ -3091,8 +2987,6 @@
       const j=await r.json().catch(()=>({}));
       if(r.ok&&j){
         superFeedData=j; superFeedLoadedAt=Date.now();
-        if(j.mode==="shadow"||j.mode==="active") superMode=j.mode;
-        updateSuperPill();
         return j;
       }
     }catch(_){}
@@ -3100,7 +2994,6 @@
   }
   function syncPanelExtras(t){
     renderPanelTags(t||null);
-    const sp=$("supermode-pill"); if(sp){ sp.hidden=!superAvailable; updateSuperPill(); }
   }
   function renderOrchDrawer(){
     const dr=$("panel-orch-drawer"), btn=$("orchdrawer-key"); if(!dr) return;
@@ -3110,12 +3003,12 @@
     if(orchDrawerState.busy){ dr.innerHTML=`<div class="panel-drawer-head"><strong>Scoped Orchestrators &amp; Super</strong><span class="panel-drawer-pill">loading…</span></div>`; return; }
     const feed=orchDrawerState.feed, orchs=Array.isArray(orchDrawerState.orchs?.orchestrators)?orchDrawerState.orchs.orchestrators:[];
     const items=Array.isArray(feed?.feed)?feed.feed.slice(0,4):[];
-    const feedHtml=feed?`<div class="panel-drawer-meta">mode: ${esc(feed.mode||superMode)} · ticks: ${esc(feed.tick_count||0)} · noise filtered: ${esc(feed.noise_filtered||0)}</div>`
+    const feedHtml=feed?`<div class="panel-drawer-sub">Escalations told to Super</div>`
       +(items.length?items.map(it=>{
         const head=it.title||it.summary||it.headline||it.kind||"update";
         const msg=it.message&&it.message!==head?` — ${it.message}`:"";
-        return `<div class="panel-drawer-meta">T${esc(it.tier??0)} · ${esc(head)}${esc(msg)}</div>`;
-      }).join(""):""):"";
+        return `<div class="panel-drawer-meta">${esc(it.severity||"info")} · ${esc(head)}${esc(msg)}</div>`;
+      }).join(""):`<p class="panel-drawer-note">None yet.</p>`):"";
     const orchHtml=orchs.length?orchs.map(o=>{
       const oid=String(o.orch_id||""), isBase=oid==="base"||o.role==="base", status=String(o.status||"active");
       const scope=Array.isArray(o.scope_thread_ids)?o.scope_thread_ids:[];
@@ -3125,11 +3018,10 @@
         +(o.summary?`<div class="panel-drawer-note">${esc(o.summary)}</div>`:"")
         +`<div class="panel-drawer-meta">${esc(o.role||"batch")}${!isBase&&o.where?" · "+esc(o.where):""}${prog?" · "+esc(prog):""}${scope.length?" · scope: "+esc(scope.join(", ")):""}${o.pending_event_count?" · "+esc(o.pending_event_count)+" pending":""}</div></div>`;
     }).join(""):`<p class="panel-drawer-note">No orchestrators reported.</p>`;
-    dr.innerHTML=`<div class="panel-drawer-head"><strong>Scoped Orchestrators &amp; Super</strong><span class="panel-drawer-pill${superMode==="active"?" active":""}">super: ${esc(superMode)}</span></div>`
+    dr.innerHTML=`<div class="panel-drawer-head"><strong>Scoped Orchestrators &amp; Super</strong></div>`
       +(orchDrawerState.err?`<p class="panel-drawer-err">${esc(orchDrawerState.err)}</p>`:"")
       +(orchDrawerState.note?`<p class="panel-drawer-note">${esc(orchDrawerState.note)}</p>`:"")
       +feedHtml
-      +`<div class="panel-drawer-spawn" id="orch-spawn"><input type="number" id="orch-spawn-count" min="1" max="64" value="1" aria-label="how many orchestrators"><select id="orch-spawn-where" aria-label="where they run"><option value="local">local</option><option value="cloud">cloud</option></select><input type="text" id="orch-spawn-summary" maxlength="240" placeholder="summary (optional)" aria-label="summary"><button type="button" class="panel-drawer-btn primary" data-spawn-orch>+ spawn orchestrator</button></div>`
       +`<div class="panel-drawer-sub">Orchestrators (${esc(orchs.length)})</div>`+orchHtml;
   }
   async function loadOrchDrawer(note=""){
@@ -3152,24 +3044,6 @@
     closePanelDrawers();
     await loadOrchDrawer();
   }
-  async function toggleSuperMode(){
-    const pill=$("supermode-pill"); if(!pill) return;
-    const next=superMode==="active"?"shadow":"active";
-    if(next==="active"&&!confirm("Switch Super supervisor from shadow to active mode?\n\nIn active mode, Super executes autonomous supervisor actions instead of logging counterfactuals.")) return;
-    pill.disabled=true;
-    try{
-      const r=await fetchWithin("/api/super/mode",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({mode:next}),cache:"no-store"},10000);
-      const j=await r.json().catch(()=>({}));
-      if(r.status===404){ superAvailable=false; pill.hidden=true; }
-      else if(r.ok&&(j.mode==="shadow"||j.mode==="active")){
-        superMode=j.mode; superFeedLoadedAt=0; updateSuperPill();
-        if(orchDrawerState.open) await loadOrchDrawer(`Switched Super mode to ${superMode}.`);
-      }else{
-        status(j.error||"Couldn't switch Super mode",true);
-      }
-    }catch(e){ status(e.message||String(e),true); }
-    finally{ pill.disabled=false; }
-  }
   async function retireOrchestrator(oid){
     if(!oid||oid==="base") return;
     try{
@@ -3181,11 +3055,6 @@
   }
   document.addEventListener("click",async e=>{
     if(e.target.closest("#orchdrawer-key")){ toggleOrchDrawer(); return; }
-    if(e.target.closest("#supermode-pill")){ toggleSuperMode(); return; }
-    const settle=e.target.closest("[data-super-settle]");
-    if(settle){ settle.disabled=true; sendSuper("settle routine",false); return; }
-    const spawn=e.target.closest("[data-spawn-orch]");
-    if(spawn){ spawnFromDrawer(spawn); return; }
     const ret=e.target.closest("[data-retire-orch]");
     if(ret){ ret.disabled=true; await retireOrchestrator(ret.dataset.retireOrch); return; }
   });
@@ -3233,8 +3102,8 @@
   // done on the page). the key names the request: a new request in the same thread is a new card
   function scrOf(t){
     const dTitle=typeof displayTitle==="function"?displayTitle(t):String(t.title||"");
-    const p=waitingPerms(t.id)[0], onBoard=t.driver==="board", base={tid:t.id, name:dTitle, on:onBoard, orch:isOrch(t), zz:snoozed(t)?t.snoozeUntil:""};
-    const chat={label:"open the chat", local:"chat", title:"the whole conversation, in the panel"};
+    const p=waitingPerms(t.id)[0], onBoard=t.driver==="board", base={tid:t.id, name:dTitle, on:onBoard, orch:isSuper(t), zz:snoozed(t)?t.snoozeUntil:""};
+    const chat=isSuper(t)?{label:"back to Super", local:"chat", title:"Super's conversation, in the panel"}:{label:"whole conversation", local:"chat", title:"the whole conversation, in the right canvas"};
     // the card's headline is the chat's own title of the thread's latest answer (the summary's title), else the
     // thread's title: never a status word. where it stands goes in the small line above it
     const m=scrLast(t.id), head=(m&&m.title)||dTitle||t.id;
@@ -3300,11 +3169,12 @@
   // outside the tab gets its own card without displacing any visible row.
   function scrFeed(list,done,pin,tab="need"){
     list.forEach(t=>{ if(snoozed(t)) scrSnoozedAway.delete(t.id); });
-    const rows=list.filter(t=>isOrch(t)||(tab==="need"?scrNeeds(t):!scrSnoozedAway.has(t.id)));
+    const rows=list.filter(t=>!isOrch(t)&&(tab==="need"?scrNeeds(t):!scrSnoozedAway.has(t.id)));
+    if(S.threads.SUPER) rows.unshift(S.threads.SUPER);
     if(pin&&!rows.some(t=>t.id===pin.id)) rows.push(pin);
     const cards=rows.map(t=>{
       const s=scrOf(t), choice=done.get(s.key);
-      const head=isOrch(t)||t===pin&&!list.includes(t);
+      const head=isSuper(t)||t===pin&&!list.includes(t);
       return choice?{...choice,head,state:"answered"}:{...s,head,state:"open"}; });
     const keys=new Set(cards.map(s=>s.key));
     for(const key of done.keys()) if(!keys.has(key)) done.delete(key);
@@ -3336,7 +3206,7 @@
   function scrHtml(s,i,n,err,icons,open,mine,histOpen){
     const sent=s.state==="answered", pick=sent?s.chosen:-2;
     const note=sent ? (pick>=0?"you chose: "+((s.acts[pick]||{}).label||""):"you answered: "+clip(s.said||"",140)) : s.state==="gone" ? "no longer needs you" : "";
-    return `<div class="scr-top"><button class="scr-id" data-scr-open="${esc(s.tid)}" title="open this thread">${esc(s.orch?"orchestrator":s.tid)}</button><span class="scr-name" title="${esc(s.orch?(s.nameText||"every thread"):s.name)}">${s.orch?esc(s.nameText||"every thread"):esc(s.name)}</span>${s.zz?`<span class="scr-n scr-zz" title="snoozed: it waits for you once the snooze ends">snoozed until ${esc(untilText(s.zz))}</span>`:""}${s.tag?`<span class="scr-n">${s.author?esc(s.author)+" · ":""}${esc(s.tag)}</span>`:""}</div>`
+    return `<div class="scr-top"><button class="scr-id" data-scr-open="${esc(s.tid)}" title="open this thread">${esc(s.orch?"Super":s.tid)}</button><span class="scr-name" title="${esc(s.orch?(s.nameText||"your chat"):s.name)}">${s.orch?esc(s.nameText||"your chat"):esc(s.name)}</span>${s.zz?`<span class="scr-n scr-zz" title="snoozed: it waits for you once the snooze ends">snoozed until ${esc(untilText(s.zz))}</span>`:""}${s.tag?`<span class="scr-n">${s.author?esc(s.author)+" · ":""}${esc(s.tag)}</span>`:""}</div>`
       +`<div class="scr-scroll" data-tid="${esc(s.tid)}"><h2 class="scr-h">${esc(s.title)}</h2>`
       +(s.sub?`<p class="scr-sub">${inl(s.sub)}</p>`:"")
       +(s.lines.length?`<div class="scr-body">${mdb(s.lines.join("\n"))}</div>`:"")
@@ -3358,11 +3228,10 @@
       +(err?`<p class="scr-err" role="alert">not sent: ${esc(err)}</p>`:"")
       +(note?`<p class="scr-note">${esc(note)}</p>`:"")
       +scrMineHtml(mine||[]); }
-  let view="screens", scrList=[], scrTimer=null, scrScrollAt=0, scrFresh=true, scrPin=null;
+  let view="chat", scrList=[], scrTimer=null, scrScrollAt=0, scrFresh=true, scrPin=null;
   const scrDone=new Map(), scrPending=new Set(), scrFollowing=new Map();
-  // the panel opens as the deck: the orchestrator's panel is where every thread that waits for you shows. the chat
-  // only when you chose it
-  try{ if(localStorage.getItem(VIEW_KEY)==="chat") view="chat"; }catch(e){}
+  // the panel opens on Super's chat; the deck of cards only when you chose it
+  try{ if(localStorage.getItem(VIEW_KEY)==="screens") view="screens"; }catch(e){}
   // the card in view (each card is as wide as the feed)
   function scrIndex(){ const f=$("scr-feed"); return f ? Math.max(0,Math.min(f.children.length-1,Math.round(f.scrollLeft/Math.max(1,f.clientWidth)))) : 0; }
   // each card lies exactly in place (13 Dec: "the screen is shifted left by a few pixels: the first letter of every line is cut
@@ -3477,7 +3346,7 @@
   async function scrSend(key,k,text){
     const s=scrList.find(x=>x.key===key); if(!s) return false;
     const a=k>=0 ? s.acts[k] : {path:"/api/send",body:{thread:s.tid,text,by:"you",via:"typed"}}; if(!a||a.off) return false;
-    if(a.local==="chat"){ selectThread(s.tid); setView("chat"); return true; }
+    if(a.local==="chat"){ if(!isSuper(S.threads[s.tid])) selectThread(s.tid); setView("chat"); return true; }
     if(a.deep){ followDeepLink(a.deep); return true; }
     if(s.state!=="open") return false;
     if(scrPending.has(key)) return false;
@@ -3487,7 +3356,7 @@
     finally{ scrPending.delete(key); scrActions(scrIndex()); } }
   function setView(v){ view=v==="screens"?"screens":"chat"; try{ localStorage.setItem(VIEW_KEY,view); }catch(e){} scrFresh=true;
     if(view==="screens"){ scrPin=sel&&!isOrch(S.threads[sel])?sel:null; scrRender(true); const f=$("scr-feed"); if(f) f.focus({preventScroll:true}); }
-    else { if(sel&&S.threads[sel]) openRchat(sel); scrRender(true); convSel=null; renderPanel(); } }   // back in the chat: the card's thread opens on the right, at its latest answer
+    else { if(sel&&S.threads[sel]&&!isSuper(S.threads[sel])) openRchat(sel); scrRender(true); convSel=null; renderPanel(); } }   // back in the chat: the card's thread opens on the right, at its latest answer
   // left and right: one card, clamped to the deck; home and end: the first and the last card;
   // enter: the preselected button
   function scrStep(d,key){ const f=$("scr-feed"); if(!f) return; scrActions(scrIndex());
@@ -3927,14 +3796,14 @@ ${accs.length?`<div class="sc-scroll"><table class="cy-quota"><thead><tr><th>Acc
     const armTable=arms.length?`<div class="sc-scroll"><table class="cy-stages"><thead><tr><th>Arm</th><th>Compactions</th><th>Warm / Cold</th><th>Overhead</th><th>Token share</th></tr></thead><tbody>${arms.map(a=>{ const at=Number((a.overhead_tokens&&typeof a.overhead_tokens==="object"?a.overhead_tokens.total:a.overhead_tokens)||0); return `<tr><td>${esc(a.arm||"(default)")}</td><td>${esc(a.compactions||0)} (${esc(a.ok||0)} ok)</td><td>${esc(a.warm||0)} / ${esc(a.cold||0)}</td><td>${esc(ft(at))} · $${esc((Number(a.overhead_usd)||0).toFixed(2))}</td><td>${esc((100*(Number(a.compaction_token_share)||0)).toFixed(1))}%</td></tr>`; }).join("")}</tbody></table></div>`:"";
     return `<section class="sc-engines cy" data-cy="compaction">${head}<div class="usage-compaction-row"><span>${esc(tot.compactions||0)} compaction${tot.compactions===1?"":"s"} (${esc(tot.ok||0)} ok${tot.failed?", "+esc(tot.failed)+" failed":""})</span><span>warm ${esc(tot.warm||0)} / cold ${esc(tot.cold||0)}</span><span>overhead ${esc(ft(ovTok))} tokens ($${esc(ovUsd.toFixed(2))})</span><span>token share ${esc((100*share).toFixed(1))}%${outShare?` · output ${esc((100*outShare).toFixed(1))}%`:""}</span></div>${armTable}</section>`;
   }
-  function cyRender(){ const box=$("dash-cy"); if(box) box.dataset.stab="latency"; if(box) box.innerHTML=cycleHtml(cyData,dashQ.cycStage||"endToEnd")+quotaHtml(qtData)+statsCompactionHtml(usData)+`<div id="dash-handover">${handoverCardHtml(handoverState)}</div>`; }
+  function cyRender(){ const box=$("dash-cy"); if(box) box.dataset.stab="latency"; if(box) box.innerHTML=cycleHtml(cyData,dashQ.cycStage||"endToEnd")+quotaHtml(qtData)+statsCompactionHtml(usData); }
   async function cyLoad(){ const seq=++cySeq;
     const get=async u=>{ const r=await fetch(u,{cache:"no-store"}); const j=await r.json().catch(()=>({})); if(!r.ok) throw new Error(j.error||("HTTP "+r.status)); return j; };
     const [c,q,u]=await Promise.allSettled([get("/api/stats/cycle-times"),get("/api/quota"),get("/api/usage")]);
     if(seq!==cySeq) return;
     if(c.status==="fulfilled"){ cyData=c.value; cyErr=""; } else { cyErr=c.reason?.message||String(c.reason); if(!cyData) cyData=null; }
     if(q.status==="fulfilled"){ qtData=q.value; qtErr=""; } else { qtErr=q.reason?.message||String(q.reason); }
-    if(u.status==="fulfilled"){ usData=u.value; if(usData&&(usData.supervisor_handover||usData.handover)&&!handoverState.data) handoverState={...handoverState,loaded:true,data:usData.supervisor_handover||usData.handover}; }
+    if(u.status==="fulfilled"){ usData=u.value; }
     cyRender(); }
   function dashHtml(d,q){ const t=d.totals||{}, ser=dashSeries(d), label=k=>(DASH_DIMS.find(x=>x[0]===k)||[k,k])[1];
     const per=[["day","24 hours"],["week","7 days"]].map(([k,l])=>`<button class="dash-chip" data-dash-period="${k}" aria-pressed="${q.period===k}">${l}</button>`).join("");

@@ -97,9 +97,9 @@ def _start_branch(home: str, default: str) -> str:
 
 def prepare(tid: str, t: dict[str, Any], msg: dict[str, Any]) -> bool:
     """False means paused, with the original message held for the user's choice."""
-    if tid != "ORCH" and not t.get("cloud") and t.get("kind") not in ("probe", "review") and not msg.get("review"):
+    if tid not in config.ORCH_LIKE and not t.get("cloud") and t.get("kind") not in ("probe", "review") and not msg.get("review"):
         cloud.ensure_hooks(str(t.get("cwd") or ""))
-    if (tid == "ORCH" or t.get("cloud") or t.get("kind") in ("probe", "review") or msg.get("review")
+    if (tid in config.ORCH_LIKE or t.get("cloud") or t.get("kind") in ("probe", "review") or msg.get("review")
             or t.get("localWorktree")):
         return True
     cwd = str(t.get("cwd") or "")

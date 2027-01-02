@@ -378,6 +378,8 @@ def main() -> None:
         print(f"could not prepare the context index folder: {ex}", flush=True)
     if threads.ensure_orch():                     # a fresh board: the orchestrator's row, where the first task goes
         print("made the orchestrator's row", flush=True)
+    if super_agent.ensure_super():                # Super: the owner's chat, built like ORCH's row
+        print("made Super's row", flush=True)
     multi_orch.ensure_base()                      # base orchestrator registry entry (1..N ORCHs)
     with store.lock:                              # the orchestrator's intake run from before: its messages wait again
         intake.recover_at_start()
@@ -498,13 +500,11 @@ def main() -> None:
         orch.WATCHES.append(watchdog.tick)
         orch.WATCHES.append(cleanup.disk_pressure_tick)
         orch.WATCHES.append(plugins.tick)
-        orch.WATCHES.append(super_agent.retire_watch)  # auto-retire completed scoped batch orchestrators (not in shadow mode)
-        orch.WATCHES.append(super_agent.periodic_tick) # calm executive supervisor tick (shadow by default)
+        orch.WATCHES.append(multi_orch.watch)          # auto-retire completed scoped batch orchestrators
+        orch.WATCHES.append(super_agent.periodic_tick) # Super's daemon check-in (only while Super is idle)
     from .daemons.watchdog import split_daemons_enabled
     if split_daemons_enabled():
         orch.WATCHES.append(sync_watchdog_runs)     # BOARD_SPLIT_DAEMONS=1: board-watchdog's runs reach the page
-    if orch.supervisor_handover_watch not in orch.WATCHES:
-        orch.WATCHES.append(orch.supervisor_handover_watch)  # opt-in supervisor handover watch (default off)
     # threads an older board left in needs-you after an outage get today's handling, once (cloud ones: later, their probe is slow)
     threading.Thread(target=parked.recover, daemon=True, name="parked-recover").start()
     if not fleet_mode():

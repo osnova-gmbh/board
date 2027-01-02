@@ -343,7 +343,7 @@ def test_core_schema_and_connection_configuration(tmp_path):
                           "inbox", "outbox", "changes", "remote_threads", "audit_events", "runs", "fleet_machines",
                           "fleet_autoscale_state", "fleet_decisions", "fleet_drains", "fleet_snapshots", "sqlite_sequence",
                           "lifecycle_events", "federation_replay_cache", "resources", "policy_rules", "resource_grants", "result_cards",
-                          "supervisor_handover", "component_leases", "component_epoch_history", "commands_outbox",
+                          "component_leases", "component_epoch_history", "commands_outbox",
                           "run_leases"}
         runs_columns = {row[1]: row[2] for row in con.execute("PRAGMA table_info(runs)")}
         assert runs_columns["id"] == "TEXT" and runs_columns["payload_json"] == "TEXT"

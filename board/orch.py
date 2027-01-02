@@ -3,10 +3,10 @@ import json
 import re
 import threading
 import time
-from collections.abc import Iterable, Mapping
 from typing import Any
-from . import agents, db, engines, fence, followups, openwork, quality, quota, supervisor_handover
+from . import engines, fence, followups, openwork, quality, quota
 from . import batches, config, decider, events, intake, orders, status, store, textrules, threads, useronly
+
 
 def flush_events(now_s: float | None = None) -> str | None:
     """When the most urgent waiting event is due (its time + its level's delay) and ORCH is idle, send ONE message to
@@ -412,10 +412,10 @@ def _snapshot() -> _Snapshot:
         rows = {
             ("thread", k): thread_now(k, running_msg=running_by_tid.get(k), waiting_card=waiting_card_by_tid.get(k))
             for k, t in store.state["threads"].items()
-            if k != "ORCH" and t.get("status") != "done"
+            if k not in config.ORCH_LIKE and t.get("status") != "done"
         }
         for k in list(store.state["threads"]):
-            if k == "ORCH":
+            if k in config.ORCH_LIKE:
                 continue
             live = leased_by_tid.get(k)
             if live:                          # named by kind: ORDERS are yours, DECISIONS the decision engine's
@@ -466,7 +466,6 @@ def board_view(run_id: str = "") -> str:
 def notes(run_id: str = "") -> str:
     """What the board puts before every message that goes to ORCH."""
     problem = store.save_problem()           # state.json can't be saved: the orchestrator hears it with every message
-    from . import quota
     return (f"The board's warning: {problem}\n\n" if problem else "") + board_view(run_id) + answered_note() + intake.note() \
         + quota.note()
 
@@ -564,241 +563,3 @@ def answered_note() -> str:
         return ""
     return "(board: since your last answer the user answered these in the threads themselves; don't ask about them again: " + \
         "; ".join(f"{x['thread']}: {x['text']}" for x in a) + ")\n\n"
-
-
-def _handover_open_threads() -> list[dict[str, Any]]:
-    with store.lock:
-        rows: list[dict[str, Any]] = []
-        for tid, t in store.state.get("threads", {}).items():
-            if tid == "ORCH" or not isinstance(t, Mapping):
-                continue
-            if str(t.get("status") or "").lower() == "done":
-                continue
-            rows.append({
-                "id": str(tid),
-                "title": str(t.get("title") or ""),
-                "state": str(t.get("status") or ""),
-            })
-        return rows
-
-
-def _normalize_quotas_map(raw: Mapping[str, Any]) -> dict[str, Any]:
-    out: dict[str, Any] = {}
-    for k, v in raw.items():
-        name = str(k).strip().lower()
-        if name:
-            out[name] = v
-    return out
-
-
-def _handover_inputs(
-    *,
-    settings: Mapping[str, Any] | None = None,
-    engine: str = "",
-    quotas: Mapping[str, Any] | None = None,
-    remaining_pct: Any = _UNSET,
-    lock_state: Any = _UNSET,
-) -> tuple[dict[str, Any], str, Any, dict[str, Any], dict[str, Any]]:
-    effective_settings = dict(settings) if isinstance(settings, Mapping) else config.settings()
-    try:
-        default_engine = str(agents.own_engine("orch") or "")
-    except Exception:
-        default_engine = ""
-    active_engine = supervisor_handover.resolve_active_engine(
-        effective_settings, explicit=engine, default_engine=default_engine
-    )
-    if quotas is not None:
-        available_engines = _normalize_quotas_map(quotas)
-    else:
-        available_engines = supervisor_handover.quotas_from_snapshot(quota.snapshot())
-    active_reading = available_engines.get(active_engine) if remaining_pct is _UNSET else remaining_pct
-    if lock_state is _UNSET:
-        repo = store.board_store()
-        current_lock = supervisor_handover.read_db_lock_state(repo, config.DATA, migrate=False)
-    elif isinstance(lock_state, Mapping):
-        current_lock = dict(lock_state)
-    else:
-        current_lock = {}
-    return effective_settings, active_engine, active_reading, available_engines, current_lock
-
-
-def supervisor_handover_status(*, engine: str = "") -> dict[str, Any]:
-    """Read-only status view: config, SQLite lock state, and live dry-run evaluation preview from quota.snapshot()."""
-    effective_settings, active_engine, active_reading, available_engines, current_lock = _handover_inputs(engine=engine)
-    decision = supervisor_handover.evaluate_handover(
-        active_engine, active_reading, effective_settings, available_engines, current_lock
-    )
-    locked_until = supervisor_handover.lock_active(current_lock)
-    return {
-        "ok": True,
-        "config": supervisor_handover.handover_config(effective_settings),
-        "active_engine": active_engine,
-        "lock": current_lock,
-        "locked": locked_until is not None,
-        "next_allowed_at": locked_until or current_lock.get("next_allowed_at") or None,
-        "preview": decision.to_dict(),
-        "decision": decision.to_dict(),
-        "quotas": available_engines,
-    }
-
-
-def supervisor_handover_check(
-    *,
-    settings: Mapping[str, Any] | None = None,
-    engine: str = "",
-    quotas: Mapping[str, Any] | None = None,
-    remaining_pct: Any = _UNSET,
-    lock_state: Any = _UNSET,
-    now: supervisor_handover.Now = None,
-) -> dict[str, Any]:
-    """Pure evaluation against optional request quotas/engine/settings or live quota. Never mutates state."""
-    effective_settings, active_engine, active_reading, available_engines, current_lock = _handover_inputs(
-        settings=settings,
-        engine=engine,
-        quotas=quotas,
-        remaining_pct=remaining_pct,
-        lock_state=lock_state,
-    )
-    decision = supervisor_handover.evaluate_handover(
-        active_engine, active_reading, effective_settings, available_engines, current_lock, now=now
-    )
-    locked_until = supervisor_handover.lock_active(current_lock, now=now)
-    return {
-        "ok": True,
-        "decision": decision.to_dict(),
-        "config": supervisor_handover.handover_config(effective_settings),
-        "active_engine": active_engine,
-        "locked": locked_until is not None,
-        "lock": current_lock,
-    }
-
-
-def supervisor_handover_trigger(
-    *,
-    settings: Mapping[str, Any] | None = None,
-    engine: str = "",
-    quotas: Mapping[str, Any] | None = None,
-    remaining_pct: Any = _UNSET,
-    actor: str = "user",
-    generation: int | None = None,
-    open_threads: Iterable[Any] | None = None,
-    open_prs: Iterable[Any] | None = None,
-    directives: Iterable[str] | None = None,
-    next_actions: Iterable[str] | None = None,
-    now: supervisor_handover.Now = None,
-) -> tuple[int, dict[str, Any]]:
-    """Evaluate handover, atomically acquire the SQLite lock (blocking duplicates with 409), and render the brief."""
-    repo = store.board_store()
-    if not isinstance(repo, db.SqliteBoardStore):
-        return 503, {"ok": False, "error": "SQLite store unavailable"}
-    effective_settings, active_engine, active_reading, available_engines, current_lock = _handover_inputs(
-        settings=settings,
-        engine=engine,
-        quotas=quotas,
-        remaining_pct=remaining_pct,
-    )
-    decision = supervisor_handover.evaluate_handover(
-        active_engine, active_reading, effective_settings, available_engines, current_lock, now=now
-    )
-    if not decision.trigger:
-        if decision.next_allowed_at is not None:
-            persisted_lock = supervisor_handover.migrate_legacy_lock_state(repo, config.DATA) or current_lock
-            locked_until = str(persisted_lock.get("next_allowed_at") or "") or decision.next_allowed_at
-            return 409, {
-                "ok": False,
-                "triggered": False,
-                "locked": True,
-                "decision": decision.to_dict(),
-                "lock": persisted_lock,
-                "brief": str(persisted_lock.get("brief") or ""),
-                "next_allowed_at": locked_until,
-                "error": decision.reason,
-            }
-        locked_now = supervisor_handover.lock_active(current_lock, now=now) is not None
-        return 200, {
-            "ok": True,
-            "triggered": False,
-            "locked": locked_now,
-            "decision": decision.to_dict(),
-            "lock": current_lock,
-            "brief": "",
-        }
-    threads_for_brief = _handover_open_threads() if open_threads is None else open_threads
-    marker = fence.new_marker()
-    brief_text = supervisor_handover.render_handover_brief(
-        decision,
-        generation=generation,
-        open_threads=threads_for_brief,
-        open_prs=open_prs,
-        directives=directives,
-        next_actions=next_actions,
-        now=now,
-        fence_rule=fence.RULE,
-        fence_untrusted=lambda label, rows: fence.lines(label, rows, marker),
-    )
-    acquired, stored_lock = supervisor_handover.try_acquire_lock(
-        repo,
-        decision,
-        effective_settings,
-        brief=brief_text,
-        now=now,
-        data_dir=config.DATA,
-    )
-    if not acquired:
-        until = str(stored_lock.get("next_allowed_at") or "") or None
-        blocked = supervisor_handover.HandoverDecision(
-            False,
-            decision.from_engine,
-            None,
-            f"a handover already fired; the next one is allowed at {until}" if until else "a handover already fired",
-            decision.remaining_pct,
-            until,
-        )
-        return 409, {
-            "ok": False,
-            "triggered": False,
-            "locked": True,
-            "decision": blocked.to_dict(),
-            "lock": stored_lock,
-            "brief": str(stored_lock.get("brief") or ""),
-            "next_allowed_at": until,
-            "error": blocked.reason,
-        }
-    store.log_decision({
-        "thread": "BOARD",
-        "decision": "supervisor-handover",
-        "source": actor,
-        "from": decision.from_engine,
-        "to": decision.to_engine,
-        "remaining_pct": decision.remaining_pct,
-        "next_allowed_at": stored_lock.get("next_allowed_at"),
-        "reason": decision.reason,
-    })
-    return 200, {
-        "ok": True,
-        "triggered": True,
-        "locked": True,
-        "decision": decision.to_dict(),
-        "lock": stored_lock,
-        "brief": brief_text,
-    }
-
-
-def supervisor_handover_watch() -> dict[str, Any] | None:
-    """Opt-in WATCHES callback gated by supervisor_handover.enabled (default False)."""
-    settings = config.settings()
-    if not supervisor_handover.handover_enabled(settings):
-        return None
-    _code, result = supervisor_handover_trigger(settings=settings, actor="watch")
-    if result.get("triggered"):
-        decision = result.get("decision") or {}
-        events.record_event(
-            "BOARD",
-            "supervisor-handover",
-            str(decision.get("reason") or "supervisor handover triggered"),
-            events.event_level("handoff", ""),
-        )
-    return result
-
-
-WATCHES.append(supervisor_handover_watch)

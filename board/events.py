@@ -89,16 +89,17 @@ def resolve_target(tid: str, line: str) -> tuple[str, str]:
 
 def record_event(tid: str, kind: str, line: str, level: str | None = None, now_s: float | None = None,
                  detail: str = "", batch: str = "", *, respect_scope: bool = True) -> bool:
-    """An engine decision the orchestrator should hear about. Never about ORCH; a probe counts under its parent.
+    """An engine decision the orchestrator should hear about. Never about ORCH or Super (config.ORCH_LIKE); only
+    ORCH receives them (orch.flush_events), never Super. A probe counts under its parent.
     detail: lines the board gathered for it (a finished batch's report), sent below the event lines.
     When respect_scope is True, threads owned by an active scoped batch orchestrator route to that orchestrator's
     inbox instead of Base ORCH."""
-    if not known_kind(kind) or tid == "ORCH":
+    if not known_kind(kind) or tid in config.ORCH_LIKE:
         return False
     now_s = now_s or time.time()
     level = level or event_level(kind, "")
     tid, line = resolve_target(tid, line)
-    if tid == "ORCH":
+    if tid in config.ORCH_LIKE:
         return False
     if respect_scope:
         from . import multi_orch

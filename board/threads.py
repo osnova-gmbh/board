@@ -210,7 +210,7 @@ def enqueue(tid: str, text: str, read_as: str | None = None, *,
     if pending and any(flags.get(k) for k in ("auto", "wake", "autoRetry", "resumed", "by_orch", "from_agent")):
         return None
     with store.lock:
-        h = holds.hold_of(store.state["threads"].get(tid)) if tid != "ORCH" else None
+        h = holds.hold_of(store.state["threads"].get(tid)) if tid not in config.ORCH_LIKE else None
     if h:
         holds.log(tid, "hold-kept", h, "rule", kind=flags.get("orch_kind") or ("auto" if flags.get("auto") else "board"),
                   message=textrules.short(text, 200))
@@ -240,19 +240,19 @@ def enqueue(tid: str, text: str, read_as: str | None = None, *,
         current = store.state["threads"].get(tid)
         if eligible and not eligible():
             return None
-        if tid != "ORCH" and (holds.hold_of(current) or (startwhen.waiting(current) and not flags.get("review"))):
+        if tid not in config.ORCH_LIKE and (holds.hold_of(current) or (startwhen.waiting(current) and not flags.get("review"))):
             return None
         if expected_wait is not None and (not current or current.get("waitFor") is not expected_wait
                                           or current.get("status") == "done" or current.get("run") == "running"
                                           or tid in store.procs or status.asks_user(tid)):
             return None
         need = {}
-        if flags.get("by_orch") and flags.get("orch_kind") in ORCH_INSTRUCTIONS and tid != "ORCH":
+        if flags.get("by_orch") and flags.get("orch_kind") in ORCH_INSTRUCTIONS and tid not in config.ORCH_LIKE:
             need = grants.missing(consent() if consent else current, text if read_as is None else read_as,
                                   flags.get("classes") or ())
         if not need:
             verdict, other = (orders.check(store.state["messages"], tid, text, who, time.time(), store.ts)
-                              if tid != "ORCH" and who else ("ok", None))
+                              if tid not in config.ORCH_LIKE and who else ("ok", None))
             if verdict != "ok" and other is not None:
                 held = orders.held_entry(tid, who, verdict, other, text, textrules.short)
             else:
@@ -510,13 +510,19 @@ def ensure_orch() -> bool:
     """A fresh board has no threads: the orchestrator's row (ORCH) is made at start, so the page has somewhere to send
     the first task. It runs in the board's own folder in a checkout, or the working folder when installed from a wheel
     (local or cloud per orch_where). Returns True when it was made."""
+    return ensure_chat_row("ORCH", "orchestrator", "oversee the board's threads")
+
+
+def ensure_chat_row(tid: str, title: str, goal: str) -> bool:
+    """ORCH's row, or Super's (board/super_agent.py): the same engine, folder, driver and cloud placement, only the
+    id, title and goal differ. Returns True when it was made."""
     with store.lock:
-        if "ORCH" in store.state["threads"]:
+        if tid in store.state["threads"]:
             return False
     engine = agents.own_engine("orch")
     orch_dir = _packaged_default_dir() if config.IS_PACKAGED_INSTALL else config.HERE
     orch_t: dict[str, Any] = {
-        "id": "ORCH", "displayId": "ORCH", "uuid": str(uuid.uuid4()), "title": "orchestrator", "goal": "oversee the board's threads", "where": str(orch_dir),
+        "id": tid, "displayId": tid, "uuid": str(uuid.uuid4()), "title": title, "goal": goal, "where": str(orch_dir),
         "whereShort": orch_dir.name or str(orch_dir), "status": "need", "done": "", "left": "", "needs": "", "now": "",
         "options": [], "ccid": "", "cwd": str(orch_dir), "driver": "board", "driverNote": "", "run": "idle",
         "updated": store.now(), "mode": "default", "allowed": [], "engine": engine,
@@ -532,9 +538,9 @@ def ensure_orch() -> bool:
         elif why:
             orch_t["localWhy"] = why
     with store.lock:
-        if "ORCH" in store.state["threads"]:
+        if tid in store.state["threads"]:
             return False
-        store.state["threads"]["ORCH"] = orch_t
+        store.state["threads"][tid] = orch_t
     return True
 
 

@@ -207,7 +207,7 @@ def classify(tid: str, t: dict[str, Any], messages: list[dict[str, Any]], perms:
     """The class of a thread the page shows under "needs you" ('' for any other thread). Pure: reads only what it is
     given (callers pass store.state under the lock, or a read-only copy of board.db)."""
     now_s = time.time() if now_s is None else now_s
-    if tid == "ORCH" or t.get("kind") in ("review", "probe", "route", "process"):
+    if tid in config.ORCH_LIKE or t.get("kind") in ("review", "probe", "route", "process"):
         return ""           # a route's thread settles by its own ack (board/routes.py; "process": its older name)
     if (tab or status.board_tab(t, messages, perms, now_s)) != "need":
         return ""
@@ -662,7 +662,7 @@ DEDUPE_S = 600                                      # the same thread and class 
 def transition_class(row: dict[str, Any]) -> str:
     """The class of one decisions.jsonl row that put a thread in needs-you ('' for other rows)."""
     kind = str(row.get("decision") or "")
-    if not row.get("thread") or row.get("thread") == "ORCH":
+    if not row.get("thread") or row.get("thread") in config.ORCH_LIKE:
         return ""
     if kind == "ask-user":
         text = " ".join(str(row.get(k) or "") for k in ("ask_user", "reason"))

@@ -1559,10 +1559,6 @@ class H(BaseHTTPRequestHandler):
                 self._json(200, super_agent.get_chat(limit=limit, fork=(pq.get("fork") or [""])[0]))
             except KeyError:
                 return self._json(404, {"error": "no such fork"})
-        elif url.path == "/api/supervisor/handover":
-            pq = parse_qs(url.query)
-            engine = (pq.get("engine") or [""])[0].strip()
-            self._json(200, orch.supervisor_handover_status(engine=engine))
         elif (cards_match := _THREAD_CARDS_RE.match(url.path)) is not None:
             from urllib.parse import unquote
             tid = _code(unquote(cards_match.group(1)))
@@ -3284,7 +3280,7 @@ class H(BaseHTTPRequestHandler):
                     return (400, {"error": "type a message first"})
                 if t.get("driver") != "board":
                     return (409, {"error": t.get("driverNote") or "this thread isn't run from the board yet"})
-                words_close = (self._authed and tid != "ORCH" and t.get("status") != "done"
+                words_close = (self._authed and tid not in config.ORCH_LIKE and t.get("status") != "done"
                                and not (holds.hold_of(t) or {}).get("legacyProposal")
                                and textrules.close_request(text))
             if self._authed and local_worktree.answer(tid, text):
@@ -3450,7 +3446,7 @@ class H(BaseHTTPRequestHandler):
                 else:
                     # the user's own words, not a click on one of the thread's buttons (read before a settings button's
                     # text is replaced below)
-                    own_words = flags["principal"] == "user" and tid != "ORCH" and not any(
+                    own_words = flags["principal"] == "user" and tid not in config.ORCH_LIKE and not any(
                         text == str(o.get("text") or o.get("label") or "").strip() for o in t.get("options") or [])
                     h = holds.hold_of(t)
                     if ordered and h and h.get("by") == "user" and not self._authed:
@@ -4522,124 +4518,11 @@ class H(BaseHTTPRequestHandler):
                 return self._json(404, {"error": "no such fork"})
             except ValueError as exc:
                 return self._json(400, {"error": str(exc)})
-        if self.path == "/api/super/chat/fork":
-            if not self._page_or_supervisor():
-                return self._json(403, {"error": "only the board page or a signed supervisor forks the Super conversation"})
-            if body.get("drop"):
-                gone = super_agent.drop_fork(str(body.get("drop")), actor=self._creator())
-                return self._json(200 if gone else 404, {"ok": gone} if gone else {"error": "no such fork"})
-            try:
-                return self._json(200, super_agent.fork_chat(from_turn=str(body.get("from_turn") or ""),
-                                                             parent=str(body.get("parent") or ""),
-                                                             label=str(body.get("label") or ""), actor=self._creator()))
-            except KeyError:
-                return self._json(404, {"error": "no such fork or turn"})
-            except ValueError as exc:
-                return self._json(400, {"error": str(exc)})
-        if self.path == "/api/super/orchestrators/spawn":
-            if not self._page_or_supervisor():
-                return self._json(403, {"error": "only the board page or a signed supervisor has Super spawn orchestrators"})
-            raw_count = body.get("count", 1)
-            if isinstance(raw_count, bool) or not isinstance(raw_count, int):
-                return self._json(400, {"error": "count must be an integer"})
-            try:
-                made = super_agent.spawn_orchestrators(
-                    raw_count, specs=body.get("specs"), cloud=body.get("cloud", False),
-                    engine=body.get("engine") or "", model=body.get("model") or "",
-                    summary=str(body.get("summary") or ""), tags=body.get("tags"),
-                    capability_profile=body.get("capability_profile") or "", actor=self._creator())
-            except multi_orch.ScopeConflictError as exc:
-                return self._json(409, {"error": str(exc), "conflicts": exc.conflicts})
-            except multi_orch.OrchestratorCapError as exc:
-                return self._json(409, {"error": str(exc)})
-            except ValueError as exc:
-                return self._json(400, {"error": str(exc)})
-            return self._json(200, {"ok": True, "count": len(made), "orchestrators": made,
-                                    "summary": super_agent.orchestrators_summary()})
         if self.path == "/api/super/tick":
             if not self._page_or_supervisor():
                 return self._json(403, {"error": "only the board page or a signed supervisor triggers Super ticks"})
-            force_digest = bool(body.get("force_digest", False))
-            res = super_agent.tick(force_digest=force_digest)
+            res = super_agent.tick(force=True)   # the daemon's check-in now; never while Super is busy
             return self._json(200, {"ok": True, **res})
-        if self.path == "/api/super/mode":
-            if not self._page_or_supervisor():
-                return self._json(403, {"error": "only the board page or a signed supervisor changes Super mode"})
-            try:
-                res = super_agent.set_mode(str(body.get("mode") or ""), actor=self._creator())
-            except ValueError as exc:
-                return self._json(400, {"error": str(exc)})
-            return self._json(200, {"ok": True, **res})
-        if self.path in ("/api/supervisor/handover/check", "/api/supervisor/handover/trigger"):
-            if not self._page_or_supervisor():
-                return self._json(403, {"error": "only the board page or a signed supervisor controls supervisor handover"})
-            from . import supervisor_handover as _sh
-            raw_settings = body.get("settings")
-            if raw_settings is not None and not isinstance(raw_settings, dict):
-                return self._json(400, {"error": "settings must be an object"})
-            raw_quotas = body.get("quotas") if "quotas" in body else body.get("available_engines")
-            if raw_quotas is not None and not isinstance(raw_quotas, dict):
-                return self._json(400, {"error": "quotas must be an object"})
-            raw_engine = body.get("engine") if "engine" in body else body.get("active_engine")
-            if raw_engine is not None and not isinstance(raw_engine, str):
-                return self._json(400, {"error": "engine must be a string"})
-            engine_arg = (raw_engine or "").strip()
-            rem_arg = body["remaining_pct"] if "remaining_pct" in body else orch._UNSET
-            if rem_arg is not orch._UNSET and rem_arg is not None:
-                if isinstance(rem_arg, bool):
-                    return self._json(400, {"error": "remaining_pct must be a finite number or quota object"})
-                if isinstance(rem_arg, (int, float)) and _sh._finite_float(rem_arg) is None:
-                    return self._json(400, {"error": "remaining_pct must be a finite number or quota object"})
-            if self.path == "/api/supervisor/handover/check":
-                raw_lock = body.get("lock_state") if "lock_state" in body else body.get("lock")
-                if raw_lock is not None and not isinstance(raw_lock, dict):
-                    return self._json(400, {"error": "lock_state must be an object"})
-                if isinstance(raw_lock, dict) and raw_lock.get("next_allowed_at") not in (None, ""):
-                    if _sh.parse_timestamp(raw_lock.get("next_allowed_at")) is None:
-                        return self._json(400, {"error": "lock_state.next_allowed_at must be a valid UTC timestamp within 1970..9999"})
-                raw_now = body.get("now")
-                now_arg: Any = None
-                if raw_now is not None:
-                    parsed_now = _sh.parse_timestamp(raw_now)
-                    if parsed_now is None:
-                        return self._json(400, {"error": "now must be a valid UTC timestamp within 1970..9999"})
-                    now_arg = parsed_now
-                lock_arg = raw_lock if raw_lock is not None else orch._UNSET
-                try:
-                    res = orch.supervisor_handover_check(
-                        settings=raw_settings,
-                        engine=engine_arg,
-                        quotas=raw_quotas,
-                        remaining_pct=rem_arg,
-                        lock_state=lock_arg,
-                        now=now_arg,
-                    )
-                except (ValueError, OverflowError) as exc:
-                    return self._json(400, {"error": str(exc)})
-                return self._json(200, res)
-            raw_gen = body.get("generation")
-            if raw_gen is not None and (isinstance(raw_gen, bool) or not isinstance(raw_gen, int) or not (0 <= raw_gen <= 1_000_000)):
-                return self._json(400, {"error": "generation must be an integer between 0 and 1000000"})
-            for list_field in ("open_threads", "open_prs", "directives", "next_actions"):
-                val = body.get(list_field)
-                if val is not None and not isinstance(val, list):
-                    return self._json(400, {"error": f"{list_field} must be a list"})
-            try:
-                code, res = orch.supervisor_handover_trigger(
-                    settings=raw_settings,
-                    engine=engine_arg,
-                    quotas=raw_quotas,
-                    remaining_pct=rem_arg,
-                    actor=self._creator(),
-                    generation=raw_gen,
-                    open_threads=body.get("open_threads"),
-                    open_prs=body.get("open_prs"),
-                    directives=body.get("directives"),
-                    next_actions=body.get("next_actions"),
-                )
-            except (ValueError, OverflowError) as exc:
-                return self._json(400, {"error": str(exc)})
-            return self._json(code, res)
         if (settle_match := _CARD_SETTLE_RE.match(self.path.split("?", 1)[0])) is not None:
             if not self._page_or_supervisor():
                 return self._json(403, {"error": "only the board page or a signed supervisor settles result cards"})

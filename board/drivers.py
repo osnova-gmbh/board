@@ -249,7 +249,7 @@ def allowed(p: Principal, action: str, thread: str = "", thread_driver: str = ""
         return True, ""
     if action == "new-thread":
         return (True, "") if folder and _under(folder, p.folders) else (False, "not a folder this customer works in")
-    if not thread or thread == "ORCH":
+    if not thread or thread in config.ORCH_LIKE:
         return False, "a customer writes to and reads only its own threads"
     if thread in p.threads or (thread_driver and thread_driver == p.driver):
         return True, ""

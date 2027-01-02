@@ -277,7 +277,7 @@ def set_cloud(tid: str, on: bool, extra: list[str] | None = None, pick: str | No
     env: the cloud environment its session is made in ('' back to the default); skill_list: skill plugins it needs
     there ([] none). None leaves either as it is. Under the lock."""
     t = store.state["threads"].get(tid)
-    if not t or tid == "ORCH":
+    if not t or tid in config.ORCH_LIKE:
         return "unknown thread"
     if t.get("kind") == "probe":
         return "a probe cannot run in the cloud"
