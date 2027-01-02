@@ -134,13 +134,15 @@ class Speed(unittest.TestCase):
 class Ultracode(unittest.TestCase):
     def test_on_codex_it_is_effort_ultra_where_the_model_offers_it_and_refused_where_not(self):
         with settings(), CodexModels(CATALOG):
-            why, fields, notes = brief.plan("codex", False, {"ultracode": True, "effort": "high"}, SOL)
-            self.assertEqual((why, fields.get("ultracode")), ("", True))
-            self.assertIn("effort ultra (in place of effort high)", notes[0])
-            t = {"id": "T1", "engine": "codex", "model": SOL, **fields}
-            self.assertEqual(agents.codex_effort(agents.thread_codex_effort(t, SOL)), "ultra")
-            why, _, _ = brief.plan("codex", False, {"ultracode": True}, ASTRA)
-            self.assertIn("doesn't offer it", why)
+            for cloud in (False, True):
+                with self.subTest(cloud=cloud):
+                    why, fields, notes = brief.plan("codex", cloud, {"ultracode": True, "effort": "high"}, SOL)
+                    self.assertEqual((why, fields.get("ultracode")), ("", True))
+                    self.assertIn("effort ultra (in place of effort high)", notes[0])
+                    t = {"id": "T1", "engine": "codex", "model": SOL, **fields}
+                    self.assertEqual(agents.codex_effort(agents.thread_codex_effort(t, SOL)), "ultra")
+                    why, _, _ = brief.plan("codex", cloud, {"effort": "ultracode"}, ASTRA)
+                    self.assertIn("doesn't offer it", why)
 
 
 class TinySize(unittest.TestCase):

@@ -3770,6 +3770,7 @@ class H(BaseHTTPRequestHandler):
             if why:
                 return (400, {"error": why})
             in_cloud = None
+            pick = None
             # where it runs: the request's "cloud" when it says, else the board's default (the cloud, setting
             # default_where) unless the work needs this PC (cloud.place); why it stays here goes on its row
             to_cloud, local_why = cloud.place(body.get("cloud"), cwd, engine, body.get("local_why"), repo_url)
@@ -3839,7 +3840,7 @@ class H(BaseHTTPRequestHandler):
             # the asker would want to know (ultracode on a model without it), else left out with a note
             sized = {"id": "", "engine": engine, "model": model, "size": tsize}
             start_model = (agents.claude_route("", sized) if engine == CLAUDE else
-                           config.codex_model(sized) if engine == CODEX else "")
+                           (pick or config.codex_model(sized)) if engine == CODEX else "")
             why, tuned, notes = brief.plan(engine, bool(to_cloud), body, start_model)
             if why:
                 return (400, {"error": why})

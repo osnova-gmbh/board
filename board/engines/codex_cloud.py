@@ -149,9 +149,19 @@ def plan_run(ctx: RunContext) -> RunPlan:
     folder = ctx.run_dir()
     folder.mkdir(parents=True, exist_ok=True)
     exe = executable()
-    cfg = {"codex": exe, "standalone": standalone(exe), "cwd": thread["cwd"], "session": session, "model": model(thread),
+    selected_model = model(thread)
+    cfg = {"codex": exe, "standalone": standalone(exe), "cwd": thread["cwd"], "session": session, "model": selected_model,
            "environment": environment(thread), "text": text,
            "request_guard": str(cloudturns.guard(ctx.tid)), "thread": ctx.tid, "message": ctx.message["id"], "run": ctx.run_id, "stop_file": str(folder / "stop")}
+    effort = str(thread.get("effort") or "").strip().lower()
+    if agents.thread_ultracode(thread):
+        supported = config.codex_efforts(selected_model)
+        if supported is None or "ultra" in supported:
+            effort = "ultra"
+        elif effort in ("ultracode", "ultra"):
+            effort = ""
+    if effort:
+        cfg["effort"] = effort
     if not agents.read_only(thread):
         from .. import ownbranches
         ownbranches.assign_branch(cfg, ctx.tid, ctx.run_id)

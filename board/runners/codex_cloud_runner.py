@@ -35,11 +35,23 @@ def emit(event: dict[str, Any]) -> None:
     print(json_line(event), flush=True)
 
 
-def arguments(cfg: dict[str, Any]) -> list[str]:
-    args = [str(cfg[PROVIDER]), *([] if cfg.get("standalone") else ["exec"]), "--cloud", "--json", "--skip-git-repo-check"]
+def _supports_effort(prefix: list[str], cwd: str | None, env: dict[str, str] | None) -> bool:
+    """Check the selected client's flags before it can submit a turn."""
+    try:
+        help_result = subprocess.run([*prefix, "--cloud", "--help"], cwd=cwd, env=env, stdin=subprocess.DEVNULL,
+                                     capture_output=True, encoding="utf-8", errors="replace", timeout=10)
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+    return help_result.returncode == 0 and bool(re.search(r"(?m)^[ \t]*--effort(?:[ \t=]|$)", help_result.stdout))
+
+
+def arguments(cfg: dict[str, Any], *, env: dict[str, str] | None = None) -> list[str]:
+    prefix = [str(cfg[PROVIDER]), *([] if cfg.get("standalone") else ["exec"])]
+    args = [*prefix, "--cloud", "--json", "--skip-git-repo-check"]
     if not cfg.get("session") and cfg.get("model"):
         args += ["--model", str(cfg["model"])]
-    # Native Cloud exec rejects local reasoning overrides, including in older saved run plans.
+    if cfg.get("effort") and _supports_effort(prefix, cfg.get("cwd"), env):
+        args += ["--effort", str(cfg["effort"])]
     if cfg.get("session"):
         args += ["resume", str(cfg["session"])]
     elif cfg.get("environment"):
@@ -319,7 +331,17 @@ def _is_active_turn_refusal(text: str) -> bool:
 
 
 def run(cfg: dict[str, Any]) -> int:
-    if pathlib.Path(cfg["stop_file"]).exists():
+    stop_file = pathlib.Path(cfg["stop_file"])
+    if stop_file.exists():
+        emit({"type": "board.cloud-stopped", "provider": PROVIDER, "remote_cancel_confirmed": False})
+        return 0
+    env = dict(os.environ, BOARD_NATIVE_RECEIPTS="1")
+    for key in ("OPENAI_API_KEY", "CODEX_API_KEY", "CLAUDE_CODE_CHILD_SESSION", "CLAUDECODE"):
+        env.pop(key, None)               # cloud must use the existing subscription, never a paid API fallback
+    for key in ("RUST_BACKTRACE", "RUST_LIB_BACKTRACE"):
+        env.pop(key, None)               # keep the CLI's own diagnostic the last line of its error output
+    args = arguments(cfg, env=env)
+    if stop_file.exists():
         emit({"type": "board.cloud-stopped", "provider": PROVIDER, "remote_cancel_confirmed": False})
         return 0
     try:
@@ -333,7 +355,7 @@ def run(cfg: dict[str, Any]) -> int:
                     raise
                 emit({"type": "board.claim-wait", "attempt": attempt + 1})
                 time.sleep(0.25 * (attempt + 1))
-                if pathlib.Path(cfg["stop_file"]).exists():
+                if stop_file.exists():
                     emit({"type": "board.cloud-stopped", "provider": PROVIDER, "remote_cancel_confirmed": False})
                     return 0
     except FileExistsError:
@@ -342,15 +364,10 @@ def run(cfg: dict[str, Any]) -> int:
                 if cloudturns.seen(path, str(cfg.get("message") or "")) else cloudreceipts.WAIT)
         emit({"type": "result", "is_error": True, "result": "the run ended with an error: " + note})
         return 1
-    env = dict(os.environ, BOARD_NATIVE_RECEIPTS="1")
-    for key in ("OPENAI_API_KEY", "CODEX_API_KEY", "CLAUDE_CODE_CHILD_SESSION", "CLAUDECODE"):
-        env.pop(key, None)               # cloud must use the existing subscription, never a paid API fallback
-    for key in ("RUST_BACKTRACE", "RUST_LIB_BACKTRACE"):
-        env.pop(key, None)               # keep the CLI's own diagnostic the last line of its error output
-    error_file = pathlib.Path(cfg["stop_file"]).parent / "cloud-stderr.log"
+    error_file = stop_file.parent / "cloud-stderr.log"
     error_file.parent.mkdir(parents=True, exist_ok=True)
     with error_file.open("w", encoding="utf-8") as errors:
-        child = subprocess.Popen(arguments(cfg), cwd=str(cfg["cwd"]), stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+        child = subprocess.Popen(args, cwd=str(cfg["cwd"]), stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                  stderr=errors, text=True, encoding="utf-8", errors="replace", env=env,
                                  start_new_session=os.name != "nt", creationflags=(getattr(subprocess, "CREATE_NO_WINDOW", 0) | 0x4) if os.name == "nt" else 0)
         peers.contain(child, str(cfg.get("thread") or "cloud"))   # 0x4: CREATE_SUSPENDED; contain resumes it
@@ -371,7 +388,7 @@ def run(cfg: dict[str, Any]) -> int:
                 _interrupt(child)
             if child.stdout is not None:
                 child.stdout.close()
-    if pathlib.Path(cfg["stop_file"]).exists():
+    if stop_file.exists():
         return 0
     if result or not ended or reported_error:
         session = cfg["native_session"]

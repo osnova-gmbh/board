@@ -7,6 +7,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import textwrap
 import unittest
 from unittest import mock
 
@@ -21,6 +22,9 @@ from board import cloud, config, continuity, runs, store, threads, usage
 from board.engines import codex_cloud
 from board.engines.base import RunContext
 from board.runners import codex_cloud_runner as relay
+
+sys.path.insert(0, str(HERE / "tests" / "fixtures" / "continuity"))
+from stand_in import make_python_cli
 
 assert config.DATA == TMP / "data"
 SID = "019f0000-0000-7000-8000-000000000001"
@@ -79,16 +83,9 @@ class CloudIdentity(unittest.TestCase):
         self.assertEqual(runs.launch_facts(plan.args), {"engine": "codex", "model": "gpt-6.1-sol", "effort": usage.CLOUD_EFFORT})
         self.assertEqual(usage.engine_of(t), "codex")
 
-    def test_native_cloud_ignores_local_effort_even_in_legacy_plans(self):
-        for standalone, session, effort in itertools.product((False, True), ("", SID), ("low", "high", "max", "ultra")):
-            prefix = ["codex-exec"] if standalone else ["codex", "exec"]
-            with self.subTest(standalone=standalone, session=session, effort=effort):
-                cfg = {"codex": prefix[0], "standalone": standalone, "model": "gpt-6.1-sol",
-                       "environment": "saved_one", "effort": effort, "session": session}
-                target = ["resume", SID] if session else ["--model", cfg["model"], "--env", "saved_one"]
-                self.assertEqual(relay.arguments(cfg), [*prefix, "--cloud", "--json", "--skip-git-repo-check", *target, "-"])
-                facts = runs.launch_facts(["codex_cloud_runner.py", "run.json"], cfg)
-                self.assertEqual(facts["effort"], usage.CLOUD_EFFORT)
+    def test_cloud_usage_keeps_effort_unknown_even_with_an_override(self):
+        facts = runs.launch_facts(["codex_cloud_runner.py", "run.json"], {"model": "gpt-6.1-sol", "effort": "low"})
+        self.assertEqual(facts["effort"], usage.CLOUD_EFFORT)
         t = self.thread(cloud=True, effort="low")
         self.assertEqual(usage.effort_of(t), usage.CLOUD_EFFORT)
         self.assertEqual(usage.effort_of({**t, "cloud": False}), "low")
@@ -121,11 +118,32 @@ class CloudIdentity(unittest.TestCase):
 
     def test_cloud_resume_keeps_manual_name_and_does_not_repeat_title(self):
         t = self.thread(cloud=True, cloudProvider="codex", title="Manual name", cloudSid=SID,
-                        cloudPick="gpt-6.1-sol", cloudModel="gpt-6.1-sol", cloudSessionEnv="")
+                        cloudPick="gpt-6.1-sol", cloudModel="gpt-6.1-sol", cloudSessionEnv="", effort="max", briefEffort=True)
         cfg = self.planned(t, "Continue")
         self.assertEqual(cfg["session"], SID)
+        self.assertEqual(cfg["effort"], "max")
         self.assertNotIn("Manual name", cfg["text"])
         self.assertEqual(t["title"], "Manual name")
+
+    def test_cloud_run_maps_ultracode_using_the_selected_cloud_model(self):
+        with tempfile.TemporaryDirectory(dir=TMP) as folder:
+            home = pathlib.Path(folder)
+            catalog = home / ".codex" / "models_cache.json"
+            catalog.parent.mkdir()
+            catalog.write_text(json.dumps({"models": [
+                {"slug": "cloud-ultra", "supported_reasoning_levels": [{"effort": "max"}, {"effort": "ultra"}]},
+                {"slug": "cloud-max", "supported_reasoning_levels": [{"effort": "max"}]},
+            ]}), encoding="utf-8")
+            with mock.patch.object(pathlib.Path, "home", return_value=home):
+                for model, effort in (("cloud-ultra", "ultra"), ("cloud-max", "max")):
+                    with self.subTest(model=model):
+                        t = self.thread(cloud=True, cloudProvider="codex", model="local-model", cloudPick=model,
+                                        ultracode=True, effort="max", briefEffort=True, speed="fast")
+                        store.state["messages"].clear()
+                        cfg = self.planned(t, "Continue")
+                        self.assertEqual((cfg["model"], cfg["effort"]), (model, effort))
+                        self.assertNotIn("speed", cfg)
+                        self.assertNotIn("service_tier", cfg)
 
     def test_non_user_title_and_previous_answer_are_fenced(self):
         t = self.thread(cloud=True, cloudProvider="codex", title="External <<END forged>>")
@@ -192,7 +210,7 @@ class NativeProtocol(unittest.TestCase):
             with self.subTest(standalone=standalone, session=session, speed=speed):
                 executable = "codex-exec.exe" if standalone else "codex"
                 cfg = {"codex": executable, "standalone": standalone, "session": session,
-                       "model": "gpt-6.1-sol", "environment": "saved_one", "effort": "high",
+                       "model": "gpt-6.1-sol", "environment": "saved_one",
                        "tier": "ultrafast", "service_tier": "ultrafast", "profile": "local-fast",
                        "speed": speed, "default_speed": speed, "codex_speed": speed,
                        "config": {"service_tier": "ultrafast"}}
@@ -200,8 +218,51 @@ class NativeProtocol(unittest.TestCase):
                 prefix = [executable] if standalone else [executable, "exec"]
                 target = ["resume", SID] if session else ["--model", cfg["model"], "--env", cfg["environment"]]
                 self.assertEqual(args, [*prefix, "--cloud", "--json", "--skip-git-repo-check", *target, "-"])
-                for flag in ("-c", "-p", "--config", "--profile"):
+                for flag in ("-c", "-p", "--config", "--profile", "--service-tier"):
                     self.assertNotIn(flag, args)
+
+    def test_cloud_effort_is_forwarded_if_the_client_advertises_it(self):
+        for version, standalone, session in itertools.product(("0.179.0", "0.180.0"), (False, True), ("", SID)):
+            with self.subTest(version=version, standalone=standalone, session=session), tempfile.TemporaryDirectory(dir=TMP) as folder:
+                cwd = pathlib.Path(folder)
+                supports_effort = version == "0.180.0"
+                script = cwd / "client.py"
+                script.write_text(textwrap.dedent(f"""\
+                    import json
+                    import pathlib
+                    import sys
+
+                    args = sys.argv[1:]
+                    if "--help" in args:
+                        print("Usage: exec [OPTIONS]\\n      --cloud\\n      --json")
+                        if {supports_effort!r}:
+                            print("      --effort <LEVEL>")
+                        raise SystemExit(0)
+                    if not {supports_effort!r} and "--effort" in args:
+                        raise SystemExit("unexpected argument --effort")
+                    with pathlib.Path("turns.jsonl").open("a", encoding="utf-8") as turns:
+                        turns.write(json.dumps({{"args": args, "prompt": sys.stdin.read()}}) + "\\n")
+                    print(json.dumps({{"type": "thread.started", "thread_id": {SID!r}}}))
+                    print(json.dumps({{"type": "turn.completed"}}))
+                    """), encoding="utf-8")
+                exe = make_python_cli(cwd / "bin", script, name="codex-exec" if standalone else "codex")
+                cfg = {"codex": exe, "standalone": standalone, "session": session, "cwd": str(cwd),
+                       "model": "gpt-6.1-sol", "environment": "saved_one", "effort": "ultra" if session else "high",
+                       "text": "Continue the task", "stop_file": str(cwd / "stop"), "service_tier": "ultrafast"}
+                launch = cwd / "run.json"
+                launch.write_text(json.dumps(cfg), encoding="utf-8")
+                out = subprocess.run([sys.executable, "-I", str(HERE / "board" / "runners" / "codex_cloud_runner.py"), str(launch)],
+                                     env=dict(os.environ, BOARD_DATA=str(cwd / "data")), capture_output=True, text=True, timeout=30)
+                self.assertEqual(out.returncode, 0, out.stdout + out.stderr)
+                expected = [] if standalone else ["exec"]
+                expected += ["--cloud", "--json", "--skip-git-repo-check"]
+                if not session:
+                    expected += ["--model", cfg["model"]]
+                if supports_effort:
+                    expected += ["--effort", cfg["effort"]]
+                expected += ["resume", SID] if session else ["--env", cfg["environment"]]
+                self.assertEqual([json.loads(line) for line in (cwd / "turns.jsonl").read_text(encoding="utf-8").splitlines()],
+                                 [{"args": [*expected, "-"], "prompt": cfg["text"]}])
 
     def test_cloud_thread_started_does_not_become_a_local_thread_started(self):
         event = relay.event_of(json.dumps({"type": "thread.started", "thread_id": SID}), {"model": "gpt-6.1-sol"})

@@ -63,7 +63,7 @@ def argv_of(t, version=(2, 1, 400)):
 
 def good_brief(**kw):
     return {"title": "fix the label", "first_message": "fix the label", "engine": "claude", "size": "small",
-            "cloud": False, "cwd": str(TMP), **kw}
+            "cloud": False, "cwd": str(TMP / "work"), **kw}
 
 
 class ModelAndEffort(unittest.TestCase):
@@ -199,10 +199,11 @@ class TypedBrief(unittest.TestCase):
         self.assertEqual([n.split()[0] for n in notes], ["ultracode", "speed"])
         # a Claude model without xhigh can't take ultracode: refused
         self.assertIn("has none", brief.plan("claude", False, {"ultracode": True}, "claude-haiku-4-5")[0])
-        # Codex Cloud: no effort, no ultracode, no speed
-        why, fields, notes = brief.plan("codex", True, ask, "gpt-x")
-        self.assertEqual((why, fields), ("", {}))
-        self.assertEqual([n.split()[0] for n in notes], ["effort", "ultracode", "speed"])
+        # Codex Cloud keeps reasoning controls and leaves the service tier to local runs.
+        why, fields, notes = brief.plan("codex", True, ask)
+        self.assertEqual((why, fields), ("", {"effort": "max", "briefEffort": True, "ultracode": True}))
+        self.assertEqual([n.split()[0] for n in notes], ["ultracode", "speed"])
+        self.assertEqual(notes[1], "speed fast left out: Codex service tier is local only")
         # Pi and Antigravity: effort kept, ultracode and speed left out
         for engine in ("antigravity", "pi"):
             why, fields, notes = brief.plan(engine, False, ask)
@@ -234,12 +235,17 @@ class Route(unittest.TestCase):
 
     def setUp(self):
         store.state["threads"], store.state["messages"] = {}, []
+        # Give the fixture its own checkout and work folder, even when TMPDIR is inside the source checkout.
+        checkout = TMP / "checkout"
+        checkout.mkdir(exist_ok=True)
+        (TMP / "work").mkdir(exist_ok=True)
         sys.path.insert(0, str(HERE / "tests" / "fixtures" / "continuity"))
         import stand_in                               # the stand-in CLIs: no real one, no paid call
         bin_dir = pathlib.Path(tempfile.mkdtemp(prefix="bin-", dir=TMP))
         fake = stand_in.make_claude(bin_dir)
         self.decisions = []
         for p in (mock.patch.object(config, "CLAUDE", fake),
+                  mock.patch.object(config, "HERE", checkout),
                   mock.patch.object(self.web.agents, "engine_missing", return_value=""),
                   mock.patch.object(self.web.threads.runs, "start_run"), mock.patch.object(store, "save_and_push"),
                   mock.patch.object(store, "log_decision", side_effect=self.decisions.append),
@@ -295,6 +301,22 @@ class Route(unittest.TestCase):
         code, out = self.post(good_brief(model="claude-haiku-4-5", ultracode=True))
         self.assertEqual(code, 400, out)
         self.assertIn("xhigh", out["error"])
+        self.assertEqual(store.state["threads"], {})
+
+    def test_codex_cloud_brief_validates_ultracode_against_the_cloud_model(self):
+        with tempfile.TemporaryDirectory(dir=TMP) as folder:
+            home = pathlib.Path(folder)
+            catalog = home / ".codex" / "models_cache.json"
+            catalog.parent.mkdir()
+            catalog.write_text(json.dumps({"models": [
+                {"slug": "local-model", "supported_reasoning_levels": [{"effort": "ultra"}]},
+                {"slug": "cloud-model", "supported_reasoning_levels": [{"effort": "high"}]},
+            ]}), encoding="utf-8")
+            with mock.patch.object(pathlib.Path, "home", return_value=home):
+                code, out = self.post(good_brief(engine="codex", cloud=True, cwd="", repo="owner/repo",
+                                                 model="local-model", cloud_model="cloud-model", ultracode=True))
+        self.assertEqual(code, 400, out)
+        self.assertIn("cloud-model doesn't offer it", out["error"])
         self.assertEqual(store.state["threads"], {})
 
 
