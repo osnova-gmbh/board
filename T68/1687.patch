@@ -14947,10 +14947,20 @@ index 2a2cde51..8d590286 100644
      assert "admit" in res.symbols
      assert "tests/test_relay_http.py" in res.test_files
 diff --git a/tests/test_pre_pr_selection.py b/tests/test_pre_pr_selection.py
-index bacfa45f..0be99784 100644
+index bacfa45f..148acc18 100644
 --- a/tests/test_pre_pr_selection.py
 +++ b/tests/test_pre_pr_selection.py
-@@ -486,48 +486,48 @@ def test_real_board_repo_before_after_selection_and_recall() -> None:
+@@ -479,55 +479,57 @@ def test_real_board_repo_before_after_selection_and_recall() -> None:
+     # 5. server.py / board/skills.py / board/engines/cloud.py do not trigger bare-word or ambiguous filename collisions.
+     res_server = pre_pr_check.discover_affected_tests(ROOT, "HEAD", changed=["server.py"], diff="")
+     assert "tests/test_plugins_standard_e2e.py" in res_server.test_files
+-    assert len(res_server.test_files) <= 15
++    # The core alias test runs the root launcher directly. Keep the existing limit for all other matches.
++    assert "tests/test_core_aliases.py" in res_server.test_files
++    assert len(set(res_server.test_files) - {"tests/test_core_aliases.py"}) <= 15
+     res_skills = pre_pr_check.discover_affected_tests(ROOT, "HEAD", changed=["board/skills.py"], diff="")
+     assert "tests/test_skill_loading.py" in res_skills.test_files
+     assert len(res_skills.test_files) <= 5
      res_ecloud = pre_pr_check.discover_affected_tests(ROOT, "HEAD", changed=["board/engines/cloud.py"], diff="")
      assert "tests/test_cloud_threads.py" not in res_ecloud.test_files
  
@@ -15015,7 +15025,7 @@ index bacfa45f..0be99784 100644
      assert res_health.routes == ["/api/health"]
      assert res_health.ui_changed is True
  
-@@ -549,8 +549,8 @@ def test_real_board_repo_before_after_selection_and_recall() -> None:
+@@ -549,8 +551,8 @@ def test_real_board_repo_before_after_selection_and_recall() -> None:
  
  
  def test_real_board_repo_isolated_helper_narrowing_with_ast(tmp_path: pathlib.Path) -> None:
@@ -15026,7 +15036,7 @@ index bacfa45f..0be99784 100644
      # Adding a brand-new unused helper classifies as isolated_defs with closure={new_name}.
      kind, closure = pre_pr_check._python_change_summary(
          cfg_src,
-@@ -572,9 +572,9 @@ def test_real_board_repo_isolated_helper_narrowing_with_ast(tmp_path: pathlib.Pa
+@@ -572,9 +574,9 @@ def test_real_board_repo_isolated_helper_narrowing_with_ast(tmp_path: pathlib.Pa
      # Comment-only / docstring-only edits (including T952 payload Feed docstring) classify as non_functional.
      kind_comment, _ = pre_pr_check._python_change_summary(cfg_src, cfg_src + "\n# trailing comment\n")
      assert kind_comment == "non_functional"
