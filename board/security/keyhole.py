@@ -3,7 +3,7 @@
 Workers authenticate to Keyhole with a scoped opaque lease token (never an upstream API key).
 Keyhole validates the lease against SQLite ``resource_grants`` and ``policy_rules``, enforces
 strict fail-closed upstream host/method/path allowlists, resolves the real secret from the
-pluggable ``SecretResolver`` (supporting Azure Key Vault via ``board/fleet_secrets.py``, ``env://``,
+pluggable ``SecretResolver`` (supporting Azure Key Vault via ``board/vault.py``, ``env://``,
 and ``file://``), injects the real upstream credential header without following redirects,
 redacts any echoed secret material from responses and error logs, and records an immutable audit
 event in SQLite ``audit_events`` (plus optional JSONL).
@@ -35,9 +35,9 @@ from urllib.parse import quote, quote_plus, unquote, urlparse
 import uuid
 import zlib
 
-from .. import config, db, fleet_secrets, resources, store
+from .. import config, db, resources, store
+from ..vault import REDACTED, KeyVaultSource, Secret, VaultError, VaultSource
 
-REDACTED = fleet_secrets.REDACTED
 DEFAULT_CACHE_TTL_S = 300.0
 DEFAULT_UPSTREAM_TIMEOUT_S = 30.0
 MAX_REQUEST_BODY_BYTES = 10 * 1024 * 1024
@@ -144,13 +144,13 @@ class SecretResolutionError(Exception):
 class SecretRedactor:
     """Scrubs resolved secret values (and common encodings) from text, bytes, and headers."""
 
-    def __init__(self, secret: fleet_secrets.Secret | None = None) -> None:
+    def __init__(self, secret: Secret | None = None) -> None:
         self._variants: list[str] = []
         self._byte_variants: list[bytes] = []
         if secret is not None:
             self.add(secret)
 
-    def add(self, secret: fleet_secrets.Secret) -> None:
+    def add(self, secret: Secret) -> None:
         raw = secret.reveal()
         candidates: list[str] = [raw]
         if raw:
@@ -201,14 +201,14 @@ def _json_strings(obj: Any) -> list[str]:
     return []
 
 
-VaultFactory = Callable[[str], fleet_secrets.VaultSource]
-SchemeHandler = Callable[[str], fleet_secrets.Secret]
+VaultFactory = Callable[[str], VaultSource]
+SchemeHandler = Callable[[str], Secret]
 
 
 class SecretResolver:
-    """Resolve ``akv://``, ``env://``, and ``file://`` references into ``fleet_secrets.Secret`` objects.
+    """Resolve ``akv://``, ``env://``, and ``file://`` references into ``Secret`` objects.
 
-    ``akv://`` delegates to ``board.fleet_secrets.KeyVaultSource`` (or an injected ``VaultSource``
+    ``akv://`` delegates to ``board.vault.KeyVaultSource`` (or an injected ``VaultSource``
     factory) with a RAM-only TTL cache (default 300s).
     """
 
@@ -221,20 +221,20 @@ class SecretResolver:
         clock: Callable[[], float] = time.monotonic,
         extra_handlers: Mapping[str, SchemeHandler] | None = None,
     ) -> None:
-        self._vault_factory: VaultFactory = vault_factory or (lambda vault: fleet_secrets.KeyVaultSource(vault))
+        self._vault_factory: VaultFactory = vault_factory or KeyVaultSource
         self._environ = environ
         self._cache_ttl_s = max(0.0, float(cache_ttl_s))
         self._clock = clock
         self._extra_handlers: dict[str, SchemeHandler] = dict(extra_handlers or {})
         self._lock = threading.Lock()
-        self._vaults: dict[str, fleet_secrets.VaultSource] = {}
-        self._cache: dict[str, tuple[float, fleet_secrets.Secret]] = {}
+        self._vaults: dict[str, VaultSource] = {}
+        self._cache: dict[str, tuple[float, Secret]] = {}
 
     def clear_cache(self) -> None:
         with self._lock:
             self._cache.clear()
 
-    def resolve(self, secret_ref: str) -> fleet_secrets.Secret:
+    def resolve(self, secret_ref: str) -> Secret:
         normalized = resources.validate_secret_ref(secret_ref)
         if not normalized:
             raise SecretResolutionError("resource has no secret_ref")
@@ -250,7 +250,7 @@ class SecretResolver:
             return self._get_file(rest)
         raise SecretResolutionError(f"no runtime resolver configured for scheme {scheme!r}")
 
-    def _resolve_cached(self, key: str, loader: Callable[[], fleet_secrets.Secret]) -> fleet_secrets.Secret:
+    def _resolve_cached(self, key: str, loader: Callable[[], Secret]) -> Secret:
         now = self._clock()
         if self._cache_ttl_s > 0:
             with self._lock:
@@ -263,7 +263,7 @@ class SecretResolver:
                 self._cache[key] = (now + self._cache_ttl_s, secret)
         return secret
 
-    def _get_akv(self, vault_name: str, secret_name: str) -> fleet_secrets.Secret:
+    def _get_akv(self, vault_name: str, secret_name: str) -> Secret:
         with self._lock:
             source = self._vaults.get(vault_name)
             if source is None:
@@ -271,21 +271,21 @@ class SecretResolver:
                 self._vaults[vault_name] = source
         try:
             return source.get(secret_name)
-        except fleet_secrets.FleetSecretsError as exc:
+        except VaultError as exc:
             raise SecretResolutionError(f"vault resolution failed for akv://{vault_name}/{secret_name}: {exc}") from None
         except Exception as exc:
             raise SecretResolutionError(
                 f"vault resolution failed for akv://{vault_name}/{secret_name} ({type(exc).__name__})"
             ) from None
 
-    def _get_env(self, var_name: str) -> fleet_secrets.Secret:
+    def _get_env(self, var_name: str) -> Secret:
         env = os.environ if self._environ is None else self._environ
         val = env.get(var_name)
         if val is None or not str(val).strip():
             raise SecretResolutionError(f"environment secret env://{var_name} is unset or empty")
-        return fleet_secrets.Secret(str(val).strip())
+        return Secret(str(val).strip())
 
-    def _get_file(self, raw_path: str) -> fleet_secrets.Secret:
+    def _get_file(self, raw_path: str) -> Secret:
         path = Path(raw_path)
         for candidate in (path, *path.parents):
             if candidate.is_symlink():
@@ -319,7 +319,7 @@ class SecretResolver:
                     pass
         if not text:
             raise SecretResolutionError("file:// secret_ref is empty")
-        return fleet_secrets.Secret(text)
+        return Secret(text)
 
 
 @dataclasses.dataclass(frozen=True)
@@ -910,7 +910,7 @@ class KeyholeProxy:
 
         redactor = SecretRedactor(secret)
         # Also scrub the caller's lease token if somehow echoed back.
-        redactor.add(fleet_secrets.Secret(lease_token))
+        redactor.add(Secret(lease_token))
 
         meta_raw = resource.get("meta")
         meta: dict[str, Any] = meta_raw if isinstance(meta_raw, dict) else {}

@@ -1,5 +1,6 @@
 """KeyVaultSource resolves the bare `az` on Windows (az.cmd first); runs on every platform."""
 import pathlib
+import shutil
 import sys
 
 import pytest
@@ -16,7 +17,7 @@ def _which(found):
 def test_windows_prefers_az_cmd_over_extensionless(monkeypatch):
     monkeypatch.setattr(sys, "platform", "win32")
     found = {"az.cmd": r"C:\cli\wbin\az.cmd", "az": r"C:\cli\wbin\az"}
-    monkeypatch.setattr(fs.shutil, "which", _which(found))
+    monkeypatch.setattr(shutil, "which", _which(found))
     assert fs.KeyVaultSource("kv-board-staging").az == [r"C:\cli\wbin\az.cmd"]
 
 
@@ -28,7 +29,7 @@ def test_windows_prefers_az_cmd_over_extensionless(monkeypatch):
 ])
 def test_windows_falls_back(monkeypatch, found, want):
     monkeypatch.setattr(sys, "platform", "win32")
-    monkeypatch.setattr(fs.shutil, "which", _which(found))
+    monkeypatch.setattr(shutil, "which", _which(found))
     assert fs.KeyVaultSource("kv-test").az == [want]
 
 
@@ -37,11 +38,11 @@ def test_windows_falls_back(monkeypatch, found, want):
 ])
 def test_custom_az_never_rewritten(monkeypatch, az):
     monkeypatch.setattr(sys, "platform", "win32")
-    monkeypatch.setattr(fs.shutil, "which", _which({"az.cmd": "SHOULD-NOT-USE"}))
+    monkeypatch.setattr(shutil, "which", _which({"az.cmd": "SHOULD-NOT-USE"}))
     assert fs.KeyVaultSource("kv-test", az=az).az == az
 
 
 def test_linux_default_stays_bare_az(monkeypatch):
     monkeypatch.setattr(sys, "platform", "linux")
-    monkeypatch.setattr(fs.shutil, "which", _which({"az.cmd": "SHOULD-NOT-USE"}))
+    monkeypatch.setattr(shutil, "which", _which({"az.cmd": "SHOULD-NOT-USE"}))
     assert fs.KeyVaultSource("kv-test").az == ["az"]

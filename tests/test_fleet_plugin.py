@@ -85,6 +85,22 @@ def _node_settings(data: Path, settings) -> int:
     return port
 
 
+def test_keyhole_resolves_a_secret_without_importing_fleet(tmp_path):
+    script = """
+import os, sys
+from board import keyhole
+resolver = keyhole.SecretResolver()
+assert resolver.resolve('env://TEST_VALUE').reveal() == os.environ['TEST_VALUE']
+loaded = sorted(m for m in sys.modules if m.startswith(('board.fleet', 'board.federation', 'board.plugins.builtin.fleet')))
+assert not loaded, loaded
+"""
+    env = {k: v for k, v in os.environ.items() if not k.startswith("BOARD_")}
+    env.update(BOARD_DATA=str(tmp_path), BOARD_SETTINGS=str(tmp_path / "settings.json"), TEST_VALUE="sample")
+    result = subprocess.run([sys.executable, "-I", "-c", script], cwd=ROOT, env=env, capture_output=True,
+                            text=True, timeout=60)
+    assert result.returncode == 0, result.stderr
+
+
 def test_the_board_loads_no_fleet_code_until_it_is_used(tmp_path):
     """Import the app, the page, settings and the plugin host, register and list every built-in plugin, read the fleet
     card and the settings sheet: none of the fleet modules is loaded."""
@@ -243,6 +259,20 @@ def test_the_host_toggle_starts_nothing_on_a_board_that_did_not_boot_the_fleet(b
     assert not _listening(port)
 
 
+def test_canary_rejects_restart_even_with_a_configured_listener(board, monkeypatch):
+    data, settings = board
+    port = _node_settings(data, settings)
+    monkeypatch.setattr(fleet_plugin.RUNTIME, "armed", False)
+    plugin = fleet_plugin.FleetPlugin()
+    ctx = plugins.PluginContext("fleet", data_root=data)
+    with pytest.raises(RuntimeError, match="not armed"):
+        plugin.handle_action(ctx, "restart_federation", {})
+    _drain()
+    assert not plugin.card(ctx)["actions"]
+    assert not plugin.status(ctx)["federation"]["running"]
+    assert not _listening(port)
+
+
 def test_plugin_toggle_and_actions_run_off_the_callers_thread(board, monkeypatch):
     data, settings = board
     port = _node_settings(data, settings)
@@ -252,6 +282,7 @@ def test_plugin_toggle_and_actions_run_off_the_callers_thread(board, monkeypatch
     plugin.start(ctx)
     _drain()
     assert plugin.status(ctx)["federation"]["running"]
+    assert [a["action"] for a in plugin.card(ctx)["actions"]] == ["restart_federation"]
     first = fleet_plugin.federation().active_runtime()
     assert plugin.handle_action(ctx, "restart_federation", {})["queued"] == "restart_federation"
     _drain()
@@ -335,7 +366,10 @@ def _imports(path: Path) -> set[str]:
 
 
 def test_fleet_boundary_is_separate_from_experiments_and_keyhole():
-    fleet_files = [BOARD / f"{m}.py" for m in fleet_plugin.LAZY_MODULES] + [BOARD / "plugins_builtin" / "fleet_plugin.py"]
+    fleet_files = [*BOARD.glob("fleet*.py"), *BOARD.glob("federation*.py")]
+    assert {p.stem for p in fleet_files} == set(fleet_plugin.LAZY_MODULES)
+    fleet_files.extend((BOARD / "plugins" / "builtin").glob("fleet*.py"))
+    fleet_files.append(BOARD / "plugins_builtin" / "fleet_plugin.py")
     for p in fleet_files:
         bad = _imports(p) & {"experiments", "keyhole"}
         assert bad == set(), f"{p.name} imports {bad}"

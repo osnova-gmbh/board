@@ -34,8 +34,8 @@ from ... import config
 
 PLUGIN_ID = "fleet"
 # The modules behind this boundary, loaded only on first use (named here so a test can check none loads early).
-FEDERATION_MODULES = ("federation", "federation_crypto", "federation_http", "federation_transport")
-PROVISIONING_MODULES = ("fleet", "fleet_autoscale", "fleet_lifecycle")
+FEDERATION_MODULES = ("federation", "federation_crypto", "federation_guard", "federation_http", "federation_transport")
+PROVISIONING_MODULES = ("fleet", "fleet_autoscale", "fleet_lifecycle", "fleet_secrets")
 LAZY_MODULES = FEDERATION_MODULES + PROVISIONING_MODULES
 
 _PKG = __name__.split(".", 1)[0]           # "board"
@@ -59,6 +59,11 @@ def _loaded(name: str) -> types.ModuleType | None:
 def federation() -> types.ModuleType:
     """``board.federation``, imported on first call."""
     return _module("federation")
+
+
+def federation_guard() -> types.ModuleType:
+    """The local execution guard applies to remote messages even when the plugin is disabled."""
+    return _module("federation_guard")
 
 
 def provisioning() -> types.ModuleType:
