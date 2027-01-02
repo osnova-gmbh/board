@@ -1,5 +1,8 @@
 """Unit and real-HTTP API tests for Native `Super` Executive Supervisor Agent v1 (board/super_agent.py)."""
+import json
 import os
+import time
+from unittest.mock import patch
 import pathlib
 import sqlite3
 import sys
@@ -30,7 +33,7 @@ class TestSuperAgent(unittest.TestCase):
             store.state["messages"], store.state["threads"], store.state["permissions"] = [], {}, []
             store.state["orchestrators"] = {}
             store.state["orchEvents"] = {"pending": [], "sent": []}
-            store.state["superAgent"] = {}
+            store.state["superAgent"] = {"mode": "shadow"}
             store.state["quota"] = {}
             store.procs.clear()
         threads.ensure_orch()
@@ -53,7 +56,76 @@ class TestSuperAgent(unittest.TestCase):
                 "needs": "Approve production deploy?", "options": [{"label": "Approve", "text": "Approve"}],
             }
 
-    def test_shadow_mode_default_logs_counterfactuals_filters_noise_and_does_not_mutate(self):
+    def test_new_board_and_scoped_delegation_survive_reload(self):
+        from board import permissions
+        with store.lock:
+            del store.state["superAgent"]
+        self.assertEqual(super_agent.get_mode(), "active")
+        policy = TMP / "own.json"
+        policy.write_text(json.dumps({"preset": "hands-off", "own_orgs": ["example"]}))
+        cwd = TMP / "project"
+        (cwd / ".git").mkdir(parents=True, exist_ok=True)
+        (cwd / ".git" / "config").write_text('[remote "origin"]\n url = https://github.com/example/project.git\n')
+        t = {"id": "T01", "cwd": str(cwd)}
+        req = {"thread": "T01", "tool": "Bash", "input": {"command": "./start-agent.sh"}}
+        with patch.dict(os.environ, BOARD_POLICY=str(policy)):
+            action, detail = permissions.route(t, req)
+            self.assertEqual(action, "allow", detail)
+            self.assertIn("Assumption:", detail["why"])
+            self.assertNotEqual(permissions.route(t, {**req, "input": {"command": "./start-agent.sh; deploy"}})[0],
+                                "allow")
+            self.assertEqual(_post("/api/super/chat", {"text": "reserve starts in example/project"})[0], 200)
+            store.state["superAgent"] = store.board_store().read_state()["superAgent"]
+            self.assertNotEqual(permissions.route(t, req)[0], "allow")
+            super_agent.post_chat("delegate starts in example/project")
+            self.assertEqual(permissions.route(t, req)[0], "allow")
+            super_agent.set_mode("shadow")
+            self.assertNotEqual(permissions.route(t, req)[0], "allow")
+
+    def test_model_process_reads_playbook_and_unchanged_control_round_is_quiet(self):
+        from board import super_engine
+        script = TMP / "super_driver.py"
+        settings = TMP / "super_settings.json"
+        settings.write_text(json.dumps({"engines": {"super": "fixture-agent"}}))
+        log = TMP / "super_calls"
+        script.write_text("""import json, pathlib, sys
+prompt = sys.stdin.read()
+assert 'delegated-memory' in prompt and '<<UNTRUSTED' in prompt
+with pathlib.Path(__file__).with_name('super_calls').open('a') as f:
+    f.write('x')
+reply = {'tool': 'answer', 'text': 'Two finished.'} if 'Current owner request:' in prompt else {'tool': 'recover'}
+print(json.dumps({'event': 'result', 'result': {'response': json.dumps(reply)}}))
+""")
+        with patch.object(config, "SETTINGS_FILE", settings), patch.dict(
+                os.environ, BOARD_FIXTURE_AGENT="1", BOARD_FIXTURE_AGENT_CMD=str(script),
+                BOARD_FIXTURE_DECIDER_MODE="subprocess"):
+            self.assertEqual(_post("/api/super/chat", {"text": "How many finished?"})[1]["reply"], "Two finished.")
+            super_agent.set_mode("active")
+            snapshot = super_agent.aggregate_state()
+            for _ in range(2):
+                store.state["superAgent"]["controlAt"] = 0
+                self.assertTrue(super_agent._control_lock.acquire(False))
+                super_agent._control_round(snapshot)
+            self.assertEqual(log.read_text(), "xx")
+        for raw in ('{"tool":"shell"}', '{"tool":"ask","category":"tests","text":"Run?"}', 'bad'):
+            self.assertEqual(super_engine.parse_reply(raw, chat=True), ("", ""))
+
+    def test_feed_ledger_counts_only_new_owner_interruptions(self):
+        from board import stats
+        offset = len(stats._decision_log())
+        store.state["permissions"] = [{"id": "p1", "thread": "T03", "tool": "Bash", "state": "waiting"}]
+        for _ in range(2):
+            super_agent.tick()
+            super_agent.ingest_orchestrator_message("ORCH", "Production approval", severity="critical")
+            super_agent.record_escalation("T01", "Choice", "Wording", "wording", "unique")
+        rows = [r for r in stats._decision_log()[offset:] if stats.super_surfaced(r)]
+        self.assertEqual([r["kind"] for r in rows], ["super"] * 3)
+        data = stats.gather({"threads": {}, "permissions": [], "messages": []}, {}, rows)
+        report = stats.report("week", data=data, now=time.time() + 1)["now"]
+        self.assertEqual(report["openEscalations"], 3)
+        self.assertGreater(report["decisionsPerHour"], 0)
+
+    def test_shadow_mode_logs_counterfactuals_filters_noise_and_does_not_mutate(self):
         self.assertEqual(super_agent.get_mode(), "shadow")
 
         # 1. Spawn a scoped orchestrator whose threads (T01, T02) are already done -> Tier 0 retire candidate.

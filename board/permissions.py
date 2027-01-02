@@ -454,6 +454,9 @@ def _step_rule(t: dict[str, Any], req: dict[str, Any], command: str, cwd: str) -
             return "ORCH calling this Board’s local API"
         if _order_write(command, cwd):
             return "ORCH creating a Board send payload"
+    from . import super_engine
+    if why := super_engine.assumption(t, command):
+        return why
     parts = re.split(r"&&|\||;(?=\s|$)", command)
     if all(part.strip(" ") and _simple_read(part.strip(" "), cwd) for part in parts):
         return "read-only commands or directory creation with mkdir -p"
