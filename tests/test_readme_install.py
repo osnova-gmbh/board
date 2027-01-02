@@ -67,8 +67,7 @@ def test_every_dependency_the_board_imports_is_declared_and_named():
     import_to_package = {"winpty": "pywinpty", "agent_engines": "agent-engines"}
     # PyYAML is optional at runtime: board/experiments/spec.py falls back to its built-in parser when the import fails
     # (it is a dev dependency, installed for the tests, not one the board needs to start)
-    # openbao_vault falls back to its built-in client when cogit_secrets is unavailable.
-    optional = {"yaml", "cogit_secrets"}
+    optional = {"yaml"}
     missing = {m for m in third_party - optional if import_to_package.get(m, m).lower() not in _declared()}
     assert not missing, f"imported but not in pyproject.toml dependencies: {sorted(missing)}"
     for name in ("pydantic", "cryptography", "agent-engines"):

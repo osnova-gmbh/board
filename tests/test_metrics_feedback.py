@@ -570,14 +570,3 @@ class OwnerBurden(unittest.TestCase):
         self.assertEqual(sorted((t, why) for t, why, _ in events),
                          [("T1", "escalation"), ("T1", "escalation"), ("T1", "owner"), ("T1", "owner"), ("T2", "escalation")])
         self.assertEqual(automated, 0)
-
-    def test_items_super_raised_to_the_owner_are_escalations(self):
-        ds = [{"thread": "T1", "decision": "super-escalation", "source": "super", "_at": 100.0},
-              {"thread": "T2", "decision": "super-escalation", "source": "super", "_at": 100.0},
-              {"thread": "T2", "decision": "continue", "source": "user", "_at": 200.0},                # answered on T2
-              {"thread": "BOARD", "decision": "super-inbox", "escalated": True, "_at": 100.0},
-              {"thread": "BOARD", "decision": "super-inbox", "escalated": False, "_at": 100.0}]       # only counted noise
-        events, automated = mf._owner_burden(ds, [])
-        self.assertEqual(sorted((t, why) for t, why, _ in events),
-                         [("BOARD", "escalation"), ("T1", "escalation"), ("T2", "owner")])
-        self.assertEqual(automated, 0)

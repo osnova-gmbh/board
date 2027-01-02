@@ -232,6 +232,8 @@ def model_of(t: dict[str, Any]) -> str:
         return config.pi_model(t)
     if e == engines.ANTIGRAVITY:
         return config.agy_model(t) or "antigravity (default)"
+    if e == engines.FATT:
+        return str(config.own_model(t, e) or config.setting("fatt_model", ""))
     if e == engines.FIXTURE:
         from .engines import fixture_agent
         return fixture_agent.model_of(t)
@@ -1161,7 +1163,7 @@ def _build_summary(ledger: dict[str, dict[str, Any]], calls: list[dict[str, Any]
             own, own_use = resolved.get(rid, (None, None))
             measured.append(dict(r, own=own, own_use=own_use))
     rows = []
-    for engine in (engines.CODEX, engines.CLAUDE, engines.ANTIGRAVITY, engines.PI):
+    for engine in engines.names(work=True, ordered=True):
         mine = [r for r in measured if r.get("engine", engines.CLAUDE) == engine]
         helpers = [r for r in calls if r.get("engine") == engine]
         helper_uses = [r for r in uses or [] if r.get("engine") == engine]

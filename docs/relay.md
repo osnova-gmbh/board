@@ -50,15 +50,6 @@ hierarchical) and `cloud` (true/false) are required; optional are `model`, `effo
 dispatch fields (`local_why`, `cloud_model`, `cloud_env`, `skills`, `pi_model`, `topic`, `follow_up_of`, `otherwise`,
 `where`). A missing, unknown or wrong-typed field is refused with 400 and an error naming it.
 
-### Scope gate
-
-When the optional decision model is enabled (`decision_model` in the board settings, see `board/decision_models.py`), a brief
-of 400 characters or more from an agent or a relay is first put to it: one focused deliverable, or several bundled? If it
-judges the brief bundled or oversized, `/api/threads/new` answers 409 with `needs_confirmation`, `challenge_id`, `reason`,
-`proposed_splits` (the brief's own list items) and the prompt. Split it into smaller threads, or post it again with
-`"confirm_bundled": true`. The page's own form is never challenged. If the model is off, slow, unsure or failing, the
-thread is created as before (a warning goes to the log). `scripts/relay.py` prints the challenge as a notice, exit code 3.
-
 A thread names a local folder (`cwd`), or a GitHub repository (`repo`: `owner/name` or its github.com address), or
 nothing; `cwd` and `repo` together are refused (more repositories for a cloud thread go in `repos`).
 

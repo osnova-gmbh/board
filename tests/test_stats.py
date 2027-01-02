@@ -206,13 +206,13 @@ class Metrics(unittest.TestCase):
         self.assertEqual(n["tokensPerThread"], 900)              # (1000 + 500 + 300) / 2
         self.assertEqual(n["complexity"], 2.0)                   # large 3, "fix a typo" estimated small 1
         self.assertEqual(n["complexityEstimated"], 1)
-        # the ask and both owner-visible cards count; completions, parks, failures and the
+        # only the ask T1 got and the card nobody answered reached the owner; completions, parks, failures and the
         # orchestrator's handling are automated and not counted
-        self.assertEqual(n["decisionsBy"], {"owner": 1, "escalation": 2})
+        self.assertEqual(n["decisionsBy"], {"owner": 0, "escalation": 2})
         self.assertEqual(n["automatedBy"], {"done": 1, "engine": 0, "orchestrator": 1, "failed": 1, "card": 0})
-        self.assertEqual((n["decisions"], n["escalationsToOwner"], n["automatedEvents"]), (3, 3, 3))
-        self.assertEqual(n["decisionsPerThread"], 1.5)
-        self.assertEqual(n["decisionsPerWorkHour"], round(3 / (5 * 600 / 3600), 2))
+        self.assertEqual((n["decisions"], n["escalationsToOwner"], n["automatedEvents"]), (2, 3, 3))
+        self.assertEqual(n["decisionsPerThread"], 1.0)
+        self.assertEqual(n["decisionsPerWorkHour"], round(2 / (5 * 600 / 3600), 2))
         self.assertEqual((n["prsOpened"], n["prsMerged"]), (1, 1))
         self.assertEqual((n["reviews"], n["reviewsBy"], n["reviewsMustFix"]), (2, {"quality": 1, "security": 1}, 1))
 
@@ -410,21 +410,6 @@ class DecisionsReachingTheOwner(unittest.TestCase):
         n = self.n(perms=perms)
         self.assertEqual((n["ownerActions"], n["openEscalations"], n["escalationsToOwner"], n["decisions"]), (1, 1, 2, 2))
 
-    def test_every_item_super_puts_in_front_of_the_owner_counts(self):
-        """A question the supervisor raised is a decision that reached the owner, even one they should never have
-        seen: board-level escalations count, a routine orchestrator report Super only counted does not."""
-        at = NOW - DAY
-        decisions = [{"thread": "T1", "decision": "super-escalation", "source": "super", "at": stamp(at)},
-                     {"thread": "BOARD", "decision": "super-inbox", "source": "O1", "escalated": True, "at": stamp(at + 60)},
-                     {"thread": "BOARD", "decision": "super-inbox", "source": "O1", "escalated": False, "at": stamp(at + 90)},
-                     {"thread": "BOARD", "decision": "super-chat", "source": "user", "at": stamp(at + 120)}]
-        n = self.n(decisions=decisions)
-        self.assertEqual((n["escalationsToOwner"], n["openEscalations"], n["decisions"]), (2, 2, 2))
-        self.assertGreater(n["decisionsPerHour"], 0)
-        msgs = [{"id": "1", "thread": "T1", "text": "allow", "principal": "user", "via": "button", "at": stamp(at + 600)}]
-        n = self.n(msgs, decisions)
-        self.assertEqual((n["ownerActions"], n["openEscalations"], n["decisions"]), (1, 1, 2))    # answered once, not twice
-
 
 class FormulaAudit(unittest.TestCase):
     """Regressions found by the formula audit (docs/stats-formula-audit.md)."""
@@ -434,15 +419,11 @@ class FormulaAudit(unittest.TestCase):
         state = state or {"threads": {"T1": {}, "T2": {}}, "messages": [], "permissions": []}
         return stats.report("week", data=stats.gather(state, runs, list(decisions)), now=NOW)["now"]
 
-    def test_super_questions_contribute_to_total_burden(self):
+    def test_decisions_per_thread_is_the_work_threads_own_share_like_the_scorecard(self):
         runs = {"a": run("a", "T1", NOW - DAY), "o": run("o", "ORCH", NOW - DAY, kind="orchestrator")}
         n = self.n([{"thread": "T1", "decision": "ask-user", "at": stamp(NOW - DAY)},
                     {"thread": "ORCH", "decision": "ask-user", "at": stamp(NOW - DAY)}], runs=runs)
-        self.assertEqual((n["decisions"], n["decisionsPerThread"], n["decisionsPerActiveThread"]), (2, 2.0, 2.0))
-
-        self.assertEqual(n["decisionsBySource"]["super"],
-                         {"count": 1, "perHour": 0.006, "perDay": 0.14, "perThread": 1.0})
-        self.assertEqual(n["decisionsBySource"]["thread"]["count"], 1)
+        self.assertEqual((n["decisions"], n["decisionsPerThread"], n["decisionsPerActiveThread"]), (2, 1.0, 1.0))
 
     def test_a_merged_thread_is_not_scored_again_by_its_completion(self):
         state = {"threads": {"T1": {"size": "large"}}, "messages": [], "permissions": []}

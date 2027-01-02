@@ -31,10 +31,6 @@ is on `staging` since then.
 
 ### Added
 
-- Settings is a Canvas App: the gear on the bridge opens it in the workspace (no pop-up, no dropdown) with the tabs
-  general, engines, federation, plugins and appearance. The dark-mode switch moved into the appearance tab and the
-  moon/sun button is gone from the top toolbar; morning report, restart and update sit in the general tab.
-
 - This changelog.
 - The number of pytest workers for local checks follows the machine's RAM (one per 4 GB, between 1 and 6) unless
   `test_workers` or `BOARD_TEST_WORKERS` is set, and no further local run starts while free memory is under

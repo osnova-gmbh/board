@@ -7,6 +7,7 @@ across restarts and key removals from configuration.
 from __future__ import annotations
 
 import base64
+from collections import OrderedDict
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 import hashlib
@@ -36,7 +37,7 @@ VERSION = "v3"
 HEADER = "X-Board-Federation"
 MAX_SKEW = 120
 REPLAY_TTL = 241
-REPLAY_PRUNE_INTERVAL = 30.0
+REPLAY_LIMIT = 8192
 DEFAULT_ROLE = "peer"
 ROLES = ("peer", "manager", "master", "owner")
 BOARD_ID_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,63}$")
@@ -120,77 +121,25 @@ class FederationKey:
 
 
 class ReplayCache:
-    """Thread-safe single-use (sender, message) cache with TTL eviction.
+    """Bounded thread-safe single-use nonce cache with TTL eviction."""
 
-    With a store the claim is a durable atomic upsert into ``federation_replay_cache``, so replay
-    protection survives restarts and is shared by every thread. Without one it is a process-local
-    fallback. There is no entry-count ceiling: rows live for ``ttl`` seconds and are pruned in the
-    background, never on the request path.
-    """
-
-    def __init__(
-        self,
-        store: Any = None,
-        *,
-        ttl: float = REPLAY_TTL,
-        prune_interval: float = REPLAY_PRUNE_INTERVAL,
-    ) -> None:
-        self._store = store
+    def __init__(self, *, ttl: float = REPLAY_TTL, limit: int = REPLAY_LIMIT) -> None:
         self._ttl = float(ttl)
-        self._prune_interval = float(prune_interval)
+        self._limit = int(limit)
         self._lock = threading.Lock()
-        self._seen: dict[tuple[str, str], float] = {}
-        self._next_prune = 0.0
-        self._pruning = False
+        self._seen: OrderedDict[tuple[str, str], float] = OrderedDict()
 
     def claim(self, key_id: str, nonce: str, now: float | None = None) -> bool:
-        """Atomically record (key_id, nonce); return False on replay (or an unreadable store)."""
-        ts = time.time() if now is None else float(now)
-        self._maybe_prune(ts)
-        if self._store is not None:
-            try:
-                return bool(self._store.claim_federation_replay(key_id, nonce, ts, self._ttl))
-            except OSError:
-                return False  # fail closed: never accept what cannot be recorded
+        """Atomically record (key_id, nonce); return False on replay or cache saturation."""
+        ts = time.monotonic() if now is None else float(now)
         with self._lock:
+            while self._seen and next(iter(self._seen.values())) <= ts:
+                self._seen.popitem(last=False)
             token = (key_id, nonce)
-            if self._seen.get(token, 0.0) > ts:
+            if token in self._seen or len(self._seen) >= self._limit:
                 return False
             self._seen[token] = ts + self._ttl
             return True
-
-    def prune(self, now: float | None = None) -> int:
-        """Delete expired entries now; return how many were removed."""
-        ts = time.time() if now is None else float(now)
-        if self._store is not None:
-            return int(self._store.prune_federation_replay(ts))
-        with self._lock:
-            expired = [k for k, exp in self._seen.items() if exp <= ts]
-            for k in expired:
-                del self._seen[k]
-            return len(expired)
-
-    def _maybe_prune(self, ts: float) -> None:
-        with self._lock:
-            if self._pruning or ts < self._next_prune:
-                return
-            self._pruning = True
-            self._next_prune = ts + self._prune_interval
-        if self._store is None:
-            try:
-                self.prune(ts)
-            finally:
-                self._pruning = False
-            return
-        threading.Thread(target=self._prune_bg, args=(ts,), name="federation-replay-prune", daemon=True).start()
-
-    def _prune_bg(self, ts: float) -> None:
-        try:
-            self.prune(ts)
-        except OSError:  # best effort: claim() reclaims expired rows regardless
-            return
-        finally:
-            self._pruning = False
 
 
 def signing_payload(

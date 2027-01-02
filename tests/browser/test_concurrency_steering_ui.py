@@ -354,11 +354,11 @@ def test_live_concurrency_parallel_intake_and_steering_ui(tmp_path: Path) -> Non
             expect(page.locator("#conv")).to_contain_text("running since", timeout=25000)
 
             page.locator("#msg").fill("Concurrent steer one on Codex")
-            page.locator("#msg").press("Enter")
+            page.locator("#orb").click()
             expect(page.locator("#p-sub")).to_contain_text("sent into the running turn.", timeout=5000)
 
             page.locator("#msg").fill("Concurrent steer two on Codex")
-            page.locator("#msg").press("Enter")
+            page.locator("#orb").click()
             expect(page.locator("#conv")).to_contain_text("Codex steered live reply", timeout=10000)
             _snap(page, "01_desktop_codex_orch_concurrent_steer.png")
 
@@ -380,7 +380,7 @@ def test_live_concurrency_parallel_intake_and_steering_ui(tmp_path: Path) -> Non
                 tid = resp.json()["thread"]
                 page.locator(f"#rows [data-t='{tid}'] .row-name").click()
                 page.locator("#msg").fill(f"Follow-up for {eng}")
-                page.locator("#msg").press("Enter")
+                page.locator("#orb").click()
                 # Click Send Now (➤) to steer live into the running Agy/Pi thread.
                 qnow = page.locator("#conv [data-qnow]").first
                 expect(qnow).to_be_visible(timeout=5000)
@@ -448,7 +448,7 @@ def test_live_concurrency_parallel_intake_and_steering_ui(tmp_path: Path) -> Non
             expect(page.locator("#conv")).to_contain_text("running since", timeout=20000)
 
             page.locator("#msg").fill("Parallel intake question during main")
-            page.locator("#msg").press("Enter")
+            page.locator("#orb").click()
             expect(page.locator("#p-sub")).to_contain_text("taken by parallel intake.", timeout=5000)
             expect(page.locator("#conv")).to_contain_text("taken now by the intake run, next to the main run", timeout=8000)
 
@@ -489,7 +489,7 @@ def test_orch_messaging_idle_busy_and_post_stop_all_ui(tmp_path: Path) -> None:
             page.locator("#msg").fill("Idle ORCH ping")
             page.locator("#orb").click()
             expect(page.locator("#conv")).to_contain_text("Codex main complete (Idle ORCH ping).", timeout=25000)
-            expect(page.locator("#orb")).to_have_attribute("data-mode", "play", timeout=15000)
+            expect(page.locator("#runkey")).to_have_attribute("data-mode", "play", timeout=15000)
             _snap(page, "06_desktop_orch_idle_replied.png")
 
             # 2) Busy ORCH + work thread T01 running -> live steer into ORCH, then stop-all via menu.
@@ -506,19 +506,19 @@ def test_orch_messaging_idle_busy_and_post_stop_all_ui(tmp_path: Path) -> None:
 
             page.locator("#msg").fill("HOLD_OPEN long orch watch")
             page.locator("#orb").click()
-            expect(page.locator("#orb")).to_have_attribute("data-mode", "stop", timeout=20000)
+            expect(page.locator("#runkey")).to_have_attribute("data-mode", "stop", timeout=20000)
             expect(page.locator("#conv .message.user").filter(has_text="HOLD_OPEN long orch watch")).to_contain_text("running since", timeout=20000)
 
             # Steer busy ORCH and verify live delivery.
             page.locator("#msg").fill("Busy ORCH steer check")
-            page.locator("#msg").press("Enter")
+            page.locator("#orb").click()
             expect(page.locator("#p-sub")).to_contain_text("sent into the running turn.", timeout=5000)
             expect(page.locator("#conv")).to_contain_text("Codex steered live reply", timeout=15000)
 
-            # Trigger Stop all agents from the settings app (general tab).
+            # Trigger Stop all agents from the header menu.
             page.locator("#menu-btn").click()
             with page.expect_response(lambda r: r.url.endswith("/api/stop-all") and r.request.method == "POST") as stop_resp:
-                page.locator("#settings-stop-all").click()
+                page.locator('[data-menu="stop-all"]').click()
             assert stop_resp.value.ok, stop_resp.value.text()
             stopped_ids = stop_resp.value.json().get("stopped") or []
             assert "ORCH" in stopped_ids and work_tid in stopped_ids, stopped_ids
@@ -552,49 +552,3 @@ def test_orch_messaging_idle_busy_and_post_stop_all_ui(tmp_path: Path) -> None:
             assert not console_errors, console_errors
             browser.close()
 
-
-
-def test_orb_stops_active_turn_at_desktop_and_phone_widths(tmp_path: Path) -> None:
-    import re
-
-    from board.db import SqliteBoardStore
-
-    with live_board(tmp_path / "orb", {"agents": "codex", "orch_intake": False}) as (url, data, _log):
-        with sync_playwright() as pw:
-            browser = pw.chromium.launch(executable_path=os.getenv("BOARD_CHROMIUM"))
-            for width, height in ((1440, 900), (390, 844)):
-                page = browser.new_page(viewport={"width": width, "height": height})
-                page.goto(url, wait_until="domcontentloaded")
-                page.locator("#rows [data-t='ORCH'] .row-name").click()
-                if page.locator("#panel-view").get_attribute("aria-pressed") == "true":
-                    page.locator("#panel-view").click()
-                orb = page.locator("#orb")
-                message = f"HOLD_OPEN orb check {width}"
-                page.locator("#msg").fill(message)
-                expect(orb).to_have_attribute("data-mode", "play")
-                expect(orb.locator(".orb-dot")).to_have_css("background-color", "rgb(59, 89, 72)")
-                expect(orb).to_have_css("border-top-left-radius", re.compile(r"^\d+%$"))
-                _snap(page, f"orb-{width}-idle.png")
-                orb.click()
-                expect(orb).to_have_attribute("data-mode", "stop", timeout=20000)
-                turn = page.locator("#conv .message.user").filter(has_text=message)
-                expect(turn).to_contain_text("running since", timeout=20000)
-                page.mouse.move(0, 0)
-                expect(orb).to_have_css("background-color", "rgb(189, 52, 52)")
-                expect(orb).to_have_css("border-top-left-radius", "6px")
-                _snap(page, f"orb-{width}-running.png")
-                stopped = page.get_by_text("you stopped this run.", exact=False)
-                previous = stopped.count()
-                with page.expect_response("**/api/stop") as stop:
-                    orb.click()
-                assert stop.value.ok
-                expect(stopped).to_have_count(previous + 1, timeout=15000)
-                expect(orb).to_have_attribute("data-mode", "play", timeout=15000)
-                store = SqliteBoardStore(data / "board.db")
-                deadline = time.monotonic() + 15
-                while store.read_state()["threads"]["ORCH"]["run"] == "running":
-                    assert time.monotonic() < deadline, "ORB stop did not end the active turn"
-                    time.sleep(0.1)
-                _snap(page, f"orb-{width}-stopped.png")
-                page.close()
-            browser.close()
