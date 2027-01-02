@@ -376,6 +376,19 @@ def test_live_emitters_owner_kpis_and_http_stats_endpoint():
         encoding="utf-8",
     )
 
+    # Exercise the actual permission bridge and Super's decision log before the HTTP snapshot.
+    from board import permissions, super_agent
+
+    store.state["threads"]["T3"].update(runId="live", run="running")
+    card = {"id": "abcdef123456", "thread": "T3", "run": "live", "tool": "Bash",
+            "input": {"command": "cat ~/.ssh/id_rsa"}, "proof_sha256": "0" * 64, "at": store.now()}
+    assert permissions.take_request(card) == "card"
+    assert permissions.take_request(card) == "again"
+    assert super_agent.record_escalation("T1", "Question", "Choose a release", "blocked", "release")
+    assert not super_agent.record_escalation("T1", "Question", "Choose a release", "blocked", "release")
+    assert super_agent.ingest_orchestrator_message("ORCH", "Owner decision needed", severity="critical")["escalated"]
+    assert not super_agent.ingest_orchestrator_message("ORCH", "Routine update", severity="info")["escalated"]
+
     statscache.build(force=True)
 
     with ThreadingHTTPServer(("127.0.0.1", 0), web.H) as srv:
@@ -390,15 +403,19 @@ def test_live_emitters_owner_kpis_and_http_stats_endpoint():
             body = json.load(resp)
 
             metrics = body["scorecard"]["current"]["metrics"]
-            # Decisions reaching the owner: only the two unanswered ask-user escalations (T1, ORCH); the two
-            # completions are automated and never counted. Per thread: 2 total / 3 active work threads.
-            assert abs(metrics["decisionsPerThread"]["value"] - 2 / 3) < 1e-9
-            assert metrics["decisionsPerThread"]["decisionsScope"] == {"work": 1, "orch": 1, "stale": 0}
-            # Decisions per day: 2 open escalations / 7 days
-            assert round(metrics["decisionsPerDay"]["value"], 2) == round(2 / 7, 2)
-            assert metrics["decisionsPerDay"]["numerator"] == 2
-            assert (metrics["decisionsPerDay"]["ownerActions"], metrics["decisionsPerDay"]["openEscalations"]) == (0, 2)
+            # Two asks, one permission card and two distinct Super escalations.
+            assert abs(metrics["decisionsPerThread"]["value"] - 5 / 3) < 1e-9
+            assert metrics["decisionsPerThread"]["decisionsScope"] == {"work": 3, "orch": 1, "stale": 1}
+            assert round(metrics["decisionsPerDay"]["value"], 2) == round(5 / 7, 2)
+            assert metrics["decisionsPerDay"]["numerator"] == 5
+            assert (metrics["decisionsPerDay"]["ownerActions"], metrics["decisionsPerDay"]["openEscalations"]) == (0, 5)
             assert metrics["decisionsPerDay"]["automatedEvents"] == 2
+            sources = metrics["decisionsPerDay"]["decisionsBySource"]
+            assert sources == metrics["decisionsPerThread"]["decisionsBySource"]
+            assert sources["thread"] == sources["permission"] == {
+                "count": 1, "perHour": 0.006, "perDay": 0.14, "perThread": 0.33}
+            assert sources["super"] == {"count": 3, "perHour": 0.018, "perDay": 0.43, "perThread": 1.0}
+            assert sum(row["count"] for row in sources.values()) == 5
 
             # Power of the Swarm: PR #10 (T1 large=3) + T2 non-PR completion (medium=2) = 5 pts (T1 NOT double counted!)
             pow_m = metrics["powerOfSwarm"]
