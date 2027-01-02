@@ -13,31 +13,32 @@ from collections import Counter
 from collections.abc import Mapping
 from typing import Any
 
-from ..plugins import BasePlugin, PluginContext, PluginManifest
+from . import manifests
+from ..host import BasePlugin, PluginContext
 
-MODULES = ("orch", "multi_orch", "rounds", "decisions")
+MODULES = manifests.ORCHESTRATION_MODULES
 
 
 def _orchestrators() -> list[dict[str, Any]]:
-    from .. import multi_orch
+    from ... import multi_orch
     return multi_orch.list_orchestrators(include_retired=False)
 
 
 def _rounds() -> dict[str, Any]:
-    from .. import rounds, store
+    from ... import rounds, store
     with store.lock:
         return rounds.page_view()
 
 
 def _deciding() -> int:
-    from .. import store
+    from ... import store
     with store.lock:
         threads = store.state.get("threads") or {}
         return sum(1 for t in threads.values() if isinstance(t, dict) and t.get("deciding"))
 
 
 def _watches() -> dict[str, int]:
-    from .. import orch
+    from ... import orch
     health = orch.watch_health()
     return {"total": len(orch.WATCHES), "failing": sum(1 for h in health.values() if h["consecutiveFailures"])}
 
@@ -45,17 +46,11 @@ def _watches() -> dict[str, int]:
 class OrchestrationPlugin(BasePlugin):
     """Core boundary over orch, multi_orch, rounds and decisions (read-only; ORCH's events loop does the work)."""
 
-    manifest = PluginManifest(
-        id="orchestration",
-        name="Orchestration",
-        version="1.0.0",
-        description="ORCH, scoped orchestrators, review rounds and run decisions as one core boundary",
-        default_enabled=True,
-        tick_interval_s=3600.0,
-        capabilities=("orchestration", *MODULES),
-        source="builtin",
-        tier="core",
-    )
+    manifest = manifests.ORCHESTRATION
+
+    def describe(self) -> dict[str, Any]:
+        """The operations this plugin answers (read by the dynamic CLI, board/plugins/cli.py)."""
+        return dict(manifests.ORCHESTRATION_SPEC)
 
     def tick(self, ctx: PluginContext, now: float) -> dict[str, Any]:
         return {"ok": True}          # nothing to drive: orch.events_loop runs the watches

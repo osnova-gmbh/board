@@ -10,9 +10,10 @@ import threading
 import time
 import webbrowser
 from http.server import ThreadingHTTPServer
+from collections.abc import Callable
 from typing import IO, Any
 from . import retries
-from . import agents, ciwatch, cleanup, cloudturns, holds, intake, config, continuity, decisions, grants, limits, multi_orch, orch, pagefiles, payload, permissions, plugins, quiet, relay, rounds, runs, selfupdate, startwhen, status, steps, store, summaries, supervisor, textrules, threads, trunk_webhooks, waits, web
+from . import agents, ciwatch, cleanup, cloudturns, fsguard, holds, intake, config, continuity, decisions, grants, limits, multi_orch, orch, pagefiles, payload, permissions, plugins, quiet, relay, rounds, runs, selfupdate, startwhen, status, steps, store, summaries, supervisor, textrules, threads, trunk_webhooks, waits, web
 
 
 class Server(ThreadingHTTPServer):
@@ -299,9 +300,10 @@ def _terminate(_signum, _frame) -> None:
 
 def release_for_restart() -> None:
     """Close the HTTP listening socket and data-folder lock immediately before process replacement."""
-    from . import federation, keyhole
+    from . import keyhole
+    from .plugins.builtin import fleet_plugin
     plugins.stop_all()
-    federation.stop_active()
+    fleet_plugin.stop_runtime()
     keyhole.stop_active()
     while _active_claim:
         srv, lock = _active_claim.pop()
@@ -456,58 +458,57 @@ def main() -> None:
         threading.Thread(target=summaries.summarize, args=(answer,), daemon=True).start()
     threading.Thread(target=permissions.watch_permissions, daemon=True).start()
     steps.resume()                               # steps the orchestrator was deciding when the board stopped
-    orch.WATCHES.append(decisions.policy_changed)   # policy.json edited by hand: waiting threads are decided again
-    orch.WATCHES.append(runs.auto_continue_due)     # the continue a broken-off run was promised, kept in the state: a restart keeps it
-    orch.WATCHES.append(runs.auto_compact_due)      # opt-in pre-idle and settled boundary auto-compaction (default off)
-    orch.WATCHES.append(limits.resume_due)          # threads that wait for the usage limit or rest go on after it
-    orch.WATCHES.append(limits.flush_rest_events)   # rests and hand-overs noted under the lock reach ORCH's row
-    orch.WATCHES.append(continuity.return_due)      # a thread moved off an engine that ran out goes back after its reset
-    orch.WATCHES.append(continuity.rehome_due)      # a thread stuck on an engine that is out moves to one that is in (or back sooner)
+    orch.add_watch(decisions.policy_changed)   # policy.json edited by hand: waiting threads are decided again
+    orch.add_watch(runs.auto_continue_due)     # the continue a broken-off run was promised, kept in the state: a restart keeps it
+    orch.add_watch(runs.auto_compact_due)      # opt-in pre-idle and settled boundary auto-compaction (default off)
+    orch.add_watch(limits.resume_due)          # threads that wait for the usage limit or rest go on after it
+    orch.add_watch(limits.flush_rest_events)   # rests and hand-overs noted under the lock reach ORCH's row
+    orch.add_watch(continuity.return_due)      # a thread moved off an engine that ran out goes back after its reset
+    orch.add_watch(continuity.rehome_due)      # a thread stuck on an engine that is out moves to one that is in (or back sooner)
     from . import quota
-    orch.WATCHES.append(quota.tick)
-    orch.WATCHES.append(comeback.tick)              # an engine marked out is probed (at start, then every 45 min): back by itself
-    orch.WATCHES.append(quota.wake_parked_work)     # work parked while every build subscription was spent: woken on a reset
-    orch.WATCHES.append(decisions.stale_deciding)   # a row that says "deciding" while nothing decides it is decided again
-    orch.WATCHES.append(decisions.undecided_answers)   # a finished answer with no decision carried out on it is decided again
-    orch.WATCHES.append(decisions.auto_accept_due)  # guarded auto-accept for verified complete threads after configured minutes
-    orch.WATCHES.append(runs.sweep_queue)           # a queued message never waits on nothing (runs.stranded)
+    orch.add_watch(quota.tick)
+    orch.add_watch(comeback.tick)              # an engine marked out is probed (at start, then every 45 min): back by itself
+    orch.add_watch(quota.wake_parked_work)     # work parked while every build subscription was spent: woken on a reset
+    orch.add_watch(decisions.stale_deciding)   # a row that says "deciding" while nothing decides it is decided again
+    orch.add_watch(decisions.undecided_answers)   # a finished answer with no decision carried out on it is decided again
+    orch.add_watch(decisions.auto_accept_due)  # guarded auto-accept for verified complete threads after configured minutes
+    orch.add_watch(runs.sweep_queue)           # a queued message never waits on nothing (runs.stranded)
     from . import threadcontrol
-    orch.WATCHES.append(threadcontrol.tick)         # a re-dispatched brief goes in once its old run has ended
+    orch.add_watch(threadcontrol.tick)         # a re-dispatched brief goes in once its old run has ended
     from . import settle
-    orch.WATCHES.append(settle.sweep)               # routine needs-you endings are settled by the decision engine or ORCH
-    orch.WATCHES.append(startwhen.due)              # threads that wait to start: started once their conditions hold
+    orch.add_watch(settle.sweep)               # routine needs-you endings are settled by the decision engine or ORCH
+    orch.add_watch(startwhen.due)              # threads that wait to start: started once their conditions hold
     from . import dag_dispatch
-    orch.WATCHES.append(dag_dispatch.reconcile_watch)  # a DAG dispatch cut off by a restart is rolled back; cancel policy
-    orch.WATCHES.append(continue_cut_off)
-    orch.WATCHES.append(waits.due)                  # threads that wait on a check: woken once it holds or can't happen
-    orch.WATCHES.append(status.resurface_expired_snoozes)  # snoozed threads return to needs you promptly when snooze expires
+    orch.add_watch(dag_dispatch.reconcile_watch)  # a DAG dispatch cut off by a restart is rolled back; cancel policy
+    orch.add_watch(continue_cut_off)
+    orch.add_watch(waits.due)                  # threads that wait on a check: woken once it holds or can't happen
+    orch.add_watch(status.resurface_expired_snoozes)  # snoozed threads return to needs you promptly when snooze expires
     if fleet_mode():
         print("fleet mode: GitHub pollers, self-update, cleanup and housekeeping are off", flush=True)
     else:
-        orch.WATCHES.append(rounds.tick)                # ORCH's review round over the threads that need attention
-        orch.WATCHES.append(ciwatch.tick)               # red main and red pull requests of board threads reach ORCH
-        orch.WATCHES.append(trunk_webhooks.reconcile_tick)  # offline safety net for tracked open Trunk-queued PRs
+        orch.add_watch(rounds.tick)                # ORCH's review round over the threads that need attention
+        orch.add_watch(ciwatch.tick)               # red main and red pull requests of board threads reach ORCH
+        orch.add_watch(trunk_webhooks.reconcile_tick)  # offline safety net for tracked open Trunk-queued PRs
         from . import claims, cloudhelper, cloudobserve, hotfixsweep, pr_recovery, watchdog
-        orch.WATCHES.append(claims.tick)
-        orch.WATCHES.append(pr_recovery.tick)
-        orch.WATCHES.append(hotfixsweep.tick)           # merges older than 24h get their revert/hotfix check (cost per clean PR)
-        orch.WATCHES.append(cloudobserve.tick)
-        orch.WATCHES.append(cloudhelper.tick)           # Claude cloud runs still going after a restart get their helper back
-        orch.WATCHES.append(watchdog.tick)
-        orch.WATCHES.append(cleanup.disk_pressure_tick)
-        orch.WATCHES.append(plugins.tick)
-        orch.WATCHES.append(supervisor.retire_watch)  # auto-retire completed scoped batch orchestrators (not in shadow mode)
-        orch.WATCHES.append(supervisor.periodic_tick) # calm executive supervisor tick (shadow by default)
+        orch.add_watch(claims.tick)
+        orch.add_watch(pr_recovery.tick)
+        orch.add_watch(hotfixsweep.tick)           # merges older than 24h get their revert/hotfix check (cost per clean PR)
+        orch.add_watch(cloudobserve.tick)
+        orch.add_watch(cloudhelper.tick)           # Claude cloud runs still going after a restart get their helper back
+        orch.add_watch(watchdog.tick)
+        orch.add_watch(cleanup.disk_pressure_tick)
+        orch.add_watch(plugins.tick)
+        orch.add_watch(supervisor.retire_watch)  # auto-retire completed scoped batch orchestrators (not in shadow mode)
+        orch.add_watch(supervisor.periodic_tick) # calm executive supervisor tick (shadow by default)
     from .daemons.watchdog import split_daemons_enabled
     if split_daemons_enabled():
-        orch.WATCHES.append(sync_watchdog_runs)     # BOARD_SPLIT_DAEMONS=1: board-watchdog's runs reach the page
-    if orch.supervisor_handover_watch not in orch.WATCHES:
-        orch.WATCHES.append(orch.supervisor_handover_watch)  # opt-in supervisor handover watch (default off)
+        orch.add_watch(sync_watchdog_runs)     # BOARD_SPLIT_DAEMONS=1: board-watchdog's runs reach the page
+    orch.add_watch(orch.supervisor_handover_watch)  # opt-in supervisor handover watch (default off)
     # threads an older board left in needs-you after an outage get today's handling, once (cloud ones: later, their probe is slow)
     threading.Thread(target=parked.recover, daemon=True, name="parked-recover").start()
     if not fleet_mode():
-        threading.Thread(target=selfupdate.loop, daemon=True).start()       # merged to main: fast-forward and restart, quietly
-    threading.Thread(target=orch.events_loop, daemon=True).start()      # batched engine events to ORCH (pending ones survive a restart)
+        start_loop("selfupdate", selfupdate.loop)       # merged to main: fast-forward and restart, quietly
+    start_loop("orch-events", orch.events_loop)         # batched engine events to ORCH (pending ones survive a restart)
     if not fleet_mode():
         start_cleanup()
         start_housekeeping()
@@ -523,12 +524,10 @@ def main() -> None:
     if not store.CANARY:
         store.start_writer()
         web.resume_answers()
-        from . import federation
-        federation.start_if_enabled()
+        from .plugins.builtin import fleet_plugin
+        fleet_plugin.boot(config.DATA)                      # federation / autoscale, only when their settings say so
         from . import keyhole
         keyhole.start_if_enabled()                          # only with "keyhole": {"enabled": true}
-        from . import fleet_autoscale
-        fleet_autoscale.start_if_enabled(config.DATA)       # only with "fleet": {"autoscale": true}
         if not fleet_mode():
             threading.Thread(target=record_startup_release, daemon=True, name="release-boundary").start()
     quiet.STARTED.set()
@@ -573,24 +572,35 @@ def fleet_mode() -> bool:
     return os.environ.get("BOARD_FLEET_MODE", "").strip().lower() in ("1", "true", "yes", "on")
 
 
+_loops_lock = threading.Lock()
+
+
+def start_loop(name: str, target: Callable[[], Any]) -> bool:
+    """Start a background loop once per process: a live thread of this name is its loop already, so a second start
+    (a startup run twice in one process, a test) adds no duplicate sweeping the same things. True when it started."""
+    with _loops_lock:
+        if any(t.name == name and t.is_alive() for t in threading.enumerate()):
+            return False
+        threading.Thread(target=target, daemon=True, name=name).start()
+        return True
+
+
 def start_cleanup() -> bool:
     """A test board (data in the temp folder) says whose it is; the live board starts its hourly cleanup (old test
     folders, test boards of done threads: board/cleanup.py). BOARD_CLEANUP=0 turns that off. True when it started."""
     cleanup.mark_test_board()
     if cleanup.is_test_data() or os.environ.get("BOARD_CLEANUP") == "0":
         return False
-    threading.Thread(target=cleanup.loop, daemon=True, name="cleanup").start()
-    return True
+    return start_loop("cleanup", cleanup.loop)
 
 
 def start_housekeeping() -> bool:
     """The memory housekeeping's schedule (board/housekeeping.py): its jobs run only once board-settings.json switches
     them on, and never on a test board. True when it started."""
-    if cleanup.is_test_data() or os.environ.get("BOARD_HOUSEKEEPING") == "0":
+    if fsguard.is_test_data() or os.environ.get("BOARD_HOUSEKEEPING") == "0":
         return False
     from . import housekeeping
-    threading.Thread(target=housekeeping.loop, daemon=True, name="housekeeping").start()
-    return True
+    return start_loop("housekeeping", housekeeping.loop)
 
 
 def sign_in() -> None:

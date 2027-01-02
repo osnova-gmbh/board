@@ -1,4 +1,4 @@
-"""The core-shipped orchestration plugin (board/plugins_builtin/orchestration.py) on an isolated data folder: it is
+"""The core-shipped orchestration plugin (board/plugins/builtin/orchestration.py) on an isolated data folder: it is
 registered as a built-in, reads the same state as the /api/* endpoints of orch, multi_orch, rounds and decisions, drives
 nothing, and those endpoints answer exactly as before over live HTTP."""
 from __future__ import annotations
@@ -27,7 +27,7 @@ for _name in [n for n in sys.modules if n == "board" or n.startswith("board.")]:
     del sys.modules[_name]
 
 from board import config, multi_orch, plugins, store, web
-from board.plugins_builtin import OrchestrationPlugin
+from board.plugins.builtin import OrchestrationPlugin
 
 assert config.DATA == TMP / "data", "tests must never touch the real data folder"
 
@@ -76,6 +76,7 @@ class OrchestrationBoundary(unittest.TestCase):
         self.assertEqual(m.capabilities, ("orchestration", "orch", "multi_orch", "rounds", "decisions"))
         plugin = OrchestrationPlugin()
         ctx = plugins.PluginContext("orchestration", data_root=config.DATA)
+        multi_orch.ensure_base()           # the base record GET /api/orchestrators makes on first use, too
         with store.lock:
             before = json.dumps(store.state.get("orchestrators"), sort_keys=True, default=str)
         self.assertEqual(plugin.tick(ctx, time.time()), {"ok": True})
