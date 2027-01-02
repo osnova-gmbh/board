@@ -207,14 +207,9 @@ RELAY_ACTIONS = frozenset({
     "/api/control",                                    # thread control: start, stop, hold, re-dispatch, report
     "/api/orchestrators/spawn",                        # spawn a scoped batch orchestrator
     "/api/threads/tags",                               # set, add or remove a thread's project tags
-    "/api/super/tick",                                 # run a Super supervisor cycle
-    "/api/super/mode",                                 # switch Super supervisor mode (shadow/active)
+    "/api/super/tick",                                 # Super's daemon check-in, now (never while it works)
     "/api/super/inbox",                                # report to Super as an orchestrator (or the board)
     "/api/super/chat",                                 # write to Super in the primary channel
-    "/api/super/chat/fork",                            # fork the Super conversation into an isolated branch
-    "/api/super/orchestrators/spawn",                  # have Super spawn 1..N local or cloud orchestrators
-    "/api/supervisor/handover/check",                  # evaluate supervisor handover readiness
-    "/api/supervisor/handover/trigger",                # trigger supervisor handover and acquire lock
     "/api/threads/profile",                            # an idle thread's capability profile
     "/api/morning-report/generate",                    # make a fresh morning PR report
     "/api/morning-report/action",                      # a morning report quick action: merge, retry, close, snooze

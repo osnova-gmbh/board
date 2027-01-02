@@ -3000,7 +3000,7 @@
     if(btn) btn.setAttribute("aria-expanded",String(orchDrawerState.open));
     dr.hidden=!orchDrawerState.open;
     if(!orchDrawerState.open){ dr.innerHTML=""; return; }
-    if(orchDrawerState.busy){ dr.innerHTML=`<div class="panel-drawer-head"><strong>Scoped Orchestrators &amp; Super</strong><span class="panel-drawer-pill">loading…</span></div>`; return; }
+    if(orchDrawerState.busy){ dr.innerHTML=`<div class="panel-drawer-head"><strong>Scoped ORCHs &amp; Super</strong><span class="panel-drawer-pill">loading…</span></div>`; return; }
     const feed=orchDrawerState.feed, orchs=Array.isArray(orchDrawerState.orchs?.orchestrators)?orchDrawerState.orchs.orchestrators:[];
     const items=Array.isArray(feed?.feed)?feed.feed.slice(0,4):[];
     const feedHtml=feed?`<div class="panel-drawer-sub">Escalations told to Super</div>`
@@ -3017,12 +3017,12 @@
       return `<div class="panel-drawer-item" data-orch-row="${esc(oid)}"><div class="panel-drawer-item-h"><b>${esc(oid)}</b><span><span class="panel-drawer-pill${status==="active"?" active":""}">${esc(status)}</span>${canRetire?` <button type="button" class="panel-drawer-btn warn" data-retire-orch="${esc(oid)}">Retire</button>`:""}</span></div>`
         +(o.summary?`<div class="panel-drawer-note">${esc(o.summary)}</div>`:"")
         +`<div class="panel-drawer-meta">${esc(o.role||"batch")}${!isBase&&o.where?" · "+esc(o.where):""}${prog?" · "+esc(prog):""}${scope.length?" · scope: "+esc(scope.join(", ")):""}${o.pending_event_count?" · "+esc(o.pending_event_count)+" pending":""}</div></div>`;
-    }).join(""):`<p class="panel-drawer-note">No orchestrators reported.</p>`;
-    dr.innerHTML=`<div class="panel-drawer-head"><strong>Scoped Orchestrators &amp; Super</strong></div>`
+    }).join(""):`<p class="panel-drawer-note">No ORCHs reported.</p>`;
+    dr.innerHTML=`<div class="panel-drawer-head"><strong>Scoped ORCHs &amp; Super</strong></div>`
       +(orchDrawerState.err?`<p class="panel-drawer-err">${esc(orchDrawerState.err)}</p>`:"")
       +(orchDrawerState.note?`<p class="panel-drawer-note">${esc(orchDrawerState.note)}</p>`:"")
       +feedHtml
-      +`<div class="panel-drawer-sub">Orchestrators (${esc(orchs.length)})</div>`+orchHtml;
+      +`<div class="panel-drawer-sub">ORCHs (${esc(orchs.length)})</div>`+orchHtml;
   }
   async function loadOrchDrawer(note=""){
     orchDrawerState={...orchDrawerState,open:true,busy:true,err:"",note}; renderOrchDrawer();

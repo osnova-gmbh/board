@@ -273,9 +273,8 @@ class TestResultCards(unittest.TestCase):
         self.assertEqual(result_cards.get_card(cards[0]["card_id"])["status"], "superseded")
         self.assertEqual(result_cards.get_card(cards[1]["card_id"])["status"], "superseded")
         self.assertEqual(result_cards.get_card(cards[2]["card_id"])["status"], "open")
-        snap = super_agent.aggregate_state()
-        self.assertEqual(snap["cards"]["escalations"], 0)
-        self.assertEqual(snap["cards"]["open_total"], 1)
+        self.assertEqual(super_agent.fleet_snapshot()["escalation_cards"], 0)
+        self.assertEqual(len(result_cards.list_cards(status="open", limit=50)), 1)
 
         # Transient deciding/restart placeholders without deciding=True still infer turn_result.
         for placeholder in (status.DECIDING_NOTE, "the orchestrator is deciding this...", "the board restarted while working"):
@@ -340,16 +339,6 @@ class TestResultCards(unittest.TestCase):
         self.assertEqual(refreshed_done["actions"][0]["id"], "accept")
         self.assertEqual(refreshed_done["actions"][0]["key"], "A")
 
-        # Closing T10 lets Super Tier 0 auto-settle the turn_result card cleanly.
-        with store.lock:
-            t10["status"] = "done"
-            t10["complete"] = False
-            t10["needs"] = ""
-        super_agent.set_mode("active")
-        tick_out = super_agent.tick()
-        self.assertTrue(any(e["action"] == "settle_closed_thread_card" for e in tick_out["executed"]))
-        self.assertEqual(result_cards.get_card(initial_done["card_id"])["status"], "settled")
-
         # 2. Ask-user decision: initial deciding card is turn_result; after apply_decision("ask-user"),
         #    the same card upgrades in place to kind="escalation".
         with store.lock:
@@ -409,7 +398,7 @@ class TestResultCards(unittest.TestCase):
         self.assertEqual(refreshed_ask["card_id"], initial_ask["card_id"])
         self.assertEqual(refreshed_ask["kind"], "escalation")
         self.assertEqual(refreshed_ask["actions"][0]["label"], "Approve migration")
-        self.assertEqual(super_agent.aggregate_state()["cards"]["escalations"], 1)
+        self.assertEqual(super_agent.fleet_snapshot()["escalation_cards"], 1)
 
     def test_async_summary_race_preserves_enriched_title_and_summary(self):
         from board import status
