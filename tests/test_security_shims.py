@@ -9,7 +9,7 @@ from pathlib import Path
 
 
 HERE = Path(__file__).resolve().parent.parent
-MOVED = ("actor", "capabilities", "drivers", "keyhole", "peers", "relay", "tailnet")
+MOVED = ("actor", "capabilities", "drivers", "keyhole", "mobile_auth", "peers", "relay", "tailnet")
 
 
 def run(code: str) -> subprocess.CompletedProcess[str]:
