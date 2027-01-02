@@ -15,7 +15,7 @@ def _text(value: object, limit: int = 120) -> str:
     return value.strip()
 
 
-def _change(db: sqlite3.Connection, body: dict[str, Any]) -> None:
+def _change(db: sqlite3.Connection, body: dict[str, Any]) -> str | None:
     action = body.get("action")
     if action == "create":
         stations = body.get("stations")
@@ -24,7 +24,7 @@ def _change(db: sqlite3.Connection, body: dict[str, Any]) -> None:
         route = dict(id=uuid.uuid4().hex, name=_text(body.get("name")),
                      stations=[_text(s) for s in stations], paused=False, feedback="", runs=[])
         db.execute("INSERT INTO routes VALUES (?, ?)", (route["id"], json.dumps(route)))
-        return
+        return str(route["id"])
 
     key = _text(body.get("id"))
     row = db.execute("SELECT payload FROM routes WHERE id=?", (key,)).fetchone()
@@ -54,13 +54,18 @@ def _change(db: sqlite3.Connection, body: dict[str, Any]) -> None:
     else:
         raise ValueError("Unknown route action")
     db.execute("UPDATE routes SET payload=? WHERE id=?", (json.dumps(route), key))
+    return None
 
 
 def view(body: dict[str, Any] | None = None) -> dict[str, Any]:
     with closing(sqlite3.connect(config.DATA / "routes.sqlite", timeout=0.25)) as db, db:
         db.execute("CREATE TABLE IF NOT EXISTS routes (id TEXT PRIMARY KEY, payload TEXT)")
+        created_id = None
         if body is not None:
             db.execute("BEGIN IMMEDIATE")
-            _change(db, body)
+            created_id = _change(db, body)
         rows = db.execute("SELECT payload FROM routes ORDER BY rowid")
-        return {"routes": [json.loads(row[0]) for row in rows]}
+        result: dict[str, Any] = {"routes": [json.loads(row[0]) for row in rows]}
+        if created_id:
+            result["createdId"] = created_id
+        return result

@@ -2103,7 +2103,11 @@ def test_cloud_preflight_routing_and_redaction(tmp_path):
     assert manager.select_dispatch_target(peers, cloud_claude=True)["board_id"] == "a"
     digest["cloud_claude"] = {"healthy": False, "diagnostic": "Refresh OAuth"}
     manager.ingest_peer_digest("a", digest)
-    assert manager.select_dispatch_target(peers, cloud_claude=True)["board_id"] == "b"
+    decision = manager.select_dispatch_target(peers, cloud_claude=True)
+    assert decision["board_id"] == "b"
+    rejected = next(peer for peer in decision["candidates"] if peer["board_id"] == "a")
+    assert rejected["eligible"] is False
+    assert rejected["reason"] == "cloud_claude_unavailable"
     assert manager.select_dispatch_target(peers)["board_id"] == "a"
     manager.ingest_peer_digest("b", digest)
     assert manager.select_dispatch_target(peers, cloud_claude=True)["throttled"]
