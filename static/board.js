@@ -4271,10 +4271,18 @@ ${note}${d.scorecard?"</details>":""}
     const app=m[2].toLowerCase(), raw=(m[3]||"").toLowerCase();
     if(!m[1]&&!DEEP_APPS.includes(app)) return null;   // #T42 is a thread, not an app
     return {app,tab:(APP_TAB_ALIAS[app]||{})[raw]||raw,href:"#app/"+app+(raw?"/"+raw:"")}; }
+  function deepTabKnown(app,tab){
+    if(app==="boards") return tab==="all";
+    if(app==="stats") return DASH_TABS.includes(tab);
+    if(app==="settings") return typeof settingsPanels==="object"&&Object.hasOwn(settingsPanels,tab);
+    if(app==="threads") return !!document.querySelector(`.toolbar .threads-tabs .tab[data-f="${CSS.escape(tab)}"]`);
+    return false; }
   function openDeepLink(href){ const d=deepLinkTarget(href); if(!d) return false;
     const {app,tab}=d;
     if(!DEEP_APPS.includes(app)){ status("this board has no app "+app,true); return false; }
-    if(app==="settings"&&tab&&typeof settingsPanels==="object"&&settingsPanels[tab]) selectSettingsTab(tab);   // opens on the linked tab
+    // a tab the app does not have opens nothing: the current app stays, the address stays, nothing is delivered
+    if(tab&&!deepTabKnown(app,tab)){ status(app+" has no tab "+tab,true); return false; }
+    if(app==="settings"&&tab) selectSettingsTab(tab);   // opens on the linked tab
     setMainView(app);
     if(app==="stats") dashTabSet(tab||"overview");
     else if(app==="threads"&&tab){ const t=document.querySelector(`.toolbar .threads-tabs .tab[data-f="${CSS.escape(tab)}"]`); if(t) t.click(); }

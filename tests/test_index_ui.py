@@ -1979,6 +1979,15 @@ class DeepAppLinks(unittest.TestCase):
                                      ["threads", "need", "#app/threads/needs-you"], ["stats", "", "#app/stats"], ["stats", "", "#app/stats"],
                                      None, None, ["nope", "x", "#app/nope/x"], None, None])
 
+    def test_a_tab_the_app_does_not_have_is_not_known(self):
+        """The guard that keeps an unknown tab from switching apps: each app knows only its own tabs."""
+        body = const("DASH_TABS") + const("settingsPanels") + func("deepTabKnown") + (
+            "const document={querySelector:q=>/data-f=\"(need|working|done|all)\"/.test(q)?{}:null}, CSS={escape:x=>x};"
+            "console.log(JSON.stringify([['boards','all'],['boards','nope'],['stats','morning'],['stats','morning-report'],"
+            "['settings','appearance'],['settings','unknown'],['settings','constructor'],['threads','need'],['threads','needs'],"
+            "['threads','working'],['nope','all']].map(([a,t])=>deepTabKnown(a,t))));")
+        self.assertEqual(run(body), [True, False, True, False, True, False, False, True, False, True, False])
+
 
 @unittest.skipUnless(NODE, "node is not installed")
 class Dashboard(unittest.TestCase):
