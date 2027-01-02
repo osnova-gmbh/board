@@ -2083,11 +2083,7 @@ class H(BaseHTTPRequestHandler):
                 data["text"] = text
                 if op == "thread.dispatch":
                     data["title"] = (_str_field(body, "title") or threads.title_from(text))[:200]
-                    engine = _str_field(body, "engine")
-                    if engine:
-                        if engine not in (CLAUDE, CODEX, ANTIGRAVITY):
-                            raise ValueError("unknown cloud engine")
-                        data["engine"] = engine
+                    federation.require_local_dispatch(body)
             result = federation.queue_remote(op, _str_field(body, "request_id"), node, tid, data)
         except ValueError as exc:
             return self._json(400, {"error": str(exc)})
@@ -2096,17 +2092,16 @@ class H(BaseHTTPRequestHandler):
         return self._json(202, result)
 
     def _place(self, body):
-        """POST /api/threads/place {board, first_message, title?, engine?}: the new-thread form's "runs on" choice of
-        one of this master's nodes (board/federation.py). The thread is made on that board, runs in its cloud, and is
-        listed here read-only. The page's only: no agent and no relay calls it."""
+        """Place a thread from the owner's page on a named peer for local approval.
+
+        The Master lists it read-only. The peer holds the first message until its owner releases it.
+        """
         from . import federation
         first = str(body.get("first_message") or "").strip()
         title = (" ".join(str(body.get("title") or "").split()) or threads.title_from(first)) if first else ""
-        engine = str(body.get("engine") or "").strip().lower()
-        if engine and engine not in (CLAUDE, CODEX, ANTIGRAVITY):
-            return self._json(400, {"error": "engine is claude, codex or antigravity: a placed thread runs in the cloud"})
         try:
-            placed = federation.place_on_node(str(body.get("board") or ""), title, first, engine=engine)
+            federation.require_local_dispatch(body)
+            placed = federation.place_on_node(str(body.get("board") or ""), title, first)
         except federation.PlacementError as exc:
             return self._json(409, {"error": str(exc)})
         store.log_decision({"thread": "BOARD", "decision": "federation-placed", "source": self._creator(),

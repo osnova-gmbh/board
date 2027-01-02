@@ -30,6 +30,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
+from board import federation_hpke as hpke
 from board import config, federation, runs, runsettings, store, web
 from board.db import SqliteBoardStore
 from board.federation_crypto import generate_keypair
@@ -79,7 +80,8 @@ def _start_node(data: Path, master_kid: str, master_pub: str, node_priv: str, no
     }), encoding="utf-8")
     (data / "policy.json").write_text(json.dumps({"preset": "strict"}), encoding="utf-8")
     (data / "runtime").mkdir()
-    (data / "runtime" / "federation-keys.json").write_text(json.dumps({"node_private_key_b64": node_priv}),
+    private, pin = hpke.generate_keys()
+    (data / "runtime" / "federation-keys.json").write_text(json.dumps({"node_private_key_b64": node_priv, "hpke_private_key": private}),
                                                            encoding="utf-8")
     env = {k: v for k, v in os.environ.items() if not k.startswith("BOARD_")}
     isolate_provider_discovery(env, data)
@@ -102,7 +104,7 @@ def _start_node(data: Path, master_kid: str, master_pub: str, node_priv: str, no
         except (OSError, HTTPException):
             return False
     assert _wait(healthy, 60), (data / "stderr.log").read_text(errors="replace")
-    return proc, log, fed_port, port
+    return proc, log, fed_port, port, pin
 
 
 def _node_db(data: Path) -> SqliteBoardStore:
@@ -136,11 +138,11 @@ def fleet(tmp_path, monkeypatch, request, peer_ports):
         for node in nodes:
             _, node_priv, node_pub = generate_keypair(issuer=node)
             data = tmp_path / node
-            proc, log, port, peer_ports[node] = _start_node(
+            proc, log, port, peer_ports[node], pin = _start_node(
                 data, mk, mpub, node_priv, node, live=live, entry=getattr(request.module, "NODE_ENTRY", "server.py")
             )
             running.append((proc, log, data))
-            peers[node] = {"url": f"http://127.0.0.1:{port}", "key_id": mk,
+            peers[node] = {"hpke_public_key": pin, "url": f"http://127.0.0.1:{port}", "key_id": mk,
                            "peer_public_key_b64": node_pub, "timeout_s": 3}
         (master / "settings.json").write_text(json.dumps({"federation": {
             "board_id": "main", "outbox_interval_s": 0.2, "poll_interval_s": 0.3, "base_backoff_s": 0.2,
@@ -201,6 +203,23 @@ def test_federation_is_off_by_default_and_then_sends_nothing(fleet):
     assert json.loads(config.SETTINGS_FILE.read_text())["federation"]["mode"] == "off"
 
 
+def test_placement_refuses_execution_overrides_before_delivery(fleet):
+    post, node_data = fleet
+    _switch(post, "master")
+    runtime = federation.active_runtime()
+    assert runtime is not None
+    before = _node_db(node_data).read_state()["threads"]
+    task = {"board": NODE, "first_message": "write a report"}
+    for override in ({"engine": "claude"}, {"engine": "codex"}, {"cloud": True},
+                     {"provider": "external"}, {"cloudProvider": "external"}, {"model": "other"}):
+        code, reply = post("/api/threads/place", {**task, **override})
+        assert code == 409 and "local inference" in reply["error"]
+    with pytest.raises(federation.PlacementError, match="local inference"):
+        federation.place_on_node(NODE, "report", task["first_message"], engine="claude")
+    assert runtime.repository.list_outbox() == []
+    assert _node_db(node_data).read_state()["threads"] == before
+
+
 def test_master_places_a_thread_on_its_node_and_lists_it_with_its_place_and_mirror_age(fleet):
     post, node_data = fleet
     _switch(post, "master")
@@ -224,7 +243,7 @@ def test_master_places_a_thread_on_its_node_and_lists_it_with_its_place_and_mirr
     tid = placed["thread"]
     assert tid.startswith("main-")
 
-    # made on the node: in its cloud, its first message queued and marked as another board's
+    # Receipt confirms delivery. The peer must still wait for its owner.
     def on_node():
         state = _node_db(node_data).read_state()
         msgs = [m for m in state["messages"] if m.get("thread") == tid]
@@ -232,7 +251,10 @@ def test_master_places_a_thread_on_its_node_and_lists_it_with_its_place_and_mirr
     got = _wait(on_node, 15)
     assert got, "the placed thread never reached the node"
     thread, msgs = got
-    assert thread["cloud"] is True and thread["createdByFederation"]
+    assert thread["cloud"] is False and thread["createdByFederation"]
+    assert thread["federationHeld"] is True
+    assert len(msgs) == 1 and msgs[0]["federationHeld"] is True
+    assert not msgs[0].get("federationReleasedBy")
     # the node drives it in a folder of its own, so its run can start there (the master's paths mean nothing there)
     assert thread["driver"] == "board" and thread["cwd"] and Path(thread["cwd"]).is_dir()
     assert msgs[0]["text"] == "write the quarterly report"
@@ -500,7 +522,7 @@ def test_explicit_peer_dispatch_retry_and_force_stop(fleet, tmp_path):
     assert target.read_state()["threads"][tid]["hold"]["stop"]
 
 
-def test_failed_cloud_probe_is_visible_and_blocks_placement(fleet):
+def test_failed_cloud_probe_is_visible_and_does_not_block_local_placement(fleet):
     post, _ = fleet
     _switch(post, "master")
     runtime = federation.active_runtime()
@@ -514,19 +536,20 @@ def test_failed_cloud_probe_is_visible_and_blocks_placement(fleet):
     assert isinstance(local["diagnostic"], str)
     node = next(n for n in body["fleet"]["nodes"] if n["board"] == NODE)
     assert node["quota"]["cloud_claude"] == probe
-    with pytest.raises(federation.PlacementError, match="Cloud Claude"):
-        federation.place_on_node(NODE, "report", "write a report")
+    placed = federation.place_on_node(NODE, "report", "write a report")
+    assert placed["delivered"] is True
 
 
-def _accept_on_peer(port, tid):
-    """The peer owner accepts the finished run via the normal page route."""
+def _accept_on_peer(port, tid, path="/api/status"):
+    """Exercise an owner action via the normal page route."""
     with closing(HTTPConnection("127.0.0.1", port, timeout=5)) as conn:
         conn.request("GET", "/login")
         with conn.getresponse() as response:
             assert response.status == 303
             cookie = response.getheader("Set-Cookie").split(";", 1)[0]
             response.read()
-        conn.request("POST", "/api/status", json.dumps({"thread": tid, "status": "done", "by": "you"}),
+        body = {"thread": tid} if path != "/api/status" else {"thread": tid, "status": "done", "by": "you"}
+        conn.request("POST", path, json.dumps(body),
                      {"Origin": f"http://127.0.0.1:{port}", "Cookie": cookie, "Content-Type": "application/json"})
         with conn.getresponse() as response:
             assert response.status == 200, response.read()
@@ -539,7 +562,7 @@ def test_dispatched_runners_complete_and_take_live_controls(fleet, peer_ports, t
     assert _wait(lambda: _fleet_view(post)["summary"]["boards_healthy"] == 3)
 
     def dispatch(path, rid):
-        code, result = post(path, {"request_id": rid, "text": "inspect build " + rid, "engine": "claude"})
+        code, result = post(path, {"request_id": rid, "text": "inspect build " + rid})
         assert code == 202, result
         return result["board"], result["thread"]
 
@@ -584,7 +607,7 @@ def test_dispatched_runners_complete_and_take_live_controls(fleet, peer_ports, t
 
 
 @pytest.mark.parametrize("fleet", [[NODE, "node-b"]], indirect=True)
-def test_dispatch_respects_engine_readiness_without_rerouting_retries(fleet):
+def test_dispatch_refuses_provider_overrides_before_enqueue_and_ignores_cloud_health(fleet, peer_ports):
     post, _ = fleet
     _switch(post, "master")
     assert _wait(lambda: _fleet_view(post)["summary"]["boards_healthy"] == 3)
@@ -593,13 +616,21 @@ def test_dispatch_respects_engine_readiness_without_rerouting_retries(fleet):
     failed = {"generated_at": datetime.now(UTC).isoformat(), "cloud_claude": {"healthy": False}}
     runtime.quota.ingest_peer_digest(NODE, failed)
     path = "/api/federation/dispatch"
-    task = {"request_id": "ready", "text": "inspect build", "engine": "claude"}
-    code, placed = post(path, task)
-    assert code == 202 and placed["board"] == "node-b"
+    task = {"request_id": "ready", "text": "inspect build"}
+    peer = f"/api/federation/peers/{NODE}/threads"
+    for route in (path, peer):
+        for override in ({"engine": "claude"}, {"engine": "codex"}, {"cloud": True},
+                         {"cloudProvider": "codex"}, {"provider": "external"}, {"model": "other"}):
+            code, reply = post(route, {**task, **override})
+            assert code == 409 and "local inference" in reply["error"]
+            assert not runtime.repository.federation_target("fleet:ready")
     runtime.quota.ingest_peer_digest("node-b", failed)
+    code, placed = post(path, task)
+    assert code == 202 and placed["board"] == NODE
     code, retry = post(path, task)
     assert code == 202 and retry["delivery_id"] == placed["delivery_id"]
-    assert post(path, {"request_id": "default", "text": "inspect build"})[0] == 409
-    peer = f"/api/federation/peers/{NODE}/threads"
-    assert post(peer, dict(task, request_id="pinned"))[0] == 409
-    assert post(peer, dict(task, request_id="other", engine="codex"))[0] == 202
+    tid = placed["thread"]
+    db = _node_db(fleet[1])
+    assert _wait(lambda: db.read_state()["threads"].get(tid, {}).get("federationHeld"))
+    _accept_on_peer(peer_ports[NODE], tid, "/api/threads/federation-run")
+    assert _wait(lambda: not db.read_state()["threads"][tid]["cloud"])

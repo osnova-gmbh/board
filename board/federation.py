@@ -141,6 +141,7 @@ class FederationConfig:
     board_id: str = ""
     remote_host: str = "127.0.0.1"
     remote_port: int = 0
+    hpke_private_key: str = field(default="", repr=False)
     node_private_key_b64: str = ""
     gateway_auth_token: str = ""
     max_concurrent_requests: int = 32
@@ -275,6 +276,7 @@ def load_config(
             url=str(item.get("url") or "").strip(),
             key_id=str(item.get("key_id") or pcreds.get("key_id") or "").strip(),
             private_key_b64=priv_key,
+            hpke_public_key=str(item.get("hpke_public_key") or pcreds.get("hpke_public_key") or ""),
             peer_public_key_b64=peer_pub,
             require_signed_receipts=require_signed,
             allow_insecure_http=bool(item.get("allow_insecure_http", False)),
@@ -362,6 +364,7 @@ def load_config(
         board_id=board_id,
         remote_host=remote_host,
         remote_port=remote_port,
+        hpke_private_key=str(rt_creds.get("hpke_private_key") or ""),
         node_private_key_b64=node_priv,
         gateway_auth_token=gw_auth_tok,
         max_concurrent_requests=max(1, int(cfg.get("max_concurrent_requests") or 32)),
@@ -539,8 +542,8 @@ class OutboxWorker:
                 self.repository.complete_outbox(delivery_id, "rejected", receipt, increment_attempt=True, now=now_iso)
                 return {"delivery_id": delivery_id, "target_board": target_board, "outcome": "rejected", "receipt": receipt}
 
-            if head["request_id"].startswith("fleet:") and not _signed_direct(peer):
-                receipt = {"error": "signed direct peer required"}
+            if head["request_id"].startswith("fleet:") and not _signed_peer(peer):
+                receipt = {"error": "signed encrypted peer required"}
                 self.repository.complete_outbox(delivery_id, "rejected", receipt, increment_attempt=True, now=now_iso)
                 return {"delivery_id": delivery_id, "target_board": target_board, "outcome": "rejected", "receipt": receipt}
             if peer.lease and peer.candidate:
@@ -613,7 +616,7 @@ class OutboxWorker:
             if step is None:
                 break
             outcomes.append(step)
-            if step["outcome"] in ("retry", "backoff"):
+            if step["outcome"] in ("retry", "backoff", "standby"):
                 break
         return outcomes
 
@@ -1168,7 +1171,8 @@ def live_thread_defaults() -> dict[str, Any]:
     """What a thread another board makes here gets from this board: this board drives it, in its own default folder
     (another board's paths mean nothing here), so its run can start: in the cloud, or here after the owner's click."""
     from . import threads as board_threads            # orchestration peer, imported late
-    return {"cwd": board_threads.default_folder(), "driver": "board", "run": "idle"}
+    return {"cwd": board_threads.default_folder(), "driver": "board", "run": "idle",
+            "federationLocalApproval": True}
 
 
 class FederationRuntime:
@@ -1275,6 +1279,7 @@ class FederationRuntime:
                 key_store=self.keys,
                 lease=self.cfg.lease,
                 quota_manager=self.quota if self.cfg.quota_digest.enabled else None,
+                hpke_private_key=self.cfg.hpke_private_key,
                 node_private_key_b64=self.cfg.node_private_key_b64,
                 gateway_auth_token=self.cfg.gateway_auth_token,
                 max_concurrent=self.cfg.max_concurrent_requests,
@@ -1495,11 +1500,12 @@ def fleet_view(*, now: datetime | None = None) -> dict[str, Any]:
 
 
 def place_on_node(node: str, title: str, text: str, *, engine: str = "") -> dict[str, Any]:
-    """Make a thread on one of the master's nodes and hand it its first message, through the outbox.
+    """Queue a local thread and first message for the receiving owner's approval.
 
-    The thread runs in that board's cloud (thread.create carries cloud: true), and the node's own guard still holds
-    any local run for its owner's click. Delivery is tried at once; a node that can't be reached gets the commands
-    from the outbox loop later. Raises PlacementError when this board is not a master or the node is unknown."""
+    Try both deliveries immediately. The outbox retries unreachable peers. An
+    acknowledgement records delivery only, and the receiving owner must release the run.
+    """
+    require_local_dispatch({"engine": engine})
     rt = active_runtime()
     if rt is None or not rt.cfg.runs_master:
         raise PlacementError("federation is off on this board: set it to master in Settings first")
@@ -1510,11 +1516,7 @@ def place_on_node(node: str, title: str, text: str, *, engine: str = "") -> dict
     if not text:
         raise PlacementError("the thread needs a first message")
     tid = f"{rt.cfg.board_id[:40]}-{uuid.uuid4().hex[:8]}"   # its name says which board placed it
-    payload: dict[str, Any] = {"title": " ".join(str(title or "").split())[:200], "cloud": True}
-    if engine:
-        payload["engine"] = engine
-    if _needs_claude(payload) and _probe_failed(rt.quota.fleet_quota_digests().get(node, {})):
-        raise PlacementError("Cloud Claude unavailable: check fleet health and refresh OAuth or update the CLI")
+    payload = {"title": " ".join(str(title or "").split())[:200], "cloud": False}
     made = rt.outbox.enqueue(node, tid, "thread.create", payload, expected_rev=0, request_id=f"place-{tid}")
     sent = rt.outbox.enqueue(node, tid, "thread.send", {"text": text}, expected_rev=1, request_id=f"place-{tid}-first")
     rt.outbox.drain_target(node)
@@ -1525,11 +1527,13 @@ def place_on_node(node: str, title: str, text: str, *, engine: str = "") -> dict
             "mirrored": mirrored}
 
 
-def _signed_direct(peer: PeerTarget) -> bool:
-    if peer.carrier != "direct" or not (peer.key_id and peer.private_key_b64 and peer.peer_public_key_b64):
+def _signed_peer(peer: PeerTarget) -> bool:
+    if peer.carrier not in ("direct", "cogit_gateway") or not (
+        peer.key_id and peer.private_key_b64 and peer.peer_public_key_b64 and peer.hpke_public_key
+    ):
         return False
     try:
-        url = urlsplit(peer.url)
+        url = urlsplit(peer.gateway_url if peer.carrier == "cogit_gateway" else peer.url)
         host = url.hostname or ""
         if url.scheme not in ("http", "https") or url.username is not None:
             return False
@@ -1544,6 +1548,11 @@ def _signed_direct(peer: PeerTarget) -> bool:
 _dispatch_lock = threading.Lock()
 
 
+def require_local_dispatch(payload: dict[str, Any]) -> None:
+    if any(payload.get(k) for k in ("cloud", "provider", "cloudProvider", "engine", "model")):
+        raise PlacementError("federation requires peer-approved local inference without provider or model overrides")
+
+
 def queue_remote(op: str, request_id: str, node: str, tid: str, payload: dict[str, Any]) -> dict[str, Any]:
     """Only local database work here. The runtime delivers in peer order and polls changes independently."""
     rt = active_runtime()
@@ -1553,29 +1562,27 @@ def queue_remote(op: str, request_id: str, node: str, tid: str, payload: dict[st
         raise ValueError("a stable request_id is required")
     rid = "fleet:" + request_id
     if op == "thread.dispatch":
+        require_local_dispatch(payload)
         tid = rt.cfg.board_id[:24] + "-" + uuid.uuid5(uuid.NAMESPACE_URL, rt.cfg.board_id + "/" + rid).hex
     elif not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.:-]{0,63}", tid) or tid == "ORCH":
         raise ValueError("invalid remote thread")
     with _dispatch_lock:
-        peers = {k: v for k, v in rt.cfg.peers.items() if _signed_direct(v)}
+        peers = {k: v for k, v in rt.cfg.peers.items() if _signed_peer(v)}
         previous = rt.repository.federation_target(rid)
-        needs_claude = op == "thread.dispatch" and _needs_claude({**payload, "cloud": True})
         if node in ("", "auto") and op == "thread.dispatch":
             node = previous
             if not node:
                 load = rt.repository.federation_load()
                 eligible = {k: v for k, v in peers.items() if load.get(k, 0) < v.max_inflight_threads
                             and rt.mirror.peer_health(k).get("last_ok_at")}
-                decision = rt.quota.select_dispatch_target(eligible, cloud_claude=needs_claude, mirror=rt.mirror)
+                decision = rt.quota.select_dispatch_target(eligible, mirror=rt.mirror)
                 candidates = [c for c in decision["candidates"] if c["eligible"]]
                 if not candidates:
                     raise PlacementError("no healthy peer with capacity")
                 node = min(candidates, key=lambda c: (c["throttle_state"] != "green", c["quota_pressure"],
                            max(c["active_runs"], load.get(c["board_id"], 0)), c["board_id"]))["board_id"]
-        elif needs_claude and not previous and _probe_failed(rt.quota.fleet_quota_digests().get(node, {})):
-            raise PlacementError("Cloud Claude unavailable: check fleet health and refresh OAuth or update the CLI")
         if node not in peers:
-            raise PlacementError("a configured signed direct tailnet peer is required")
+            raise PlacementError("a configured signed encrypted tailnet peer is required")
         try:
             item = rt.outbox.enqueue(node, tid, op, payload, request_id=rid,
                                      expected_rev=0 if op == "thread.dispatch" else None)

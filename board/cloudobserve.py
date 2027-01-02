@@ -498,7 +498,7 @@ def worker():
                 and str((store.state["threads"].get(m["thread"]) or {}).get("needs") or "").startswith(
                     ("Cloud request already collected/retired", cloudturns.WAIT, cloudturns.NO_SESSION))
             }
-            ids = [tid for tid, t in store.state["threads"].items() if t.get("cloud") and cloud.provider(t) == "codex"
+            ids = [tid for tid, t in store.state["threads"].items() if t.get("cloud") and cloud.provider(t) == engines.CODEX
                    and t.get("run") != "running" and t.get("status") != "done" and t.get("runId")]
         if not ids:
             return

@@ -19,7 +19,7 @@ from . import retries
 from . import (agents, agy_vm_limit, batches, brakes, buttons, cloud, cloudmerge, compaction, config, continuity, decisions, engines, grants, holds, intake, limits, orch, orders, ownbranches, peers, permissions, probes, prompts, reviewgate, reviews,
                status, steer, store, summaries, taint, textrules, usage)
 from . import cloudend, cloudoverflow, local_worktree, quiet, quota, senders, skills_check, winverify
-from . import federation_guard
+from . import federation_guard, federation_model
 from . import hostmem
 from . import classifier        # (apart: the line above is edited by every change)
 from .engines import events
@@ -162,6 +162,8 @@ def launch(tid, msg, args, cwd, prompt=None):
         t = store.state["threads"][tid]
         if msg.get("state") == "stopped" or store.message_finished(msg) or retry_exhausted(msg) or _closed_to(t, msg):
             return
+    if federation_model.required(t, msg):
+        return _refuse_federated(t, msg, "federated work cannot use an alternate launcher")
     log_path = config.LOGS / f"{tid}-{run_id}.jsonl"
     try:
         env = agent_env()
@@ -212,6 +214,8 @@ def launch_facts(args, cfg=None):
     model and effort, in its run.json (cfg; read from the runner's arguments when not given). A cloud session runs on
     the model and requested effort its run.json names."""
     args = [str(a) for a in (args or [])]
+    if len(args) == 6 and args[1] == "-I" and pathlib.Path(args[2]).name == "federation_model.py":
+        return {"engine": "llama.cpp", "model": federation_model.MODEL, "effort": ""}
     runner = next((r for r in RUNNERS if len(args) >= 2 and pathlib.Path(args[-2]).name == r), "")
     if runner and cfg is None:
         try:
@@ -682,6 +686,16 @@ def stale_continue(tid, msg):
     return any(m.get("state") == "answered" for m in after)
 
 
+def _refuse_federated(t, msg, reason):
+    # A model policy refusal must never enter provider retries or review fallback.
+    with store.lock:
+        if _closed_to(t, msg) or store.message_finished(msg):
+            return
+        msg.update(state="failed", answer=reason, answeredAt=store.now())
+        t.update(run="idle", status="need", needs=reason, updated=store.now())
+    store.save_and_push()
+
+
 def _start_run(tid, msg):
     from . import cloudturns
     with store.lock:
@@ -726,15 +740,19 @@ def _start_run(tid, msg):
                 t.pop("limit", None)
         store.save_and_push()
         return
-    if quota.hold_for_reset(tid, msg):
+    federated = federation_model.required(t_snap, msg)
+    if federated and (msg.get("compact") or msg.get("review")):
+        return _refuse_federated(t, msg, "federation model supports inference only")
+    if not federated and quota.hold_for_reset(tid, msg):
         return                                   # every build subscription is spent: it waits for a reset (pool_cycling)
-    held, first = engine_known_out(tid, msg)
+    held, first = (False, None) if federated else engine_known_out(tid, msg)
     if held:
         return
     if first is not None and first is not msg:
         return start_run(tid, first)             # the re-home picked the thread's waiting message: that one goes first
     # a Claude cloud thread needing a new session while Claude's cloud is full starts on Codex cloud instead
-    cloudoverflow.before_start(tid, msg)
+    if not federated:
+        cloudoverflow.before_start(tid, msg)
     # a local run beyond the cap waits in the queue for a free slot (a review is spawned in a thread of its own,
     # which waits there)
     reviewer0 = (store.state["threads"].get(tid) or {}).get("kind") == "review"
@@ -744,7 +762,7 @@ def _start_run(tid, msg):
         return start_compact(tid, msg)
     with store.lock:
         _t_pend = store.state["threads"].get(tid) or {}
-        _pend = _t_pend.pop("pendingBoundaryCompact", None) if not msg.get("review") else None
+        _pend = _t_pend.pop("pendingBoundaryCompact", None) if not (federated or msg.get("review")) else None
         _boundary_msg = None
         if isinstance(_pend, dict):
             _should, _why = compaction.should_compact_boundary(
@@ -842,7 +860,13 @@ def _start_run(tid, msg):
         orch.reset_view()
     text = (orch.notes(run_id) if tid == "ORCH" else "") + opening(tid, msg)
     host = board_host()                            # where the drivers put the run's folder and find their runner
-    if cloud_thread is not None:
+    if federated or federation_model.required(t, msg):
+        try:
+            plan = federation_model.plan_run(RunContext(tid, dict(t), msg, run_id, text, host=host))
+        except ValueError as exc:
+            return _refuse_federated(t, msg, str(exc))
+        args, prompt, agent_exe = plan.args, plan.prompt, plan.exe
+    elif cloud_thread is not None:
         try:
             if cloud_thread.get("cloudSkills"):
                 preflight = skills_check.cloud_skills_status(cloud_thread)
@@ -924,6 +948,8 @@ def _start_run(tid, msg):
         late = msg.get("state") == "stopped" or _closed_to(t, msg) or store.message_finished(msg) or retry_exhausted(msg)
         if not late:
             store.procs[tid] = p
+            if federated:
+                p.federated_run = True
             refresh_local_running()
             t["run"], t["runId"], t["status"], t["pid"], t["log"] = "running", run_id, "working", p.pid, str(log_path)
             t["pidStarted"] = pid_started        # so a number given to another process later isn't taken for it

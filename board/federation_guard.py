@@ -3,7 +3,8 @@ board's machine without a click here.
 
 A federated thread.send is stored as a queued message marked untrusted_remote. Every local run starts through
 runs.start_run, which asks hold() first: such a message waits, on a thread that does not run in the cloud, until the
-owner clicks (POST /api/threads/federation-run, release()). A cloud thread's run is not on this machine, so it starts.
+owner clicks (POST /api/threads/federation-run, release()). A dispatch keeps remote
+controls until release, when the owner takes it local for verified inference.
 Nothing here starts a run by itself; release() hands the message back to runs.start_run, as any queued message goes.
 """
 from __future__ import annotations
@@ -19,7 +20,8 @@ def is_remote(msg: dict[str, Any]) -> bool:
 
 
 def _must_wait(tid: str, msg: dict[str, Any]) -> bool:
-    return is_remote(msg) and (tid == "ORCH" or not (store.state["threads"].get(tid) or {}).get("cloud"))
+    thread = store.state["threads"].get(tid) or {}
+    return is_remote(msg) and (tid == "ORCH" or not thread.get("cloud") or bool(thread.get("federationLocalApproval")))
 
 
 def _mark(tid: str, msg: dict[str, Any]) -> bool:
@@ -77,10 +79,12 @@ def release(tid: str) -> list[dict[str, Any]]:
     """The owner's click: the thread's held federated messages may start. Returns them; the caller starts the first."""
     with store.lock:
         t = store.state["threads"].get(tid)
-        if not t or tid == "ORCH" or t.get("cloud"):
+        if not t or tid == "ORCH" or (t.get("cloud") and not t.get("federationLocalApproval")):
             return []
         held = [m for m in store.state["messages"]
                 if m.get("thread") == tid and m.get("state") == "queued" and m.get("federationHeld") and is_remote(m)]
+        if held and t.pop("federationLocalApproval", False):
+            t["cloud"] = False
         for m in held:
             m["federationReleasedBy"] = "user"
             m.pop("federationHeld", None)

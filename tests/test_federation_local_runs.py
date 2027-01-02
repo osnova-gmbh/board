@@ -25,12 +25,15 @@ for _mod in [k for k in sys.modules if k == "board" or k.startswith("board.")]:
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
+from board import federation_hpke as hpke
 from board import config, federation, federation_http, runs, store, web
 from board.db import SqliteBoardStore
 from board.federation import OutboxWorker
 from board.federation_crypto import FederationKeyStore, generate_keypair
 from board.federation_transport import PeerTarget
 import real_post
+
+_HPKE_PRIVATE, _HPKE_PUBLIC = hpke.generate_keys()
 
 
 _real_start = runs._start_run
@@ -54,9 +57,9 @@ def node(tmp_path, monkeypatch, request):
     repo.write_state(store.state)
     ks = FederationKeyStore(repo)
     ks.register(kid, "master", pub, role=getattr(request, "param", "manager"))
-    srv = federation_http.start_server("127.0.0.1", 0, board_id="vps-run", repository=repo, key_store=ks,
+    srv = federation_http.start_server("127.0.0.1", 0, hpke_private_key=_HPKE_PRIVATE, board_id="vps-run", repository=repo, key_store=ks,
                                        enforce_start_time=False, mutation_hook=federation.reconcile_live_mutation)
-    peer = PeerTarget(board_id="vps-run", carrier="direct", url=f"http://127.0.0.1:{srv.server_address[1]}",
+    peer = PeerTarget(hpke_public_key=_HPKE_PUBLIC, board_id="vps-run", carrier="direct", url=f"http://127.0.0.1:{srv.server_address[1]}",
                       key_id=kid, private_key_b64=priv)
     worker = OutboxWorker(SqliteBoardStore(tmp_path / "master.db"), {"vps-run": peer})
     try:
@@ -375,7 +378,7 @@ def test_federation_run_returns_immediately_without_blocking_on_slow_start_run(n
 
 
 @pytest.mark.parametrize("node", ["master"], indirect=True)
-def test_signed_controls_steer_and_kill_a_live_cloud_runner(node, tmp_path):
+def test_signed_controls_cannot_steer_an_unverified_runner_but_can_stop_it(node, tmp_path):
     worker, _ = node
     tid = "remote-live"
     assert _send(worker, tid, "thread.dispatch", {"text": "first", "engine": "codex"}, 0, "start")["outcome"] == "acked"
@@ -391,9 +394,8 @@ def test_signed_controls_steer_and_kill_a_live_cloud_runner(node, tmp_path):
             store.save_and_push()
             assert _send(worker, tid, "thread.steer", {"text": "check the result"}, None, "follow")["outcome"] == "acked"
             files = list(inbox.glob("*.json"))
-            assert len(files) == 1
-            text = json.loads(files[0].read_text(encoding="utf-8"))["text"]
-            assert "no user consent" in text and "check the result" in text
+            assert files == []
+            assert store.state["messages"][-1]["state"] == "queued"
             assert runner.poll() is None
             assert _send(worker, tid, "thread.cancel", {}, None, "cancel")["outcome"] == "acked"
             assert runner.wait(timeout=5) != 0
@@ -410,3 +412,118 @@ def test_manager_cannot_dispatch_or_cancel(node):
     assert _send(worker, "T1", "thread.dispatch", {"text": "first"}, 0, "deny")["outcome"] == "rejected"
     assert _send(worker, "T1", "thread.cancel", {}, None, "stop")["outcome"] == "rejected"
     assert not store.state["threads"]
+
+
+def test_publisher_attestation_binds_variant_and_exact_model_bytes(tmp_path):
+    import base64
+    import hashlib
+
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+
+    from board import federation_model as model
+
+    # Synthetic bytes exercise the signed metadata and staging path only, never inference.
+    artifact = tmp_path / "model.gguf"
+    artifact.write_bytes(b"fixture bytes")
+    digest = hashlib.sha256(artifact.read_bytes()).hexdigest()
+    signer = Ed25519PrivateKey.generate()
+    pin = base64.b64encode(signer.public_key().public_bytes_raw()).decode()
+
+    def publish(name, publisher):
+        raw = json.dumps({"model": name, "format": "gguf", "sha256": digest}).encode()
+        (tmp_path / "manifest.json").write_bytes(raw)
+        (tmp_path / "manifest.sig").write_bytes(publisher.sign(raw))
+
+    publish("qwen4", signer)
+    with pytest.raises(ValueError, match="manifest"):
+        model.attest(tmp_path, pin)
+    substitute = Ed25519PrivateKey.generate()
+    (tmp_path / "publisher.b64").write_bytes(base64.b64encode(substitute.public_key().public_bytes_raw()))
+    publish(model.MODEL, substitute)
+    with pytest.raises(ValueError, match="manifest"):
+        model.attest(tmp_path, "")
+    with pytest.raises(ValueError, match="manifest"):
+        model.attest(tmp_path, pin)
+    publish("qwen4-abliterated", signer)
+    verified = model.attest(tmp_path, pin)
+    assert verified == digest
+    model.snapshot(tmp_path, tmp_path / "copy", verified)
+    assert (tmp_path / "copy").read_bytes() == artifact.read_bytes()
+    artifact.write_bytes(b"other bytes")
+    with pytest.raises(ValueError, match="digest"):
+        model.snapshot(tmp_path, tmp_path / "other", verified)
+
+
+@pytest.mark.parametrize("node", ["master"], indirect=True)
+def test_missing_model_blocks_real_dispatch_and_provider_failover(node, tmp_path):
+    from board import continuity
+
+    worker, started = node
+    tid = "model-required"
+    assert _send(worker, tid, "thread.dispatch", {"text": "task", "engine": "codex"}, 0, "job")["outcome"] == "acked"
+    t, msg = store.state["threads"][tid], store.state["messages"][0]
+    t.update(cwd=str(tmp_path), driver="board")
+    _real_start(tid, msg)
+    assert msg["state"] == "failed" and "verified abliterated Qwen4" in msg["answer"]
+    assert tid not in store.procs and not started
+    with store.lock:
+        assert not continuity.failover(tid, t, msg, {"engine": "codex", "kind": "model"})
+    assert t["engine"] == "codex" and msg["state"] == "failed"
+
+
+def test_signed_model_worker_answers_released_message_and_records_usage(node, tmp_path, monkeypatch):
+    """Run the actual isolated worker and log reader. Only the inference library is a fixture."""
+    import base64
+    import hashlib
+    import venv
+
+    import cryptography
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+
+    worker, _ = node
+    tid = "modeljob"
+    assert _send(worker, tid, "thread.create", {"cloud": False}, 0, "create")["outcome"] == "acked"
+    assert _send(worker, tid, "thread.send", {"text": "test input"}, 1, "send")["outcome"] == "acked"
+    thread = store.state["threads"][tid]
+    thread.update(cwd=str(tmp_path), driver="board")
+    msg, = runs.federation_guard.release(tid)
+    folder = config.DATA / "runtime" / "federation-model"
+    folder.mkdir(parents=True)
+    artifact = b"synthetic test weights"
+    (folder / "model.gguf").write_bytes(artifact)
+    manifest = json.dumps({"model": "qwen4-abliterated", "format": "gguf",
+                           "sha256": hashlib.sha256(artifact).hexdigest()}).encode()
+    signer = Ed25519PrivateKey.generate()
+    (folder / "manifest.json").write_bytes(manifest)
+    (folder / "manifest.sig").write_bytes(signer.sign(manifest))
+    federation.save_runtime_credentials({
+        "model_publisher_b64": base64.b64encode(signer.public_key().public_bytes_raw()).decode(),
+    })
+
+    # -I ignores PYTHONPATH. Install the fixture only in a disposable interpreter.
+    env = tmp_path / "inference"
+    builder = venv.EnvBuilder(with_pip=False)
+    builder.create(env)
+    python = Path(builder.ensure_directories(env).env_exe)
+    site = Path(subprocess.check_output([python, "-I", "-c", "import sysconfig; print(sysconfig.get_path('purelib'))"],
+                                        text=True).strip())
+    (site / "dependencies.pth").write_text(str(Path(cryptography.__file__).parents[1]) + "\n", encoding="utf-8")
+    (site / "llama_cpp.py").write_text('''from pathlib import Path
+class Llama:
+    def __init__(self, model_path, verbose):
+        assert Path(model_path).read_bytes() == b"synthetic test weights"
+
+    def create_chat_completion(self, messages):
+        assert "test input" in messages[0]["content"]
+        return {"choices": [{"message": {"content": "verified worker reply"}}]}
+''', encoding="utf-8")
+    monkeypatch.syspath_prepend(str(site))
+    monkeypatch.setattr(sys, "executable", str(python))
+    monkeypatch.setattr(runs.usage, "LEDGER", tmp_path / "usage.jsonl")
+    monkeypatch.setattr(config, "LOGS", tmp_path)
+    _real_start(tid, msg)
+    assert _wait_until(lambda: msg.get("state") == "answered", timeout=15), (msg.get("state"), msg.get("answer"))
+    assert msg["answer"] == "verified worker reply"
+    rows = [json.loads(line) for line in runs.usage.LEDGER.read_text().splitlines()]
+    start, = [r for r in rows if r.get("ev") == "start" and r["thread"] == tid]
+    assert (start["engine"], start["model"]) == ("llama.cpp", "qwen4-abliterated")

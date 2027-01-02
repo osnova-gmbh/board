@@ -911,6 +911,9 @@ def failover(tid: str, t: Thread, msg: Message, sig: dict[str, Any], *,
     """msg's run ended at sig: when the user turned continuity on and an engine is next in line for the thread's kind,
     the thread moves there and the same message starts again (True). False leaves it to the wait for the reset.
     Under the lock. Callers holding store.lock pass pre-probed `available_cloud`."""
+    from . import federation_model
+    if federation_model.required(t, msg):
+        return False
     if os.environ.get("BOARD_NO_FAILOVER", "").strip().lower() in ("1", "true", "yes", "on") or t.get("no_failover") is True or config.setting("failover_disabled") is True:
         return False
     if sig and model_before(tid, t, msg, sig):

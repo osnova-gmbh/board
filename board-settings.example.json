@@ -169,7 +169,7 @@
   "mode": "off",
   "enabled": false
  },
- "_federation": "Opt-in multi-VPS federation (board/federation.py). Off by default. For VPS fleets, carrier \"cogit_gateway\" (Cogit Messaging Gateway A2A 1.0 + Ed25519 inner envelopes and peer-signed receipts) is the primary carrier; carrier \"direct\" remains supported for local development and direct tailnet peers. See deploy/vps/federation-gateway.example.json and docs/vps.md. Private keys and gateway tokens stay in <DATA>/runtime/federation-keys.json (mode 0600), never inline here.",
+ "_federation": "Opt-in multi-VPS federation (board/federation.py). Off by default. For VPS fleets, carrier \"cogit_gateway\" (Cogit Messaging Gateway A2A 1.0 + hybrid HPKE, Ed25519 signatures and encrypted replies) is the primary carrier; carrier \"direct\" remains supported for local development and direct tailnet peers. See deploy/vps/federation-gateway.example.json and docs/federation-hpke.md for key provisioning and verified model requirements. Private keys and gateway tokens stay in <DATA>/runtime/federation-keys.json (mode 0600), never inline here.",
  "plugins": {
   "storage-manager": {
    "enabled": false,

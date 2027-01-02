@@ -217,7 +217,7 @@ def test_signed_dispatch_retry_after_peer_restart(tmp_path: Path) -> None:
     import http.client
     import json
 
-    from board import federation_http
+    from board import federation_hpke as hpke, federation_http
     from board.federation_crypto import HEADER, FederationKeyStore, generate_keypair, sign_request, verify_receipt
 
     kid, private, public = generate_keypair(issuer="master")
@@ -226,6 +226,9 @@ def test_signed_dispatch_retry_after_peer_restart(tmp_path: Path) -> None:
     path = "/remote/v1/commands"
     body = db.canonical({"op": "thread.dispatch", "thread_id": "T1", "request_id": "dispatch-1",
                          "expected_rev": 0, "payload": {"text": "check the build"}}).encode()
+
+    hpke_private, pin = hpke.generate_keys()
+    body = db.canonical(hpke.request(pin, private, "peer", json.loads(body))).encode()
 
     def sign() -> str:
         return sign_request(private, kid, "peer", "POST", path, body)
@@ -238,6 +241,7 @@ def test_signed_dispatch_retry_after_peer_restart(tmp_path: Path) -> None:
             result = json.loads(response.read())
             assert response.status == expected, result
             if expected == 200:
+                result = hpke.unseal(hpke.reply_key(private), result, "direct:" + header)
                 signature = result.pop("receipt_signature")
                 assert verify_receipt(result, signature, peer_public, "peer") == (True, "")
             return result
@@ -250,7 +254,7 @@ def test_signed_dispatch_retry_after_peer_restart(tmp_path: Path) -> None:
         store = _store(tmp_path)
         server = federation_http.start_server(
             "127.0.0.1", 0, board_id="peer", repository=store, key_store=FederationKeyStore(store),
-            node_private_key_b64=peer_private, enforce_start_time=False,
+            hpke_private_key=hpke_private, node_private_key_b64=peer_private, enforce_start_time=False,
         )
         try:
             port = server.server_address[1]

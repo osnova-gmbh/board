@@ -26,6 +26,7 @@ from typing import Any, Protocol
 from urllib.parse import quote, urlsplit
 import uuid
 
+from . import federation_hpke as hpke
 from .db import canonical
 from .federation_crypto import HEADER, sign_envelope, sign_request, verify_receipt
 
@@ -97,6 +98,7 @@ class PeerTarget:
     lease: MasterLease | None = None
     candidate: str = ""
     epoch: int = 0
+    hpke_public_key: str = ""
 
     @property
     def effective_recipient_id(self) -> str:
@@ -311,7 +313,9 @@ class DirectHttpsTransport:
         payload: dict[str, Any] | None = None,
     ) -> tuple[int, dict[str, Any]]:
         url = target.url
-        if target.lease:
+        # Both candidates poll mirrors. Only writes need leadership, while routed reads still resolve the owner.
+        needs_leader = bool(target.candidate) and method != "GET"
+        if target.lease and (target.master_urls or needs_leader):
             try:
                 owner, epoch = target.lease.current()
             except sqlite3.Error as exc:
@@ -321,14 +325,25 @@ class DirectHttpsTransport:
                 if not url:
                     raise TransportError("no configured leader")
 
-            if target.candidate:
+            if needs_leader:
                 if (owner, epoch) != (target.candidate, target.epoch):
                     raise TransportError("leadership lost")
                 if payload is not None:
                     payload = dict(payload, leader_epoch=epoch)
         if not url:
             raise TransportError(f"peer {target.board_id} has no direct url configured", retryable=False)
-        body = canonical(payload).encode("utf-8") if payload is not None else b""
+        try:
+            reply = hpke.reply_key(target.private_key_b64)
+            if method == "GET":
+                path += ("&" if "?" in path else "?") + "reply=" + hpke.public_pin(reply)
+                body = b""
+            else:
+                if payload is None:
+                    raise ValueError("missing command")
+                body = canonical(hpke.request(target.hpke_public_key, target.private_key_b64,
+                                              target.board_id, payload)).encode()
+        except ValueError as exc:
+            raise TransportError("invalid federation HPKE configuration", retryable=False) from exc
         sig = sign_request(
             target.private_key_b64,
             target.key_id,
@@ -337,7 +352,13 @@ class DirectHttpsTransport:
             path,
             body,
         )
-        return _http_json(url, method, path, body, {HEADER: sig}, target)
+        status, data = _http_json(url, method, path, body, {HEADER: sig}, target)
+        if 200 <= status < 300 or "board_hpke_v1" in data:
+            try:
+                data = hpke.unseal(reply, data, "direct:" + sig)
+            except ValueError as exc:
+                raise TransportError("invalid encrypted reply", retryable=False) from exc
+        return status, data
 
     def deliver(self, target: PeerTarget, outbox_item: dict[str, Any]) -> TransportResult:
         cmd = _outbox_command_body(outbox_item)
@@ -463,11 +484,15 @@ class CogitGatewayTransport:
         if not target.peer_public_key_b64:
             raise TransportError("gateway requires peer_public_key_b64", retryable=False)
         recipient = target.effective_recipient_id
+        try:
+            encrypted = hpke.request(target.hpke_public_key, target.private_key_b64, target.board_id, inner_envelope)
+        except ValueError as exc:
+            raise TransportError("invalid federation HPKE configuration", retryable=False) from exc
         signed_packet = sign_envelope(
             target.private_key_b64,
             target.key_id,
             target.board_id,
-            inner_envelope,
+            encrypted,
             operation=operation,
             recipient_id=recipient,
             idempotency_key=idempotency_key,
@@ -492,6 +517,8 @@ class CogitGatewayTransport:
             target.gateway_url, "POST", route + "/message:send", canonical(request).encode(), headers, target,
         )
         if status != 200:
+            if 200 <= status < 300:
+                raise TransportError("expected encrypted gateway task", retryable=False)
             return status, data
         task = data.get("task")
         for attempt in range(self._poll_attempts + 1):
@@ -502,7 +529,8 @@ class CogitGatewayTransport:
                 if state == "TASK_STATE_COMPLETED":
                     result = json.loads(task["artifacts"][0]["parts"][0]["data"]["boardResult"])
                     if isinstance(result, dict):
-                        return 200, result
+                        context = canonical(["gateway", recipient, operation, idempotency_key])
+                        return 200, hpke.unseal(hpke.reply_key(target.private_key_b64), result, context)
                     raise ValueError
             except (KeyError, IndexError, TypeError, ValueError) as exc:
                 raise TransportError("invalid gateway task result", retryable=False) from exc
@@ -516,6 +544,8 @@ class CogitGatewayTransport:
                 target.gateway_url, "GET", route + "/tasks/" + quote(idempotency_key, safe=":"), b"", headers, target,
             )
             if status != 200:
+                if 200 <= status < 300:
+                    raise TransportError("expected encrypted gateway task", retryable=False)
                 return status, task
         raise TransportError("gateway delivery pending")
 

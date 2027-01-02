@@ -47,7 +47,7 @@ open http://127.0.0.1:7820/. keep the listener private. sign in to an [engine](d
 
 ### dispatch across boards
 
-enable master mode on the sender and node mode on the receiver. configure peer trust using the [dispatch guide](docs/federation-dispatch.md). keep private keys in the credential store.
+enable master mode on the sender and node mode on the receiver. configure peer trust using the [dispatch guide](docs/federation-dispatch.md). provision [hybrid encryption keys and model trust](docs/federation-hpke.md) on both ends before dispatch. keep private keys in the credential store. delivery confirms receipt. inference requires verified weights and local approval.
 
 from the signed-in board browser, send this body to `POST /api/federation/dispatch` after a successful mirror poll.
 
@@ -81,6 +81,10 @@ for ui changes, install chromium and inspect the captures in `uat-artifacts/`. s
 uv run playwright install chromium
 uv run pytest -q tests/browser/test_ui_e2e.py::test_board
 ```
+
+### review a change
+
+check who can authorize work (`authority`), how incoming messages affect decisions (`outside-text`) and how downloaded files are verified (`artifact-integrity`). review handling of `confidential-data` and `secrets`, exposed endpoints (`network`) and removal of stored work (`deletion`).
 
 ### patch → staging
 

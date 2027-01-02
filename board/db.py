@@ -3038,7 +3038,10 @@ class SqliteBoardStore:
             if not tid:
                 continue
             msg_counts[tid] = msg_counts.get(tid, 0) + 1
-            if msg.get("state") == "queued" and not msg.get("federationHeld"):
+            # Pending dispatches still consume a placement slot until released or stopped.
+            thread = threads_map.get(tid) or {}
+            pending = thread.get("federationLocalApproval") and not (thread.get("hold") or {}).get("stop")
+            if msg.get("state") == "queued" and (not msg.get("federationHeld") or pending):
                 queued.add(tid)
             for cost_key in ("spend_usd", "cost_usd", "cost"):
                 val = msg.get(cost_key)
@@ -3367,6 +3370,8 @@ class SqliteBoardStore:
                     raise ValueError("cloud must be true or false")
                 body["cloud"] = cloud_val
                 for key, val in (create_defaults or {}).items():
+                    if key == "federationLocalApproval" and op != "thread.dispatch":
+                        continue
                     body.setdefault(key, val)
                 body["id"] = thread_id
                 body["status"] = status_val
@@ -3454,7 +3459,7 @@ class SqliteBoardStore:
                     raise ValueError("empty message text")
                 message_id = str(payload.get("message_id") or f"rm-{uuid.uuid4().hex[:10]}")
                 msg_seq = int(con.execute("SELECT COALESCE(MAX(seq), -1) + 1 FROM messages").fetchone()[0])
-                held_local = not body.get("cloud")
+                held_local = not body.get("cloud") or body.get("federationLocalApproval")
                 # Force queued state and non-user federation principal so remote words never confer user go-aheads.
                 msg: dict[str, Any] = {
                     "id": message_id,
@@ -3510,7 +3515,7 @@ class SqliteBoardStore:
                     message_count=msg_count,
                     last_message_at=stamp,
                 )
-                if not held_local:
+                if not held_local or body.get("federationLocalApproval"):
                     summary["queued"] = True
                 change_seq = self._emit_change_in_tx(con, thread_id, new_rev, "thread.summary", summary, coalesce=True, created_at=stamp)
                 mutation = {"op": op, "thread_id": thread_id, "thread": body, "message": msg}
