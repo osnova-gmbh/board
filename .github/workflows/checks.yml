@@ -184,7 +184,9 @@ jobs:
           echo '15b7bed76420b50da3e121769c43341df8cd57d751ca14e6dbe9c850124c6dac  tofu.zip' | sha256sum -c -
           echo '58daec6f8ab1ebf60755585084a3390a25fbae2f11b39ea925037b0d510faf9b  provider.zip' | sha256sum -c -
           unzip -q tofu.zip tofu -d tools
-          unzip -q provider.zip -d mirror/registry.opentofu.org/hashicorp/azurerm/4.55.0/linux_amd64
+          provider_dir=mirror/registry.opentofu.org/hashicorp/azurerm/4.55.0/linux_amd64
+          mkdir -p "$provider_dir"
+          unzip -q provider.zip -d "$provider_dir"
           echo "$RUNNER_TEMP/tools" >> "$GITHUB_PATH"
           echo "BOARD_TOFU_PLUGIN_DIR=$RUNNER_TEMP/mirror" >> "$GITHUB_ENV"
           echo "BOARD_TOFU_RECEIPT=$RUNNER_TEMP/tofu-receipt" >> "$GITHUB_ENV"
@@ -198,6 +200,7 @@ jobs:
         run: |
           test -s "$BOARD_TOFU_RECEIPT"
           tee -a "$GITHUB_STEP_SUMMARY" < "$BOARD_TOFU_RECEIPT"
+          echo "::notice::$(cat "$BOARD_TOFU_RECEIPT")"
 
   tests-ubuntu-shard:
     name: tests-ubuntu-shard (${{ matrix.shard }}/3)
