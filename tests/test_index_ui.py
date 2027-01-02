@@ -59,6 +59,7 @@ PRELUDE = "\n".join([
     "const location={origin:'http://127.0.0.1:8765'};",
     "let S={threads:{},messages:[],permissions:[]};",
     "const isOrch=t=>!!t&&t.id==='ORCH';",
+    "const isSuper=t=>!!t&&t.id==='SUPER';",
     const("TAB_NOTE"), const("snoozed"), const("onHold"), const("waitFixed"), const("heldByYou"), const("holdWho"), const("nothing"), const("DECIDING_NOTE"), const("deciding"), const("parked"), const("parkOwn"), const("parkNote"), func("untilText"),
     const("parkLine"), const("esc"), const("trimTail"), const("linkBare"), const("md"), const("hm"), const("dt"), const("whenSuffix"), const("clip"),
     const("FILE_RE"), const("BARE_RE"), const("fspan"), func("fileMark"),
@@ -146,8 +147,9 @@ class CleanTopBar(unittest.TestCase):
     def test_no_canvas_switcher_or_rail_header_clutter(self):
         for term in ("canvas-switch", "data-canvas=", 'id="attachkey"', 'id="cardskey"', 'id="enginekey"'):
             self.assertNotIn(term, HTML)
-        for term in ('id="panel-thread"', 'id="supermode-pill"', 'id="orchdrawer-key"', 'id="panel-orch-drawer"'):
+        for term in ('id="panel-thread"', 'id="orchdrawer-key"', 'id="panel-orch-drawer"'):
             self.assertIn(term, HTML)
+        self.assertNotIn('id="supermode-pill"', HTML)        # Super has no modes
 
     def test_no_recovery_chrome(self):
         for path in (ROOT / "static").rglob("*"):

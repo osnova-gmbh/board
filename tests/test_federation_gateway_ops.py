@@ -326,16 +326,15 @@ def test_gateway_state_snapshot_engines_super_feed_and_stats_summary(gateway_har
     assert all("name" in row and "missing" in row for row in eng["engines"])
 
     # 3) board.super.feed
-    super_agent.set_mode("shadow", actor="user")
+    super_agent.record_escalation("T1", "Deploy blocked", "approve the deploy", "blocked", "federation-feed")
     code_sf, sf = transport.invoke_operation(
         peer_target,
         operation="board.super.feed",
         inner_envelope={"op": "super.feed", "limit": 10, "include_counterfactuals": True},
     )
     assert code_sf == 200
-    assert sf["mode"] == "shadow"
-    assert isinstance(sf["feed"], list)
-    assert "summary" in sf
+    assert sf["mode"] == "daemon"
+    assert [i["title"] for i in sf["feed"]] == ["Deploy blocked"]
 
     code_sf_bad, _ = transport.invoke_operation(
         peer_target,

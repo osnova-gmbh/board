@@ -170,7 +170,7 @@ class MergedPullRequests(Base):
         self.assertEqual(second["escalated"], 0)                # the same blocker is reported once
         esc = super_escalations("T13")
         self.assertEqual(len(esc), 1)
-        self.assertEqual(esc[0]["tier"], 2)
+        self.assertEqual(esc[0]["severity"], "critical")
         self.assertIn("already merged", esc[0]["message"])
 
     def test_recent_merge_waits_for_the_grace_period(self):

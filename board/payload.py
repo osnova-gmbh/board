@@ -26,9 +26,10 @@ import time
 from dataclasses import fields
 from typing import Any
 
-from . import stops
+from . import config, stops
 
 ORCH_KEEP = 20
+CHAT_ROWS = config.ORCH_LIKE    # ORCH and Super: never counted in a tab, their chats kept longer
 ACTIVE = ("queued", "running", "steering", "pending", "held", "intake")
 _ACTIVE_SET = frozenset(ACTIVE)
 KEYS = ("threads", "messages", "permissions", "alwaysAllowed", "batches")    # the parts of the state the page reads
@@ -63,13 +64,13 @@ def _msg(m: dict[str, Any]) -> dict[str, Any]:
 
 def kept(msgs: list[dict[str, Any]], tid: str, *, limit: int | None = None) -> list[int]:
     """Indexes (into msgs, one thread's messages in order, deleted ones left out) of those the page gets."""
-    if limit is not None and tid != "ORCH":
+    if limit is not None and tid not in CHAT_ROWS:
         start = max(0, len(msgs) - max(1, limit))
         keep = {i for i, m in enumerate(msgs) if i >= start or m.get("state") in ACTIVE}
         return sorted(keep)
     last = max((i for i, m in enumerate(msgs) if m.get("answer")), default=len(msgs) - 1)
     keep = {i for i, m in enumerate(msgs) if i >= last or m.get("state") in ACTIVE}
-    if tid == "ORCH":
+    if tid in CHAT_ROWS:
         keep |= set(range(max(0, len(msgs) - ORCH_KEEP), len(msgs)))
     return sorted(keep)
 
@@ -102,12 +103,12 @@ def _recent_from_db(state: dict[str, Any], raw_threads: dict[str, dict[str, Any]
     if not isinstance(repo, SqliteBoardStore) or not store.db_synced(repo):
         return None
     if only_tid is not None:
-        limits = {only_tid: ORCH_KEEP if only_tid == "ORCH" else 2}
+        limits = {only_tid: ORCH_KEEP if only_tid in CHAT_ROWS else 2}
     else:
         limits = {
-            tid: (ORCH_KEEP if tid == "ORCH" else 2)
+            tid: (ORCH_KEEP if tid in CHAT_ROWS else 2)
             for tid, t in raw_threads.items()
-            if tid == "ORCH" or t.get("status") != "done" or t.get("run") == "running"
+            if tid in CHAT_ROWS or t.get("status") != "done" or t.get("run") == "running"
         }
     return repo.read_recent_messages(limits, active_states=ACTIVE)
 
@@ -195,7 +196,7 @@ def page_state(state: dict[str, Any], *, lazy: bool = False, tabs: set[str] | No
     elif lazy and tabs is None:
         # Done threads are omitted in lazy mode unless they have an active message/run/card;
         # avoid collecting their thousands of historical answered messages into `by`.
-        done_tids = {tid for tid, t in raw_threads.items() if tid != "ORCH" and t.get("status") == "done"}
+        done_tids = {tid for tid, t in raw_threads.items() if tid not in CHAT_ROWS and t.get("status") == "done"}
         for m in messages:
             if isinstance(m, dict):
                 mst = m.get("state")
@@ -241,7 +242,7 @@ def page_state(state: dict[str, Any], *, lazy: bool = False, tabs: set[str] | No
         t = raw_threads[tid]
         ms = by.get(tid, [])
         total_ms = counts.get(tid, len(ms))
-        is_done = t.get("status") == "done" and tid != "ORCH"
+        is_done = t.get("status") == "done" and tid not in CHAT_ROWS
         if is_done:
             # one pass over a done thread's messages: the active ones it still shows, and its latest stamp
             idx, done_last = _done_scan(ms)
@@ -251,15 +252,15 @@ def page_state(state: dict[str, Any], *, lazy: bool = False, tabs: set[str] | No
             visible = [ms[i] for i in idx]
             done_last = ""
         tab = status.board_tab(t, visible, [], now, waiting_cards=cards)
-        if tid != "ORCH":
+        if tid not in CHAT_ROWS:
             tab_counts[tab] = tab_counts.get(tab, 0) + 1
             tab_counts["all"] += 1
         if tabs is not None:
-            if tid == "ORCH" or (tab not in tabs and "all" not in tabs):
+            if tid in CHAT_ROWS or (tab not in tabs and "all" not in tabs):
                 continue
             if tab == "done":
                 visible = []
-        elif lazy and tid != "ORCH":
+        elif lazy and tid not in CHAT_ROWS:
             if tab == "done":
                 continue
             if tab == "waiting":
@@ -304,7 +305,7 @@ def page_state(state: dict[str, Any], *, lazy: bool = False, tabs: set[str] | No
             nt["parentTitle"] = str(raw_threads[parent_tid].get("title") or "")
         if done_last and done_last > str(nt.get("updated") or ""):
             nt["updated"] = done_last
-        if lazy and tabs is None and only_tid is None and tid != "ORCH" and tab == "waiting":
+        if lazy and tabs is None and only_tid is None and tid not in CHAT_ROWS and tab == "waiting":
             nt = _waiting_stub(nt)
         threads[tid] = nt
     if "ORCH" in threads:                   # the review round's setting and last result: ORCH's panel and the menu

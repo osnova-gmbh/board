@@ -207,7 +207,7 @@ def _repo_name(url: str) -> str:
 
 
 def kind_of(tid: str, t: dict[str, Any]) -> str:
-    if tid == "ORCH":
+    if tid in config.ORCH_LIKE:
         return "orchestrator"
     k = t.get("kind")
     return k if k in ("review", "probe") else "work"
@@ -874,7 +874,7 @@ def backfill(state: dict[str, Any] | None = None, logs: pathlib.Path | None = No
         if t:
             row["kind"] = kind_of(tid, t)
         else:
-            row["kind"] = "orchestrator" if tid == "ORCH" else "work"
+            row["kind"] = "orchestrator" if tid in config.ORCH_LIKE else "work"
             guessed.append("kind")
         near = min(by_thread.get(tid) or [], key=lambda x: abs(x[0] - start), default=None)
         if near and abs(near[0] - start) <= 180:

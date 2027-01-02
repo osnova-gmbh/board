@@ -242,14 +242,22 @@ def prompt_for(tid, t):
     """The orchestrator's instructions live in orchestrator-prompt.md (edit that file), followed by the user's
     authority.md (read fresh for every run): what it may decide itself. Other threads keep their own."""
     f = config.asset_path("prompts/orchestrator-prompt.md", base=config.HERE)
-    if tid == "ORCH" and f.exists():
+    if tid in config.ORCH_LIKE and f.exists():
         try:
             extra = ("\n\nWHO DECIDES WHAT. " + policy.orch_summary()
                      + "\n\nAUTHORITY NOTES (the user's own guidance, authority.md; where it disagrees with the policy "
                      "above, the policy wins):\n" + config.authority_text().strip())
         except OSError:
             extra = ""
-        return orch_prompt(f.read_text(encoding="utf-8")) + extra
+        orch_text = orch_prompt(f.read_text(encoding="utf-8"))
+        if tid == config.SUPER_ID:
+            # Super: its own task first, then ORCH's whole toolkit (the same tools, API and authority)
+            sup = config.asset_path("prompts/super-prompt.md", base=config.HERE)
+            own_task = orch_prompt(sup.read_text(encoding="utf-8")) if sup.exists() else ""
+            return (own_task + "\n\nTOOLKIT: ORCH's instructions follow, word for word. They are your tools and board "
+                    "API too; where they speak of ORCH's own task (dispatching and driving the threads), that stays "
+                    "ORCH's: you hand such work to ORCH.\n\n" + orch_text + extra)
+        return orch_text + extra
     own = t.get("prompt") or ""
     cwd = str(t.get("cwd") or "")
     try:

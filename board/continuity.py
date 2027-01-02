@@ -1015,9 +1015,10 @@ def orch_realign(t: Thread) -> bool:
     if not pick:
         return False
     engine, model, bad = agents.pick_engine(pick, None)
-    if bad or threads.change_engine("ORCH", engine, model, source="rule"):
+    tid = str(t.get("id") or "ORCH")     # ORCH, or Super (config.ORCH_LIKE), which runs on the same engines
+    if bad or threads.change_engine(tid, engine, model, source="rule"):
         return False
-    store.log_decision({"thread": "ORCH", "decision": "orch-engine", "from": cur, "to": engine, "source": "rule",
+    store.log_decision({"thread": tid, "decision": "orch-engine", "from": cur, "to": engine, "source": "rule",
                         "reason": f"the settings do not list {cur} for the orchestrator: it runs on {engine}"})
     return True
 

@@ -1,16 +1,19 @@
-"""Real-server Playwright check of the Super-anchored left panel, at 1440x900 and 390x844:
-- the left panel always talks to Super: no channel pill, Super's calm header, a composer that writes to Super
-- ORCH's conversation (its chatter included) opens in the right canvas, never in the left panel
-- orchestrator chatter (events, review rounds, routine inbox reports) stays behind Super's noise counter
-- a critical orchestrator report shows as an alert; the left composer writes to Super (POST /api/super/chat)
-- the orchestrator drawer spawns a cloud orchestrator (POST /api/super/orchestrators/spawn)
-- a thread opens as a second tab in the right canvas; the tabs switch and close, the left panel stays on Super
-- screens mode shows the cards alone: no chat keys, no thread meta, no right canvas
-- 0 console/page errors and 0px horizontal overflow
-Screenshots go to BOARD_SUPER_SHOTS (a folder) when set, else to the e2e output folder.
+"""Super end to end: a real board (server.py, real board.db) with a stand-in Claude CLI, driven by Playwright at
+1440x900 and 390x844, video recorded.
+
+- the left panel is Super's: the deck opens on Super's card, the chat's label, header and composer say Super; no
+  "orchestrator", "oversee the board's threads", "write to the orchestrator" or "open the chat" in either
+- a message typed in the left panel runs on the SUPER row through the same runner as ORCH (the same CLI, the board's
+  MCP server, ORCH's toolkit in its prompt) and Super's answer shows in the panel
+- ORCH's per-thread events (50 of them) go to ORCH; none of them reaches Super
+- the daemon check-in refuses to interrupt a running Super turn, and goes out once Super is idle
+- the bridge tip never covers the active tab, no "enter sends" hint is left over, the phone orb's ring is concentric
+- 0 console or page errors
+Screenshots and videos go to BOARD_SUPER_SHOTS (a folder) when set, else to the e2e output folder.
 """
 from __future__ import annotations
 
+import json
 import os
 import sys
 import time
@@ -28,33 +31,67 @@ from board.db import SqliteBoardStore
 from test_ui_e2e import OUT, server
 
 SHOTS = Path(os.environ.get("BOARD_SUPER_SHOTS") or OUT)
-CHATTER = ("Events (board, 10:00): T42 rests", "Review round (board, 10:05): 3 reviews", "CI watch (board, 10:07): green")
+LEFTOVERS = ("orchestrator", "oversee the board's threads", "write to the orchestrator", "open the chat")
+EVENTS = 50
 
 
 def _stamp(secs: float) -> str:
     return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(secs))
 
 
+def _provider(data: Path) -> str:
+    """A stand-in Claude CLI: it logs how it was started and what it was told, then answers. A message with "slow" in
+    it takes a few seconds, so the test can act while Super's turn runs."""
+    from continuity.stand_in import make_python_cli
+    script = data / "fake_claude.py"
+    script.write_text(
+        "import json, os, pathlib, sys, time\n"
+        "args = sys.argv[1:]\n"
+        "prompt = ''\n"
+        "if '--append-system-prompt-file' in args:\n"
+        "    prompt = pathlib.Path(args[args.index('--append-system-prompt-file') + 1]).read_text(encoding='utf-8')\n"
+        "message = json.loads(sys.stdin.readline())\n"
+        "text = message['message']['content'][0]['text']\n"
+        "thread = os.environ.get('BOARD_THREAD', '')\n"
+        "for a in args:\n"
+        "    if '\"BOARD_THREAD\": \"' in a:\n"
+        "        thread = a.split('\"BOARD_THREAD\": \"', 1)[1].split('\"', 1)[0]\n"
+        "with pathlib.Path(__file__).with_suffix('.calls').open('a', encoding='utf-8') as log:\n"
+        "    log.write(json.dumps({'thread': thread, 'prompt': prompt, 'text': text}) + '\\n')\n"
+        "print(json.dumps({'type': 'user', 'isReplay': True, 'uuid': message['uuid'], 'message': message['message']}), flush=True)\n"
+        "print(json.dumps({'type': 'system', 'subtype': 'init', 'session_id': 'sess-' + thread}), flush=True)\n"
+        "if 'slow' in text:\n"
+        "    time.sleep(6)\n"
+        "reply = ('Super here: handed to ORCH, nothing needs you.' if thread == 'SUPER' else 'ORCH noted the events.')\n"
+        "print(json.dumps({'type': 'result', 'subtype': 'success', 'result': reply, 'session_id': 'sess-' + thread,"
+        " 'user_message_uuids': [message['uuid']]}), flush=True)\n",
+        encoding="utf-8")
+    return make_python_cli(data / "provider-bin", script, name="claude")
+
+
 def _seed(data: Path) -> None:
     now = time.time()
     work = data / "work"
     work.mkdir(parents=True, exist_ok=True)
-    messages = [
-        {"id": f"m_orch_{i}", "thread": "ORCH", "state": "answered", "text": text, "by_orch": True,
-         "orch_kind": kind, "at": _stamp(now - 600 + i), "answer": "noted", "summary": "noted"}
-        for i, (text, kind) in enumerate(zip(CHATTER, ("events", "review-round", "ci-watch"), strict=True))
-    ]
+    pending = [{"thread": "T42", "title": "worker", "decision": "ask-user", "line": f"T42 event {n}", "at": now - 3600,
+                "level": "info"} for n in range(EVENTS)]
     SqliteBoardStore(data / "board.db").write_state({
         "threads": {
             "ORCH": {"id": "ORCH", "title": "orchestrator", "driver": "board", "engine": "claude", "run": "idle",
                      "status": "need", "cwd": str(work)},
             "T42": {"id": "T42", "uuid": "00000000-0000-4000-8000-000000000042", "kind": "work", "driver": "board",
-                    "engine": "claude", "run": "idle", "status": "need", "title": "Ship the quiet Super channel",
-                    "goal": "Verify the Super channel", "cwd": str(work), "updated": _stamp(now)},
+                    "engine": "claude", "run": "idle", "status": "need", "title": "a worker thread",
+                    "goal": "make noise", "cwd": str(work), "updated": _stamp(now)},
         },
-        "messages": messages,
+        "messages": [],
         "permissions": [],
+        "orchEvents": {"pending": pending, "sent": []},
     })
+
+
+def _calls(data: Path) -> list[dict]:
+    f = data / "fake_claude.calls"
+    return [json.loads(x) for x in f.read_text(encoding="utf-8").splitlines()] if f.exists() else []
 
 
 def _api(page, method: str, path: str, body: dict | None = None) -> dict:
@@ -68,149 +105,173 @@ def _api(page, method: str, path: str, body: dict | None = None) -> dict:
     )
 
 
+def _super_chat(page) -> dict:
+    return _api(page, "GET", "/api/super/chat?limit=60")["body"]
+
+
+def _wait_idle(page, timeout: float = 30) -> dict:
+    deadline = time.time() + timeout
+    while time.time() < deadline:
+        chat = _super_chat(page)
+        if not chat["busy"]:
+            return chat
+        time.sleep(0.2)
+    raise AssertionError(_super_chat(page))
+
+
+def _left_panel_is_super(page) -> None:
+    expect(page.locator("#super-label")).to_have_text("Super")
+    expect(page.locator("#super-msg")).to_have_attribute("placeholder", "write to Super")
+    expect(page.locator("#super-pane")).to_be_visible()
+    text = page.locator(".panel").inner_text().lower()
+    for word in LEFTOVERS:
+        assert word not in text, (word, text)
+    placeholders = page.locator(".panel textarea").evaluate_all("els => els.map(e => e.placeholder.toLowerCase())")
+    assert not any("orchestrator" in p for p in placeholders), placeholders
+    expect(page.get_by_text("enter sends")).to_have_count(0)
+
+
+def _deck_is_super(page) -> None:
+    """The deck (the panel's default view): Super's card first, and the box under it writes to Super."""
+    expect(page.locator("#scr-feed")).to_be_visible()
+    first = page.locator("#scr-feed .scr").first
+    expect(first.locator(".scr-id")).to_have_text("Super")
+    expect(first.locator(".scr-name")).to_have_text("your chat")
+    expect(page.locator("#msg")).to_have_attribute("placeholder", "write to Super")
+    seen = (first.inner_text() + " " + page.locator("#scr-actions").inner_text()).lower()
+    for word in LEFTOVERS:
+        assert word not in seen, (word, seen)
+    expect(page.get_by_text("enter sends")).to_have_count(0)
+
+
 def _no_overflow(page, width: int) -> None:
     dims = page.evaluate("({sw: document.documentElement.scrollWidth, iw: window.innerWidth})")
     assert dims["sw"] <= width, dims
 
 
-def _walk(browser, url: str, width: int, height: int, errors: list[str]) -> None:
+def _tip_clear_of_active_tab(page) -> None:
+    page.locator("#view-boards").hover()
+    page.wait_for_timeout(350)
+    tip = page.locator("#view-boards").evaluate("""el => {
+        const r = el.getBoundingClientRect(), s = getComputedStyle(el, '::after');
+        const left = r.left + parseFloat(s.left), top = r.top + parseFloat(s.top);
+        return {left, top, right: left + parseFloat(s.width), bottom: top + parseFloat(s.height),
+                text: s.content, opacity: +s.opacity};
+    }""")
+    assert tip["text"].strip('"') == "boards · 1" and tip["opacity"] == 1, tip
+    tab = page.locator(".threads-tabs .tab[aria-selected=true]").bounding_box()
+    apart = tip["bottom"] <= tab["y"] + 0.5 or tip["top"] >= tab["y"] + tab["height"] - 0.5 \
+        or tip["right"] <= tab["x"] or tip["left"] >= tab["x"] + tab["width"]
+    assert apart, (tip, tab)
+    page.mouse.move(700, 700)
+
+
+def _walk(browser, url: str, data: Path, width: int, height: int, errors: list[str], *, full: bool) -> None:
     tag = f"{width}x{height}"
-    context = browser.new_context(base_url=url, viewport={"width": width, "height": height})
+    opts: dict = {"base_url": url, "viewport": {"width": width, "height": height}}
+    if os.getenv("BOARD_RECORD_UAT") == "1":            # .webm of the walk (needs Playwright's ffmpeg)
+        opts.update(record_video_dir=str(SHOTS / f"super-video-{tag}"), record_video_size={"width": width, "height": height})
+    context = browser.new_context(**opts)
     page = context.new_page()
-    page.add_init_script("localStorage.setItem('board.view', 'chat')")
     page.on("pageerror", lambda exc: errors.append(f"{tag} pageerror: {exc}"))
     page.on("console", lambda msg: errors.append(f"{tag} console: {msg.text}") if msg.type == "error" else None)
-
+    page.goto("/")
+    _deck_is_super(page)
+    page.screenshot(path=SHOTS / f"super-deck-{tag}.png", animations="disabled")
     with page.expect_response(lambda r: "/api/super/chat" in r.url and r.request.method == "GET" and r.ok):
-        page.goto("/#ORCH")
-    expect(page.locator("#superchannel-pill")).to_have_count(0)
-    head = page.locator("#super-head")
-    expect(head).to_be_visible(timeout=20000)
-    expect(head).to_contain_text("super · shadow")
-    left = page.locator("#super-conv")
-    box = page.locator("#super-msg")
-    expect(box).to_have_attribute("placeholder", "write to Super")
-
-    # ORCH's own conversation opens in the right canvas, chatter and all; the left panel never shows it
-    rchat = page.locator("#rchat")
-    expect(rchat).to_be_visible()
-    expect(page.locator("#panel-thread")).to_have_text("ORCH")
-    conv = page.locator("#conv")
-    expect(conv).to_contain_text("Events (board, 10:00)")
-    for chatter in CHATTER:
-        expect(left).not_to_contain_text(chatter.split(":")[0])
-    if width >= 900:
-        panel = page.locator('.panel[data-anchor="supervisor"]').bounding_box()
-        bridge = page.locator("#bridge").bounding_box()
-        pane = rchat.bounding_box()
-        assert panel["x"] < bridge["x"] < pane["x"], (panel, bridge, pane)
-        assert abs(bridge["x"] + bridge["width"] - pane["x"]) <= 1, "the right canvas starts at the bridge"
-
-    # orchestrators report: two routine ones (noise) and one critical one (an alert for the user)
-    for sev, text in (("info", "batch 2 of 4 green"), ("warning", "one slow review"), ("critical", f"deploy blocked {tag}")):
-        res = _api(page, "POST", "/api/super/inbox", {"sender": "ORCH", "message": text, "severity": sev})
-        assert res["status"] == 200, res
-
-    # the left composer writes to Super; its answer carries the fresh header, noise count and alerts
-    box.fill("status")
-    with page.expect_response(lambda r: r.url.endswith("/api/super/chat") and r.request.method == "POST" and r.ok):
-        box.press("Enter")
-    chat = page.locator("#super-chat")
-    expect(chat.locator(".message.user").last).to_contain_text("status")
-    expect(chat.locator(".message.super").last).to_contain_text("working")
-    expect(box).to_have_value("")
-    expect(page.locator("#super-need")).to_contain_text("real escalation")
-    expect(page.locator("#super-noise")).to_contain_text("orchestrator updates tucked away")
-    noise = int(page.locator("#super-noise").inner_text().split()[0])
-    assert noise >= 2, noise
-    for chatter in CHATTER:
-        expect(left).not_to_contain_text(chatter.split(":")[0])
-    expect(page.locator(".super-alert").first).to_contain_text(f"deploy blocked {tag}")
-    assert page.locator("#msg").get_attribute("placeholder") != "write to Super"   # the right canvas writes to ORCH
-    _no_overflow(page, width)
-    page.screenshot(path=SHOTS / f"super-channel-{tag}.png", animations="disabled")
-
-    # the drawer spawns a cloud orchestrator
-    with page.expect_response(lambda r: "/api/orchestrators" in r.url and r.ok):
-        page.locator("#orchdrawer-key").click()
-    drawer = page.locator("#panel-orch-drawer")
-    expect(drawer).to_be_visible()
-    expect(drawer.locator("[data-spawn-orch]")).to_be_visible()
-    drawer.locator("#orch-spawn-where").select_option("cloud")
-    drawer.locator("#orch-spawn-summary").fill(f"cloud pool {tag}")
-    with page.expect_response(lambda r: r.url.endswith("/api/super/orchestrators/spawn") and r.ok) as resp:
-        drawer.locator("[data-spawn-orch]").click()
-    made = resp.value.json()["orchestrators"][0]
-    assert made["where"] == "cloud" and made["cloud"] is True, made
-    row = drawer.locator(f'[data-orch-row="{made["orch_id"]}"]')
-    expect(row).to_be_visible()
-    expect(row).to_contain_text("cloud")
-    expect(row).to_contain_text(f"cloud pool {tag}")
-    _no_overflow(page, width)
-    page.screenshot(path=SHOTS / f"super-channel-spawn-{tag}.png", animations="disabled")
-    page.locator("#orchdrawer-key").click()
-    expect(drawer).to_be_hidden()
-
-    # a thread opens as a second tab in the right canvas; the left panel stays on Super
-    if width >= 900:
-        page.locator('.tab[data-f="all"]').click()
-        page.locator('#rows tr[data-t="T42"]').click()
+        page.locator("#panel-view").click()                 # the chat: Super's conversation fills the panel
+    _left_panel_is_super(page)
+    if width < 900:
+        ring = page.locator("#super-orb").evaluate(
+            "el => { const s = getComputedStyle(el, '::before'); return [s.top, s.right, s.bottom, s.left]; }")
+        assert ring == ["-4px"] * 4, ring
     else:
-        page.evaluate("location.hash = '#T42'")
-    expect(page.locator("#panel-thread")).to_have_text("T42", timeout=20000)
-    tabs = page.locator("#rchat-tabs [data-rchat-tab]")
-    expect(tabs).to_have_count(2)
-    expect(page.locator('#rchat-tabs [data-rchat-tab="T42"]')).to_have_attribute("aria-selected", "true")
-    expect(head).to_be_visible()
-    expect(box).to_have_attribute("placeholder", "write to Super")
-    assert page.locator("#msg").get_attribute("placeholder") != "write to Super"
+        _tip_clear_of_active_tab(page)
     _no_overflow(page, width)
-    page.screenshot(path=SHOTS / f"super-channel-tabs-{tag}.png", animations="disabled")
-    page.locator('#rchat-tabs [data-rchat-tab="ORCH"]').click()
-    expect(page.locator("#panel-thread")).to_have_text("ORCH")
-    expect(head).to_be_visible()
-    page.locator('#rchat-tabs [data-rchat-close="T42"]').click()
-    expect(tabs).to_have_count(1)
-    page.locator("#rchat-close").click()
-    expect(rchat).to_be_hidden()
-    expect(head).to_be_visible()
-    _no_overflow(page, width)
+    page.screenshot(path=SHOTS / f"super-left-{tag}.png", animations="disabled")
 
-    # screens: only the cards and the essential navigation
+    # the owner writes to Super in the left panel; Super's run answers there
+    box = page.locator("#super-msg")
+    answers = len([t for t in _super_chat(page)["messages"] if t["role"] == "super"])
+    box.fill(f"hello Super {tag}")
+    with page.expect_response(lambda r: r.url.endswith("/api/send") and r.request.method == "POST" and r.ok):
+        box.press("Enter")
+    expect(box).to_have_value("")
+    chat = page.locator("#super-chat")
+    expect(chat.locator(".message.user").last).to_contain_text(f"hello Super {tag}", timeout=20000)
+    expect(chat.locator(".message.super")).to_have_count(answers + 1, timeout=30000)
+    expect(chat.locator(".message.super").last).to_contain_text("Super here: handed to ORCH")
+    call = next(c for c in reversed(_calls(data)) if f"hello Super {tag}" in c["text"])
+    assert call["thread"] == "SUPER", call
+    assert "You are SUPER, the owner's own chat" in call["prompt"], call["prompt"][:200]
+    assert "TOOLKIT" in call["prompt"] and "You are the ORCHESTRATOR row" in call["prompt"], "ORCH's whole toolkit"
+    _left_panel_is_super(page)
+    page.screenshot(path=SHOTS / f"super-answered-{tag}.png", animations="disabled")
+
+    if full:
+        # ORCH's per-thread events were delivered to ORCH; none of them reached Super
+        deadline = time.time() + 30
+        while time.time() < deadline and not any(c["thread"] == "ORCH" and "T42 event" in c["text"] for c in _calls(data)):
+            time.sleep(0.2)
+        orch_calls = [c for c in _calls(data) if c["thread"] == "ORCH" and "T42 event" in c["text"]]
+        assert orch_calls, _calls(data)
+        assert all("T42 event" not in c["text"] for c in _calls(data) if c["thread"] == "SUPER")
+        state = _api(page, "GET", "/api/state")["body"]
+        super_texts = [m.get("text") or "" for m in state["messages"] if m.get("thread") == "SUPER"]
+        assert not any("T42 event" in t for t in super_texts), super_texts
+        expect(page.locator("#super-conv")).not_to_contain_text("T42 event")
+
+        # the daemon check-in never interrupts a running turn, and goes out once Super is idle
+        box.fill("slow: check the quotas")
+        box.press("Enter")
+        deadline = time.time() + 20
+        while time.time() < deadline and not _super_chat(page)["busy"]:
+            time.sleep(0.1)
+        assert _super_chat(page)["busy"]
+        busy_tick = _api(page, "POST", "/api/super/tick", {})
+        assert busy_tick["status"] == 200 and busy_tick["body"]["sent"] is False, busy_tick
+        assert busy_tick["body"]["reason"] == "busy", busy_tick
+        page.screenshot(path=SHOTS / f"super-working-{tag}.png", animations="disabled")
+        idle = _wait_idle(page)
+        slow = [t for t in idle["messages"] if t["role"] == "super"]
+        assert slow[-1]["text"].startswith("Super here"), idle["messages"]
+        state = _api(page, "GET", "/api/state")["body"]
+        slow_msg = next(m for m in state["messages"] if m.get("thread") == "SUPER" and "slow:" in (m.get("text") or ""))
+        assert slow_msg["state"] == "answered" and not slow_msg.get("stoppedBy"), slow_msg
+        tick = _api(page, "POST", "/api/super/tick", {})
+        assert tick["body"]["sent"] is True, tick
+        expect(page.locator("#super-chat .message.super-board").last).to_contain_text("Daemon check-in", timeout=20000)
+        _wait_idle(page)
+        assert any(c["thread"] == "SUPER" and "Daemon check-in" in c["text"] for c in _calls(data))
+        expect(page.locator("#super-chat .message.super").last).to_contain_text("Super here", timeout=20000)
+        _left_panel_is_super(page)
+        page.screenshot(path=SHOTS / f"super-checkin-{tag}.png", animations="disabled")
+
+    # the deck (screens) puts Super's card first, and it still says Super
     page.locator("#panel-view").click()
-    expect(page.locator("#scr-feed")).to_be_visible()
-    for gone in ("#cleankey", "#compactkey", "#runkey", "#panel-meta", "#rchat", "#super-pane", "#superchannel-pill"):
-        expect(page.locator(gone)).to_be_hidden()
-    expect(page.locator("#bridge")).to_be_visible()
-    _no_overflow(page, width)
-    page.screenshot(path=SHOTS / f"super-channel-screens-{tag}.png", animations="disabled")
+    _deck_is_super(page)
+    page.screenshot(path=SHOTS / f"super-screens-{tag}.png", animations="disabled")
     page.locator("#panel-view").click()
     expect(page.locator("#super-pane")).to_be_visible()
-    with page.expect_response("**/api/super/full-screen") as saved:
-        page.locator("#full-super").click()
-    assert saved.value.ok
-    expect(page.locator("#full-super")).to_have_attribute("aria-pressed", "true")
     _no_overflow(page, width)
-    page.screenshot(path=SHOTS / f"full-{width}.png", animations="disabled")
-    page.evaluate("localStorage.removeItem('board.fullSuper')")
-    page.reload()
-    expect(page.locator("#full-super")).to_have_attribute("aria-pressed", "true")
-    with page.expect_response("**/api/super/full-screen") as restored:
-        page.keyboard.press("Alt+Shift+f")
-    assert restored.value.ok
-    expect(page.locator("#full-super")).to_have_attribute("aria-pressed", "false")
     context.close()
 
 
-def test_super_channel_in_the_left_rail_desktop_and_mobile(tmp_path):
+def test_super_is_orchs_chat_with_a_daemon(tmp_path):
     SHOTS.mkdir(parents=True, exist_ok=True)
     _seed(tmp_path)
-    with server(tmp_path) as (url, _), sync_playwright() as pw:
+    provider = _provider(tmp_path)
+    settings = {"agents": "claude", "ci_watch": False, "settle_routine": False}
+    with server(tmp_path, settings=settings, claude=provider) as (url, _), sync_playwright() as pw:
         browser = pw.chromium.launch(executable_path=os.getenv("BOARD_CHROMIUM"))
         errors: list[str] = []
         try:
-            _walk(browser, url, 1440, 900, errors)
-            _walk(browser, url, 390, 844, errors)
+            _walk(browser, url, tmp_path, 1440, 900, errors, full=True)
+            _walk(browser, url, tmp_path, 390, 844, errors, full=False)
         finally:
             browser.close()
         assert errors == [], errors
+    assert (tmp_path / "board.db").exists()
+    saved = SqliteBoardStore(tmp_path / "board.db").read_state()
+    assert "SUPER" in saved["threads"], "Super's row and chat persist in board.db"
+    assert any(m.get("thread") == "SUPER" and m.get("state") == "answered" for m in saved["messages"])

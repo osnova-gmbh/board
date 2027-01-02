@@ -235,7 +235,7 @@ def opening(tid, msg):
     orchestrator's own row are passed on as they are."""
     if msg.get("review") and store.state["threads"][tid].get("kind") == "review":
         return reviews.review_prompt(tid, msg, msg["review"])      # a Pi reviewer: told what to review (start_run)
-    own = msg.get("principal") == "user" and not (msg.get("by_orch") or msg.get("from_agent") or msg.get("review") or msg.get("auto")) and tid != "ORCH"
+    own = msg.get("principal") == "user" and not (msg.get("by_orch") or msg.get("from_agent") or msg.get("review") or msg.get("auto")) and tid not in config.ORCH_LIKE
     # after a move to another engine (continuity.failover) or back: why, and where the work stands, once
     with store.lock:
         note = continuity.take_note(store.state["threads"][tid])
@@ -249,7 +249,7 @@ def opening(tid, msg):
         text += "\nBoard prepared this thread’s isolated Git worktree. Work in the current folder and branch; preserve it for subsequent runs. Do not remove it.\n"
     if msg.get("startFacts"):          # a thread that waited to start: the results of the work it waited for
         text = f"{msg['startFacts']}\n\n{text}"
-    if tid != "ORCH" and not msg.get("compact"):
+    if tid not in config.ORCH_LIKE and not msg.get("compact"):
         text += orders.footer(msg)             # its kind and id: the agent starts its reply with them (board/orders.py)
     return f"{note}\n\n{text}" if note else text
 
@@ -276,7 +276,7 @@ def local_cap() -> int:
 def counts_locally(tid, t) -> bool:
     """A run of this thread takes a local slot: not the orchestrator's (nor its intake fork, which is no thread's
     process), not a cloud thread's (its runner only reads a session on claude.ai)."""
-    return tid != "ORCH" and not (t or {}).get("cloud")
+    return tid not in config.ORCH_LIKE and not (t or {}).get("cloud")
 
 
 _local_running_count = 0
@@ -352,9 +352,9 @@ def engine_known_out(tid, msg) -> tuple[bool, Any]:
     ORCH, reviews and probes are left out: their own fallbacks run on the failed run."""
     with store.lock:
         t = store.state["threads"].get(tid)
-        if t and tid == "ORCH" and tid not in _starting and tid not in store.procs and t.get("run") != "running":
+        if t and tid in config.ORCH_LIKE and tid not in _starting and tid not in store.procs and t.get("run") != "running":
             continuity.orch_realign(t)           # an engine the settings left out is not started
-        if t and tid == "ORCH" and not t.get("cloud") and continuity.enabled() \
+        if t and tid in config.ORCH_LIKE and not t.get("cloud") and continuity.enabled() \
                 and continuity.is_out(continuity.engine_of(t)):
             # the orchestrator on an engine known to be out moves by its own order before the start, not after a
             # failed run (19 Dec: it kept starting on an exhausted engine and failing)
@@ -365,7 +365,7 @@ def engine_known_out(tid, msg) -> tuple[bool, Any]:
                    "when": str(acc.get("when") or ""), "until": continuity.back_at(eng)}
             if continuity.failover(tid, t, msg, sig):
                 return False, msg
-        if not t or tid == "ORCH" or msg.get("review") or t.get("kind") in ("probe", "review"):
+        if not t or tid in config.ORCH_LIKE or msg.get("review") or t.get("kind") in ("probe", "review"):
             return False, None
         if not continuity.is_out(continuity.engine_of(t)):
             return False, None
@@ -636,7 +636,7 @@ def start_run(tid, msg):
             busy = True
         elif not side or not live_run(tid):
             # Apply idle settings before reserving the start. Engine changes are frozen during launch.
-            if tid == "ORCH" and not side and not quiet.RESTARTING.is_set():
+            if tid in config.ORCH_LIKE and not side and not quiet.RESTARTING.is_set():
                 t = store.state["threads"].get(tid)
                 if t and t.get("run") != "running":
                     continuity.orch_realign(t)
@@ -2378,9 +2378,9 @@ def _read_run(
             pass                             # every engine failed: the user decides, nothing goes on by itself
         elif isinstance(t.get("limit"), dict) and t["limit"].get("outage") and t["limit"].get("msg") == msg.get("id"):
             pass                             # every engine failed on an outage: it waits for one to be back (continuity.wait_out)
-        elif msg.get("limit") and tid != "ORCH" and not msg.get("review") and t.get("kind") not in ("probe", "review"):
+        elif msg.get("limit") and tid not in config.ORCH_LIKE and not msg.get("review") and t.get("kind") not in ("probe", "review"):
             limits.hold(tid, t, msg, "run")  # it waits for the reset: the board starts this message again then
-        elif account.get("vmLimit") and tid != "ORCH" and not msg.get("review") and t.get("kind") not in ("probe", "review") \
+        elif account.get("vmLimit") and tid not in config.ORCH_LIKE and not msg.get("review") and t.get("kind") not in ("probe", "review") \
                 and msg.get("state") == "failed":
             continuity.vm_hold(tid, t, msg, account)    # a VM limit no failover took: held to its reset or cooldown, no retry_run
         elif (current and not sandbox_down and msg.get("state") == "failed" and not msg.get("review") and not msg.get("brokeOff") and not msg.get("ungated")
@@ -2436,7 +2436,7 @@ def _read_run(
         if t.get("kind") == "review" and not t.get("reviewDone") and not moved and not unresolved and not paused:
             rhand = (*reviews.review_handback(tid, t, msg), t.get("reviewKind") or msg.get("review") or "review", msg.get("answer") or "", msg.get("state") != "answered")
         # a parent waiting for its probe gets nothing else meanwhile; a probe or review still handing back doesn't either
-        route = (not closed and current and tid != "ORCH" and msg.get("state") == "answered" and not hands_back
+        route = (not closed and current and tid not in config.ORCH_LIKE and msg.get("state") == "answered" and not hands_back
                  and not t.get("waitingProbe") and not t.get("waitingWinVerify")
                  and not any(m["thread"] == tid and m["state"] == "queued" for m in store.state["messages"]))
         # a review thread that already handed back and answers again (asked more, or run again): what it found goes
@@ -2478,7 +2478,7 @@ def _read_run(
         # pause, before it is the user's (11 Dec: the user had to press "continue" on every one)
         retry = None
         if (current and msg.get("brokeOff") and not t.get("handoff") and not msg.get("limit") and not t.get("limit") and not nxt and not hands_back
-                and (tid != "ORCH" or resume) and not stop_held(t) and not isinstance(t.get("hold"), dict)
+                and (tid not in config.ORCH_LIKE or resume) and not stop_held(t) and not isinstance(t.get("hold"), dict)
                 and t.get("status") != "done"):
             n, due = retries.schedule_run(t, msg, "crash", AUTO_BACKOFF)
             if due:
@@ -2543,7 +2543,7 @@ def compact_blocked(t) -> str:
 
 def compact_prompt(tid, extra=""):
     """The board's compact prompt (hard for ORCH), with the user's own instructions after it when they gave some."""
-    base = prompts.COMPACT_PROMPTS["orch" if tid == "ORCH" else "thread"]
+    base = prompts.COMPACT_PROMPTS["orch" if tid in config.ORCH_LIKE else "thread"]
     return base + (" The user's own instructions for this summary, which come first: " + " ".join(extra.split())
                    if extra and extra.strip() else "")
 
@@ -3234,7 +3234,7 @@ def _enqueue(tid, text, **flags):
 
 def stop_held(t) -> bool:
     """Held with stop (board/holds.py): what waits in its queue waits for the hold to end. Never blocks ORCH."""
-    if (t or {}).get("id") == "ORCH":
+    if (t or {}).get("id") in config.ORCH_LIKE:
         return False
     return isinstance(t.get("hold"), dict) and bool(t["hold"].get("stop"))
 

@@ -188,7 +188,7 @@ def test_federation_is_off_by_default_and_then_sends_nothing(fleet):
     assert code == 409 and "off" in body["error"]
     assert store.board_store().list_outbox() == []                  # nothing waits to go out either
     time.sleep(1.0)
-    assert [t for t in _node_db(node_data).read_state()["threads"] if t != "ORCH"] == []
+    assert [t for t in _node_db(node_data).read_state()["threads"] if t not in ("ORCH", "SUPER")] == []
 
     # on, then off again from Settings: the runtime stops at once and placing is refused again
     _switch(post, "master")

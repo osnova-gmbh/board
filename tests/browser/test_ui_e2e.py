@@ -170,7 +170,7 @@ def check_payload(page):
     state = response.json()
     threads = state["threads"]
     done = {k for k, t in threads.items() if t["status"] == "done"}
-    assert len(threads) == 547 and len(done) == 500
+    assert len(threads) == 548 and "SUPER" in threads and len(done) == 500      # the seeded 547 and Super's row
     assert any(threads[k].get("complete") and threads[k].get("needs") == "stale text" for k in done)
     assert not any(m["thread"] in done for m in state["messages"])
     assert not any(set(INTERNAL).intersection(t) for t in threads.values())
@@ -200,7 +200,7 @@ def capture(page, screenshots, filename, view):
 def check_waiting_tabs(page, screenshots, data):
     # Compare real rendered membership and counts with the HTTP view, excluding pinned ORCH.
     state = page.request.get("/api/state").json()
-    expected = {key: {tid for tid, t in state["threads"].items() if tid != "ORCH" and t["tab"] == key}
+    expected = {key: {tid for tid, t in state["threads"].items() if tid not in ("ORCH", "SUPER") and t["tab"] == key}
                 for key in ("need", "working", "paused", "waiting", "done")}
     assert "T512" in expected["paused"]
     assert "T513" in expected["paused"]
@@ -1236,7 +1236,8 @@ def test_accept_row_and_orchestrator_fit(tmp_path, width, font_mode):
         if toggle.get_attribute("data-view") == "screens":
             toggle.click()
         page.locator("#scr-feed").press("Home")
-        card = page.locator("#scr-feed .scr").first
+        page.locator("#scr-feed").press("ArrowRight")           # Super's card first, ORCH's second
+        card = page.locator("#scr-feed .scr").nth(1)
         expect(page.locator("#scr-actions")).to_have_attribute("data-key", card.get_attribute("data-key"))
         button = page.locator("#scr-actions .accept-button")
         expect(button).to_have_count(1)
@@ -1858,18 +1859,19 @@ def test_screens_fixed_composer_and_pinned_actions(tmp_path, viewport):
         feed = page.locator("#scr-feed")
         dock = page.locator("#scr-actions")
         msg = page.locator("#msg")
-        expect(feed.locator(".scr")).to_have_count(3)
+        expect(feed.locator(".scr")).to_have_count(4)     # Super, ORCH, T1, T2
         for reload in range(2):
             if reload:
                 page.reload()
-                expect(feed.locator(".scr")).to_have_count(3)
+                expect(feed.locator(".scr")).to_have_count(4)     # Super, ORCH, T1, T2
             expect(page.locator(".scr-nav, #scr-pos, [data-scr-step], .scr.end")).to_have_count(0)
             expect(feed.locator('[data-scr-open="T3"]')).to_have_count(0)
             expect(feed.locator(".scr-acts, [data-scr-act]")).to_have_count(0)
             feed.press("Home")
             page.wait_for_function("document.querySelector('#scr-feed').scrollLeft === 0")
             feed.press("ArrowRight")
-            expect(dock).to_have_attribute("data-key", feed.locator(".scr").nth(1).get_attribute("data-key"))
+            feed.press("ArrowRight")
+            expect(dock).to_have_attribute("data-key", feed.locator(".scr").nth(2).get_attribute("data-key"))
             height = msg.bounding_box()["height"]
             assert height == (56 if viewport[1] <= 640 else 64)
             msg.fill("one\ntwo\nthree\nfour\nfive\nsix")
@@ -1879,11 +1881,11 @@ def test_screens_fixed_composer_and_pinned_actions(tmp_path, viewport):
                 window.dockPositions = [];
                 el.addEventListener('scroll', () => window.dockPositions.push(
                     document.querySelector('#scr-actions button').getBoundingClientRect().x), {passive: true});
-                el.scrollTo({left: el.clientWidth * 2, behavior: 'smooth'});
+                el.scrollTo({left: el.clientWidth * 3, behavior: 'smooth'});
             }""")
             page.wait_for_function("""() => {
                 const el = document.querySelector('#scr-feed');
-                return Math.abs(el.scrollLeft - el.clientWidth * 2) < 1;
+                return Math.abs(el.scrollLeft - el.clientWidth * 3) < 1;
             }""")
             positions = page.evaluate("window.dockPositions")
             assert positions and all(position == x for position in positions)
@@ -1941,7 +1943,8 @@ def test_screens_fixed_composer_and_pinned_actions(tmp_path, viewport):
         feed.press("Home")
         page.wait_for_function("document.querySelector('#scr-feed').scrollLeft === 0")
         feed.press("ArrowRight")
-        expect(dock).to_have_attribute("data-key", feed.locator(".scr").nth(1).get_attribute("data-key"))
+        feed.press("ArrowRight")
+        expect(dock).to_have_attribute("data-key", feed.locator(".scr").nth(2).get_attribute("data-key"))
         with page.expect_response("**/api/status") as accepted:
             dock.get_by_role("button", name="accept", exact=True).click()
         assert accepted.value.status == 200
@@ -1953,7 +1956,7 @@ def test_screens_fixed_composer_and_pinned_actions(tmp_path, viewport):
         assert snoozed.value.status == 200
         expect(feed.locator('[data-scr-open="T2"]')).to_have_count(0)
         page.reload()
-        expect(feed.locator(".scr")).to_have_count(1)
+        expect(feed.locator(".scr")).to_have_count(2)     # Super and ORCH
         expect(feed.locator('[data-scr-open="T2"], [data-scr-open="T3"]')).to_have_count(0)
         assert not errors, errors
         browser.close()
@@ -1985,7 +1988,8 @@ def test_snoozed_screens(tmp_path, width, save_blocked):
                 feed = page.locator("#scr-feed")
                 feed.press("Home")
                 feed.press("ArrowRight")
-                tid = feed.locator("[data-scr-open]").nth(1).get_attribute("data-scr-open")
+                feed.press("ArrowRight")                      # past Super's and ORCH's cards
+                tid = feed.locator("[data-scr-open]").nth(2).get_attribute("data-scr-open")
                 card = feed.locator(f'[data-scr-open="{tid}"]')
                 table = ctx.new_page()
                 table.goto(url)
@@ -2004,7 +2008,7 @@ def test_snoozed_screens(tmp_path, width, save_blocked):
                 expect(card).to_have_count(0)
                 page.reload()
                 screens()
-                expect(feed.locator("[data-scr-open]").nth(1)).to_be_attached()
+                expect(feed.locator("[data-scr-open]").nth(2)).to_be_attached()
                 # Live updates may append cards while End scrolls. Verify the
                 # card targeted by this keypress, rather than a moving last index.
                 last_key = feed.locator(".scr").last.get_attribute("data-key")
@@ -2590,7 +2594,8 @@ def test_screens_table_order_actions_and_errors(tmp_path, width):
         def order():
             page.wait_for_function("""() => {
                 const rows = [...document.querySelectorAll('#rows tr[data-t]')].map(e => e.dataset.t);
-                const cards = [...document.querySelectorAll('#scr-feed [data-scr-open]')].map(e => e.dataset.scrOpen);
+                const cards = [...document.querySelectorAll('#scr-feed [data-scr-open]')].map(e => e.dataset.scrOpen)
+                    .filter(t => t !== 'SUPER');
                 return rows.length && JSON.stringify(cards) === JSON.stringify(rows);
             }""")
             return rows.evaluate_all("els => els.map(el => el.dataset.t)")
@@ -3377,7 +3382,7 @@ def test_waiting_rows_and_cards_keep_questions_buttons_and_decide_again(tmp_path
         page = browser.new_page(base_url=url, viewport={"width": width, "height": 844})
         page.add_init_script("localStorage.setItem('board.view', 'chat')")
         page.goto("/")
-        tabs = {tid: t["tab"] for tid, t in page.request.get("/api/state").json()["threads"].items() if tid != "ORCH"}
+        tabs = {tid: t["tab"] for tid, t in page.request.get("/api/state").json()["threads"].items() if tid not in ("ORCH", "SUPER")}
         assert tabs == {"T1": "waiting", "T2": "waiting", "T3": "waiting", "T4": "waiting", "T5": "waiting",
                         "T9": "need"}, tabs
         # T1 has no run of its own to decide from: the server refuses to decide it again
@@ -3470,7 +3475,7 @@ def test_open_chat_offers_nothing_on_waits_the_board_never_skips(tmp_path, width
         page = browser.new_page(base_url=url, viewport={"width": width, "height": 844})
         page.add_init_script("localStorage.setItem('board.view', 'chat')")
         page.goto("/")
-        tabs = {tid: t["tab"] for tid, t in page.request.get("/api/state").json()["threads"].items() if tid != "ORCH"}
+        tabs = {tid: t["tab"] for tid, t in page.request.get("/api/state").json()["threads"].items() if tid not in ("ORCH", "SUPER")}
         assert tabs == {"T1": "waiting", "T2": "waiting", "T4": "waiting", "T6": "waiting", "T7": "waiting",
                         "T8": "need", "T9": "need"}, tabs
         # the server never decides such a wait again, so no page may offer it
@@ -3558,7 +3563,7 @@ def test_decide_again_only_where_the_server_accepts_it(tmp_path, width):
         page = browser.new_page(base_url=url, viewport={"width": width, "height": 844})
         page.add_init_script("localStorage.setItem('board.view', 'chat')")
         page.goto("/")
-        listed = {tid: t for tid, t in page.request.get("/api/state").json()["threads"].items() if tid != "ORCH"}
+        listed = {tid: t for tid, t in page.request.get("/api/state").json()["threads"].items() if tid not in ("ORCH", "SUPER")}
         tabs = {tid: t["tab"] for tid, t in listed.items()}
         assert tabs == {"T1": "waiting", "T2": "waiting", "T3": "need", "T4": "waiting", "T5": "need",
                         "T6": "waiting", "T7": "need"}, tabs

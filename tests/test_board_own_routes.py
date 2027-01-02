@@ -85,9 +85,6 @@ class OwnRoutes(unittest.TestCase):
             "/api/plugins/toggle",
             "/api/plugins/action",
             "/api/plugins/reload",
-            "/api/supervisor/handover",
-            "/api/supervisor/handover/check",
-            "/api/supervisor/handover/trigger",
             *PERMISSION_BRIDGE,
         ):
             with self.subTest(route=route):

@@ -128,7 +128,7 @@ def engine_prompt(tid: str, t: Thread, msg: Message, summ: Summary, msgs: list[M
     with store.lock:                     # a snapshot: another thread adding one mid-iteration raised RuntimeError (19 Dec)
         threads = list(store.state["threads"].items())
     others = "; ".join(f"{k}: {textrules.short(v.get('title', ''), 60)} ({v.get('status', '')})"
-                       for k, v in threads if k not in (tid, "ORCH") and v.get("status") != "done")
+                       for k, v in threads if k not in (tid, *config.ORCH_LIKE) and v.get("status") != "done")
     cut = time.time() - PAST_HOURS * 3600
     past = "\n".join(f"- {d.get('at')}: {d.get('decision')}: {textrules.short(d.get('message') or d.get('ask_user') or '', 160)} "
                      f"(why: {textrules.short(d.get('reason'), 120)})"
@@ -524,7 +524,7 @@ def on_hold(tid: str, msg: Message) -> bool:
     release lifts it)."""
     with store.lock:
         t = store.state["threads"].get(tid)
-        h = holds.hold_of(t) if t and tid != "ORCH" else None
+        h = holds.hold_of(t) if t and tid not in config.ORCH_LIKE else None
         if not t or not h:
             return False
         t.pop("deciding", None)
@@ -646,7 +646,7 @@ def decide_next(tid: str, msg: Message, summ: Summary, *, expected_revision: int
         return "asked"
     with store.lock:
         t = store.state["threads"].get(tid)
-        if not t or tid == "ORCH" or tid in _engine_busy or tid in store.procs:
+        if not t or tid in config.ORCH_LIKE or tid in _engine_busy or tid in store.procs:
             if t:
                 t.pop("deciding", None)
                 if tid not in _engine_busy:
@@ -850,7 +850,7 @@ def engine_gave_up(tid: str, t: Thread, msg: Message, why: str, info: dict[str, 
         with store.lock:
             if not current_turn(tid, t, msg, revision):
                 return "superseded"
-            waits = tid != "ORCH"
+            waits = tid not in config.ORCH_LIKE
             if waits:
                 limits.hold(tid, t, msg, "decision", str(info.get("usage_limit") or ""),
                             also=f"the Claude fallback failed too ({info['fallback_error']})" if info.get("fallback_error") else "")
@@ -2529,7 +2529,7 @@ def apply_decision(tid: str, t: Thread, msg: Message, summ: Summary, d: Decision
                       "reason": f"the reply was rejected ({proposed or 'no valid decision'} → {kind})"})
     for target, text in ([] if rejected else d.get("notify") or []):
         tt = store.state["threads"].get(target)
-        if tt and target not in (tid, "ORCH") and tt.get("driver") == "board" and not grants.missing(tt, text):
+        if tt and target not in (tid, *config.ORCH_LIKE) and tt.get("driver") == "board" and not grants.missing(tt, text):
             store.log_decision({"thread": target, "decision": "notify", "from": tid, "message": text})
             threads.enqueue(target, f"Orchestrator (from {tid}): {text}", by_orch=True, orch_kind="notify")
     return kind
@@ -2544,7 +2544,7 @@ def _may_take(tid: str, t: Thread, picked: bool = False, tidy: bool = True) -> b
     verification, the merge queue), and not already picked to be decided again (unless this is its turn: picked).
     tidy drops the mark of a review that is gone, as status.waiting_review does; without it nothing changes. Under the
     lock."""
-    if (tid == "ORCH" or t.get("driver") != "board" or t.get("status") != "need" or t.get("hold") or t.get("complete")
+    if (tid in config.ORCH_LIKE or t.get("driver") != "board" or t.get("status") != "need" or t.get("hold") or t.get("complete")
             or t.get("startWhen") or t.get("waitFor")
             or (isinstance(t.get("trunkQueue"), dict) and t["trunkQueue"].get("state") == "queued")):
         return False
@@ -2698,7 +2698,7 @@ def stale_deciding() -> list[str]:
         active_tids: set[str] | None = None
         stale = []
         for tid, t in store.state["threads"].items():
-            if (tid == "ORCH" or t.get("needs") != DECIDING_NOTE or t.get("deciding") or tid in _engine_busy or tid in _again
+            if (tid in config.ORCH_LIKE or t.get("needs") != DECIDING_NOTE or t.get("deciding") or tid in _engine_busy or tid in _again
                     or tid in store.procs or t.get("run") == "running" or t.get("limit") or t.get("needAfterSummary")
                     or t.get("waitingProbe") or t.get("waitingWinVerify") or status.waiting_review(t)):
                 continue
@@ -2776,7 +2776,7 @@ def undecided_answers() -> list[str]:
         exhausted: set[str] = set()
         for tid, t in store.state["threads"].items():
             m = last.get(tid)
-            if (tid == "ORCH" or not m or t.get("driver") != "board" or t.get("status") != "need" or t.get("complete")
+            if (tid in config.ORCH_LIKE or not m or t.get("driver") != "board" or t.get("status") != "need" or t.get("complete")
                     or t.get("deciding") or tid in _engine_busy or tid in _again or tid in store.procs or tid in going
                     or t.get("run") == "running" or t.get("kind") in ("review", "probe")):
                 continue
@@ -2869,7 +2869,7 @@ def auto_accept_due(now_s: float | None = None) -> list[str]:
                     last_answered[mtid] = m
         busy.update(p.get("thread") for p in store.state["permissions"] if p.get("state") in ("waiting", "deciding"))
         for tid, t in store.state["threads"].items():
-            if (tid == "ORCH" or t.get("kind") in ("review", "probe") or t.get("status") != "need"
+            if (tid in config.ORCH_LIKE or t.get("kind") in ("review", "probe") or t.get("status") != "need"
                     or not t.get("complete") or tid in busy or tid in store.procs or t.get("run") == "running"
                     or status.deciding(t) or tid in _engine_busy or tid in _again
                     or t.get("hold") or t.get("waitFor") or startwhen.waiting(t)
@@ -2979,7 +2979,7 @@ def mark_complete_if_ready(
     Safe to call without store.lock: acquires and releases store.lock around state mutations,
     and runs any guarded auto-accept GitHub/file verification outside store.lock.
     """
-    if not tid or tid == "ORCH":
+    if not tid or tid in config.ORCH_LIKE:
         return {"changed": False, "complete": False, "auto_accepted": False}
 
     merged_ref = pr_ref.strip().lower()
@@ -3257,7 +3257,7 @@ def _busy_for_reconcile() -> set[str]:
 def reconcile_untouchable(tid: str, t: Any, busy: set[str]) -> str:
     """Why the periodic pass leaves this thread alone ('' when it may look at it). Under the lock."""
     from . import runs
-    if tid == "ORCH" or not isinstance(t, dict):
+    if tid in config.ORCH_LIKE or not isinstance(t, dict):
         return "orchestrator"
     if t.get("status") == "done":
         return "done"
@@ -3522,7 +3522,7 @@ def reconcile_complete_threads(now_s: float | None = None, *, limit: int = 64, p
             if act:
                 plans.append(act)
                 continue
-            if (tid == "ORCH" or not isinstance(t, dict) or t.get("status") == "done"
+            if (tid in config.ORCH_LIKE or not isinstance(t, dict) or t.get("status") == "done"
                     or t.get("kind") in ("review", "probe") or t.get("complete")):
                 continue
             pr_obj = t.get("pr") if isinstance(t.get("pr"), dict) else None

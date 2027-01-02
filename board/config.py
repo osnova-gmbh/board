@@ -487,6 +487,8 @@ DEFAULT_EVENTS = {
                  "batch": "soon", "followups": "soon"},
 }
 
+SUPER_ID = "SUPER"              # Super: the owner's chat, run exactly like ORCH (board/super_agent.py)
+ORCH_LIKE = ("ORCH", SUPER_ID)  # the two chat rows the board runs in its own folder, never reviewed, held or judged
 HERE = pathlib.Path(__file__).resolve().parent.parent   # the board's own folder , above this package
 RUNNERS = _PKG_DIR / "runners"   # the scripts a run starts by path (python -I board/runners/<name>.py)
 # skills.py by path, as before it moved into board/ (standard library only, no board imports)

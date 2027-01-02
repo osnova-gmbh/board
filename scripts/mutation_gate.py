@@ -41,7 +41,7 @@ MUTATIONS = [
              "board_menu.py::NotDoneYet::test_page_offers_no_accept_on_a_closed_thread"),
     Mutation("M09 leaked fields", "board/payload.py", " if k not in THREAD_INTERNAL", "", PAGE),
     Mutation("M10 stale timestamp", "board/payload.py", 'nt["updated"] = done_last', 'pass', PAGE),
-    Mutation("M11 eager history", "board/payload.py", 'is_done = t.get("status") == "done" and tid != "ORCH"',
+    Mutation("M11 eager history", "board/payload.py", 'is_done = t.get("status") == "done" and tid not in CHAT_ROWS',
              'is_done = False', PAGE),
     Mutation("M12 unknown event", "board/orch.py", "events.EVENT_WORDS.get(str(e.get('decision', '')), str(e.get('decision') or 'event'))",
              "events.EVENT_WORDS[e['decision']]", "fuzz_invariants.py::test_flush_unknown_events"),

@@ -671,7 +671,7 @@ CLAUDE_MODEL_EFFORT = {"opus": "medium", "sonnet": "high", "haiku": "high"}
 def default_effort(tid: str, t: dict[str, Any]) -> str:
     """A run's effort when its thread names none: the Settings page's (board-settings.json "effort": "orch" for the
     orchestrator, "work" for every other thread), else high."""
-    return config.per_kind("effort", "orch" if tid == "ORCH" else "work", "high")
+    return config.per_kind("effort", "orch" if tid in config.ORCH_LIKE else "work", "high")
 
 
 def triage_size(t: dict[str, Any]) -> str:
@@ -701,7 +701,7 @@ def thread_effort(tid: str, t: dict[str, Any]) -> str:
     if own:
         return claude_effort(own)
     family = model_family(claude_route(tid, t))
-    if tid == "ORCH" or t.get("kind") in ("review", "probe") or not family:
+    if tid in config.ORCH_LIKE or t.get("kind") in ("review", "probe") or not family:
         return claude_effort(default_effort(tid, t))
     return claude_effort(config.per_kind("effort", family, CLAUDE_MODEL_EFFORT[family]))
 
@@ -782,7 +782,7 @@ def claude_route(tid: str, t: dict[str, Any], default: str = "") -> str:
     """The thread's Claude model: its own when it names one (the orchestrator's or the user's choice), else the
     board's by its triage size (the setting "models", else CLAUDE_ROUTES), else `default` (claude_default()).
     A claude-... name or OPUS_PLANS."""
-    if tid == "ORCH":
+    if tid in config.ORCH_LIKE:
         return default or claude_default()
     own = claude_spelled(config.own_model(t, engines.CLAUDE))      # never another engine's model name
     if own:
