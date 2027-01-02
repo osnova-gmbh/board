@@ -153,18 +153,17 @@ def _safe_quota_rollup() -> dict[str, Any]:
 
 def _safe_fleet_rollup() -> dict[str, Any]:
     """Registry machines merged with the live federated nodes (by name), so Super sees every board of a fleet."""
-    from ....plugins.builtin import fleet_plugin      # the fleet subsystem loads only when Super asks for it
+    from ....plugins.builtin import fleet_plugin      # reads the registry and the federation view without loading fleet code
     machines: dict[str, str] = {}
     try:
         db_path = config.STATE_FILE.with_name("board.db")
         if db_path.exists():
-            for m in fleet_plugin.provisioning().Registry(db_path).all():
-                machines[str(m.get("name"))] = str(m.get("state") or "")
+            machines.update(fleet_plugin.machine_states(db_path))
     except Exception as exc:
         print(f"super fleet registry: {type(exc).__name__}: {exc}", flush=True)
     out: dict[str, Any] = {}
     try:
-        view = fleet_plugin.federation().fleet_view()
+        view = fleet_plugin.fleet_view()
         if view.get("role") in ("master", "hybrid"):
             for n in view.get("nodes") or []:
                 machines[str(n.get("board"))] = "healthy" if n.get("healthy") else "unhealthy"

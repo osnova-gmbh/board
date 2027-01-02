@@ -1100,7 +1100,7 @@ class H(BaseHTTPRequestHandler):
         elif self.path == "/api/fleet/threads":
             # a master's nodes and their threads, read-only, from its own mirror (board/federation.py)
             from .plugins.builtin import fleet_plugin
-            self._json(200, fleet_plugin.federation().fleet_view())
+            self._json(200, fleet_plugin.fleet_view())
         elif self.path == "/api/usage":
             self._json(200, usage.summary_with_compaction())
         elif url.path == "/api/file":
