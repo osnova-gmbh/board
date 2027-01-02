@@ -86,6 +86,7 @@ class RealScript(unittest.TestCase):
         self.assertEqual(out.returncode, 0, out.stderr)
         res = json.loads(out.stdout.strip().splitlines()[-1])
         self.assertEqual(res["rc"], 0)
+        self.assertIn("stats", res["help"])
         for name in ("board", "api", *BUILTIN_SPECS):
             self.assertIn(name, res["help"])
         self.assertEqual(res["mods"], [], "help and a built-in's operation list come from static specs")
@@ -94,6 +95,7 @@ class RealScript(unittest.TestCase):
         out = run_cli(self.data, "--json", "board", "plugins")
         self.assertEqual(out.returncode, 0, out.stderr)
         listed = {p["id"]: p for p in json.loads(out.stdout)["plugins"]}
+        self.assertIn("stats", listed)
         self.assertEqual(set(listed), set(BUILTIN_SPECS))
         self.assertFalse(any(p["loaded"] for p in listed.values()))
 
@@ -131,6 +133,7 @@ class RealScript(unittest.TestCase):
         out = run_cli(self.data, "describe")
         self.assertEqual(out.returncode, 0, out.stderr)
         cat = {p["name"]: p for p in json.loads(out.stdout)["providers"]}
+        self.assertIn("stats", cat)
         self.assertEqual(set(cat), {"board", "api", *BUILTIN_SPECS})
         ops = {o["command"]: o for o in cat["storage-manager"]["operations"]}
         self.assertEqual(ops["housekeeping-run"]["params"][0]["flag"], "--job")

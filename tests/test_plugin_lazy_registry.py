@@ -53,8 +53,28 @@ class StartupImportsNothing(unittest.TestCase):
         targets = {"board.plugins.builtin." + target.split(":")[0] for _, target in BUILTIN_SPECS.values()}
         self.assertFalse(set(mods) & (targets | {"board.plugins.host", "board.plugins.registry", "board.plugins.cogit"}))
 
+    def test_viewing_storage_does_not_load_stats_or_reports(self) -> None:
+        res = _fresh_python(
+            "import json, sys\n"
+            "from board import plugins\n"
+            "ids = plugins.ensure_builtins_registered()\n"
+            "before = [m for m in sys.modules if m.startswith('board.plugins.builtin.') and m.endswith(('manager', 'report', 'stats', 'stats_plugin'))]\n"
+            "enabled = {i: plugins.REGISTRY.is_enabled(i) for i in ids}\n"
+            "loaded_before = {i: plugins.REGISTRY.is_loaded(i) for i in ids}\n"
+            "plugins.view(plugin_id='storage-manager')\n"
+            "after = sorted(m for m in sys.modules if m.startswith('board.plugins.builtin.') and m.endswith(('manager', 'report', 'stats', 'stats_plugin')))\n"
+            "print(json.dumps({'ids': ids, 'before': before, 'after': after, 'enabled': enabled,"
+            " 'loaded_before': loaded_before, 'loaded_after': {i: plugins.REGISTRY.is_loaded(i) for i in ids}}))",
+            self.data)
+        self.assertEqual(res["ids"], ["agent_runtime", "fleet", "history", "morning-pr-report", "stats", "storage-manager"])
+        self.assertEqual(res["before"], [])
+        self.assertEqual(res["loaded_before"], {"agent_runtime": False, "fleet": False, "history": False, "morning-pr-report": False, "stats": False, "storage-manager": False})
+        self.assertEqual(res["enabled"], {"agent_runtime": True, "fleet": True, "history": True, "morning-pr-report": True, "stats": True, "storage-manager": False})
+        self.assertEqual(res["after"], ["board.plugins.builtin.storage_manager"])    # only the one viewed
+        self.assertEqual(res["loaded_after"], {"agent_runtime": False, "fleet": False, "history": False, "morning-pr-report": False, "stats": False, "storage-manager": True})
+
     def test_registration_and_first_use_of_every_builtin(self) -> None:
-        self.assertTrue({"agent_runtime", "fleet", "history", "morning-pr-report", "storage-manager"} <= BUILTIN_SPECS.keys())
+        self.assertTrue({"agent_runtime", "fleet", "history", "morning-pr-report", "stats", "storage-manager"} <= BUILTIN_SPECS.keys())
         for pid, (manifest, target) in BUILTIN_SPECS.items():
             with self.subTest(plugin=pid):
                 res = _fresh_python(f"""
@@ -81,7 +101,7 @@ print(json.dumps(dict(enabled=enabled, before=before, cold=cold, identity=plugin
                 self.assertEqual(res["manifest"], manifest.id)
 
     def test_start_enabled_loads_only_enabled_plugins(self) -> None:
-        settings = {i: {"enabled": i == "storage-manager"} for i in BUILTIN_SPECS}
+        settings = {i: {"enabled": i in {"stats", "storage-manager"}} for i in BUILTIN_SPECS}
         (self.data / "board-settings.json").write_text(json.dumps({"plugins": settings}), encoding="utf-8")
         res = _fresh_python(
             "import json, sys, os\n"
@@ -93,8 +113,8 @@ print(json.dumps(dict(enabled=enabled, before=before, cold=cold, identity=plugin
             "reg.stop_all()\n"
             "print(json.dumps({'started': started, 'loaded': {i: reg.is_loaded(i) for i in reg.list_ids()}}))",
             self.data)
-        self.assertEqual(res["started"], ["storage-manager"])
-        self.assertEqual(res["loaded"], {i: i == "storage-manager" for i in BUILTIN_SPECS})
+        self.assertEqual(res["started"], ["stats", "storage-manager"])
+        self.assertEqual(res["loaded"], {i: i in {"stats", "storage-manager"} for i in BUILTIN_SPECS})
 
     def test_startup_import_time_receipt(self) -> None:
         """BENCH: ``-X importtime`` cumulative microseconds of the plugin package, median of 5 fresh interpreters."""
@@ -246,6 +266,8 @@ class SysModulesSwap(unittest.TestCase):
             "code, body = routes.ROUTER.dispatch(routes.ROUTER.match('GET', '/api/plugins'), routes.RouteRequest('GET', '/api/plugins'))\n"
             "print(json.dumps({'names': names, 'code': code, 'ids': [p['id'] for p in body['plugins']]}))",
             data)
+        self.assertIn("stats", res["names"])
+        self.assertIn("stats", res["ids"])
         self.assertEqual(res["names"], sorted(["api", "board", *BUILTIN_SPECS]))
         self.assertEqual((res["code"], res["ids"]), (200, sorted(BUILTIN_SPECS)))
 
