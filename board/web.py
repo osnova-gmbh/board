@@ -2395,6 +2395,13 @@ class H(BaseHTTPRequestHandler):
         /api/routes/<id>/report (the latest snapshot alone) and /api/routes/<id>/runs (every run kept, each with
         its stations, and the route's adaptations and KPIs)."""
         from . import routes
+        try:
+            return self._scheduled_routes_read(path)
+        except routes.RoutesFileError as e:
+            return self._json(503, {"error": str(e)})
+
+    def _scheduled_routes_read(self, path: str):
+        from . import routes
         if path == "/api/routes":
             return self._json(200, {"routes": routes.list_routes()})
         m = _ROUTE_RE.match(path)
@@ -2440,6 +2447,8 @@ class H(BaseHTTPRequestHandler):
             return self._json(404, {"error": "unknown route"})
         except FileExistsError as e:
             return self._json(409, {"error": f"a route {e} already exists"})
+        except routes.RoutesFileError as e:
+            return self._json(503, {"error": str(e)})
         except routes.RouteError as e:
             return self._json(400, {"error": str(e)})
 

@@ -1549,18 +1549,21 @@ def queue_remote(op: str, request_id: str, node: str, tid: str, payload: dict[st
     with _dispatch_lock:
         peers = {k: v for k, v in rt.cfg.peers.items() if _signed_direct(v)}
         previous = rt.repository.federation_target(rid)
+        needs_claude = op == "thread.dispatch" and _needs_claude({**payload, "cloud": True})
         if node in ("", "auto") and op == "thread.dispatch":
             node = previous
             if not node:
                 load = rt.repository.federation_load()
                 eligible = {k: v for k, v in peers.items() if load.get(k, 0) < v.max_inflight_threads
                             and rt.mirror.peer_health(k).get("last_ok_at")}
-                decision = rt.quota.select_dispatch_target(eligible, mirror=rt.mirror)
+                decision = rt.quota.select_dispatch_target(eligible, cloud_claude=needs_claude, mirror=rt.mirror)
                 candidates = [c for c in decision["candidates"] if c["eligible"]]
                 if not candidates:
                     raise PlacementError("no healthy peer with capacity")
                 node = min(candidates, key=lambda c: (c["throttle_state"] != "green", c["quota_pressure"],
                            max(c["active_runs"], load.get(c["board_id"], 0)), c["board_id"]))["board_id"]
+        elif needs_claude and not previous and _probe_failed(rt.quota.fleet_quota_digests().get(node, {})):
+            raise PlacementError("Cloud Claude unavailable: check fleet health and refresh OAuth or update the CLI")
         if node not in peers:
             raise PlacementError("a configured signed direct tailnet peer is required")
         try:
