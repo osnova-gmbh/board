@@ -26,7 +26,7 @@ from . import cloudend
 from . import federation_guard
 from . import provisioner
 from . import cycle, measurements, scorecard, statscache, threadcontrol
-from . import agents, batches, brief, cleanup, cloud, config, conv_links, decisions, discard, events, followups, grants, holds, intake, multi_orch, openwork, orch, orders, payload, peers, periods, relay, result_cards, runsettings, permissions, policy, probes, reviewgate, rounds, runs, scratch, selfupdate, startwhen, status, steer, stats, store, super_agent, tags, tailnet, taint, textrules, threads, trunk_webhooks, usage, waits
+from . import agents, batches, brief, cleanup, cloud, config, conv_links, decision_models, decisions, discard, events, followups, grants, holds, intake, multi_orch, openwork, orch, orders, payload, peers, periods, relay, result_cards, runsettings, permissions, policy, probes, reviewgate, rounds, runs, scratch, selfupdate, startwhen, status, steer, stats, store, super_agent, tags, tailnet, taint, textrules, threads, trunk_webhooks, usage, waits
 from .engines.caps import ANTIGRAVITY, CLAUDE, CODEX, FIXTURE, PI
 
 SENDER_LIMIT = 64
@@ -3672,6 +3672,12 @@ class H(BaseHTTPRequestHandler):
                     verify_dependencies()
                 if dependency_refusal:
                     return (409, self._dispatch_refused("BOARD", dependency_refusal, self._creator()))
+            # scope gate: a brief the decision model judges oversized or multi-deliverable is challenged once; the agent
+            # splits it or resubmits with confirm_bundled. Not the page's own form. Fails open; no lock held (network)
+            if not self._authed and body.get("confirm_bundled") is not True:
+                challenge = decision_models.scope_check(title, first)
+                if challenge:
+                    return (409, {"error": challenge["prompt"], **challenge})
             # the threads the orchestrator makes in one run are one batch: they share its message's id and words (the
             # plan), see each other in their prompts, and the orchestrator hears when all of them have finished
             batch = ""
