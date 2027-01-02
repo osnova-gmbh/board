@@ -122,7 +122,7 @@ def brakes(tid: str, msgs: list[Message], decs: list[dict[str, Any]], now_s: flo
     if spent > cap:
         return ("rest", f"budget: ${spent:.2f} spent in the last hour, over the ${cap:.2f} cap for one thread")
     hour = hour_decisions(decs, now_s)
-    per_hour = int(policy.limit("decisions_per_hour"))
+    per_hour = decisions_per_hour()
     if len(hour) >= per_hour:
         return ("rest", f"brake: {len(hour)} engine decisions in the last hour (limit {per_hour})")
     streak = len(streak_decisions(tid, msgs, decs))
@@ -130,6 +130,13 @@ def brakes(tid: str, msgs: list[Message], decs: list[dict[str, Any]], now_s: flo
     if streak >= in_a_row:
         return ("rest", f"brake: {streak} automatic continues in a row (limit {in_a_row})")
     return None
+
+
+def decisions_per_hour() -> int:
+    """The per-hour brake's limit as the board can hold it: whole decisions, never more than the entries of a thread
+    the board keeps (store.INDEX_KEEP, all the engine reads). A higher limit could never be reached, and the brake
+    would silently be off. Below one it is zero: the thread makes no engine decision at all."""
+    return max(0, min(int(policy.limit("decisions_per_hour")), store.INDEX_KEEP))
 
 
 def hour_decisions(decs: list[dict[str, Any]], now_s: float) -> list[dict[str, Any]]:
@@ -144,8 +151,12 @@ def free_at(reason: str, decs: list[dict[str, Any]], now_s: float) -> float:
         return now_s + config.BUDGET_REST_SECS
     if is_continue_brake(reason):
         return now_s + config.STREAK_REST_SECS
+    per_hour = decisions_per_hour()
+    if per_hour < 1:
+        # no decision may ever fit in the hour: nothing leaving it frees the thread, so it is looked at again like
+        # the spend cap, not re-decided (and rested again) every minute
+        return now_s + config.BUDGET_REST_SECS
     hour = sorted(store.ts(d.get("at")) for d in hour_decisions(decs, now_s))
-    per_hour = max(1, int(policy.limit("decisions_per_hour")))
     if len(hour) >= per_hour:
         # the oldest decisions that have to leave the hour before one more fits under the limit
         return max(now_s + 60, hour[len(hour) - per_hour] + 3600 + 30)

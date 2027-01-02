@@ -178,3 +178,83 @@ class Brakes(StateCase):
         self.assertIsNone(self.brakes.brakes("T1", self.store.state["messages"], self.decisions(), time.time()))
 
 
+
+
+class DecisionsPerHourLimits(StateCase):
+    """The per-hour brake counts exactly what the policy says, at its edges too."""
+
+    def setUp(self):
+        super().setUp()
+        self.policy = importlib.import_module('board.policy')
+        self._forced = self.policy.FORCED
+        self.addCleanup(setattr, self.policy, 'FORCED', self._forced)
+
+    def limit(self, n):
+        # the streak brake is set out of reach: these tests are about the per-hour brake alone
+        self.policy.FORCED = {"preset": "strict", "limits": {"decisions_per_hour": n, "continues_without_you": 10 ** 6}}
+        self.assertEqual(self.policy.limit("decisions_per_hour"), n)
+
+    def hit(self):
+        return self.brakes.brakes("T1", self.store.state["messages"], self.decisions(), time.time())
+
+    def test_one_under_the_limit_goes_on_and_the_limit_itself_rests(self):
+        self.limit(12)
+        for i in range(11):
+            self.log(decision="continue", ago=100 + i)
+        self.assertIsNone(self.hit())
+        self.log(decision="review", ago=50)
+        self.assertEqual(self.hit(), ("rest", "brake: 12 engine decisions in the last hour (limit 12)"))
+
+    def test_only_engine_decisions_count_not_the_boards_rests_or_brakes(self):
+        self.limit(12)
+        for i in range(11):
+            self.log(decision="continue", ago=100 + i)
+        for i in range(30):                          # the board's own entries, however many, never fill the hour
+            self.log(decision="rest", rest="brake", ago=200 + i)
+            self.log(decision="continue", brake=True, ago=300 + i)
+            self.log(decision="super-action", ago=400 + i)
+        self.log(decision="approve", ago=4000)       # a legacy kind counts, but only inside the hour
+        self.assertEqual(len(self.brakes.hour_decisions(self.decisions(), time.time())), 11)
+        self.assertIsNone(self.hit())
+        self.log(decision="escalate", ago=20)        # a legacy engine kind inside the hour counts
+        self.assertEqual(self.hit()[0], "rest")
+
+    def test_another_threads_decisions_never_fill_this_threads_hour(self):
+        self.limit(12)
+        for i in range(40):
+            self.log(tid="T2", decision="continue", ago=100 + i)
+        self.assertIsNone(self.hit())
+
+    def test_a_limit_of_zero_rests_without_waking_every_minute(self):
+        # zero engine decisions an hour: the thread rests; it is looked at again like the spend cap, not re-decided
+        # (and rested again) every 60 seconds with nothing in the hour that could ever leave it
+        self.limit(0)
+        hit = self.hit()
+        self.assertEqual(hit[0], "rest")
+        self.assertIn("limit 0", hit[1])
+        wait = self.brakes.free_at(hit[1], self.decisions(), time.time()) - time.time()
+        self.assertAlmostEqual(wait, self.config.BUDGET_REST_SECS, delta=5)
+
+    def test_a_fractional_limit_under_one_behaves_like_zero_in_both_places(self):
+        self.limit(0.5)
+        hit = self.hit()
+        self.assertEqual(hit[0], "rest")
+        wait = self.brakes.free_at(hit[1], self.decisions(), time.time()) - time.time()
+        self.assertAlmostEqual(wait, self.config.BUDGET_REST_SECS, delta=5)
+
+    def test_a_limit_above_what_the_board_keeps_still_brakes(self):
+        # the engine reads at most store.INDEX_KEEP of a thread's entries: a higher limit could never be reached, and
+        # the brake would silently be off; it holds at the most the board can count instead
+        keep = self.store.INDEX_KEEP
+        self.limit(keep * 3)
+        with self.store.DECISIONS_LOG.open('a', encoding='utf-8') as stream:
+            for i in range(keep):
+                stream.write(json.dumps({'thread': 'T1', 'at': stamp(100 + i % 3000), 'decision': 'continue'}) + '\n')
+        decs = self.store.recent_decisions("T1", n=400)
+        self.assertEqual(len(decs), keep)
+        hit = self.brakes.brakes("T1", self.store.state["messages"], decs, time.time())
+        self.assertEqual(hit[0], "rest")
+        self.assertIn(f"limit {keep}", hit[1])
+        free = self.brakes.free_at(hit[1], decs, time.time()) - time.time()
+        self.assertGreater(free, 60)
+        self.assertLessEqual(free, 3600 + 30)
