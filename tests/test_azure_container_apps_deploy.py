@@ -1,5 +1,6 @@
 """The Azure Container Apps OpenTofu package: HCL structure, scripts and the absence of secrets, without an Azure account."""
 import http.client
+import json
 import os
 import re
 import shutil
@@ -77,14 +78,38 @@ def test_no_relay_forwards_outside_traffic_to_the_loopback_listener():
     board = _container("board")
     assert re.search(r'name\s+= "BOARD_BIND_HOST"\s+value = local\.bind_host', board)
     assert re.search(r'name\s+= "BOARD_MOBILE_BEARER_TOKEN"\s+secret_name = "mobile-bearer"', board)
-    assert 'var.ingress_mode != "external" || var.mobile_bearer_secret_id != ""' in TF["variables.tf"]
+    assert 'var.ingress_mode != "external" || can(regex("^https://${lower(var.key_vault_name)}[.]vault[.]azure[.]net/secrets/' in TF["variables.tf"]
 
 
 def test_data_volume_is_an_azure_files_share_at_data():
-    assert 'storage_type = "AzureFile"' in ALL
+    assert 'storage_type  = "AzureFile"' in ALL
     assert 'path = "/data"' in ALL
     assert re.search(r'name\s+= "BOARD_DATA"\s+value = "/data"', ALL)
     assert 'access_mode                  = "ReadWrite"' in ALL
+
+
+def test_the_share_is_mounted_for_the_rootless_image_user():
+    dockerfile = (ROOT / "Dockerfile").read_text(encoding="utf-8")
+    uid = re.search(r"useradd [^\n]*--uid (\d+)[^\n]* board", dockerfile).group(1)
+    assert re.search(r"(?m)^USER board$", dockerfile)
+    assert f"board_uid = {uid}" in TF["main.tf"]       # the image's user owns the share; nobody else may read it
+    assert 'mount_options = "uid=${local.board_uid},dir_mode=0700,file_mode=0600"' in TF["main.tf"]
+
+
+def test_versions_match_what_the_configuration_needs():
+    # validations that refer to other variables (ingress_mode) fail to parse before OpenTofu 1.9
+    assert re.search(r"var\.ingress_mode != \"tailscale\" \|\|", TF["variables.tf"])
+    assert 'required_version = ">= 1.9.0"' in TF["versions.tf"]
+    assert 'version = "~> 4.55"' in TF["versions.tf"]
+
+
+def test_federation_node_wiring_stays_on_the_tailnet():
+    board, tail = _container("board"), TF["main.tf"].split('name    = "tailscale"', 1)[1]
+    assert "federation_port = 7822" in TF["main.tf"]
+    assert 'BOARD_REMOTE_HOST = "127.0.0.1"' in board and "BOARD_REMOTE_PORT = tostring(local.federation_port)" in board
+    assert "tailscale serve --bg --https=8443 http://127.0.0.1:$FEDERATION_PORT" in tail
+    assert "sleep 20" not in tail                     # serve is retried until tailscaled answers, not after a guess
+    assert '!var.federation_node || var.ingress_mode == "tailscale"' in TF["variables.tf"]
 
 
 def test_managed_identity_reads_key_vault():
@@ -159,7 +184,7 @@ def test_tofu_fmt_and_validate_when_the_cli_is_present():
         assert done.returncode == 0, done.stdout + done.stderr
         shutil.copytree(PKG / "tests", Path(tmp) / "tests")    # both ingress modes, planned against a mocked provider
         done = subprocess.run([tofu, "test", "-no-color"], cwd=tmp, capture_output=True, text=True, timeout=300)
-        assert done.returncode == 0 and "4 passed, 0 failed" in done.stdout, done.stdout + done.stderr
+        assert done.returncode == 0 and "16 passed, 0 failed" in done.stdout, done.stdout + done.stderr
 
 
 def _free_port():
@@ -198,7 +223,8 @@ def _start_board(bind_host, **extra):
     port = _free_port()
     env = {k: v for k, v in os.environ.items() if not k.startswith("BOARD_")}
     env.update(BOARD_PORT=str(port), BOARD_BIND_HOST=bind_host, BOARD_DATA_DIR=data, BOARD_NO_BROWSER="1",
-               BOARD_SELF_UPDATE="0", BOARD_DOTENV="0", BOARD_CLEANUP="0", **extra)
+               BOARD_SELF_UPDATE="0", BOARD_DOTENV="0", BOARD_CLEANUP="0")
+    env.update(extra)                                    # a caller's own data folder or federation settings win
     proc = subprocess.Popen([sys.executable, "-I", "server.py"], cwd=ROOT, env=env, stdin=subprocess.DEVNULL,
                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     _wait_for(port, proc)
@@ -320,3 +346,76 @@ def test_a_loopback_relay_would_hand_the_owner_cookie_to_a_forged_host_so_extern
         assert _get(port, "/healthz", host=outside) == 200      # the container probe needs no credentials
     finally:
         _stop(proc, data)
+
+
+def _signed_health(port, header):
+    conn = http.client.HTTPConnection("127.0.0.1", port, timeout=10)
+    try:
+        conn.request("GET", "/remote/v1/health", headers={"X-Board-Federation": header} if header else {})
+        answer = conn.getresponse()
+        return answer.status, json.loads(answer.read() or b"{}")
+    finally:
+        conn.close()
+
+
+def _listening(port):
+    with socket.socket() as sock:
+        return sock.connect_ex(("127.0.0.1", port)) == 0
+
+
+def _node_data(federation):
+    """A data folder as a first start in the container leaves it, with the owner's federation section."""
+    data = Path(tempfile.mkdtemp(prefix="board-aca-node-"))
+    settings = json.loads((ROOT / "board-settings.example.json").read_text(encoding="utf-8"))
+    settings["federation"] = federation
+    (data / "board-settings.json").write_text(json.dumps(settings), encoding="utf-8")
+    return data
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="the container is linux")
+def test_the_master_reaches_a_node_through_the_listener_main_tf_configures():
+    from board.federation_crypto import generate_keypair, sign_request
+    master_kid, master_key, master_pub = generate_keypair(issuer="main")
+    _, node_key, _ = generate_keypair(issuer="board-4")
+    data = _node_data({"mode": "node", "board_id": "board-4", "trusted_keys": [
+        {"key_id": master_kid, "issuer_board": "main", "public_key_b64": master_pub, "role": "master"}]})
+    (data / "runtime").mkdir()
+    (data / "runtime" / "federation-keys.json").write_text(json.dumps({"node_private_key_b64": node_key}), encoding="utf-8")
+    fed_port = _free_port()                                          # main.tf: 7822; any free port here
+    proc, _port, tmp = _start_board("127.0.0.1", BOARD_DATA_DIR=str(data), BOARD_REMOTE_HOST="127.0.0.1",
+                                    BOARD_REMOTE_PORT=str(fed_port))
+    try:
+        for _ in range(150):
+            if _listening(fed_port):
+                break
+            time.sleep(0.2)
+        sign = lambda key, kid, board: sign_request(key, kid, board, "GET", "/remote/v1/health", b"")
+        status, body = _signed_health(fed_port, sign(master_key, master_kid, "board-4"))
+        assert status == 200 and body["board_id"] == "board-4" and body["receipt_signature"].startswith("v3.board-4.")
+        assert _signed_health(fed_port, "")[0] == 401
+        other_kid, other_key, _ = generate_keypair(issuer="main")
+        assert _signed_health(fed_port, sign(other_key, other_kid, "board-4"))[0] == 401
+        assert _signed_health(fed_port, sign(master_key, master_kid, "board-9"))[0] == 401
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as probe:   # loopback only: not on the replica's address
+            probe.connect(("192.0.2.1", 9))
+            outside = probe.getsockname()[0]
+        if not outside.startswith("127."):
+            with socket.socket() as sock:
+                assert sock.connect_ex((outside, fed_port)) != 0
+    finally:
+        _stop(proc, tmp)
+        shutil.rmtree(data, ignore_errors=True)
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="the container is linux")
+def test_federation_stays_off_until_the_settings_say_node_whatever_the_environment_says():
+    data = _node_data({"mode": "off", "enabled": False})             # the example settings a first start copies
+    fed_port = _free_port()
+    proc, _port, tmp = _start_board("127.0.0.1", BOARD_DATA_DIR=str(data), BOARD_FEDERATION_ENABLED="1",
+                                    BOARD_FEDERATION_ROLE="node", BOARD_REMOTE_PORT=str(fed_port))
+    try:
+        time.sleep(2)
+        assert not _listening(fed_port)
+    finally:
+        _stop(proc, tmp)
+        shutil.rmtree(data, ignore_errors=True)

@@ -3,15 +3,19 @@
 
 locals {
   tailscale = var.ingress_mode == "tailscale"
-  vault     = var.key_vault_name != ""
-  mobile    = var.mobile_bearer_secret_id != ""
   # tailscale: only the local `tailscale serve` talks to the board, so it listens on loopback. external: the platform's
   # ingress connects from another address, so the board listens on every interface and, because that peer is not
   # loopback, asks it for the mobile credentials (board/mobile_auth.py). Never forward outside traffic to 127.0.0.1:
   # the board trusts a loopback caller with a local Host header and hands it the owner's sign-in cookie.
   bind_host = local.tailscale ? "127.0.0.1" : "0.0.0.0"
-  suffix    = substr(md5("${data.azurerm_resource_group.this.id}/${var.name_prefix}"), 0, 10)
-  storage   = "${var.name_prefix}${local.suffix}"
+  # The board image's user (Dockerfile: useradd --uid 10001): the share is mounted as that user, so the rootless
+  # board can write its data folder, and nobody else in the replica can read it.
+  board_uid = 10001
+  # The node's signed federation listener (board/federation_http.py) on loopback; tailscale serve publishes it on the
+  # tailnet's HTTPS port 8443 for the Master. Only when federation_node is set.
+  federation_port = 7822
+  suffix          = substr(md5("${data.azurerm_resource_group.this.id}/${var.name_prefix}"), 0, 10)
+  storage         = "${var.name_prefix}${local.suffix}"
 }
 
 data "azurerm_resource_group" "this" {
@@ -19,7 +23,6 @@ data "azurerm_resource_group" "this" {
 }
 
 data "azurerm_key_vault" "this" {
-  count               = local.vault ? 1 : 0
   name                = var.key_vault_name
   resource_group_name = var.resource_group_name
 }
@@ -31,8 +34,7 @@ resource "azurerm_user_assigned_identity" "board" {
 }
 
 resource "azurerm_role_assignment" "vault_secrets" {
-  count                = local.vault ? 1 : 0
-  scope                = data.azurerm_key_vault.this[0].id
+  scope                = data.azurerm_key_vault.this.id
   role_definition_name = "Key Vault Secrets User"
   principal_id         = azurerm_user_assigned_identity.board.principal_id
 }
@@ -99,7 +101,7 @@ resource "azurerm_container_app" "board" {
   }
 
   dynamic "secret" {
-    for_each = local.mobile ? [1] : []
+    for_each = local.tailscale ? [] : [1]
     content {
       name                = "mobile-bearer"
       key_vault_secret_id = var.mobile_bearer_secret_id
@@ -127,9 +129,10 @@ resource "azurerm_container_app" "board" {
     max_replicas = 1
 
     volume {
-      name         = "data"
-      storage_type = "AzureFile"
-      storage_name = azurerm_container_app_environment_storage.data.name
+      name          = "data"
+      storage_type  = "AzureFile"
+      storage_name  = azurerm_container_app_environment_storage.data.name
+      mount_options = "uid=${local.board_uid},dir_mode=0700,file_mode=0600"
     }
 
     container {
@@ -156,18 +159,32 @@ resource "azurerm_container_app" "board" {
       }
       env {
         name  = "BOARD_TAILNET_HOST"
-        value = var.tailnet_host
+        value = local.tailscale ? var.tailnet_host : ""
       }
       env {
         name  = "BOARD_TAILNET_USERS"
-        value = var.tailnet_users
+        value = local.tailscale ? var.tailnet_users : ""
       }
 
       dynamic "env" {
-        for_each = local.mobile ? [1] : []
+        for_each = local.tailscale ? [] : [1]
         content {
           name        = "BOARD_MOBILE_BEARER_TOKEN"
           secret_name = "mobile-bearer"
+        }
+      }
+
+      # Federation stays off until the owner switches the Settings sheet to "node" (board-settings.json in /data,
+      # federation.mode), because the first start copies the example settings with mode "off", which wins over
+      # BOARD_FEDERATION_ENABLED. These only say where the node's listener goes once it is on.
+      dynamic "env" {
+        for_each = var.federation_node ? {
+          BOARD_REMOTE_HOST = "127.0.0.1"
+          BOARD_REMOTE_PORT = tostring(local.federation_port)
+        } : {}
+        content {
+          name  = env.key
+          value = env.value
         }
       }
 
@@ -218,9 +235,39 @@ resource "azurerm_container_app" "board" {
         name    = "tailscale"
         image   = var.tailscale_image
         command = ["/bin/sh", "-c"]
-        args    = ["containerboot & sleep 20; tailscale serve --bg http://127.0.0.1:7820; wait"]
-        cpu     = 0.25
-        memory  = "0.5Gi"
+        # Serve once tailscaled answers (no fixed sleep); exit when containerboot does, so the platform restarts it.
+        args = [<<-SH
+          containerboot &
+          pid=$!
+          trap 'kill "$pid"' TERM INT
+          until tailscale serve --bg http://127.0.0.1:7820; do
+            kill -0 "$pid" || exit 1
+            sleep 2
+          done
+          if [ "$SERVE_FEDERATION" = true ]; then
+            until tailscale serve --bg --https=8443 http://127.0.0.1:$FEDERATION_PORT; do
+              kill -0 "$pid" || exit 1
+              sleep 2
+            done
+          fi
+          wait "$pid"
+        SH
+        ]
+        cpu    = 0.25
+        memory = "0.5Gi"
+
+        env {
+          name  = "TS_HOSTNAME"
+          value = split(".", var.tailnet_host)[0]
+        }
+        env {
+          name  = "SERVE_FEDERATION"
+          value = tostring(var.federation_node)
+        }
+        env {
+          name  = "FEDERATION_PORT"
+          value = tostring(local.federation_port)
+        }
 
         env {
           name        = "TS_AUTHKEY"
