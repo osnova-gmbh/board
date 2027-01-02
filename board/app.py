@@ -317,13 +317,21 @@ def sync_watchdog_runs() -> bool:
 _active_claim: list[tuple[Server, IO[str]]] = []
 
 
+def _stop_drain_seconds() -> float:
+    # Reserve time for plugins and the exit flush even with the default ten-second stop window.
+    try:
+        seconds = float(os.environ.get("BOARD_STOP_DRAIN_S", "7"))
+    except ValueError:
+        return 7.0
+    return seconds if 0 <= seconds <= threading.TIMEOUT_MAX else 7.0
+
+
 def _terminate(_signum, _frame) -> None:
     """SIGTERM (update-board.sh, a service stop, kill): leave through the normal exit, so the state is written once more
     (store._shutdown_flush runs at exit) instead of the process vanishing mid-write."""
-    # Leave five seconds of the container stop window for plugins and the exit flush.
     signal.signal(signal.SIGTERM, signal.SIG_IGN)
     if _active_claim:
-        _active_claim[0][0].drain(25)
+        _active_claim[0][0].drain(_stop_drain_seconds())
     try:
         plugins.stop_all()
     except Exception as ex:      # a plugin that fails to stop must not keep the board from leaving

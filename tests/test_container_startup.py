@@ -91,7 +91,10 @@ class ContainerFiles(unittest.TestCase):
         self.assertIn("no-new-privileges", text)
         service = yaml.safe_load(text)["services"]["board"]
         self.assertNotIn("init", service)
+        self.assertEqual(service["stop_grace_period"], "30s")
+        self.assertEqual(service["environment"]["BOARD_STOP_DRAIN_S"], "25")
         image = (ROOT / "Dockerfile").read_text(encoding="utf-8")
+        self.assertIn("docker run --stop-timeout 30", image)
         command = json.loads(image.split("HEALTHCHECK ", 1)[1].split("CMD ", 1)[1].splitlines()[0])
         self.assertEqual(service["healthcheck"]["test"], ["CMD", *command])
 
@@ -103,7 +106,7 @@ class ContainerFiles(unittest.TestCase):
 
 @unittest.skipUnless(POSIX, "the container is linux; SIGTERM has no Windows equivalent")
 class ContainerStartup(unittest.TestCase):
-    def start(self, data=None, **extra):
+    def start(self, data=None, *, entry=None, **extra):
         if data is None:
             data = Path(tempfile.mkdtemp(prefix="board-container-"))
             self.addCleanup(lambda: __import__("shutil").rmtree(data, ignore_errors=True))
@@ -112,8 +115,9 @@ class ContainerStartup(unittest.TestCase):
         env.update(BOARD_PORT=str(port), BOARD_NO_BROWSER="1",
                    BOARD_SELF_UPDATE="0", BOARD_DOTENV="0", BOARD_CLEANUP="0", BOARD_BIND_HOST="0.0.0.0",  # noqa: S104
                    BOARD_MOBILE_BEARER_TOKEN="t" * 32)
-        env.update(extra or {"BOARD_DATA_DIR": str(data)})
-        proc = subprocess.Popen([sys.executable, "-I", "server.py"], cwd=ROOT, env=env, stdin=subprocess.DEVNULL,
+        env["BOARD_DATA_DIR"] = str(data)
+        env.update(extra)
+        proc = subprocess.Popen([sys.executable, "-I", *(entry or ["server.py"])], cwd=ROOT, env=env, stdin=subprocess.DEVNULL,
                                 stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
         self.addCleanup(lambda: proc.poll() is None and proc.kill())
         deadline = time.time() + 90
@@ -162,6 +166,56 @@ class ContainerStartup(unittest.TestCase):
                 self.assertEqual(response.status, 200)
             proc.terminate()
             self.assertEqual(proc.wait(timeout=5), 0)
+
+    def test_sigterm_bounds_a_stalled_request_and_flushes_state(self):
+        # Seed an unscheduled change only after main unwinds, so only the exit flush can persist it.
+        entry = """
+import sys
+sys.path.insert(0, ".")
+from board import app, store
+try:
+    app.main()
+finally:
+    with store.lock:
+        next(iter(store.state["threads"].values()))["title"] = "exit flush marker"
+"""
+        proc, port, data, _ = self.start(entry=["-c", entry], BOARD_STOP_DRAIN_S="1")
+        with socket.create_connection(("127.0.0.1", port), timeout=5) as stuck:
+            stuck.sendall(b"POST /webhooks/trunk HTTP/1.0\r\nContent-Length: 2\r\n\r\n{")
+            with OPEN(f"http://127.0.0.1:{port}/healthz", timeout=5) as response:
+                self.assertEqual(response.status, 200)
+            started = time.monotonic()
+            proc.terminate()
+            self.assertEqual(proc.wait(timeout=4), 0)
+            self.assertGreaterEqual(time.monotonic() - started, 0.9)
+        with closing(sqlite3.connect(data / "board.db")) as db:
+            titles = [json.loads(row[0]).get("title") for row in db.execute("SELECT body_json FROM threads")]
+        self.assertIn("exit flush marker", titles)
+
+    def test_sigterm_refuses_a_late_request_on_an_already_connected_socket(self):
+        proc, port, _, _ = self.start()
+        with socket.create_connection(("127.0.0.1", port), timeout=5) as active, \
+                socket.create_connection(("127.0.0.1", port), timeout=5) as late:
+            active.sendall(b"POST /webhooks/trunk HTTP/1.0\r\nContent-Length: 2\r\n\r\n{")
+            with OPEN(f"http://127.0.0.1:{port}/healthz", timeout=5) as response:
+                self.assertEqual(response.status, 200)
+            proc.terminate()
+            deadline = time.monotonic() + 3
+            while time.monotonic() < deadline:
+                try:
+                    with socket.create_connection(("127.0.0.1", port), timeout=1):
+                        time.sleep(0.02)
+                except (ConnectionRefusedError, ConnectionResetError):
+                    break
+            else:
+                self.fail("listener stayed open")
+            late.sendall(b"GET /healthz HTTP/1.0\r\n\r\n")
+            with late.makefile("rb") as stream:
+                self.assertIn(b" 503 ", stream.readline())
+                self.assertIn(b"Connection: close\r\n", stream.read())
+            active.sendall(b"}")
+            self.assertIn(b" 401 ", active.recv(1024))
+        self.assertEqual(proc.wait(timeout=5), 0)
 
     def test_sigterm_finishes_an_accepted_request_before_exit(self):
         proc, port, _, _ = self.start()

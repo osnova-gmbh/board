@@ -1,7 +1,7 @@
 # syntax=docker/dockerfile:1
 # The board as a rootless container: no systemd, no root. Runs the same on Docker, Podman, a VPS and Azure Container Apps.
 #   docker build -t board .
-#   docker run -p 7820:7820 -v board-data:/data -e BOARD_MOBILE_BEARER_TOKEN=... board
+#   docker run --stop-timeout 30 -p 7820:7820 -v board-data:/data -e BOARD_MOBILE_BEARER_TOKEN=... board
 
 FROM python:3.12-slim AS build
 ENV PIP_DISABLE_PIP_VERSION_CHECK=1 PIP_NO_CACHE_DIR=1

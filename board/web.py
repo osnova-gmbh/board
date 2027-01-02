@@ -481,7 +481,9 @@ class H(BaseHTTPRequestHandler):
     def parse_request(self):
         # The request line has arrived. Idle connections must not consume the stop grace period.
         if hasattr(self.server, "track_request") and not self.server.track_request(self.connection):
+            # Headers are not parsed yet. Reply without blocking on a partial header or body.
             self.close_connection = True
+            self.wfile.write(b"HTTP/1.1 503 Service Unavailable\r\nConnection: close\r\nContent-Length: 0\r\n\r\n")
             return False
         return super().parse_request()
 

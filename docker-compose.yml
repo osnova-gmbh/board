@@ -8,6 +8,7 @@ services:
     ports:
       - "${BOARD_PUBLISH:-127.0.0.1:7820}:7820"
     environment:
+      BOARD_STOP_DRAIN_S: "25"
       BOARD_MOBILE_BEARER_TOKEN: ${BOARD_MOBILE_BEARER_TOKEN:?set BOARD_MOBILE_BEARER_TOKEN}
     volumes:
       - board-data:/data
