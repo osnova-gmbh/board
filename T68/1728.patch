@@ -716,7 +716,7 @@ index d2be55b1..cea01208 100644
 +    monkeypatch.setattr(shutil, "which", _which({"az.cmd": "SHOULD-NOT-USE"}))
      assert fs.KeyVaultSource("kv-test").az == ["az"]
 diff --git a/tests/test_layers.py b/tests/test_layers.py
-index f85c069e..f894f811 100644
+index a6c58318..ddc88e28 100644
 --- a/tests/test_layers.py
 +++ b/tests/test_layers.py
 @@ -18,7 +18,7 @@ HERE = pathlib.Path(__file__).resolve().parent.parent
@@ -731,7 +731,7 @@ index f85c069e..f894f811 100644
 @@ -229,8 +229,8 @@ class Layers(unittest.TestCase):
  
  
- SECURITY_MODULES = ("actor", "capabilities", "drivers", "keyhole", "peers", "relay", "tailnet")
+ SECURITY_MODULES = ("actor", "capabilities", "drivers", "keyhole", "mobile_auth", "peers", "relay", "tailnet")
 -FLEET_MODULES = ("federation", "federation_crypto", "federation_http", "federation_transport", "fleet", "fleet_autoscale",
 -                 "fleet_lifecycle")
 +FLEET_MODULES = ("federation", "federation_crypto", "federation_guard", "federation_http", "federation_transport",

@@ -873,7 +873,7 @@ index a79f6af9..00000000
 -    supervisor.tick(now_ms=15_000)
 -    assert [json.loads(c.payload_json)["action"] for c in outbox.list_commands(db)] == ["restart_component", "escalate_to_owner"]
 diff --git a/tests/test_layers.py b/tests/test_layers.py
-index f85c069e..d3c4cc59 100644
+index a6c58318..affd7bb7 100644
 --- a/tests/test_layers.py
 +++ b/tests/test_layers.py
 @@ -18,7 +18,7 @@ HERE = pathlib.Path(__file__).resolve().parent.parent

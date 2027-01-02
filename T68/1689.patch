@@ -11387,7 +11387,7 @@ index 586c4864..6d8ac93a 100644
  
  
 diff --git a/tests/test_layers.py b/tests/test_layers.py
-index f85c069e..0e2228ec 100644
+index a6c58318..b8aec799 100644
 --- a/tests/test_layers.py
 +++ b/tests/test_layers.py
 @@ -6,6 +6,9 @@ is not in LAYER fails the test, so a new module has to choose its layer.

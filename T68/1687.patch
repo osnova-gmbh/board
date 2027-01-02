@@ -14755,7 +14755,7 @@ index 391a76b7..d539eb7e 100644
  
      def test_cloud_receipt_helpers_work_standalone(self):
 diff --git a/tests/test_layers.py b/tests/test_layers.py
-index f85c069e..a63e14c9 100644
+index a6c58318..9ebde237 100644
 --- a/tests/test_layers.py
 +++ b/tests/test_layers.py
 @@ -22,7 +22,7 @@ LAYER = {
