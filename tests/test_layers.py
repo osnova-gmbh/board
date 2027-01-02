@@ -157,7 +157,7 @@ class Layers(unittest.TestCase):
         expected = {"__init__", "cli", "cogit", "event_bus", "host", "registry", "routes"}
         self.assertEqual({p.stem for p in pkg.glob("*.py")}, expected, "register new board/plugins modules here")
         self.assertEqual({p.stem for p in (pkg / "builtin").glob("*.py")},
-                         {"__init__", "agent_runtime_plugin", "fleet", "fleet_plugin", "history", "manifests", "morning_report", "stats", "stats_plugin", "storage_manager"})
+                         {"__init__", "agent_runtime_plugin", "experiments", "fleet", "fleet_plugin", "history", "manifests", "morning_report", "stats", "stats_plugin", "storage_manager"})
         # The package root imports nothing at runtime: every host name resolves on first use.
         self.assertEqual(module_imports(pkg / "__init__.py"), set())
         for light in ("event_bus", "routes"):
