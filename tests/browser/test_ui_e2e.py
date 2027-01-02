@@ -1341,6 +1341,7 @@ def theme_open_stats(page):
     loaded.value.finished()
     expect(page.locator("#dash")).to_be_visible()
     expect(page.locator("#dash-body")).not_to_have_attribute("aria-busy", "true")
+    stats_tab(page, "overview")         # the stats reopen on the tab last used; the summary cards sit on overview
     cards = page.locator(".sc-grid > details")
     expect(cards).to_have_count(4)
     for card in cards.all():
@@ -1615,11 +1616,12 @@ def test_theme_surfaces_and_persistence(tmp_path, tmp_path_factory, width, heigh
             page.locator(".sc").evaluate("el=>el.scrollIntoView({block:'start',behavior:'instant'})")
             shot("stats")
             contrast(".sc-grid>details,.sc-grid strong,.sc-grid small,.sc summary,.sc p,.sc label")
+            stats_tab(page, "performance")      # the run breakdown and its chart live on the performance tab
             if page.locator(".sc-runs").get_attribute("open") is None:
                 page.locator('[data-evidence="runs"] > summary').click()
             expect(page.locator(".st-row")).to_be_visible()
             contrast(".st-label,.st-val,.st-sub,.dash-chip,.dash-note")
-            page.locator(".dash-svg").scroll_into_view_if_needed()
+            page.locator(".dash-svg:not(.pf-svg)").scroll_into_view_if_needed()   # the runs chart (the performance tab has its own)
             if theme == "dark" and width == 390:
                 # Dense comparisons must scroll in their own region, not squeeze labels into one-letter columns.
                 assert page.locator(".cmp-tab").first.bounding_box()["width"] >= 800

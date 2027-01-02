@@ -13,12 +13,14 @@ import hmac
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import socket
+import sqlite3
 import sys
 import threading
 import time
 from typing import Any
 from urllib.parse import parse_qs, unquote, urlsplit
 
+from .federation_transport import MasterLease
 from . import (
     agents,
     cleanup,
@@ -154,6 +156,7 @@ class RemoteFederationServer(ThreadingHTTPServer):
         board_id: str,
         repository: db.SqliteBoardStore,
         key_store: FederationKeyStore,
+        lease: MasterLease | None = None,
         quota_manager: QuotaDigestManager | None = None,
         node_private_key_b64: str = "",
         gateway_auth_token: str = "",
@@ -168,6 +171,7 @@ class RemoteFederationServer(ThreadingHTTPServer):
     ) -> None:
         self.board_id = board_id
         self.metrics_provider = metrics_provider
+        self.lease = lease
         self.repository = repository
         self.key_store = key_store
         self.quota_manager = quota_manager
@@ -177,7 +181,7 @@ class RemoteFederationServer(ThreadingHTTPServer):
         self.max_concurrent = max(1, int(max_concurrent))
         self.request_timeout_s = max(0.2, float(request_timeout_s))
         self._conn_slots = threading.BoundedSemaphore(self.max_concurrent)
-        self.replay_cache = ReplayCache()
+        self.replay_cache = ReplayCache(repository)
         self.started_at = time.time() if enforce_start_time else None
         self.mutation_hook = mutation_hook
         self.cancel_lock = threading.Lock()
@@ -345,6 +349,14 @@ class RemoteFederationHandler(BaseHTTPRequestHandler):
             return 400, {"error": f"unsupported remote operation: {op}"}, False
         if key.role not in allowed_for_op:
             return 403, {"error": f"role {key.role!r} is not permitted for operation {op!r}"}, False
+
+        if self.server.lease:
+            try:
+                owner, epoch = self.server.lease.current()
+            except sqlite3.Error:
+                return 503, {"error": "lease unavailable"}, False
+            if not owner or key.key_id != owner or cmd.get("leader_epoch") != epoch:
+                return 503, {"error": "stale leader"}, False
 
         if op == "thread.cancel":
             if self.server.mutation_hook is None:
@@ -1032,6 +1044,7 @@ def start_server(
     board_id: str,
     repository: db.SqliteBoardStore,
     key_store: FederationKeyStore,
+    lease: MasterLease | None = None,
     quota_manager: QuotaDigestManager | None = None,
     node_private_key_b64: str = "",
     gateway_auth_token: str = "",
@@ -1050,6 +1063,7 @@ def start_server(
         board_id=board_id,
         repository=repository,
         key_store=key_store,
+        lease=lease,
         quota_manager=quota_manager,
         node_private_key_b64=node_private_key_b64,
         gateway_auth_token=gateway_auth_token,
