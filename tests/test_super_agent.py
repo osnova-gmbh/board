@@ -165,6 +165,8 @@ print(json.dumps({'event': 'result', 'result': {'response': json.dumps(reply)}})
         report = stats.report("week", data=data, now=time.time() + 1)["now"]
         self.assertEqual(report["openEscalations"], 3)
         self.assertGreater(report["decisionsPerHour"], 0)
+        self.assertEqual(report["decisionsBySource"]["super"]["count"], 3)
+        self.assertGreater(report["decisionsBySource"]["super"]["perHour"], 0)
 
     def test_shadow_mode_logs_counterfactuals_filters_noise_and_does_not_mutate(self):
         self.assertEqual(super_agent.get_mode(), "shadow")
