@@ -22,6 +22,18 @@ assert config.DATA == DATA
 
 def test_scoped_context():
     with store.lock:
+        kept = {k: store.state[k] for k in ("threads", "messages") if k in store.state}
+    try:
+        _scoped_context()
+    finally:                              # later test modules share this store: leave it as it was found
+        with store.lock:
+            for k in ("threads", "messages"):
+                store.state.pop(k, None)
+            store.state.update(kept)
+
+
+def _scoped_context():
+    with store.lock:
         store.state.update(threads={"T1": {"id": "T1", "engine": "code", "secret": "hidden"},
                                     "T2": {"id": "T2"}},
                            messages=[{"thread": "T1", "text": "hello"},
