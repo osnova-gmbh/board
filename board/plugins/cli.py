@@ -271,10 +271,10 @@ def _run_core(op: OperationSpec, args: dict[str, Any]) -> Any:
             repo_store, kind=args.get("kind") or "", environment_class=args.get("environment_class") or "",
             owner_scope=args.get("owner_scope") or "", status=args.get("status") or "")}
     if op.name in ("super-feed", "super-chat"):
-        super_agent = importlib.import_module("board.super_agent")
+        supervisor = importlib.import_module("board.supervisor")
         if op.name == "super-feed":
-            return super_agent.get_feed(limit=int(args.get("limit") or 20), tier=args.get("tier"))
-        return super_agent.get_chat(limit=int(args.get("limit") or 50), fork=str(args.get("fork") or ""))
+            return supervisor.get_feed(limit=int(args.get("limit") or 20), tier=args.get("tier"))
+        return supervisor.get_chat(limit=int(args.get("limit") or 50), fork=str(args.get("fork") or ""))
     raise ValueError(f"unknown board operation: {op.name}")
 
 
