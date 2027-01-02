@@ -47,7 +47,6 @@ def test_plugins_canvas_app_desktop_and_mobile(tmp_path):
             page.goto("/#ORCH")
             btn = page.locator("#view-plugins")
             expect(btn).to_have_attribute("aria-label", "plugins")
-            sib = page.locator("#view-boards").bounding_box()
             me = btn.bounding_box()
             assert abs(me["width"] - 36) < 0.5 and abs(me["height"] - 36) < 0.5, me      # a 36x36 .key
             assert "key" in btn.get_attribute("class").split()
