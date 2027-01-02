@@ -298,10 +298,9 @@ def _terminate(_signum, _frame) -> None:
 
 def release_for_restart() -> None:
     """Close the HTTP listening socket and data-folder lock immediately before process replacement."""
-    from . import keyhole
-    from .plugins_builtin import fleet_plugin
+    from . import federation, keyhole
     plugins.stop_all()
-    fleet_plugin.stop_runtime()
+    federation.stop_active()
     keyhole.stop_active()
     while _active_claim:
         srv, lock = _active_claim.pop()
@@ -476,10 +475,10 @@ def main() -> None:
     from . import settle
     orch.WATCHES.append(settle.sweep)               # routine needs-you endings are settled by the decision engine or ORCH
     orch.WATCHES.append(startwhen.due)              # threads that wait to start: started once their conditions hold
-    from . import dag_dispatch
-    orch.WATCHES.append(dag_dispatch.reconcile_watch)  # a DAG dispatch cut off by a restart is rolled back; cancel policy
     orch.WATCHES.append(continue_cut_off)
     orch.WATCHES.append(waits.due)                  # threads that wait on a check: woken once it holds or can't happen
+    from . import processes
+    orch.WATCHES.append(processes.tick)             # recurring processes (the morning report): each due slot runs once
     orch.WATCHES.append(status.resurface_expired_snoozes)  # snoozed threads return to needs you promptly when snooze expires
     if fleet_mode():
         print("fleet mode: GitHub pollers, self-update, cleanup and housekeeping are off", flush=True)
@@ -523,10 +522,12 @@ def main() -> None:
     if not store.CANARY:
         store.start_writer()
         web.resume_answers()
-        from .plugins_builtin import fleet_plugin
-        fleet_plugin.boot(config.DATA)                      # federation / autoscale, only when their settings say so
+        from . import federation
+        federation.start_if_enabled()
         from . import keyhole
         keyhole.start_if_enabled()                          # only with "keyhole": {"enabled": true}
+        from . import fleet_autoscale
+        fleet_autoscale.start_if_enabled(config.DATA)       # only with "fleet": {"autoscale": true}
         if not fleet_mode():
             threading.Thread(target=record_startup_release, daemon=True, name="release-boundary").start()
     quiet.STARTED.set()
