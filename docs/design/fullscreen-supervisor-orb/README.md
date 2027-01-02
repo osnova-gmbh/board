@@ -23,3 +23,9 @@ The Bridge opens a sample canvas alongside Super on desktop and replaces the con
 **Delete** asks for confirmation. Confirming clears the conversation. Canceling keeps all messages.
 
 No design revisions are needed. Production implementation belongs to a separate thread.
+
+## Earlier staging sketches
+
+[Earlier comparison](staging-comparison.svg) · [Earlier prototype](prototype.html)
+
+The earlier sketches and captures use filenames without a hyphen, such as A1440.svg. The table above links to the set used for the decision.
