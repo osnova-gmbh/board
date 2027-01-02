@@ -415,6 +415,31 @@ def _watchdog_sync_at_start():
 
 
 _WATCHDOG_AT_START = _watchdog_sync_at_start()
+
+
+def _forget_previous_boot() -> list[str]:
+    """After a reboot of the machine, no run saved as running can still be going, and its process id may now belong
+    to another process that started at a similar moment of the new boot. Such ids are dropped, so the run counts as
+    cut off (continued by app.continue_cut_off, a cloud run re-attached to its session) and never as a live one the
+    board watches forever. Returns the threads whose run was from the previous boot."""
+    boot, was = peers.boot_id(), state.get("bootId")
+    if CANARY or not boot:
+        return []
+    state["bootId"] = boot
+    if not was or was == boot:
+        return []
+    dropped = []
+    for tid, t in state["threads"].items():
+        if tid in _WATCHDOG_AT_START.managed or not isinstance(t.get("pid"), int):
+            continue
+        t.pop("pid", None)
+        t.pop("pidStarted", None)
+        if t.get("run") == "running":
+            dropped.append(tid)
+    return dropped
+
+
+REBOOTED_RUNS = _forget_previous_boot()
 REATTACH = []
 _known = {t["pid"] for t in state["threads"].values() if isinstance(t.get("pid"), int) and t.get("run") == "running"}
 for tid, t in state["threads"].items():   # re-attach to agents still running from before a restart
@@ -500,6 +525,9 @@ def _orphan_runs() -> list[dict[str, Any]]:
 
 
 _START_NOTES = _orphan_runs() if not CANARY else []
+_START_NOTES += [{"thread": _tid, "decision": "run-from-previous-boot", "source": "board",
+                  "reason": "the machine restarted while this run was going: it counts as cut off and goes on by itself"}
+                 for _tid in REBOOTED_RUNS]
 _live = {r[0] for r in REATTACH} | _WATCHDOG_AT_START.managed_running(state)
 if isinstance(state.get("logCarry"), dict):   # the reading places of runs that are not re-attached: of no use any more
     for _tid in [k for k in state["logCarry"] if k not in _live]:
