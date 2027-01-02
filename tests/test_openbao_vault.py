@@ -1,11 +1,20 @@
 """OpenBaoVaultSource and the keyhole `openbao://` scheme, against a real loopback HTTP server that speaks KV v2,
 AppRole login and cert login. No real OpenBao is reached."""
 import json
+import os
+import pathlib
+import sys
+import tempfile
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import pytest
 
+# keyhole opens the board's database on import: give this file a data folder of its own, as the other keyhole tests' workers do
+os.environ["BOARD_DATA"] = tempfile.mkdtemp(prefix="board-openbao-test-")
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1]))
+for _name in [n for n in sys.modules if n == "board" or n.startswith("board.")]:
+    del sys.modules[_name]
 from board import fleet_secrets as fs
 from board import keyhole
 from board.openbao_vault import OpenBaoVaultSource
