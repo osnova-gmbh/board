@@ -235,13 +235,18 @@ def _post_uninstall(req: RouteRequest) -> RouteResult:
     if not isinstance(pid, str) or not pid.strip():
         return 400, {"error": "id must be a non-empty plugin id"}
     try:
-        return 200, {"ok": True, **_plugins().uninstall_plugin(pid.strip())}
+        res = _plugins().uninstall_plugin(pid.strip())
     except KeyError:
         return 404, {"error": f"unknown plugin: {pid.strip()}"}
     except ValueError as e:
         return 400, {"error": str(e)}
     except Exception as e:
         return 500, {"error": f"plugin uninstall failed: {type(e).__name__}"}
+    if not res.get("settingsCleared", True):
+        # The folder is gone but plugins.<id> is still in the settings file: say so, and uninstalling again retries it.
+        return 500, {**res, "error": f"{res['id']} was removed, but its settings could not be cleared "
+                                     f"({res.get('settingsError')}); uninstall it again to retry"}
+    return 200, {"ok": True, **res}
 
 
 def _post_config(req: RouteRequest) -> RouteResult:

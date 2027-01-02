@@ -4,7 +4,9 @@
 - tabs installed / available / health: an installed drop-in plugin lists with its descriptor and status, can be disabled,
   configured and uninstalled (after a confirm); a built-in plugin lists as available and can be enabled; a plugin is
   installed from a path; health shows the counts
-- 1440x900 and 390x844: 0 console or page errors, 0px horizontal overflow
+- a string setting keeps its text (``001`` stays ``001``); an uninstall whose settings cleanup fails says so, and a
+  second uninstall finishes it; available is captured with its install form, and an enabled built-in moves to installed
+- 1440x900 and 390x844: 0 console or page errors, 0px horizontal overflow; with BOARD_RECORD_UAT=1 a video of each
 """
 from __future__ import annotations
 
@@ -35,6 +37,16 @@ def _overflow(page):
     return page.evaluate("document.documentElement.scrollWidth - document.documentElement.clientWidth")
 
 
+RECORD = os.getenv("BOARD_RECORD_UAT") == "1"     # motion: a video per viewport, where ffmpeg is installed
+
+
+def _context_opts(url, width, height, video_dir):
+    opts = {"base_url": url, "viewport": {"width": width, "height": height}}
+    if RECORD:
+        opts.update(record_video_dir=str(video_dir), record_video_size={"width": width, "height": height})
+    return opts
+
+
 def test_plugins_canvas_app_desktop_and_mobile(tmp_path):
     OUT.mkdir(parents=True, exist_ok=True)
     shutil.copytree(ROOT / "plugins" / "template", tmp_path / "plugins" / "my-plugin")   # a drop-in, found at start
@@ -43,7 +55,9 @@ def test_plugins_canvas_app_desktop_and_mobile(tmp_path):
         browser = pw.chromium.launch(executable_path=os.getenv("BOARD_CHROMIUM"))
         errors: list[str] = []
         try:
-            page = browser.new_page(base_url=url, viewport={"width": 1440, "height": 900})
+            video = OUT / "plugins-app-video"
+            desk = browser.new_context(**_context_opts(url, 1440, 900, video / "desktop"))
+            page = desk.new_page()
             _watch(page, errors, "desktop")
             page.goto("/#ORCH")
             btn = page.locator("#view-plugins")
@@ -88,18 +102,44 @@ def test_plugins_canvas_app_desktop_and_mobile(tmp_path):
             expect(app.locator(".cv-nums")).to_be_visible()
             capture(page, shots, "plugins-app-health.png", "plugins health")
 
-            # available: a built-in that is off; then uninstall the drop-in and install it back from its path
+            # available: a built-in that is off, next to the install form; enabling it moves it to installed
             app.locator('[data-cv-tab="available"]').click()
             expect(app.locator("#cvp-install-form")).to_be_visible()
             expect(app.locator('[data-cv-tab="available"]')).to_have_attribute("aria-selected", "true")
-            capture(page, shots, "plugins-app-available.png", "plugins available")     # the Available tab, selected
+            off = app.locator(".cv-row[data-plugin-id]").first
+            expect(off).to_be_visible()
+            builtin = off.get_attribute("data-plugin-id")
+            capture(page, shots, "plugins-app-available.png", "plugins available with the install form")
             assert _overflow(page) == 0
+            with page.expect_response(lambda r: r.url.endswith("/api/plugins/toggle") and r.ok):
+                off.locator("[data-cvp-toggle]").click()
+            expect(page.locator("#cvp-status")).to_contain_text(f"{builtin} enabled")
+            expect(app.locator(f'.cv-row[data-plugin-id="{builtin}"]')).to_have_count(0)
             app.locator('[data-cv-tab="installed"]').click()
+            expect(app.locator(f'.cv-row[data-plugin-id="{builtin}"] [data-cvp-toggle]')).to_have_text("disable")
+            capture(page, shots, "plugins-app-enabled-builtin.png", "plugins installed after enabling a built-in")
+
+            # uninstall while the settings file cannot be read: the page says the settings remain, and a second
+            # uninstall, once the file is readable again, finishes the cleanup
+            settings_file = tmp_path / "settings.json"
+            good = settings_file.read_text(encoding="utf-8")
+            settings_file.write_text("{ not json", encoding="utf-8")
+            app.locator('.cv-row[data-plugin-id="my-plugin"] [data-cvp-uninstall]').click()
+            with page.expect_response(lambda r: r.url.endswith("/api/plugins/uninstall") and r.status == 500):
+                app.locator('[data-cvp-uninstall][data-sure]').click()
+            expect(app.locator(".canvas-err")).to_contain_text("settings could not be cleared")
+            expect(app.locator(".canvas-err")).to_contain_text("uninstall it again to retry")
+            expected = [e for e in errors if "status of 500" in e]            # the browser logs the refused uninstall
+            assert len(expected) == 1, errors
+            errors.remove(expected[0])
+            assert not (tmp_path / "plugins" / "my-plugin").exists()
+            capture(page, shots, "plugins-app-uninstall-retry.png", "plugins uninstall with settings left behind")
+            settings_file.write_text(good, encoding="utf-8")
             app.locator('.cv-row[data-plugin-id="my-plugin"] [data-cvp-uninstall]').click()
             with page.expect_response(lambda r: r.url.endswith("/api/plugins/uninstall") and r.ok):
                 app.locator('[data-cvp-uninstall][data-sure]').click()
             expect(app.locator('.cv-row[data-plugin-id="my-plugin"]')).to_have_count(0)
-            assert not (tmp_path / "plugins" / "my-plugin").exists()
+            assert "my-plugin" not in json.loads(settings_file.read_text(encoding="utf-8")).get("plugins", {})
             app.locator('[data-cv-tab="available"]').click()
             app.locator("#cvp-install-spec").fill(str(ROOT / "plugins" / "template"))
             with page.expect_response(lambda r: r.url.endswith("/api/plugins/install") and r.ok):
@@ -115,7 +155,8 @@ def test_plugins_canvas_app_desktop_and_mobile(tmp_path):
             page.keyboard.press("4")
             expect(app).to_be_visible()
 
-            mob = browser.new_page(base_url=url, viewport={"width": 390, "height": 844}, has_touch=True, is_mobile=True)
+            phone = browser.new_context(**_context_opts(url, 390, 844, video / "phone"), has_touch=True, is_mobile=True)
+            mob = phone.new_page()
             _watch(mob, errors, "mobile")
             mob.goto("/#ORCH")
             mob.locator("#view-plugins").tap()
@@ -124,8 +165,17 @@ def test_plugins_canvas_app_desktop_and_mobile(tmp_path):
             capture(mob, shots, "plugins-app-mobile.png", "plugins mobile")
             assert _overflow(mob) == 0
             assert mob.locator("#view-plugins").evaluate("e=>e.classList.contains('key')")
+            mob.locator('#plugins-view [data-cv-tab="available"]').tap()
+            expect(mob.locator("#cvp-install-form")).to_be_visible()
+            mob.locator("#cvp-install-form").evaluate("el => el.scrollIntoView({block: 'center', behavior: 'instant'})")
+            capture(mob, shots, "plugins-app-available-mobile.png", "plugins available mobile with the install form")
+            assert _overflow(mob) == 0
             size = mob.locator("#view-plugins").bounding_box()
             assert abs(size["width"] - 36) < 0.5 and abs(size["height"] - 36) < 0.5, size
+            desk.close()
+            phone.close()                  # closing a context writes its video
+            if RECORD:
+                assert list((video / "desktop").glob("*.webm")) and list((video / "phone").glob("*.webm"))
         finally:
             browser.close()
         assert errors == [], errors

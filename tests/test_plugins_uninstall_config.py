@@ -60,11 +60,34 @@ class UninstallConfigureTests(unittest.TestCase):
             plugins.configure_plugin(pid, {"label": {"nested": 1}})
         with self.assertRaises(KeyError):
             plugins.configure_plugin("no-such-plugin", {"label": "x"})
-        self.assertEqual(plugins.uninstall_plugin(pid), {"id": pid, "removed": True})
+        self.assertEqual(plugins.uninstall_plugin(pid), {"id": pid, "removed": True, "settingsCleared": True})
         self.assertFalse(folder.exists())
         self.assertIsNone(plugins.REGISTRY.get(pid))
         saved = json.loads(config.SETTINGS_FILE.read_text(encoding="utf-8"))
         self.assertNotIn(pid, saved.get("plugins", {}))
+
+    def test_failed_settings_cleanup_is_reported_and_a_second_uninstall_finishes_it(self):
+        res = plugins.install_plugin(HERE / "plugins" / "template", force=True)
+        pid = res["id"]
+        folder = config.DATA / "plugins" / pid
+        plugins.configure_plugin(pid, {"label": "keep"})
+        good = config.SETTINGS_FILE.read_text(encoding="utf-8")
+        config.SETTINGS_FILE.write_text("{ not json", encoding="utf-8")     # the settings file cannot be read
+        try:
+            out = plugins.uninstall_plugin(pid)
+        finally:
+            config.SETTINGS_FILE.write_text(good, encoding="utf-8")
+        self.assertTrue(out["removed"])
+        self.assertFalse(out["settingsCleared"])
+        self.assertIn("could not be read", out["settingsError"])
+        self.assertFalse(folder.exists())
+        self.assertIsNone(plugins.REGISTRY.get(pid))
+        self.assertIn(pid, json.loads(config.SETTINGS_FILE.read_text(encoding="utf-8"))["plugins"])
+        # retry: the folder is gone, the leftover settings entry is what is removed now
+        self.assertEqual(plugins.uninstall_plugin(pid), {"id": pid, "removed": True, "settingsCleared": True})
+        self.assertNotIn(pid, json.loads(config.SETTINGS_FILE.read_text(encoding="utf-8")).get("plugins", {}))
+        with self.assertRaises(KeyError):                                  # and then the id is unknown
+            plugins.uninstall_plugin(pid)
 
 
 def tearDownModule():
