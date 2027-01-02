@@ -29,8 +29,13 @@ def test_balanced_execution(fleet, tmp_path):
     prove(request, [NODE, "node-b"], receipt, 25)
     assert receipt["passed"]
     assert [job["evidence"] for job in receipt["jobs"]] == ["steered", "cancelled"]
-    for index in range(2):
-        records = [path for peer in (NODE, "node-b")
-                   for path in (tmp_path / peer / "proof-records").glob(receipt["id"] + str(index) + "-*")
-                   if not path.suffix]
-        assert len(records) == 1
+    for index, job in enumerate(receipt["jobs"]):
+        # Match the master's placement to the actual worker starts, including retries.
+        token = receipt["id"] + str(index)
+        started_on = [
+            peer
+            for peer in (NODE, "node-b")
+            for path in (tmp_path / peer / "proof-records").glob(f"{token}-*")
+            if not path.suffix
+        ]
+        assert started_on == [job["board"]]
