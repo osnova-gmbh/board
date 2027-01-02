@@ -38,17 +38,20 @@ def test_app_routes_in_the_address(tmp_path, width, height):
         page.evaluate("location.hash = '#app/boards/all'")
         expect(page.locator("body")).to_have_attribute("data-main-view", "boards")
         expect(page.locator("#who")).to_be_hidden()
-        page.evaluate("location.hash = '#app/threads/need'")
+        page.evaluate("location.hash = '#app/threads/needs'")   # the alias of the "needs you" tab
         expect(page.locator("body")).to_have_attribute("data-main-view", "threads")
         expect(page.locator('.threads-tabs .tab[data-f="need"]')).to_have_attribute("aria-selected", "true")
         page.evaluate("location.hash = '#app/stats/morning-report'")
         expect(page.locator("#dash-morning")).to_be_visible()
         assert page.evaluate("document.querySelectorAll('dialog[open]').length") == 0
 
-        # an unknown app does nothing: the stats app stays open
-        for bad in ("#app/nowhere/all",):
+        # an unknown app or tab does nothing: the stats app stays open and visible, and settings never opens
+        stats_hash = page.evaluate("location.hash")
+        for bad in ("#app/nowhere/all", "#app/settings/unknown", "#app/boards/nope", "#app/threads/nope"):
             page.evaluate(f"location.hash = '{bad}'")
             expect(page.locator("body")).to_have_attribute("data-main-view", "stats")
+            expect(page.locator("#dash")).to_be_visible()
             expect(page.locator("#who")).to_be_hidden()
+            assert page.evaluate("location.hash") == bad or page.evaluate("location.hash") == stats_hash
         browser.close()
     assert problems == []
