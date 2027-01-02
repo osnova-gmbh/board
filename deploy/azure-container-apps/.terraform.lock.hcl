@@ -3,7 +3,7 @@
 
 provider "registry.opentofu.org/hashicorp/azurerm" {
   version     = "4.55.0"
-  constraints = "~> 4.0"
+  constraints = "~> 4.55"
   hashes = [
     "h1:Kn9pyZEYGAAfo8q3LwIUfRUULkXgoBjVykpkslSps2o=",
     "zh:3504c2142661ecb0dae71e38b2eb8e1766f7abd08e1979b599d5c52961e84f3c",

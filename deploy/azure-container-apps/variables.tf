@@ -10,7 +10,7 @@ variable "name_prefix" {
   default     = "board"
 
   validation {
-    condition     = length(var.name_prefix) <= 15 && can(regex("^[a-z][a-z0-9]{1,13}[a-z0-9]$|^[a-z][a-z0-9]{0,11}-[a-z0-9]+$", var.name_prefix))
+    condition     = length(var.name_prefix) >= 3 && length(var.name_prefix) <= 15 && can(regex("^[a-z][a-z0-9]*(-[a-z0-9]+)?$", var.name_prefix))
     error_message = "name_prefix: 3-15 lowercase letters or digits with one optional internal hyphen, starting with a letter."
   }
 }
