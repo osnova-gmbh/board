@@ -245,7 +245,7 @@ def verify_request(
         return None, "invalid federation signature format"
     _v, issuer, short, target, stamp, nonce, sig_b64 = parts
     kid = f"{issuer}.{short}"
-    if not KID_RE.match(kid) or not BOARD_ID_RE.match(target) or not stamp.isdigit() or not NONCE_RE.match(nonce):
+    if not KID_RE.match(kid) or not BOARD_ID_RE.match(target) or not re.fullmatch(r"[0-9]{1,20}", stamp) or not NONCE_RE.match(nonce):
         return None, "malformed federation signature fields"
     if target != target_board:
         return None, "signature target board mismatch"
@@ -270,7 +270,7 @@ def verify_request(
     msg = signing_payload(kid, target, stamp, nonce, method, path, body)
     if not ed25519_verify(pub, msg, sig):
         return None, "signature verification failed"
-    if replay_cache is not None and not replay_cache.claim(kid, nonce):
+    if replay_cache is not None and not replay_cache.claim(kid, nonce, now=clock):
         return None, "replayed federation nonce"
     return key, ""
 
