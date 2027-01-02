@@ -25,7 +25,7 @@ import uuid
 
 from . import config, drivers, federation_guard, store, tailnet
 from .engines.caps import CLAUDE
-from .db import IdempotencyConflict, SqliteBoardStore, StorageError, parse_strict_utc, utc_stamp
+from .db import IdempotencyConflict, SqliteBoardStore, DatabaseError, parse_strict_utc, utc_stamp
 from .federation_crypto import BOARD_ID_RE, DEFAULT_ROLE, FederationKeyStore
 from .federation_transport import CompositeTransport, MasterLease, PeerTarget, RemoteTransport, TransportError
 
@@ -535,7 +535,7 @@ class OutboxWorker:
             if peer.lease and peer.candidate:
                 try:
                     owner, epoch = peer.lease.current()
-                except StorageError:
+                except DatabaseError:
                     owner = ""
                 if owner != peer.candidate:
                     return {"delivery_id": delivery_id, "target_board": target_board, "outcome": "standby"}

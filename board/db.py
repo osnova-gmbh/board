@@ -91,7 +91,6 @@ class IdempotencyConflict(Exception):
     code = "idempotency_conflict"
 
 
-StorageError = sqlite3.Error
 DatabaseConnection = sqlite3.Connection
 open_database = sqlite3.connect
 

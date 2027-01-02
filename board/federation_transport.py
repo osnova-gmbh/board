@@ -25,7 +25,7 @@ from typing import Any, Protocol
 from urllib.parse import quote, urlsplit
 import uuid
 
-from .db import StorageError, canonical, open_database
+from .db import DatabaseError, canonical, open_database
 from .federation_crypto import HEADER, sign_envelope, sign_request, verify_receipt
 
 MAX_RESPONSE_BYTES = 16 * 1024 * 1024
@@ -313,7 +313,7 @@ class DirectHttpsTransport:
         if target.lease:
             try:
                 owner, epoch = target.lease.current()
-            except StorageError as exc:
+            except DatabaseError as exc:
                 raise TransportError("lease unavailable") from exc
             if target.master_urls:
                 url = dict(target.master_urls).get(owner, "")

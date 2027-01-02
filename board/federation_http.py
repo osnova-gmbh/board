@@ -352,7 +352,7 @@ class RemoteFederationHandler(BaseHTTPRequestHandler):
         if self.server.lease:
             try:
                 owner, epoch = self.server.lease.current()
-            except db.StorageError:
+            except db.DatabaseError:
                 return 503, {"error": "lease unavailable"}, False
             if not owner or key.key_id != owner or cmd.get("leader_epoch") != epoch:
                 return 503, {"error": "stale leader"}, False
