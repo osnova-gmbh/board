@@ -22,6 +22,8 @@ import uuid
 from . import thread_ids
 from .engines.caps import CODEX
 
+StoreError = sqlite3.Error      # what the database layer raises, for callers that may not import sqlite3 themselves
+
 REMOTE_THREAD_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.:-]{0,63}$")
 REMOTE_THREAD_CREATE_FIELDS = frozenset({"title", "needs", "status", "engine", "where", "tags", "note", "labels", "cloud"})
 REMOTE_THREAD_UPDATE_FIELDS = frozenset({"title", "needs", "status", "tags", "note", "labels"})
@@ -1268,6 +1270,43 @@ class SqliteBoardStore:
             except sqlite3.Error:
                 return None
         return row[0] if row else None
+
+    @staticmethod
+    def read_only_connection(folder: Path) -> sqlite3.Connection | None:
+        """folder/board.db opened for reading only (None when missing or unreadable), for a tool that reads a board's data
+        without writing beside it. mode=ro still makes the -wal and -shm side files of a WAL database when they are
+        missing. They are there while the board has the database open (a writer may be at work: read through them);
+        without them nobody writes, and the file is read as immutable, so nothing at all appears beside it."""
+        path = folder / "board.db"
+        if not path.is_file():
+            return None
+        live = path.with_name(path.name + "-wal").exists()
+        try:
+            con = sqlite3.connect(path.resolve().as_uri() + ("?mode=ro" if live else "?mode=ro&immutable=1"), uri=True, timeout=5)
+            con.execute("SELECT 1 FROM sqlite_master LIMIT 1")
+            return con
+        except sqlite3.Error:
+            return None
+
+    @staticmethod
+    def thread_columns(con: sqlite3.Connection) -> set[str]:
+        """The column names of the threads table on a connection (an older database may lack a newer column)."""
+        return {r[1] for r in con.execute("PRAGMA table_info(threads)")}
+
+    @staticmethod
+    def read_only_recovery_rows(path: Path) -> list[dict[str, Any]]:
+        """The PR recovery table (pr-recovery.sqlite3) opened read-only: repo, pr, tid, attempts, ejected, escalated per row;
+        [] when the file is missing, unreadable or has no table yet."""
+        try:
+            con = sqlite3.connect(f"file:{Path(path).as_posix()}?mode=ro", uri=True, timeout=2)
+        except sqlite3.Error:
+            return []
+        with closing(con):
+            con.row_factory = sqlite3.Row
+            try:
+                return [dict(r) for r in con.execute("SELECT repo, pr, tid, attempts, ejected, escalated FROM prs")]
+            except sqlite3.Error:
+                return []
 
     def fleet_machines(self, name: str | None = None) -> list[dict[str, Any]]:
         """Rows of the fleet registry (board/fleet.py), by name; one name, or all of them."""
