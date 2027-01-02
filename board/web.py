@@ -24,6 +24,7 @@ from . import adopt, mobile_auth, pagefiles, quiet
 from . import capabilities, local_worktree, session_attach
 from . import cloudend
 from . import federation_guard
+from . import provisioner
 from . import cycle, measurements, scorecard, statscache, threadcontrol
 from . import agents, batches, brief, cleanup, cloud, config, conv_links, decisions, discard, events, followups, grants, holds, intake, multi_orch, openwork, orch, orders, payload, peers, periods, relay, result_cards, runsettings, permissions, policy, probes, reviewgate, rounds, runs, scratch, selfupdate, startwhen, status, steer, stats, store, super_agent, tags, tailnet, taint, textrules, threads, trunk_webhooks, usage, waits
 from .engines.caps import ANTIGRAVITY, CLAUDE, CODEX, FIXTURE, PI
@@ -166,7 +167,7 @@ UNNAMED = "-"         # a message to a thread whose sender the board can't name 
 # housekeeping's jobs, their last runs and actions (board/housekeeping.py: names, counts and reasons, no thread text).
 AGENT_READS = {"/api/stats/period", "/api/stats/compare", "/api/stats/baselines", "/api/github", "/api/health",
                "/api/housekeeping", "/api/metrics/feedback/boundaries", "/api/metrics/feedback/report",
-               "/api/metrics/feedback/federated", "/api/dag/status"}
+               "/api/metrics/feedback/federated"}
 # Read-only context the page and the board's own agent runs may read (never a caller the board can't name): the private
 # context index, read on demand (board/context_layer.py), and the capability profile catalog (board/capabilities.py).
 CONTEXT_READS = {"/api/context/index", "/api/capabilities"}
@@ -180,9 +181,10 @@ AGENT_PATHS = {"/api/orch/view", "/api/send", "/api/threads/new", "/api/threads/
                "/api/threads/wait", "/api/threads/cloud", "/api/threads/engine", "/api/threads/batch", "/api/threads/review-limit",
                "/api/threads/discard", "/api/stats/baseline", "/api/threads/follow-ups", "/api/threads/covered", "/api/control",
                "/api/orchestrators/spawn", "/api/threads/profile", "/api/threads/tags", "/api/super/inbox",
-               "/api/metrics/feedback/evaluate", "/api/dag/plan", "/api/dag/dispatch"}
+               "/api/metrics/feedback/evaluate"}
 _THREAD_CARDS_RE = re.compile(r"^/api/threads/([^/]+)/cards$")
 _THREAD_TAGS_RE = re.compile(r"^/api/threads/([^/]+)/tags$")
+_PROCESS_RE = re.compile(r"^/api/processes/([a-z0-9][a-z0-9-]{0,39})(?:/(run|ack|report))?$")
 _CARD_SETTLE_RE = re.compile(r"^/api/cards/([^/]+)/settle$")
 _ORCH_RETIRE_RE = re.compile(r"^/api/orchestrators/([^/]+)/retire$")
 AGENT_ONLY = ("agents use /api/send, /api/threads/new, /api/threads/rename, /api/threads/follow-ups and /api/cards/answer (the orchestrator also "
@@ -205,9 +207,6 @@ RELAY_ACTIONS = frozenset({
     "/api/control",                                    # thread control: start, stop, hold, re-dispatch, report
     "/api/orchestrators/spawn",                        # spawn a scoped batch orchestrator
     "/api/threads/tags",                               # set, add or remove a thread's project tags
-    "/api/dag/plan",                                   # preview a task DAG's waves, models and boards
-    "/api/dag/dispatch",                               # dispatch a task DAG (board/dag_dispatch.py)
-    "/api/dag/status",                                 # read a dispatched DAG's progress
     "/api/super/tick",                                 # run a Super supervisor cycle
     "/api/super/mode",                                 # switch Super supervisor mode (shadow/active)
     "/api/super/inbox",                                # report to Super as an orchestrator (or the board)
@@ -449,6 +448,26 @@ def resume_answers():
 
 # the tabs as the page names them: the reasons a bulk action gives for a row it left alone
 _TAB_WORDS = {"need": "needs you", "working": "working", "paused": "paused", "waiting": "waiting", "done": "done"}
+
+
+AGENT_HEADER = "X-Board-Agent-Token"
+_AGENT_READS: dict[bytes, tuple[str, str, float]] = {}
+
+
+def issue_agent_read_token(tid: str) -> str:
+    """Trusted run setup only. Grants expire after five minutes or on restart."""
+    token = secrets.token_urlsafe(32)
+    with store.lock:
+        thread = store.state["threads"][tid]
+        profile = capabilities.profile_of(thread)
+        if "read:own_thread" not in capabilities.BUILTIN_PROFILES.get(profile, {}).get("agent_reads", ()):
+            raise PermissionError("thread read disabled")
+        now = time.monotonic()
+        for key, grant in list(_AGENT_READS.items()):
+            if grant[2] <= now:
+                del _AGENT_READS[key]
+        _AGENT_READS[hashlib.sha256(token.encode()).digest()] = (tid, profile, now + 300)
+    return token
 
 
 class H(BaseHTTPRequestHandler):
@@ -944,12 +963,61 @@ class H(BaseHTTPRequestHandler):
                             "via": "mobile:" + identity, "message": method})
         return True
 
+    def _routes(self, body: dict[str, Any] | None = None):
+        import sqlite3
+        from . import routes
+        try:
+            return self._json(200, routes.view(body))
+        except KeyError:
+            return self._json(404, {"error": "Route not found"})
+        except ValueError as exc:
+            return self._json(400, {"error": str(exc)})
+        except sqlite3.Error:
+            return self._json(503, {"error": "Routes unavailable. Try again."})
+
+    def _agent_context(self):
+        tokens = self.headers.get_all(AGENT_HEADER, [])
+        if len(tokens) != 1 or not self._host_ok() or mobile_auth.presented(self.headers):
+            return self._json(401, {"error": "invalid agent credentials"})
+        from urllib.parse import parse_qs, urlsplit
+        url = urlsplit(self.path)
+        query = parse_qs(url.query, keep_blank_values=True)
+        result: dict[str, Any]
+        code, result = 401, {"error": "invalid agent credentials"}
+        with store.lock:
+            grant = _AGENT_READS.get(hashlib.sha256(tokens[0].encode()).digest())
+            if grant and grant[2] > time.monotonic():
+                tid, profile, _ = grant
+                thread = store.state["threads"].get(tid)
+                code, result = 403, {"error": "outside agent scope"}
+                if (thread and capabilities.profile_of(thread) == profile
+                        and "read:own_thread" in capabilities.BUILTIN_PROFILES.get(profile, {}).get("agent_reads", ())
+                        and url.path == "/api/agent/context" and query in ({}, {"thread": [tid]})):
+                    messages = [m for m in store.state["messages"] if m.get("thread") == tid]
+                    code = 200
+                    result = {"thread": tid, "profile": profile, "status": thread.get("status", ""),
+                              "route": {k: thread[k] for k in ("engine", "model") if k in thread},
+                              "messages": [{k: m[k] for k in ("id", "text", "answer", "at", "state") if k in m}
+                                           for m in messages[-100:]],
+                              "artifacts": []}
+        if code == 200:
+            cards = result_cards.list_cards(thread_id=tid)
+            result["artifacts"] = [{"card": card["card_id"], "kind": artifact["kind"],
+                                    "label": artifact["label"]}
+                                   for card in cards if card["thread_id"] == tid
+                                   for artifact in card["artifacts"]]
+        store.log_decision({"thread": grant[0] if grant else "BOARD", "decision": "agent-context",
+                            "message": str(code)})
+        return self._json(code, result)
+
     def do_GET(self):
         self._received = time.perf_counter()
         if quiet.RESTARTING.is_set():
             return self._json(503, {"error": "restarting"})
         if store.CANARY and self.path.split("?", 1)[0] not in {"/", "/api/state", "/api/stats", "/api/events", "/api/health", *STATIC}:
             return self._json(403, {"error": "read-only canary"})
+        if AGENT_HEADER in self.headers or self.path.split("?", 1)[0] == "/api/agent/context":
+            return self._agent_context()
         remote = not mobile_auth.is_loopback(getattr(self, "client_address", None))
         native = remote or mobile_auth.presented(self.headers)
         if native and not self._mobile_request("GET", remote=remote):
@@ -1121,10 +1189,20 @@ class H(BaseHTTPRequestHandler):
             return self._json(200, capabilities.catalog_view())
         elif self.path in ("/api/run-settings", "/api/settings"):
             self._json(200, runsettings.describe())
+        elif self.path == "/api/federation/health":
+            from . import cloudhelper, federation
+            self._json(200, {"cloud_claude": cloudhelper.health(), "fleet": federation.fleet_view()})
+        elif match := re.fullmatch(r"/api/federation/peers/([^/]+)/threads", url.path):
+            from . import federation
+            view = federation.fleet_view()
+            peer = match[1]
+            if not any(n["board"] == peer and not n["self"] for n in view["nodes"]):
+                return self._json(404, {"error": "unknown peer"})
+            return self._json(200, {"board": peer, "threads": [r for r in view["threads"] if r["board"] == peer]})
         elif self.path == "/api/fleet/threads":
             # a master's nodes and their threads, read-only, from its own mirror (board/federation.py)
-            from .plugins_builtin import fleet_plugin
-            self._json(200, fleet_plugin.federation().fleet_view())
+            from . import federation
+            self._json(200, federation.fleet_view())
         elif self.path == "/api/usage":
             self._json(200, usage.summary_with_compaction())
         elif url.path == "/api/file":
@@ -1204,6 +1282,17 @@ class H(BaseHTTPRequestHandler):
                 return self._json(200, tokenstats.report(filters={d: pq[d] for d in usage.DIMS if d in pq}))
             except Exception as e:
                 return self._json(500, {"error": f"couldn't count the tokens: {type(e).__name__}"})
+        elif url.path == "/api/stats/performance":
+            # the stats page's performance and latency tabs (board/perfstats.py): counts and seconds only
+            from . import perfstats
+            try:
+                period = (parse_qs(url.query).get("period") or ["week"])[0]
+                facts = statscache.ensure(wait=1.5)
+                if not facts:
+                    return self._json(200, {"building": True, "progress": statscache.progress()})
+                return self._json(200, perfstats.report(facts["runs"], facts["splitLines"], period, facts["at"]))
+            except Exception as e:
+                return self._json(500, {"error": f"couldn't measure the performance: {type(e).__name__}"})
         elif url.path in ("/api/stats", "/api/stats/quality"):
             # the stats page: runs and threads by dimension (board/usage.py) and the 7-day metrics (board/stats.py),
             # counts only, never what a run said. ?period=day|week|month&by=<dimension>&engine=claude&repo=...
@@ -1272,7 +1361,9 @@ class H(BaseHTTPRequestHandler):
             for row in engine_rows:
                 if row["name"] == CODEX and offered:
                     row["models"] = offered
-            self._json(200, {"default": agents.threads_engine(), "engines": engine_rows})
+            from . import cloudhelper
+            self._json(200, {"default": agents.threads_engine(), "engines": engine_rows,
+                             "cloud_claude": cloudhelper.health()})
         elif url.path == "/api/quota":
             # each subscription's usage windows and its level (green, yellow, red, out): board/quota.py
             from . import agy_vm_limit, quota
@@ -1321,6 +1412,8 @@ class H(BaseHTTPRequestHandler):
         elif url.path == "/api/session-attach":
             # Attach to a session that runs (or ran) without a window: the page's and mobile's only (never AGENT_READS)
             return self._session_attach_get(url)
+        elif url.path == "/api/plugins/routes":
+            return self._routes()
         elif url.path == "/api/plugins":
             from . import plugins
             pq = parse_qs(url.query)
@@ -1345,6 +1438,8 @@ class H(BaseHTTPRequestHandler):
                 return self._json(404, {"error": f"unknown plugin: {pid}"})
             except Exception as e:
                 return self._json(500, {"error": f"couldn't read plugin events: {type(e).__name__}"})
+        elif url.path == "/api/processes" or _PROCESS_RE.match(url.path):
+            return self._processes_get(url.path)
         elif url.path == "/api/state":
             # what the page shows (board/payload.py), not the whole state.json (?lazy=1 omits done and stubs waiting)
             lazy = (parse_qs(url.query).get("lazy") or [""])[0] == "1"
@@ -1423,14 +1518,6 @@ class H(BaseHTTPRequestHandler):
             items = multi_orch.list_orchestrators(include_retired=include_retired)
             active_count = sum(1 for o in items if o.get("status") in ("active", "draining"))
             self._json(200, {"base_id": multi_orch.BASE_ID, "active_count": active_count, "orchestrators": items})
-        elif url.path == "/api/dag/status":
-            # a dispatched DAG's progress (board/dag_dispatch.py): node states and wave counts, no thread text
-            from . import dag_dispatch
-            dag_id = (parse_qs(url.query).get("dag_id") or [""])[0].strip()
-            try:
-                self._json(200, {"ok": True, **dag_dispatch.dag_status(dag_id)})
-            except KeyError as exc:
-                return self._json(404, {"error": str(exc).strip("'\"")})
         elif url.path == "/api/super/feed":
             pq = parse_qs(url.query)
             try:
@@ -1966,12 +2053,41 @@ class H(BaseHTTPRequestHandler):
         threading.Thread(target=_launch, daemon=True, name=f"federation-run-{tid}").start()
         return self._json(200, {"ok": True, "released": len(held)})
 
+    def _federation_command(self, path: str, body: dict[str, Any]) -> None:
+        from . import federation
+        match = re.fullmatch(r"/api/federation/peers/([^/]+)/threads(?:/([^/]+)/(steer|cancel|force-stop))?", path)
+        if not match and path != "/api/federation/dispatch":
+            return self._json(404, {"error": "unknown federation route"})
+        try:
+            node = match[1] if match else _str_field(body, "peer") or _str_field(body, "board")
+            tid = match[2] if match else ""
+            action = match[3] if match else ""
+            op = "thread.dispatch" if not action else "thread.steer" if action == "steer" else "thread.cancel"
+            data = {}
+            if op != "thread.cancel":
+                text = _str_field(body, "text") or _str_field(body, "first_message")
+                if not text.strip():
+                    raise ValueError("message required")
+                data["text"] = text
+                if op == "thread.dispatch":
+                    data["title"] = (_str_field(body, "title") or threads.title_from(text))[:200]
+                    engine = _str_field(body, "engine")
+                    if engine:
+                        if engine not in (CLAUDE, CODEX, ANTIGRAVITY):
+                            raise ValueError("unknown cloud engine")
+                        data["engine"] = engine
+            result = federation.queue_remote(op, _str_field(body, "request_id"), node, tid, data)
+        except ValueError as exc:
+            return self._json(400, {"error": str(exc)})
+        except federation.PlacementError as exc:
+            return self._json(409, {"error": str(exc)})
+        return self._json(202, result)
+
     def _place(self, body):
         """POST /api/threads/place {board, first_message, title?, engine?}: the new-thread form's "runs on" choice of
         one of this master's nodes (board/federation.py). The thread is made on that board, runs in its cloud, and is
         listed here read-only. The page's only: no agent and no relay calls it."""
-        from .plugins_builtin import fleet_plugin
-        federation = fleet_plugin.federation()
+        from . import federation
         first = str(body.get("first_message") or "").strip()
         title = (" ".join(str(body.get("title") or "").split()) or threads.title_from(first)) if first else ""
         engine = str(body.get("engine") or "").strip().lower()
@@ -2249,6 +2365,69 @@ class H(BaseHTTPRequestHandler):
                 return self._refuse(503, "restarting")
             return self._post()
 
+    def do_PATCH(self):
+        """Only PATCH /api/processes/<id>: the same checks as a POST (host, origin, the page's session)."""
+        self._requested_at = time.time()
+        if store.CANARY:
+            return self._refuse(403, "read-only canary")
+        with quiet.doing("request", self.path):
+            if quiet.RESTARTING.is_set():
+                return self._refuse(503, "restarting")
+            m = _PROCESS_RE.match(self.path.split("?", 1)[0])
+            if not m or m.group(2):
+                return self._refuse(405, "PATCH is only for /api/processes/<id>")
+            return self._post()
+
+    def _processes_get(self, path: str):
+        """GET /api/processes (every process), /api/processes/<id> (one, with its latest snapshot) and
+        /api/processes/<id>/report (the latest snapshot alone: the stats app's morning report tab)."""
+        from . import processes
+        if path == "/api/processes":
+            return self._json(200, {"processes": processes.list_processes()})
+        m = _PROCESS_RE.match(path)
+        if m is None:
+            return self._json(404, {"error": "unknown process"})
+        pid, sub = m.group(1), m.group(2)
+        if sub in ("run", "ack"):
+            return self._json(405, {"error": f"POST /api/processes/{pid}/{sub}"})
+        try:
+            one = processes.get(pid)
+        except KeyError:
+            return self._json(404, {"error": f"unknown process: {pid}"})
+        snap = processes.snapshot(pid)
+        if sub == "report":
+            return self._json(200, {"process": pid, "title": one["title"], "snapshot": snap})
+        return self._json(200, {"process": one, "snapshot": snap})
+
+    def _processes_write(self, path: str, body: dict[str, Any]):
+        """POST /api/processes (create), POST /api/processes/<id>/run (run now), POST /api/processes/<id>/ack (the
+        report was opened: settle the thread), PATCH /api/processes/<id> (title, enabled, schedule, deep_link)."""
+        from . import processes
+        if not self._authed:
+            return self._json(403, {"error": "only the board page may do this"})
+        m = _PROCESS_RE.match(path)
+        try:
+            if path == "/api/processes":
+                if getattr(self, "command", "POST") != "POST":
+                    return self._json(405, {"error": "POST /api/processes"})
+                return self._json(201, {"ok": True, "process": processes.create(body)})
+            if m is None:
+                return self._json(404, {"error": "unknown process"})
+            pid, sub = m.group(1), m.group(2)
+            if getattr(self, "command", "POST") == "PATCH":
+                return self._json(200, {"ok": True, "process": processes.update(pid, body)})
+            if sub == "run":
+                return self._json(200, {"ok": True, "run": processes.run(pid, "manual"), "process": processes.get(pid)})
+            if sub == "ack":
+                return self._json(200, processes.ack(pid))
+            return self._json(405, {"error": f"PATCH /api/processes/{pid}, or POST /api/processes/{pid}/run"})
+        except KeyError:
+            return self._json(404, {"error": "unknown process"})
+        except FileExistsError as e:
+            return self._json(409, {"error": f"a process {e} already exists"})
+        except processes.ProcessError as e:
+            return self._json(400, {"error": str(e)})
+
     def _post(self):
         path_only = self.path.split("?", 1)[0]
         if path_only in ("/webhooks/trunk", "/webhooks/github"):
@@ -2271,6 +2450,8 @@ class H(BaseHTTPRequestHandler):
         # Who may ask is settled BEFORE the body is read: Host, Origin, then the session (callers without it may only
         # use AGENT_PATHS, with a smaller body). A refused request's body is never read; the connection closes.
         remote = not mobile_auth.is_loopback(getattr(self, "client_address", None))
+        if AGENT_HEADER in self.headers:
+            return self._refuse(403, "read only")
         if remote or mobile_auth.presented(self.headers):
             if self.headers.get(relay.HEADER):
                 return self._refuse(403, "send a single credential")
@@ -2330,6 +2511,17 @@ class H(BaseHTTPRequestHandler):
             return self._json(400, {"error": "bad request"})
         if not isinstance(body, dict):
             return self._json(400, {"error": "bad request"})
+        if path_only.startswith("/api/federation/"):
+            if remote or not self._authed or not self._browser():
+                return self._json(403, {"error": "only the board page may dispatch"})
+            if path_only == "/api/federation/role":
+                role = body.get("role")
+                if role not in ("master", "peer", "node"):
+                    return self._json(400, {"error": "expected master, peer or node"})
+                mode = "node" if role == "peer" else role
+                why = runsettings.save("federation.mode", mode)
+                return self._json(400 if why else 200, {"error": why} if why else {"role": mode})
+            return self._federation_command(path_only, body)
         try:
             body = thread_ids.links(body, _aliases())
             thread_id = _str_field(body, "thread")
@@ -2487,6 +2679,12 @@ class H(BaseHTTPRequestHandler):
             except Exception as e:
                 return self._json(500, {"error": f"storage cleanup failed: {type(e).__name__}"})
             return self._json(200, report)
+        if path_only == "/api/processes" or _PROCESS_RE.match(path_only):
+            return self._processes_write(path_only, body)
+        if getattr(self, "command", "POST") == "PATCH":
+            return self._json(405, {"error": "PATCH is only for /api/processes/<id>"})
+        if self.path == "/api/plugins/routes":
+            return self._routes(body)
         if self.path == "/api/plugins/toggle":
             from . import plugins
             pid = body.get("id")
@@ -3473,6 +3671,12 @@ class H(BaseHTTPRequestHandler):
             # the board fills in the rest
             if body.get("cloud") and not self._may_orchestrate("create a cloud thread at"):
                 return (403, {"error": "only the orchestrator and the user create cloud threads"})
+            if body.get("provision") is not None:
+                # the page's "new board" form: a checked BoardSpec becomes the setup thread's first message
+                try:
+                    body = {**body, "first_message": provisioner.setup_message(provisioner.parse_spec(body["provision"]))}
+                except provisioner.ProvisionError as e:
+                    return (400, {"error": str(e)})
             if not self._authed:
                 why = brief.check(body)
                 if why:
@@ -4232,19 +4436,6 @@ class H(BaseHTTPRequestHandler):
             except ValueError as exc:
                 return self._json(400, {"error": str(exc)})
             return self._json(200, {"ok": True, "orchestrator": created})
-        if self.path in ("/api/dag/plan", "/api/dag/dispatch"):
-            # a task DAG from the orchestrator, Super or a supervisor (board/dag_dispatch.py): plan previews waves,
-            # models and boards; dispatch makes the threads, later waves waiting through start_when
-            from . import dag_dispatch
-            dry = self.path.endswith("/plan")
-            if not self._may_orchestrate("plan a task DAG at" if dry else "dispatch a task DAG at"):
-                return self._json(403, {"error": "only the orchestrator, a supervisor and the user dispatch DAGs"})
-            spec = body.get("dag") if isinstance(body.get("dag"), dict) else body
-            try:
-                out = dag_dispatch.dispatch_dag(spec, actor=self._creator(), dry_run=dry)
-            except dag_dispatch.DagError as exc:
-                return self._json(exc.status, {"error": str(exc), **exc.extra})
-            return self._json(200, out)
         if (retire_match := _ORCH_RETIRE_RE.match(self.path.split("?", 1)[0])) is not None:
             if not self._may_orchestrate("retire a scoped orchestrator at"):
                 return self._json(403, {"error": "only the orchestrator, a supervisor and the user retire scoped orchestrators"})

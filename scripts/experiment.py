@@ -13,7 +13,7 @@ from board.experiments import adapters, fleet, runner, spec  # noqa: E402
 
 
 def _build_adapter(args: argparse.Namespace) -> adapters.ExperimentDispatchAdapter:
-    """One board, one board per arm, or a federation through a master board, from the run-dag flags."""
+    """One board, or one board per arm, from the run-dag flags."""
     common = {
         "allow_live_board": args.allow_live_board,
         "relay_via": args.relay_via,
@@ -25,17 +25,13 @@ def _build_adapter(args: argparse.Namespace) -> adapters.ExperimentDispatchAdapt
         if not sep or not arm.strip() or not url.strip():
             raise ValueError(f"--arm-url must be ARM=URL: {item!r}")
         arm_urls[arm.strip()] = url.strip()
-    federated = [b.strip() for b in args.federated_boards.split(",") if b.strip()]
     if arm_urls:
         return adapters.FederatedExperimentAdapter(
             arm_adapters={arm: adapters.HttpDagAdapter(url, name=arm, **common) for arm, url in arm_urls.items()}
         )
     if not args.board_url and not args.dry_run:
         raise ValueError("run-dag needs --board-url or --arm-url (or --dry-run to plan only)")
-    master = adapters.HttpDagAdapter(args.board_url, **common)
-    if federated:
-        return adapters.FederatedExperimentAdapter(master=master, federated_boards=federated)
-    return master
+    return adapters.HttpDagAdapter(args.board_url, **common)
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -52,16 +48,15 @@ def main(argv: list[str] | None = None) -> int:
     r.add_argument("spec")
     r.add_argument("--write-result", action="store_true", help="write result.yaml beside the spec")
 
-    d = sub.add_parser("run-dag", help="run a spec's arms as DAGs on one board, per-arm boards or a federation")
+    d = sub.add_parser("run-dag", help="plan dependencies locally and dispatch threads on one board or per-arm boards")
     d.add_argument("spec")
     d.add_argument("--tasks", required=True, help="JSON file: a list of tasks {id, title, prompt, depends_on?}")
-    d.add_argument("--board-url", default="", help="board base URL (a master board when --federated-boards is given)")
+    d.add_argument("--board-url", default="", help="board base URL")
     d.add_argument("--arm-url", action="append", default=[], metavar="ARM=URL", help="run one arm on its own board")
-    d.add_argument("--federated-boards", default="", help="comma-separated federated board names for the master")
     d.add_argument("--relay-via", default="", help="relay driver name for X-Board-Relay signing")
     d.add_argument("--relay-key-file", default="", help="the board's relay key file (the driver key is derived)")
     d.add_argument("--allow-live-board", action="store_true", help="allow production ports 7820/7821 on purpose")
-    d.add_argument("--dry-run", action="store_true", help="plan the DAGs only; send nothing")
+    d.add_argument("--dry-run", action="store_true", help="plan thread waves locally and send nothing")
     d.add_argument("--write-result", action="store_true", help="write result.yaml beside the spec")
     d.add_argument("--timeout", type=float, default=600.0, help="seconds to wait for each arm's threads")
 

@@ -133,3 +133,58 @@ def tick() -> None:
 
 
 atexit.register(stop)
+
+
+_probe_lock = threading.Lock()
+_probe_until = 0.0
+_probe_reason: str | None = None
+
+
+def _probe(cli: str) -> str:
+    import json
+    from .runners.cloud_helper import Tool
+
+    reason = "Install or update Claude CLI and check PATH"
+    try:
+        version = subprocess.run([cli, "--version"], capture_output=True, timeout=5, stdin=subprocess.DEVNULL)
+        if version.returncode or not version.stdout.strip():
+            return reason
+        reason = "Refresh Claude OAuth with claude auth login"
+        auth = subprocess.run([cli, "auth", "status", "--json"], capture_output=True, timeout=8, stdin=subprocess.DEVNULL)
+        if auth.returncode or json.loads(auth.stdout).get("loggedIn") is not True:
+            return reason
+        reason = "RemoteTrigger unavailable: update Claude CLI and check account access"
+        tool = Tool(cli)
+        try:
+            tool._child()
+        finally:
+            tool.end()
+        return ""
+    except Exception:
+        # CLI output and exception messages can contain credentials.
+        return reason
+
+
+def _refresh_probe() -> None:
+    global _probe_until, _probe_reason
+    reason = _probe(config.CLAUDE)
+    with _probe_lock:
+        _probe_reason = reason
+        _probe_until = time.monotonic() + (60 if reason else 300)
+
+
+def health() -> dict[str, object]:
+    """Single background refresh across concurrent API and digest readers."""
+    global _probe_until
+    with _probe_lock:
+        now = time.monotonic()
+        if now >= _probe_until:
+            _probe_until = float("inf")
+            try:
+                threading.Thread(target=_refresh_probe, daemon=True).start()
+            except RuntimeError:
+                _probe_until = now + 5
+        # Only a completed probe can disqualify a peer during startup.
+        if _probe_reason is None:
+            return {"healthy": None, "diagnostic": "Cloud Claude check pending"}
+        return {"healthy": not _probe_reason, "diagnostic": _probe_reason}
