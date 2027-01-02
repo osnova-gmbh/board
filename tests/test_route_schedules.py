@@ -12,6 +12,7 @@ import shutil
 import sys
 import tempfile
 import threading
+import time
 import unittest
 from http.server import ThreadingHTTPServer
 from typing import Any
@@ -86,12 +87,46 @@ class Schedules(unittest.TestCase):
                 routes.next_run(sch, utc(2027, 1, 1))
 
 
+class LocalTime(unittest.TestCase):
+    """A local schedule keeps its wall-clock time across a daylight saving change (08:00 stays 08:00)."""
+
+    def setUp(self) -> None:
+        if not hasattr(time, "tzset"):
+            self.skipTest("time.tzset is not available on this platform")
+        self._tz = os.environ.get("TZ")
+        os.environ["TZ"] = "America/New_York"
+        time.tzset()
+
+    def tearDown(self) -> None:
+        if self._tz is None:
+            os.environ.pop("TZ", None)
+        else:
+            os.environ["TZ"] = self._tz
+        time.tzset()
+
+    def test_daily_local_slot_keeps_its_hour_across_spring_and_fall_changes(self) -> None:
+        sch = routes.check_schedule({"daily": "08:00", "tz": "local"})
+        spring = routes.next_run(sch, datetime.datetime(2027, 3, 13, 12, 0).timestamp())   # DST starts 14 Mar 2027
+        self.assertEqual(datetime.datetime.fromtimestamp(spring), datetime.datetime(2027, 3, 14, 8, 0))
+        self.assertEqual(spring, utc(2027, 3, 14, 12, 0), "08:00 EDT is 12:00 UTC")
+        fall = routes.next_run(sch, datetime.datetime(2027, 11, 6, 12, 0).timestamp())     # DST ends 7 Nov 2027
+        self.assertEqual(datetime.datetime.fromtimestamp(fall), datetime.datetime(2027, 11, 7, 8, 0))
+        self.assertEqual(fall, utc(2027, 11, 7, 13, 0), "08:00 EST is 13:00 UTC")
+
+    def test_cron_local_slot_keeps_its_hour_across_the_change(self) -> None:
+        sch = routes.check_schedule({"cron": "30 7 * * *", "tz": "local"})
+        got = routes.next_run(sch, datetime.datetime(2027, 3, 13, 9, 0).timestamp())
+        self.assertEqual(datetime.datetime.fromtimestamp(got), datetime.datetime(2027, 3, 14, 7, 30))
+
+
 class DeepLinks(unittest.TestCase):
     def test_only_plugin_links_pass(self) -> None:
         for good in ("#plugin/stats/morning-report", "#plugin/stats", "#plugin/routes"):
             self.assertEqual(routes.check_deep_link(good), good)
         self.assertEqual(routes.check_deep_link("#app/stats/morning-report"), "#plugin/stats/morning-report",
                          "an older app link is the same plugin link")
+        for kept in ("#app/settings/appearance", "#app/threads/need", "#app/boards"):
+            self.assertEqual(routes.check_deep_link(kept), kept, "an app link other than the stats stays as it is")
         for bad in ("javascript:alert(1)", "#plugin/../x", "https://example.invalid/#plugin/stats",
                     "#plugin/Stats/x", "#T12", "#plugin/stats/morning report", "#stats/morning-report", 7):
             with self.subTest(bad=bad), self.assertRaises(routes.RouteError):
@@ -302,6 +337,21 @@ class Route(Isolated):
 
 
 class Scheduler(Isolated):
+    def test_on_fresh_data_the_built_in_slot_is_kept_and_comes_due(self) -> None:
+        # nothing lists the routes first: the watch alone must find the seeded slot again, not a new one after "now"
+        self.assertFalse((self.dir / "routes.json").exists())
+        start = time.time()
+        self.assertEqual(routes.tick(start, background=False), [])
+        self.assertTrue((self.dir / "routes.json").is_file(), "the seed is written at once")
+        slot = json.loads((self.dir / "routes.json").read_text(encoding="utf-8"))["routes"]["morning-report"]["nextRunAt"]
+        self.assertEqual(routes.tick(store.ts(slot) - 1, background=False), [])
+        self.assertEqual(routes.tick(store.ts(slot) + 1, background=False), ["morning-report"], "the first morning runs")
+        nxt = routes.get_route(routes.MORNING)["nextRunAt"]
+        self.assertGreater(store.ts(nxt), store.ts(slot))
+        self.assertEqual(routes.tick(store.ts(nxt) + 1, background=False), ["morning-report"], "and the second")
+        self.assertEqual(routes.get_route(routes.MORNING)["runCount"], 2)
+
+
     def test_a_due_slot_runs_once_and_a_missed_stretch_catches_up_once(self) -> None:
         start = utc(2027, 1, 1, 7, 0)
         routes.update_route(routes.MORNING, {"schedule": {"daily": "08:00", "tz": "utc"}})

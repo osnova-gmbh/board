@@ -107,7 +107,8 @@ RETRY_S = 15 * 60            # a failed scheduled run is tried again after 15 mi
 MAX_RETRIES = 3
 MORNING = "morning-report"
 MORNING_LINK = "#plugin/stats/morning-report"
-DEEP_LINK = re.compile(r"^#plugin/[a-z0-9][a-z0-9-]{0,39}(?:/[a-z0-9][a-z0-9-]{0,59})?$")
+DEEP_LINK = re.compile(r"^#(?:plugin|app)/[a-z0-9][a-z0-9-]{0,39}(?:/[a-z0-9][a-z0-9-]{0,59})?$")
+LEGACY_STATS_LINK = "#app/stats/"          # the stats links of before the stats were a plugin: now #plugin/stats/
 ROUTE_KEY = re.compile(r"^[a-z0-9][a-z0-9-]{0,39}$")
 DAILY = re.compile(r"^([01]\d|2[0-3]):([0-5]\d)$")
 TIMEZONES = ("utc", "local")
@@ -179,12 +180,6 @@ def _cron_next(expr: str, after: datetime.datetime) -> datetime.datetime:
     raise RouteError(f"the cron expression {expr!r} never fires")
 
 
-def _tz(schedule: dict[str, Any]) -> datetime.tzinfo:
-    if schedule.get("tz") == "local":
-        return datetime.datetime.now().astimezone().tzinfo or datetime.UTC
-    return datetime.UTC
-
-
 def check_schedule(schedule: Any) -> dict[str, Any]:
     """A clean schedule: {"daily": "HH:MM", "tz": "utc"|"local"} or {"cron": "m h dom mon dow", "tz": ...}."""
     if not isinstance(schedule, dict):
@@ -207,9 +202,13 @@ def check_schedule(schedule: Any) -> dict[str, Any]:
 
 
 def next_run(schedule: dict[str, Any], after_s: float) -> float:
-    """The first slot strictly after after_s (epoch seconds)."""
-    tz = _tz(schedule)
-    after = datetime.datetime.fromtimestamp(after_s, tz)
+    """The first slot strictly after after_s (epoch seconds). Local time is reckoned on the wall clock of the slot's own
+    date (naive local datetimes: their timestamp() applies that date's offset), so 08:00 stays 08:00 across a daylight
+    saving change; UTC is aware UTC."""
+    if schedule.get("tz") == "local":
+        after = datetime.datetime.fromtimestamp(after_s)              # naive local wall clock
+    else:
+        after = datetime.datetime.fromtimestamp(after_s, datetime.UTC)
     if schedule.get("daily"):
         hh, mm = (int(x) for x in schedule["daily"].split(":"))
         at = after.replace(hour=hh, minute=mm, second=0, microsecond=0)
@@ -245,7 +244,10 @@ def _builtin_morning(now_s: float) -> dict[str, Any]:
             "created": _stamp(now_s), "nextRunAt": _stamp(next_run(schedule, now_s)), "lastSlot": ""}
 
 
-def _read() -> dict[str, Any]:
+def _read(now_s: float | None = None) -> dict[str, Any]:
+    """The routes file (under _lock). A built-in route seeded here, or a route migrated from an older shape, is written
+    back at once: a seed left unwritten would be made again at every read with its next slot after "now", so it would
+    never come due."""
     f = _file()
     if not f.exists() and (config.DATA / LEGACY_FILE).exists():
         f = config.DATA / LEGACY_FILE            # read as before; the next write keeps it under routes.json
@@ -261,13 +263,20 @@ def _read() -> dict[str, Any]:
     data.setdefault("snapshots", {})
     if not isinstance(data["routes"], dict):
         data["routes"] = {}
+    changed = f != _file()
     if MORNING not in data["routes"]:
-        data["routes"][MORNING] = _builtin_morning(time.time())
+        data["routes"][MORNING] = _builtin_morning(time.time() if now_s is None else now_s)
+        changed = True
     for pid, p in data["routes"].items():       # a route from before routes had ids keeps its id for good
-        p.setdefault("routeId", route_id(pid))
-        if str(p.get("deepLink") or "").startswith("#app/"):   # a link from before every app was a plugin
-            p["deepLink"] = "#plugin/" + p["deepLink"][len("#app/"):]
-        p.setdefault("adaptations", [])
+        if "routeId" not in p or "adaptations" not in p:
+            p.setdefault("routeId", route_id(pid))
+            p.setdefault("adaptations", [])
+            changed = True
+        if str(p.get("deepLink") or "").startswith(LEGACY_STATS_LINK):   # only the stats moved under #plugin/
+            p["deepLink"] = "#plugin/stats/" + p["deepLink"][len(LEGACY_STATS_LINK):]
+            changed = True
+    if changed:
+        _write(data)
     return data
 
 
@@ -352,11 +361,12 @@ def get_route(pid: str) -> dict[str, Any]:
 
 def check_deep_link(link: Any) -> str:
     """A deep link into one of the page's plugins: "#plugin/<plugin>" or "#plugin/<plugin>/<tab>" (lowercase, digits,
-    dashes). An older "#app/..." link is taken as the same "#plugin/..." one."""
-    if isinstance(link, str) and link.startswith("#app/"):
-        link = "#plugin/" + link[len("#app/"):]
+    dashes), or an app link the page opens ("#app/<app>/<tab>": boards, threads, stats, settings). An older stats app
+    link is taken as the stats plugin's own ("#app/stats/x" is "#plugin/stats/x"); any other app link is kept as it is."""
+    if isinstance(link, str) and link.startswith(LEGACY_STATS_LINK):
+        link = "#plugin/stats/" + link[len(LEGACY_STATS_LINK):]
     if not isinstance(link, str) or not DEEP_LINK.match(link):
-        raise RouteError("deep_link is #plugin/<plugin>/<tab> (lowercase letters, digits and dashes)")
+        raise RouteError("deep_link is #plugin/<plugin>/<tab> or #app/<app>/<tab> (lowercase letters, digits and dashes)")
     return link
 
 
@@ -619,7 +629,7 @@ def tick(now_s: float | None = None, *, background: bool = True) -> list[str]:
     now_s = time.time() if now_s is None else now_s
     with _lock:
         due = [(pid, p["nextRunAt"], "retry" if p.get("retries") else "schedule")
-               for pid, p in _read()["routes"].items()
+               for pid, p in _read(now_s)["routes"].items()
                if p.get("enabled") and p.get("nextRunAt") and store.ts(p["nextRunAt"]) <= now_s
                and (pid, p["nextRunAt"]) not in _running and p.get("lastSlot") != p["nextRunAt"]]
     for pid, slot, trigger in due:
