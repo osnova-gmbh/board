@@ -23,3 +23,8 @@ authority.md
 policy.json
 *.cmd
 *.ps1
+**/.terraform/
+**/*.tfstate*
+**/*.tfvars
+**/*.tfplan
+**/federation-keys.json

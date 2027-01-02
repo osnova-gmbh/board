@@ -6,20 +6,19 @@
 FROM python:3.12-slim AS build
 ENV PIP_DISABLE_PIP_VERSION_CHECK=1 PIP_NO_CACHE_DIR=1
 RUN apt-get update && apt-get install -y --no-install-recommends git \
-    && rm -rf /var/lib/apt/lists/* \
-    && pip install uv
+    && rm -rf /var/lib/apt/lists/*
 WORKDIR /src
 COPY pyproject.toml uv.lock ./
 # exactly what uv.lock pins, runtime dependencies only, into a venv the final stage copies whole
-RUN uv export --frozen --no-dev --no-emit-project --no-hashes -o requirements.txt \
-    && python -m venv /opt/venv \
-    && /opt/venv/bin/pip install -r requirements.txt
+RUN --mount=type=secret,id=ca,target=/etc/ssl/certs/ca-certificates.crt \
+    pip install uv==0.10.12 \
+    && UV_PROJECT_ENVIRONMENT=/opt/venv uv sync --native-tls --frozen --no-dev --no-install-project
 
 FROM python:3.12-slim
 # tini: PID 1 that hands SIGTERM on and reaps children (Azure Container Apps has no `init: true`); git: the board drives it
 RUN apt-get update && apt-get install -y --no-install-recommends git tini ca-certificates \
     && rm -rf /var/lib/apt/lists/* \
-    && useradd --system --uid 10001 --create-home --home-dir /home/board --shell /usr/sbin/nologin board \
+    && useradd --system --user-group --uid 10001 --create-home --home-dir /home/board --shell /usr/sbin/nologin board \
     && mkdir /data && chown board:board /data
 COPY --from=build /opt/venv /opt/venv
 WORKDIR /app
@@ -30,6 +29,8 @@ COPY --chown=root:root static ./static
 COPY --chown=root:root plugins ./plugins
 COPY --chown=root:root patches ./patches
 COPY --chown=root:root deploy/vps ./deploy/vps
+# Checkouts can have a restrictive umask. Keep root ownership while allowing the runtime UID to read.
+RUN chmod -R a+rX /app
 ENV PATH=/opt/venv/bin:$PATH \
     PYTHONUNBUFFERED=1 \
     PYTHONDONTWRITEBYTECODE=1 \
