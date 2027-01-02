@@ -18,7 +18,7 @@ from contextlib import contextmanager, nullcontext
 from io import BytesIO
 from queue import Empty, Queue
 from threading import Thread
-from typing import Iterator
+from collections.abc import Iterator
 
 import os
 import subprocess
