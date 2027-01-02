@@ -24,6 +24,9 @@ REQUIRED_ASSETS = (
 )
 
 
+DYNAMIC_GROUPS = ("threads", "boards", "stats", "plugins", "processes")   # board/cli_dynamic.py
+
+
 def package_version() -> str:
     """Return the installed ``board`` package version, or ``0.1.0`` in an unbuilt checkout."""
     try:
@@ -73,6 +76,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="board",
         description="Board: a local control panel for coding agents, threads, permission cards, and an orchestrator.",
+        epilog="Commands on a running board (answers are JSON): " + ", ".join(DYNAMIC_GROUPS) + "  (board <group> --help).",
     )
     parser.add_argument("--version", action="version", version=f"%(prog)s {package_version()}")
     parser.add_argument("--port", type=int, default=None, help="TCP port to listen on (sets BOARD_PORT, default 7820).")
@@ -193,8 +197,12 @@ def check_assets() -> list[str]:
 
 
 def main(argv: Sequence[str] | None = None) -> int:
+    raw = list(argv) if argv is not None else sys.argv[1:]
+    if raw and raw[0] in DYNAMIC_GROUPS:               # `board threads list`: the lazy CLI, nothing else imported
+        from . import cli_dynamic
+        return cli_dynamic.main(raw)
     parser = build_parser()
-    args = parser.parse_args(list(argv) if argv is not None else None)
+    args = parser.parse_args(raw)
     if args.command == "plugin":
         return _run_plugin_command(args)
     if args.port is not None:
