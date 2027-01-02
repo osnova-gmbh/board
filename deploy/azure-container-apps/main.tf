@@ -2,14 +2,22 @@
 # user-assigned managed identity (akv:// references and the optional Tailscale auth key). No secret is in this folder.
 
 locals {
-  tailscale = var.ingress_mode == "tailscale"
-  vault     = var.key_vault_name != ""
-  suffix    = substr(md5("${data.azurerm_resource_group.this.id}/${var.name_prefix}"), 0, 10)
-  storage   = "${var.name_prefix}${local.suffix}"
+  peer       = var.federation_peer != ""
+  serve_port = local.peer ? 7830 : 7820
+  tailscale  = var.ingress_mode == "tailscale"
+  vault      = var.key_vault_name != ""
+  suffix     = substr(md5("${data.azurerm_resource_group.this.id}/${var.name_prefix}"), 0, 10)
+  storage    = "${var.name_prefix}${local.suffix}"
 }
 
 data "azurerm_resource_group" "this" {
   name = var.resource_group_name
+  lifecycle {
+    postcondition {
+      condition     = var.expected_location == "" || self.location == var.expected_location
+      error_message = "Resource group location differs from expected_location."
+    }
+  }
 }
 
 data "azurerm_key_vault" "this" {
@@ -112,9 +120,10 @@ resource "azurerm_container_app" "board" {
     max_replicas = 1
 
     volume {
-      name         = "data"
-      storage_type = "AzureFile"
-      storage_name = azurerm_container_app_environment_storage.data.name
+      name          = "data"
+      storage_type  = "AzureFile"
+      mount_options = local.peer ? "uid=10001,file_mode=0600,dir_mode=0700" : null
+      storage_name  = azurerm_container_app_environment_storage.data.name
     }
 
     container {
@@ -126,6 +135,17 @@ resource "azurerm_container_app" "board" {
       env {
         name  = "BOARD_DATA"
         value = "/data"
+      }
+      env {
+        name  = "BOARD_BIND_HOST"
+        value = "127.0.0.1"
+      }
+      dynamic "env" {
+        for_each = local.peer ? { BOARD_NAME = var.federation_peer, BOARD_REMOTE_PORT = tostring(local.serve_port) } : {}
+        content {
+          name  = env.key
+          value = env.value
+        }
       }
       env {
         name  = "BOARD_PORT"
@@ -143,7 +163,6 @@ resource "azurerm_container_app" "board" {
         name  = "BOARD_TAILNET_USERS"
         value = var.tailnet_users
       }
-
       volume_mounts {
         name = "data"
         path = "/data"
@@ -152,12 +171,15 @@ resource "azurerm_container_app" "board" {
 
     # The board answers on 127.0.0.1 only, which the platform's ingress cannot reach: this container shares the
     # replica's network and forwards 8080 to it.
-    container {
-      name   = "relay"
-      image  = var.relay_image
-      args   = ["TCP-LISTEN:8080,fork,reuseaddr", "TCP:127.0.0.1:7820"]
-      cpu    = 0.25
-      memory = "0.5Gi"
+    dynamic "container" {
+      for_each = local.tailscale ? [] : [1]
+      content {
+        name   = "relay"
+        image  = var.relay_image
+        args   = ["TCP-LISTEN:8080,fork,reuseaddr", "TCP:127.0.0.1:7820"]
+        cpu    = 0.25
+        memory = "0.5Gi"
+      }
     }
 
     # GET /healthz on 8081 answers 200 only while the board answers /api/health (healthz.py, run by the board
@@ -199,10 +221,31 @@ resource "azurerm_container_app" "board" {
         name    = "tailscale"
         image   = var.tailscale_image
         command = ["/bin/sh", "-c"]
-        args    = ["containerboot & sleep 20; tailscale serve --bg http://127.0.0.1:7820; wait"]
-        cpu     = 0.25
-        memory  = "0.5Gi"
+        args = [<<-SH
+          containerboot &
+          pid=$!
+          trap 'kill "$pid"' TERM INT
+          until tailscale --socket=/tmp/tailscaled.sock serve --bg http://127.0.0.1:${local.serve_port}; do
+            kill -0 "$pid" || exit 1
+            sleep 3
+          done
+          wait "$pid"
+        SH
+        ]
+        cpu    = 0.25
+        memory = "0.5Gi"
 
+        dynamic "env" {
+          for_each = local.peer ? [var.federation_peer] : []
+          content {
+            name  = "TS_HOSTNAME"
+            value = env.value
+          }
+        }
+        env {
+          name  = "TS_SOCKET"
+          value = "/tmp/tailscaled.sock"
+        }
         env {
           name        = "TS_AUTHKEY"
           secret_name = "ts-authkey"

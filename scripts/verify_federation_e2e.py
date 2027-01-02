@@ -106,6 +106,7 @@ def federation():
             trust = dict(key_id=kid, issuer_board="board-1", public_key_b64=public, role="master")
             launch(node, dict(mode="node", board_id=node, remote_port=port, trusted_keys=[trust]),
                    dict(node_private_key_b64=secret), "scripts/federation_proof_peer.py")
+            wait_until(lambda port=port: request(local(port), "/remote/v1/health", expected=401)["error"])
             peers[node] = dict(url=f"http://127.0.0.1:{port}", key_id=kid, peer_public_key_b64=key)
         master = launch("board-1", dict(mode="master", board_id="board-1", peers=peers,
                                        outbox_interval_s=0.2, poll_interval_s=0.3),
@@ -132,6 +133,7 @@ def federation():
         wait_until(lambda: api("/api/fleet/threads")["summary"]["boards_healthy"] == 3)
         receipt = {"id": uuid.uuid4().hex, "jobs": []}
         prove(api, list(peers), receipt, timeout=45)
+        receipt["unsigned_health_status"] = 401
         return receipt
 
 
