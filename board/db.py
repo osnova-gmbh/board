@@ -16,6 +16,7 @@ from pathlib import Path
 import re
 import sqlite3
 import tempfile
+import threading
 from typing import Any, Protocol, TypeAlias
 import uuid
 
@@ -341,6 +342,9 @@ class SnapshotRows(list):
         return positions, removed
 
 
+DatabaseError = sqlite3.Error  # for callers that read through SqliteBoardStore and must not import sqlite3
+
+
 class SqliteBoardStore:
     """All SQL, connection setup and migrations stay inside this adapter.
 
@@ -602,8 +606,16 @@ class SqliteBoardStore:
         "BEGIN SELECT RAISE(ABORT, 'immutable'); END",
     )
 
+    _FEDERATION_REPLAY_DDL = (
+        """CREATE TABLE IF NOT EXISTS federation_replay_cache (
+            sender_id TEXT NOT NULL, msg_id TEXT NOT NULL, expires_at REAL NOT NULL,
+            PRIMARY KEY (sender_id, msg_id))""",
+        "CREATE INDEX IF NOT EXISTS federation_replay_cache_expires ON federation_replay_cache(expires_at)",
+    )
+
     def __init__(self, path: Path):
         self.path = path
+        self._replay_local = threading.local()
         self.path.parent.mkdir(parents=True, exist_ok=True)
         with self._connection() as con:
             if str(con.execute("PRAGMA journal_mode").fetchone()[0]).lower() != "wal":
@@ -616,6 +628,8 @@ class SqliteBoardStore:
                     con.execute("BEGIN IMMEDIATE")
                     for statement in self._LIFECYCLE_DDL:
                         con.execute(statement)
+            for statement in self._FEDERATION_REPLAY_DDL:
+                con.execute(statement)
             if version == 0:
                 con.execute("BEGIN IMMEDIATE")
                 if con.execute("PRAGMA user_version").fetchone()[0] == 0:
@@ -851,6 +865,95 @@ class SqliteBoardStore:
     def thread_ids(self) -> dict[str, str]:
         with self._connection() as con:
             return self._ids(con)
+
+    @staticmethod
+    def read_pr_recovery(path: Path) -> dict[tuple[str, int], dict[str, Any]]:
+        """PR recovery history by (repo, number), read-only; {} when the table is absent or unreadable."""
+        out: dict[tuple[str, int], dict[str, Any]] = {}
+        try:
+            with closing(sqlite3.connect(f"file:{path.as_posix()}?mode=ro", uri=True, timeout=2)) as con:
+                con.row_factory = sqlite3.Row
+                for row in con.execute("SELECT repo, pr, tid, attempts, ejected, escalated FROM prs"):
+                    out[(str(row["repo"]).lower(), int(row["pr"]))] = {
+                        "tid": row["tid"] or "", "attempts": int(row["attempts"] or 0),
+                        "ejected": bool(row["ejected"]), "escalated": bool(row["escalated"])}
+        except sqlite3.Error:
+            return {}
+        return out
+
+    @staticmethod
+    def open_readonly(folder: Path) -> sqlite3.Connection | None:
+        """Read-only connection to folder/board.db, or None when it is absent or unreadable.
+
+        mode=ro still creates the -wal and -shm side files of a WAL database when they are missing. They exist
+        while the board has the database open (read through them); without them nobody writes, and the file is
+        read as immutable so nothing appears beside it.
+        """
+        path = folder / "board.db"
+        if not path.is_file():
+            return None
+        live = path.with_name(path.name + "-wal").exists()
+        try:
+            con = sqlite3.connect(path.resolve().as_uri() + ("?mode=ro" if live else "?mode=ro&immutable=1"), uri=True, timeout=5)
+            con.execute("SELECT 1 FROM sqlite_master LIMIT 1")
+            return con
+        except sqlite3.Error:
+            return None
+
+    @staticmethod
+    def table_columns(con: sqlite3.Connection, table: str) -> set[str]:
+        return {r[1] for r in con.execute(f"PRAGMA table_info({table})")}
+
+    def claim_federation_replay(self, sender_id: str, msg_id: str, now: float, ttl: float) -> bool:
+        """Atomically record (sender_id, msg_id) until now+ttl; False if a live entry already exists.
+
+        One WAL-backed upsert decides the winner, so concurrent threads and restarts cannot both
+        accept the same message. An expired row is reclaimed in place, so correctness never depends
+        on pruning having run.
+        """
+        con = self._replay_connection()
+        try:
+            cur = con.execute(
+                "INSERT INTO federation_replay_cache(sender_id, msg_id, expires_at) VALUES (?, ?, ?) "
+                "ON CONFLICT(sender_id, msg_id) DO UPDATE SET expires_at = excluded.expires_at "
+                "WHERE federation_replay_cache.expires_at <= ?",
+                (sender_id, msg_id, now + ttl, now),
+            )
+            con.commit()
+            return cur.rowcount == 1
+        except sqlite3.OperationalError as exc:
+            con.close()
+            self._replay_local.con = None
+            raise OSError(str(exc)) from exc
+
+    def _replay_connection(self) -> sqlite3.Connection:
+        """A per-thread autocommit-off connection: reopening SQLite per request caps throughput."""
+        con = getattr(self._replay_local, "con", None)
+        if con is None:
+            try:
+                con = sqlite3.connect(self.path, timeout=5)
+                con.execute("PRAGMA busy_timeout=5000")
+                con.execute("PRAGMA synchronous=NORMAL")
+            except sqlite3.OperationalError as exc:
+                raise OSError(str(exc)) from exc
+            self._replay_local.con = con
+        return con
+
+    def prune_federation_replay(self, now: float, batch: int = 500) -> int:
+        """Delete expired replay rows in small batches so writers are never blocked for long."""
+        removed = 0
+        while True:
+            with self._connection() as con:
+                cur = con.execute(
+                    "DELETE FROM federation_replay_cache WHERE rowid IN "
+                    "(SELECT rowid FROM federation_replay_cache WHERE expires_at <= ? LIMIT ?)",
+                    (now, batch),
+                )
+                con.commit()
+                count = cur.rowcount
+            removed += count
+            if count < batch:
+                return removed
 
     @contextmanager
     def _connection(self) -> Iterator[sqlite3.Connection]:
@@ -2717,6 +2820,32 @@ class SqliteBoardStore:
             "updated_at": str(row[12] or ""),
         }
 
+    def federation_load(self) -> dict[str, int]:
+        """Count work once, including dispatches still in transit or awaiting the next mirror poll."""
+        with self._connection() as con:
+            rows = con.execute("""
+                SELECT board_id, COUNT(*) FROM (
+                    SELECT board_id, thread_id FROM remote_threads
+                    WHERE thread_id != 'ORCH' AND (status IN ('working','running')
+                        OR json_extract(summary_json, '$.run') = 'running'
+                        OR json_extract(summary_json, '$.queued') = 1)
+                    UNION
+                    SELECT target_board, thread_id FROM outbox o
+                    WHERE request_id LIKE 'fleet:%' AND json_extract(envelope_json, '$.op') = 'thread.dispatch'
+                        AND (outcome IN ('pending','retry') OR
+                             (outcome='acked' AND datetime(updated_at) >= datetime('now', '-5 minutes')
+                              AND NOT EXISTS (SELECT 1 FROM remote_threads r
+                                              WHERE r.board_id=o.target_board AND r.thread_id=o.thread_id)))
+                ) GROUP BY board_id
+            """)
+            return {str(board): int(count) for board, count in rows}
+
+    def federation_target(self, request_id: str) -> str:
+        with self._connection() as con:
+            row = con.execute("SELECT target_board FROM outbox WHERE request_id=? AND delivery_id LIKE 'obx-%'",
+                              (request_id,)).fetchone()
+            return str(row[0]) if row else ""
+
     def enqueue_outbox(
         self,
         target_board: str,
@@ -2757,6 +2886,11 @@ class SqliteBoardStore:
                 if str(existing[5] or "") != digest:
                     raise IdempotencyConflict(request_id)
                 return self._row_to_outbox(existing)
+            # Master API ids span targets. BEGIN IMMEDIATE serializes competing placements even across processes.
+            if request_id.startswith("fleet:") and con.execute(
+                "SELECT 1 FROM outbox WHERE request_id=? AND delivery_id LIKE 'obx-%'", (request_id,)
+            ).fetchone():
+                raise IdempotencyConflict(request_id)
             seq = self._next_kv_seq(con, "@outbox_seq")
             delivery_id = f"obx-{seq:016d}-{uuid.uuid4().hex[:8]}"
             con.execute(
@@ -2941,6 +3075,7 @@ class SqliteBoardStore:
                     waiting_by_tid[tid] = waiting_by_tid.get(tid, 0) + 1
 
         msg_counts: dict[str, int] = {}
+        queued: set[str] = set()
         spend_by_tid: dict[str, float] = {}
         last_msg_at: dict[str, str] = {}
         for msg in messages:
@@ -2950,6 +3085,8 @@ class SqliteBoardStore:
             if not tid:
                 continue
             msg_counts[tid] = msg_counts.get(tid, 0) + 1
+            if msg.get("state") == "queued" and not msg.get("federationHeld"):
+                queued.add(tid)
             for cost_key in ("spend_usd", "cost_usd", "cost"):
                 val = msg.get(cost_key)
                 if isinstance(val, (int, float)) and not isinstance(val, bool) and val >= 0:
@@ -2990,6 +3127,8 @@ class SqliteBoardStore:
                     message_count=msg_counts.get(tid_str, 0),
                     last_message_at=last_msg_at.get(tid_str, ""),
                 )
+                if tid_str in queued:
+                    summary["queued"] = True
                 encoded = canonical(summary)
                 prev_entry = existing_summaries.get(tid_str)
                 if prev_entry == ("thread.summary", encoded):
@@ -3165,6 +3304,13 @@ class SqliteBoardStore:
         )
         return receipt, replayed
 
+    def settle_remote_cancel(self, scope: str, principal: str, request_id: str) -> None:
+        """A stop is settled only once the live runner and queue have been stopped."""
+        with self._transaction() as con:
+            con.execute("UPDATE inbox SET state='settled' WHERE scope=? AND principal_id=? "
+                        "AND op='thread.cancel' AND idempotency_key=? AND state='stopping'",
+                        (scope, principal, request_id))
+
     def apply_remote_command_ex(
         self,
         *,
@@ -3199,7 +3345,7 @@ class SqliteBoardStore:
 
         with self._transaction() as con:
             existing = con.execute(
-                "SELECT request_hash, receipt_json FROM inbox "
+                "SELECT request_hash, receipt_json, state FROM inbox "
                 "WHERE scope=? AND principal_id=? AND op=? AND idempotency_key=?",
                 (scope, principal_id, op, request_id),
             ).fetchone()
@@ -3208,7 +3354,10 @@ class SqliteBoardStore:
                     raise IdempotencyConflict(request_id)
                 if existing[1] == "null":
                     raise CapacityError(False)
-                return json.loads(existing[1]), True, None
+                prior_receipt = json.loads(existing[1])
+                if op == "thread.cancel" and existing[2] == "stopping":
+                    return prior_receipt, False, {"op": op, "thread_id": prior_receipt["thread_id"], "principal": principal_id}
+                return prior_receipt, True, None
 
             if exp_norm is not None and stamp > exp_norm:
                 raise TimeoutError("command_expired")
@@ -3230,7 +3379,20 @@ class SqliteBoardStore:
             change_seq: int | None = None
             mutation: dict[str, Any] | None = None
 
-            if op == "thread.create":
+            if op in ("thread.steer", "thread.cancel"):
+                if not row:
+                    raise KeyError(thread_id)
+                owner = json.loads(row[1])
+                if thread_id == "ORCH" or owner.get("createdByFederation") != principal_id or not owner.get("cloud"):
+                    raise PermissionError("only the placing principal may control a federated cloud thread")
+                if op == "thread.steer":
+                    payload = {"text": payload.get("text")}
+
+            if op in ("thread.create", "thread.dispatch"):
+                if op == "thread.dispatch":
+                    payload = {"thread": {"title": payload.get("title", ""), "cloud": True,
+                                          **({"engine": payload["engine"]} if payload.get("engine") else {})},
+                               "text": payload.get("text")}
                 if thread_id == "ORCH":
                     raise PermissionError("cannot create reserved ORCH thread remotely")
                 if row is not None:
@@ -3322,7 +3484,12 @@ class SqliteBoardStore:
                 )
                 change_seq = self._emit_change_in_tx(con, thread_id, new_rev, "thread.summary", summary, coalesce=True, created_at=stamp)
                 mutation = {"op": op, "thread_id": thread_id, "thread": body}
-            elif op == "thread.send":
+            # Dispatch commits creation, the initial queue entry and one inbox receipt together.
+            if op == "thread.dispatch":
+                row = (new_rev, canonical(body), uid, thread_id)
+                actual_rev = new_rev
+                payload = {"text": payload.get("text")}
+            if op in ("thread.send", "thread.steer", "thread.dispatch"):
                 if row is None:
                     raise KeyError(f"thread not found: {thread_id}")
                 disallowed = sorted(k for k in payload if k not in REMOTE_SEND_FIELDS)
@@ -3390,6 +3557,8 @@ class SqliteBoardStore:
                     message_count=msg_count,
                     last_message_at=stamp,
                 )
+                if not held_local:
+                    summary["queued"] = True
                 change_seq = self._emit_change_in_tx(con, thread_id, new_rev, "thread.summary", summary, coalesce=True, created_at=stamp)
                 mutation = {"op": op, "thread_id": thread_id, "thread": body, "message": msg}
             elif op == "thread.delete":
@@ -3404,7 +3573,9 @@ class SqliteBoardStore:
                     coalesce=True, created_at=stamp,
                 )
                 mutation = {"op": op, "thread_id": thread_id, "deleted": True}
-            elif op == "command.noop":
+            elif op == "thread.cancel":
+                mutation = {"op": op, "thread_id": thread_id, "principal": principal_id}
+            elif op in ("command.noop", "thread.create", "thread.update", "thread.status"):
                 pass
             else:
                 raise ValueError(f"unsupported remote operation: {op}")
@@ -3449,8 +3620,9 @@ class SqliteBoardStore:
             con.execute(
                 "INSERT INTO inbox (seq, scope, principal_id, op, idempotency_key, request_hash, state, "
                 "envelope_json, receipt_json, created_at, retain_until, expires_at, message_id) "
-                "VALUES (?, ?, ?, ?, ?, ?, 'settled', ?, ?, ?, ?, ?, ?)",
-                (inbox_seq, scope, principal_id, op, request_id, digest, encoded, canonical(receipt),
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (inbox_seq, scope, principal_id, op, request_id, digest,
+                 "stopping" if op == "thread.cancel" else "settled", encoded, canonical(receipt),
                  stamp, retain, exp_norm, message_id),
             )
             return receipt, False, mutation
@@ -4168,6 +4340,12 @@ def thread_rollup_summary(
         "last_message_at": str(last_message_at or ""),
         "updated_at": utc_stamp(body.get("updatedAt") or body.get("updated")),
     }
+    pr = body.get("pr")
+    if isinstance(pr, dict):
+        summary["pr"] = {k: v for k, v in pr.items() if k in ("repo", "number", "state", "url", "head")
+                         and isinstance(v, (str, int)) and len(str(v)) <= 300}
+    if isinstance(body.get("hold"), dict) and body["hold"].get("stop"):
+        summary["stopped"] = True
     if quota is not None:
         summary["quota"] = quota
     return summary

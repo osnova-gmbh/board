@@ -33,7 +33,7 @@ from collections.abc import Callable, Iterable
 from typing import Any, Protocol
 
 from . import config, fence, measurements, scorecard, stats, store, textrules, usage
-from .db import Connection, DatabaseError, SqliteBoardStore
+from .db import DatabaseError, SqliteBoardStore
 
 Row = dict[str, Any]
 
@@ -311,8 +311,8 @@ def _quality(folder: pathlib.Path) -> list[Row]:
     return measurements.unique(rows)
 
 
-def _ro_db(folder: pathlib.Path) -> Connection | None:
-    return SqliteBoardStore.open_read_only(folder / "board.db")
+def _ro_db(folder: pathlib.Path) -> Any:
+    return SqliteBoardStore.open_readonly(folder)
 
 
 def _state_json(folder: pathlib.Path) -> Row:
