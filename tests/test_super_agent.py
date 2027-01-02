@@ -326,6 +326,38 @@ class TestSuperPrimaryChannel(unittest.TestCase):
         TestSuperAgent.setUp(self)
 
     # -- 1. orchestrator-only inbox
+    def test_critical_retries_count_once_per_thread_over_http(self):
+        from board import stats
+        offset = len(stats._decision_log())
+        for tid, fresh in [("T01", True), ("T01", False), ("T02", True)]:
+            code, out = _post("/api/super/inbox", {"message": "Approval needed", "severity": "critical",
+                                                  "refs": {"thread_id": tid}}, agent="ORCH", cookie=False)
+            self.assertEqual(code, 200, out)
+            self.assertEqual(out["escalated"], fresh)
+        rows = [r for r in stats._decision_log()[offset:] if stats.super_surfaced(r)]
+        self.assertEqual([r["thread"] for r in rows], ["T01", "T02"])
+        box = store.board_store().read_state()["superAgent"]
+        self.assertEqual([i["refs"]["thread_id"] for i in box["feed"]], ["T01", "T02"])
+
+    def test_tick_keeps_free_text_out_and_counts_only_new_non_permission_alerts(self):
+        from board import stats
+        offset = len(stats._decision_log())
+        store.state["permissions"] = [{"id": "p1", "thread": "T03", "state": "waiting", "tool": "Bash",
+                                       "rule": "private-rule"}]
+        repo = store.board_store()
+        assert isinstance(repo, db.SqliteBoardStore)
+        repo.upsert_result_card({"created_at": store.now(), "turn_id": "turn-1", "card_id": "c1", "thread_id": "T03", "kind": "escalation",
+                                  "title": "private-title", "summary": "x", "status": "open", "artifacts": [],
+                                  "actions": []})
+        first = super_agent.tick()
+        self.assertNotIn("private-", str(first))
+        for _ in range(26):
+            super_agent.tick(force_digest=True)
+        self.assertEqual(super_agent.tick()["emitted"], [])
+        rows = [r for r in stats._decision_log()[offset:] if stats.super_surfaced(r)]
+        self.assertEqual([r["thread"] for r in rows], ["T03"])
+        self.assertNotIn("private-", str(rows))
+
     def test_inbox_takes_orchestrators_and_refuses_worker_threads(self):
         scoped = multi_orch.spawn_scoped([], summary="pool", allow_empty_scope=True)
         oid = scoped["orch_id"]

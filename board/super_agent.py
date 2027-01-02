@@ -317,7 +317,6 @@ def aggregate_state() -> dict[str, Any]:
                 "id": str(p.get("id") or ""),
                 "thread": str(p.get("thread") or ""),
                 "tool": str(p.get("tool") or ""),
-                "rule": textrules.short(str(p.get("rule") or ""), 120),
             }
             for p in perms
             if isinstance(p, dict) and p.get("state") == "waiting"
@@ -348,7 +347,6 @@ def aggregate_state() -> dict[str, Any]:
                     "card_id": str(c["card_id"]),
                     "thread_id": str(c["thread_id"]),
                     "kind": str(c["kind"]),
-                    "title": textrules.short(str(c.get("title") or ""), 100),
                 }
                 for c in escalation_cards[:12]
             ],
@@ -464,14 +462,14 @@ def evaluate_candidates(snapshot: dict[str, Any]) -> list[dict[str, Any]]:
             "target": card["card_id"],
             "would_execute": False,
             "would_suppress_from_needs_you": False,
-            "reason": f"{card['thread_id']} ({card['kind']}): {card['title']}",
+            "reason": f"{card['thread_id']} ({card['kind']})",
             "refs": {"card_id": card["card_id"], "thread_id": card["thread_id"], "kind": card["kind"]},
         })
 
     return decisions
 
 
-def _digest_fingerprint(mode: str, snapshot: dict[str, Any], executed_count: int) -> str:
+def _digest_fingerprint(mode: str, snapshot: dict[str, Any]) -> str:
     basis = {
         "mode": mode,
         "threads": snapshot["threads"],
@@ -481,7 +479,6 @@ def _digest_fingerprint(mode: str, snapshot: dict[str, Any], executed_count: int
         "waiting_perms": snapshot["permissions"]["waiting_count"],
         "quota_worst": snapshot["quota"]["worst_level"],
         "fleet_unhealthy": snapshot["fleet"]["unhealthy"],
-        "executed": executed_count,
     }
     return hashlib.sha256(json.dumps(basis, sort_keys=True, separators=(",", ":")).encode()).hexdigest()[:16]
 
@@ -656,7 +653,7 @@ def _tick(*, now: str | None = None, force_digest: bool = False) -> dict[str, An
             snapshot = aggregate_state()
 
     tier2 = [c for c in candidates if c["tier"] == 2]
-    digest_fp = _digest_fingerprint(mode, snapshot, len(executed))
+    digest_fp = _digest_fingerprint(mode, snapshot)
     digest_title, digest_msg = _compose_digest(mode, snapshot, executed, len(tier2))
 
     noise_keys = _orch_noise_keys()
@@ -693,11 +690,14 @@ def _tick(*, now: str | None = None, force_digest: bool = False) -> dict[str, An
                 del cf_list[:-MAX_COUNTERFACTUALS]
 
         feed_list: list[dict[str, Any]] = box["feed"]
-        existing_fps = {str(item.get("fingerprint") or "") for item in feed_list[-25:]}
+        # Only the previous tick defines standing alerts. A cleared blocker can recur.
+        existing_fps = set(box.get("standingAlerts", [item.get("fingerprint") for item in feed_list]))
+        standing = []
 
         # Surface Tier 2 escalations calmly (deduplicated so repeated ticks stay quiet).
         for esc in tier2:
             efp = hashlib.sha256(f"esc:{esc['action']}:{esc['target']}:{esc['reason']}".encode()).hexdigest()[:16]
+            standing.append(efp)
             if efp not in existing_fps:
                 item = {
                     "id": f"sf_{uuid.uuid4().hex[:10]}",
@@ -714,8 +714,9 @@ def _tick(*, now: str | None = None, force_digest: bool = False) -> dict[str, An
                 new_feed_items.append(item)
                 existing_fps.add(efp)
 
+        box["standingAlerts"] = standing
         # Emit one calm digest when state materially changed (or explicitly forced).
-        if force_digest or box.get("lastDigestFingerprint") != digest_fp:
+        if force_digest or executed or box.get("lastDigestFingerprint") != digest_fp:
             digest_item = {
                 "id": f"sf_{uuid.uuid4().hex[:10]}",
                 "at": stamp,
@@ -743,6 +744,11 @@ def _tick(*, now: str | None = None, force_digest: bool = False) -> dict[str, An
         if len(feed_list) > MAX_FEED_ITEMS:
             del feed_list[:-MAX_FEED_ITEMS]
 
+    # Permission cards already contribute directly to both owner decision reports.
+    for item in new_feed_items:
+        if item["kind"] == "escalation" and "permission_id" not in item["refs"]:
+            store.log_decision({"thread": item["refs"].get("thread_id") or "BOARD", "decision": "super-escalation",
+                                "kind": "super", "source": "super", "id": item["id"]})
     if mode == "shadow" and counterfactuals_added:
         store.log_decision({
             "thread": "BOARD",
@@ -981,8 +987,8 @@ def ingest_orchestrator_message(
         if len(inbox) > MAX_ORCH_INBOX:
             del inbox[:-MAX_ORCH_INBOX]
         if clean_sev == "critical":
-            fp = hashlib.sha256(f"inbox:{sender}:{clean_kind}:{text}".encode()).hexdigest()[:16]
-            if not any(str(item.get("fingerprint") or "") == fp for item in box["feed"][-25:]):
+            fp = hashlib.sha256(f"inbox:{sender}:{clean_kind}:{clean_refs.get('thread_id', '')}:{text}".encode()).hexdigest()[:16]
+            if not any(str(item.get("fingerprint") or "") == fp for item in box["feed"]):
                 box["feed"].append({
                     "id": f"sf_{uuid.uuid4().hex[:10]}",
                     "at": stamp,
@@ -996,11 +1002,12 @@ def ingest_orchestrator_message(
                 })
                 if len(box["feed"]) > MAX_FEED_ITEMS:
                     del box["feed"][:-MAX_FEED_ITEMS]
-            escalated = True
+                escalated = True
         else:
             box["noiseFilteredTotal"] = int(box.get("noiseFilteredTotal") or 0) + 1
         noise_total = int(box.get("noiseFilteredTotal") or 0)
-    store.log_decision({"thread": "BOARD", "decision": "super-inbox", "source": sender, "kind": clean_kind,
+    store.log_decision({"thread": clean_refs.get("thread_id") or "BOARD", "decision": "super-inbox",
+                        "source": sender, "kind": "super" if escalated else clean_kind, "category": clean_kind,
                         "severity": clean_sev, "escalated": escalated, "message": textrules.short(text, 200)})
     store.save_and_push()
     return {"accepted": True, "id": entry["id"], "sender": sender, "severity": clean_sev, "escalated": escalated,
