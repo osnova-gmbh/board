@@ -1127,8 +1127,8 @@ button.pill.tag-pill:hover{color:var(--green);border-color:var(--green)}
 body.in-dash .stats-tabs{display:flex}
 body.in-dash .threads-tabs{display:none}
 #dash[data-tab="overview"] [data-stab]:not([data-stab="overview"]),#dash[data-tab="performance"] [data-stab]:not([data-stab="performance"]),#dash[data-tab="quality"] [data-stab]:not([data-stab="quality"]),#dash[data-tab="latency"] [data-stab]:not([data-stab="latency"]){display:none}
-#dash[data-tab="morning"] #dash-body,#dash[data-tab="processes"] #dash-body{display:none}
-.dash-processes[hidden]{display:none}
+#dash[data-tab="morning"] #dash-body,#dash[data-tab="routes"] #dash-body{display:none}
+.dash-routes[hidden]{display:none}
 .pr-route{border:1px solid var(--line);border-radius:5px 4px 6px 3px;background:var(--field);padding:10px 12px;margin:0 0 12px}
 .pr-head{display:flex;flex-wrap:wrap;align-items:baseline;gap:8px 14px}
 .pr-head h3{margin:0;font:600 15px var(--brandf);color:var(--ink)}
