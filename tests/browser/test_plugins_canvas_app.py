@@ -25,7 +25,7 @@ sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(HERE))
 sys.path.insert(0, str(ROOT / "tests" / "fixtures"))
 
-from test_ui_e2e import OUT, capture, server
+from test_ui_e2e import OUT, capture, server, theme_contrast
 
 
 def _watch(page, errors, tag):
@@ -182,7 +182,8 @@ def test_plugins_canvas_app_desktop_and_mobile(tmp_path):
 
 
 @pytest.mark.parametrize("width,height", [(1440, 900), (390, 844)])
-def test_plugins_cold_start(tmp_path, width, height):
+@pytest.mark.parametrize("theme", ["light", "dark"])
+def test_plugins_cold_start(tmp_path, width, height, theme):
     """Observe actual module execution across discovery, first view and a second HTTP read."""
     plugin = tmp_path / "plugins" / "my-plugin"
     shutil.copytree(ROOT / "plugins" / "template", plugin)
@@ -192,7 +193,7 @@ def test_plugins_cold_start(tmp_path, width, height):
         source.write(f'\nwith open({str(marker)!r}, "a", encoding="utf-8") as log:\n    log.write("I")\n')
 
     OUT.mkdir(parents=True, exist_ok=True)
-    prefix = f"plugin-startup-{width}"
+    prefix = f"plugin-startup-{width}-{theme}"
     viewport = {"width": width, "height": height}
     phone = width == 390
     errors: list[str] = []
@@ -209,12 +210,18 @@ def test_plugins_cold_start(tmp_path, width, height):
             _watch(page, errors, prefix)
             requests: list[str] = []
             page.on("request", lambda r: requests.append(r.method) if r.url == f"{url}/api/plugins" else None)
-            page.goto("/#ORCH")
+            page.goto(f"/?theme={theme}#ORCH")
+            assert page.evaluate("document.documentElement.classList.contains('dark')") == (theme == "dark")
             button = page.locator("#view-plugins")
-            expect(button).to_be_in_viewport()
+            expect(button).to_be_in_viewport(ratio=1)
             expect(page.locator("#plugins-view")).to_be_hidden()
             assert _overflow(page) == 0
             capture(page, shots, f"{prefix}-board.png", "cold board")
+            # A tap can scroll the bridge out from under the fixed composer. Check before tapping.
+            assert button.evaluate("""button => {
+                const r = button.getBoundingClientRect();
+                return button.contains(document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2));
+            }"""), "the plugins button is covered at startup"
             assert requests == []
             assert not marker.exists(), "discovery imported the drop-in before opening plugins"
 
@@ -232,8 +239,13 @@ def test_plugins_cold_start(tmp_path, width, height):
             expect(row).to_be_visible()
             if not phone:
                 page.mouse.move(0, 0)  # Keep the hover tooltip off the first plugin title.
-            expect(page.locator("#cvp-reload")).to_be_in_viewport()
+            if phone:
+                # The fixed composer can cover tabs that still intersect the viewport.
+                page.locator("#plugins-view .canvas-tabs").evaluate(
+                    "el => el.scrollIntoView({block: 'start', behavior: 'instant'})")
+            expect(page.locator("#cvp-reload")).to_be_in_viewport(ratio=1)
             assert _overflow(page) == 0
+            theme_contrast(page, '#plugins-view .canvas-tabs .tab[aria-selected="true"] .cv-id')
             capture(page, shots, f"{prefix}-installed.png", "plugins first use")
             row.scroll_into_view_if_needed()
             expect(row.locator(".cv-title strong")).to_be_in_viewport(ratio=1)
