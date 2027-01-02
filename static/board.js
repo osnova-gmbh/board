@@ -546,8 +546,12 @@
     if(fleet.role!=="master"&&fleet.role!=="hybrid") return;
     fleet.nodes.forEach(n=>{ if(n.self) return; const o=document.createElement("option"); o.value="board:"+n.board; o.dataset.node=n.board;
       o.textContent=`board ${n.board} · its cloud`+(n.healthy?"":" (not reached yet)"); box.appendChild(o); }); }
-  async function loadFleet(){ try{ const r=await fetchWithin("/api/fleet/threads",{cache:"no-store"},5000); if(!r.ok) return;
-      const was=JSON.stringify(fleet); fleet=await r.json(); if(JSON.stringify(fleet)!==was){ fleetOptions(); renderTable(); if(typeof fcRender==="function") fcRender(); } }catch(_){} }
+  let fleetAvailable=false;
+  async function loadFleet(){ try{ const r=await fetchWithin("/api/fleet/threads",{cache:"no-store"},5000); if(!r.ok) throw Error();
+      const was=JSON.stringify(fleet); fleet=await r.json();
+      fleetAvailable=true;
+      refreshPeers();
+       if(JSON.stringify(fleet)!==was){ fleetOptions(); renderTable(); if(typeof fcRender==="function") fcRender(); } }catch(_){ fleetAvailable=false; refreshPeers(); } }
   function renderTable(){ const _y=window.scrollY, _tc=document.querySelector(".table-container"), _ty=_tc?_tc.scrollTop:0, _tx=_tc?_tc.scrollLeft:0; try{ renderTable0(); } finally { if(_tc){ _tc.scrollTop=_ty; _tc.scrollLeft=_tx; } if(Math.abs(window.scrollY-_y)>1) window.scrollTo(window.scrollX,_y); } }
   function renderTable0(){
     const c={need:0,working:0,paused:0,waiting:0,done:0};
@@ -1901,6 +1905,7 @@
         +(p.description?`<p class="plugin-desc">${esc(p.description)}</p>`:"")
         +(caps.length?`<div class="plugin-caps">${caps.map(c=>`<span class="panel-drawer-pill">${esc(c)}</span>`).join("")}</div>`:"")
         +(card&&card.headline?`<div class="plugin-card-line">${esc(card.headline)}${details.length?" · "+details.map(x=>esc(x)).join(" · "):""}</div>`:"")
+        +(Object.keys(p.settingsSchema?.properties||{}).length?`<button type="button" class="button" data-configure${pluginsState.busy?" disabled":""}>Configure</button><div class="plugin-fields"></div>`:"")
         +(p.lastError?`<p class="plugin-err">${esc(p.lastError)}</p>`:"")
         +`</div>`;
     }).join("") : `<p class="who-note">${pluginsState.busy?"Loading plugins…":pluginsState.err?"":"No plugins registered."}</p>`;
@@ -1909,6 +1914,10 @@
       +(pluginsState.status?`<p class="who-note" id="plugins-status" role="status">${esc(pluginsState.status)}</p>`:`<p class="who-note" id="plugins-status" role="status">Toggle built-in or discovered plugins. External plugins stay disabled until enabled here.</p>`)
       +`<div class="plugin-list">${rows}</div></article>`
       +`<form class="settings-card" id="plugin-install-form"><h3>Install plugin</h3><p class="who-note">Install a plugin from a local path or package spec (optional server capability).</p><div class="settings-inline"><input id="plugin-install-spec" name="spec" autocomplete="off" spellcheck="false" aria-label="Plugin path or package spec" placeholder="path/to/plugin.py or package spec" value="${esc(pluginsState.installDraft||"")}"><button type="submit" class="button" id="plugin-install-btn"${pluginsState.installBusy?" disabled":""}>Install</button></div><p class="who-note" id="plugin-install-status" role="status">${esc(pluginsState.installStatus||"")}</p></form>`;
+    for(const button of box.querySelectorAll("[data-configure]")){
+      const row=button.closest(".plugin-row");
+      button.onclick=()=>configurePlugin(button,list.find(p=>p.id===row.dataset.pluginId));
+    }
     const form=$("plugin-install-form");
     if(form) form.onsubmit=async e=>{
       e.preventDefault();
@@ -1936,6 +1945,49 @@
       }
       pluginsState.installBusy=false; renderPlugins();
     };
+  }
+  async function configurePlugin(button,plugin){
+    const area=button.nextElementSibling;
+    button.disabled=true;
+    area.textContent="Loading…";
+    try{
+      const {values}=await post("/api/plugins/configure",{id:plugin.id});
+      const form=document.createElement("form");
+      const inputs=new Map();
+      for(const [key,value] of Object.entries(values)){
+        const spec=plugin.settingsSchema.properties[key];
+        const label=document.createElement("label");
+        label.className="settings-field";
+        label.textContent=spec.title||key;
+        const field=document.createElement("input");
+        field.type=spec.type==="boolean"?"checkbox":spec.type==="string"?"text":"number";
+        if(field.type==="checkbox") field.checked=value===true;
+        else field.value=value??"";
+        if(field.type==="number"){
+          field.required=true;
+          field.step=spec.type==="integer"?"1":"any";
+        }
+        inputs.set(key,field);
+        label.append(field);
+        form.append(label);
+      }
+      const save=document.createElement("button"), note=document.createElement("output");
+      save.className="button";
+      save.textContent="Save settings";
+      form.append(save,note);
+      form.onsubmit=async event=>{
+        event.preventDefault();
+        save.disabled=true;
+        note.textContent="Saving…";
+        try{
+          const changes=Object.fromEntries(Array.from(inputs,([key,f])=>[key,f.type==="checkbox"?f.checked:f.type==="number"?f.valueAsNumber:f.value]));
+          await post("/api/plugins/configure",{id:plugin.id,changes});
+          note.textContent="Saved";
+        }catch(error){ note.textContent=error.message; }
+        finally{ save.disabled=false; }
+      };
+      area.replaceChildren(inputs.size?form:"No editable settings");
+    }catch(error){ area.textContent=error.message; button.disabled=false; }
   }
   async function loadPlugins(statusMsg){
     pluginsState={...pluginsState,busy:true,err:""}; if(statusMsg!==undefined) pluginsState.status=statusMsg;
@@ -2034,9 +2086,20 @@
   // federation tab: this board's role (a setting) and the boards it is federated with (the fleet, as loadFleet keeps it)
   function drawFederation(items){
     const box=$("settings-federation"); if(!box) return;
-    const nodes=Array.isArray(fleet.nodes)?fleet.nodes:[];
-    const list=nodes.length?nodes.map(n=>`<li class="fed-node"><b>${esc(n.board||"board")}</b> <span class="who-note">${n.self?"this board":"peer"} · ${n.healthy===false?"unreachable":"connected"}</span></li>`).join(""):`<li class="who-note">No federated boards. Federation is ${esc(fleet.role||"off")} on this board.</li>`;
-    box.innerHTML=`<article class="settings-card"><h3>Fleet federation</h3>`+items.map(settingField).join("")+`</article><article class="settings-card"><h3>Boards</h3><ul class="fed-list">${list}</ul></article>`;
+    box.innerHTML=`<article class="settings-card"><h3>Fleet federation</h3><p id="fed-mode"></p>`+items.map(settingField).join("")+`</article>
+      <article class="settings-card"><h3>Boards</h3><ul class="fed-list" id="fed-health"></ul></article>
+      <article class="settings-card"><h3>Pre-flight</h3><p id="fed-check" role="status"></p></article>`;
+    refreshPeers();
+  }
+  function refreshPeers(){
+    if(!$("fed-health")) return;
+    const nodes=fleetAvailable && Array.isArray(fleet.nodes)?fleet.nodes:[];
+    const peers=nodes.filter(n=>!n.self);
+    const healthy=peers.filter(n=>n.healthy===true).length;
+    $("fed-mode").textContent="Active mode · "+(fleetAvailable?fleet.role:"unknown");
+    $("fed-health").innerHTML=nodes.map(n=>`<li class="fed-node"><b>${esc(n.board)}</b> · ${n.self?"this board":"peer"} · ${n.healthy===true?"connected":n.healthy===false?"unreachable":"unknown"}</li>`).join("") || "<li>No peer data</li>";
+    $("fed-check").textContent=!fleetAvailable?"Fleet status unavailable":fleet.role==="off"?"Federation off":
+      !peers.length?"No peers to check":(healthy===peers.length?"Ready":"Check peers")+" · "+healthy+" of "+peers.length+" peers healthy";
   }
   function selectSettingsTab(name){ if(!settingsPanels[name]) name="general";
     for(const [n,id] of Object.entries(settingsPanels)) $(id).hidden=n!==name;
