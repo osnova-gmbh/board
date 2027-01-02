@@ -1,0 +1,26 @@
+name: Plugin startup
+on:
+  pull_request:
+    branches: [dev/plugin-host-v2]
+    paths:
+      - tests/browser/test_plugins_canvas_app.py
+      - .github/workflows/plugin-startup.yml
+permissions:
+  contents: read
+jobs:
+  plugin-startup:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+      - run: uv run --locked --python 3.11 python -m playwright install --with-deps chromium
+      - run: uv run --locked --python 3.11 python -m pytest tests/browser/test_plugins_canvas_app.py -v -p no:cacheprovider
+        env:
+          BOARD_RECORD_UAT: "1"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: plugin-startup
+          path: uat-artifacts/plugin-startup-*
+          if-no-files-found: error
+          retention-days: 7
