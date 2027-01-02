@@ -479,12 +479,9 @@ class SecretResolver:
         scheme, rest = normalized.split("://", 1)
         if scheme in self._extra_handlers:
             return self._resolve_cached(normalized, lambda: self._extra_handlers[scheme](rest))
-        if scheme == "akv":
-            vault_name, secret_name = rest.split("/", 1)
-            return self._resolve_cached(normalized, lambda: self._get_akv(vault_name, secret_name))
-        if scheme == "openbao":
-            mount, secret_name = rest.split("/", 1)
-            return self._resolve_cached(normalized, lambda: self._get_openbao(mount, secret_name))
+        if scheme in ("akv", "openbao"):
+            vault, name = rest.split("/", 1)
+            return self._resolve_cached(normalized, lambda: self._get_vault_secret(scheme, vault, name))
         if scheme == "env":
             return self._get_env(rest)
         if scheme == "file":
@@ -504,38 +501,27 @@ class SecretResolver:
                 self._cache[key] = (now + self._cache_ttl_s, secret)
         return secret
 
-    def _get_akv(self, vault_name: str, secret_name: str) -> fleet_secrets.Secret:
-        if not _AKV_VAULT_NAME_RE.fullmatch(vault_name) or not _AKV_SECRET_NAME_RE.fullmatch(secret_name):
-            # A name starting with "-" would reach az (az.cmd on Windows) as an option such as --debug or --help.
+    def _get_vault_secret(self, scheme: str, vault: str, name: str) -> fleet_secrets.Secret:
+        if scheme == "akv" and (
+            not _AKV_VAULT_NAME_RE.fullmatch(vault) or not _AKV_SECRET_NAME_RE.fullmatch(name)
+        ):
             raise SecretResolutionError("akv:// secret_ref names must start with a letter or digit")
-        with self._lock:
-            source = self._vaults.get(vault_name)
-            if source is None:
-                source = self._vault_factory(vault_name)
-                self._vaults[vault_name] = source
-        try:
-            return source.get(secret_name)
-        except fleet_secrets.FleetSecretsError as exc:
-            raise SecretResolutionError(f"vault resolution failed for akv://{vault_name}/{secret_name}: {exc}") from None
-        except Exception as exc:
-            raise SecretResolutionError(
-                f"vault resolution failed for akv://{vault_name}/{secret_name} ({type(exc).__name__})"
-            ) from None
-
-    def _get_openbao(self, mount: str, secret_name: str) -> fleet_secrets.Secret:
-        ref = f"openbao://{mount}/{secret_name}"
+        key = f"{scheme}:{vault}"
+        factory = self._vault_factory if scheme == "akv" else self._openbao_factory
         try:
             with self._lock:
-                source = self._vaults.get(f"openbao:{mount}")
+                source = self._vaults.get(key)
             if source is None:
-                source = self._openbao_factory(mount)  # env read and validation only, no network
+                source = factory(vault)
                 with self._lock:
-                    source = self._vaults.setdefault(f"openbao:{mount}", source)
-            return source.get(secret_name)  # network I/O outside the lock
-        except fleet_secrets.FleetSecretsError as exc:
-            raise SecretResolutionError(f"vault resolution failed for {ref}: {exc}") from None
-        except Exception as exc:
-            raise SecretResolutionError(f"vault resolution failed for {ref} ({type(exc).__name__})") from None
+                    source = self._vaults.setdefault(key, source)
+            return source.get(name)
+        except fleet_secrets.SecretNotFound:
+            raise SecretResolutionError(f"{scheme} secret not found") from None
+        except Exception:
+            # There is no resolved value to scrub yet. Never propagate adapter diagnostics.
+            hint = " (check BAO_ADDR and credentials)" if scheme == "openbao" else ""
+            raise SecretResolutionError(f"{scheme} vault resolution failed{hint}") from None
 
     def _get_env(self, var_name: str) -> fleet_secrets.Secret:
         env = os.environ if self._environ is None else self._environ
@@ -1272,7 +1258,7 @@ class KeyholeProxy:
         # 7. Resolve secret ONLY after all authorization & allowlist gates pass.
         try:
             secret = self.resolver.resolve(str(resource["secret_ref"]))
-        except (SecretResolutionError, resources.ResourceValidationError) as exc:
+        except (SecretResolutionError, resources.ResourceValidationError):
             self._audit(
                 req_id=req_id,
                 principal_id=principal_id,
@@ -1282,7 +1268,7 @@ class KeyholeProxy:
                 method=upper_method,
                 path_template=target_path,
                 decision="error",
-                deny_reason=f"secret_resolution_failed: {exc}",
+                deny_reason="secret_resolution_failed",
                 policy_rule_id=decision.rule_id,
                 latency_ms=(time.perf_counter() - started) * 1000,
             )

@@ -86,14 +86,15 @@ def _start_upstream() -> tuple[ThreadingHTTPServer, int, list[dict[str, Any]]]:
     return srv, int(srv.server_address[1]), seen
 
 
-def _board(tmp_path, upstream_port: int, *, allowed_hosts: list[str], uri: str = "", meta: dict | None = None):
+def _board(tmp_path, upstream_port: int, *, allowed_hosts: list[str], uri: str = "", meta: dict | None = None,
+           ref: str = "env://UPSTREAM_KEY"):
     st = db.SqliteBoardStore(tmp_path / "board.db")
     resources.upsert_resource(st, {
         "resource_id": "svc",
         "kind": "api_service",
         "name": "Hostile upstream",
         "uri": uri or f"http://127.0.0.1:{upstream_port}",
-        "secret_ref": "env://UPSTREAM_KEY",
+        "secret_ref": ref,
         "allowed_hosts": allowed_hosts,
         "meta": {"allow_insecure_http": True, **(meta or {})},
     })
@@ -452,3 +453,43 @@ def test_invalid_declared_cost_is_refused_when_the_resource_is_saved(tmp_path, b
             "secret_ref": "env://UPSTREAM_KEY", "allowed_hosts": ["api.vendor.test"],
             "meta": {"cost_per_request_eur": bad},
         })
+
+
+@pytest.mark.parametrize("scheme", ["akv", "openbao"])
+@pytest.mark.parametrize("stage", ["factory", "read"])
+def test_vault_failure_keeps_diagnostics_out_of_proxy_and_audits(tmp_path, scheme, stage):
+    upstream, port, seen = _start_upstream()
+    try:
+        ref = f"{scheme}://test-vault/item"
+        st, lease = _board(tmp_path, port, allowed_hosts=[f"127.0.0.1:{port}"], ref=ref)
+        audit = tmp_path / "audit.jsonl"
+
+        class Source:
+            name = "test"
+
+            def get(self, name):
+                raise fleet_secrets.FleetSecretsError(SECRET)
+
+        def factory(name):
+            if stage == "factory":
+                raise RuntimeError(SECRET)
+            return Source()
+
+        resolver = keyhole.SecretResolver(vault_factory=factory, openbao_factory=factory)
+        with pytest.raises(keyhole.SecretResolutionError) as error:
+            resolver.resolve(ref)
+        assert SECRET not in str(error.value)
+        proxy = keyhole.KeyholeProxy(st, resolver, audit_log_path=audit)
+        with keyhole.KeyholeServer(proxy) as server:
+            status, headers, body = _call(server.port, "/svc/svc/ok", {"X-Keyhole-Lease": lease})
+        assert status == 502 and b"secret_resolution_failed" in body
+        assert seen == []
+        record = audit.read_text(encoding="utf-8")
+        assert json.loads(record)["deny_reason"] == "secret_resolution_failed"
+        events = json.dumps(st.list_audit_events(limit=10))
+        assert "secret_resolution_failed" in events
+        for value in (SECRET, lease):
+            assert value not in str(headers) + body.decode() + record + events
+    finally:
+        upstream.shutdown()
+        upstream.server_close()
