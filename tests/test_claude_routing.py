@@ -21,6 +21,9 @@ for _name in [n for n in sys.modules if n == "board" or n.startswith("board.")]:
     del sys.modules[_name]           # a fresh board for this file, on its own BOARD_DATA
 from board import agents, config, runs, store, usage
 assert config.DATA == TMP, "tests must never touch the real data folder"
+# No floor of free memory for local runs here (0: off): what these tests check must not depend on how much memory the
+# machine running them has free (CI runners were under the 2048 MB default). tests/test_host_memory.py tests the floor.
+config.LOCAL_FREE_MB_MIN = 0
 
 OPUS, SONNET = "claude-opus-5-5", "claude-sonnet-5-5"
 

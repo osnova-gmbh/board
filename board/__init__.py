@@ -8,13 +8,35 @@ the engine decides, a message is queued, the next run starts). They import each 
 inside functions, as module.name: so a test patches a name once, in the module that owns it, and every caller sees it.
 """
 
-from importlib import import_module
-from types import ModuleType
+import sys as _sys
+import types as _types
 
 
-def __getattr__(name: str) -> ModuleType:
-    """Keep existing from-board imports bound to the single plugin module instance."""
-    if name in {"orch", "multi_orch", "rounds", "reviews", "reviewgate", "decisions", "decider", "settle"}:
-        module = {"decider": "engine", "settle": "resolution"}.get(name, name)
-        return import_module(f".plugins.core.orchestration.{module}", __name__)
-    raise AttributeError(name)
+class _Board(_types.ModuleType):
+    """`from board import store` (and `from . import store`, `board.store.x`) gives the shared state loaded, at that
+    line, as it always did. Importing a module of the persistence package (`from .store import db`: the shims
+    board/db.py and the rest, a daemon, a script) does not load it (board/store/__init__.py)."""
+
+    def __getattr__(self, name: str):
+        if name in {"orch", "multi_orch", "rounds", "reviews", "reviewgate", "decisions", "decider", "settle"}:
+            # Keep existing from-board imports bound to the single plugin module instance.
+            module = {"decider": "engine", "settle": "resolution"}.get(name, name)
+            import importlib
+            return importlib.import_module(
+                f".plugins.core.orchestration.{module}", self.__name__)
+        if name != "store":
+            raise AttributeError(f"module {self.__name__!r} has no attribute {name!r}")
+        import importlib
+        store = importlib.import_module(self.__name__ + ".store")
+        store._load(store)                # no-op once loaded, or while this thread is loading it
+        if type(store) is _types.ModuleType:
+            _types.ModuleType.__setattr__(self, "store", store)   # loaded: from now on an ordinary lookup
+        return store
+
+    def __setattr__(self, name: str, value) -> None:
+        if name == "store" and type(value) is not _types.ModuleType:
+            return                        # the import system binding the package before its state is loaded
+        _types.ModuleType.__setattr__(self, name, value)
+
+
+_sys.modules[__name__].__class__ = _Board
