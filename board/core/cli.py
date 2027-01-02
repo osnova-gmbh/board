@@ -194,8 +194,12 @@ def check_assets() -> list[str]:
 
 
 def main(argv: Sequence[str] | None = None) -> int:
+    raw = list(sys.argv[1:] if argv is None else argv)
+    if raw[:1] == ["ops"]:                     # the dynamic CLI generated from describe() specs
+        from ..plugins import cli as ops_cli
+        return ops_cli.main(raw[1:])
     parser = build_parser()
-    args = parser.parse_args(list(argv) if argv is not None else None)
+    args = parser.parse_args(raw)
     if args.command == "plugin":
         return _run_plugin_command(args)
     if args.port is not None:
