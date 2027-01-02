@@ -132,7 +132,8 @@ prompt = sys.stdin.read()
 assert 'delegated-memory' in prompt and '<<UNTRUSTED' in prompt
 with pathlib.Path(__file__).with_name('super_calls').open('a') as f:
     f.write('x')
-reply = {'tool': 'answer', 'text': 'Two finished.'} if 'Current owner request:' in prompt else {'tool': 'recover'}
+choice = 'refill' if 'refill-now' in prompt else 'quiet'
+reply = {'tool': 'answer', 'text': 'Two finished.'} if 'Current owner request:' in prompt else {'tool': choice}
 print(json.dumps({'event': 'result', 'result': {'response': json.dumps(reply)}}))
 """)
         with patch.object(config, "SETTINGS_FILE", settings), patch.dict(
@@ -140,13 +141,42 @@ print(json.dumps({'event': 'result', 'result': {'response': json.dumps(reply)}})
                 BOARD_FIXTURE_DECIDER_MODE="subprocess"):
             self.assertEqual(_post("/api/super/chat", {"text": "How many finished?"})[1]["reply"], "Two finished.")
             super_agent.set_mode("active")
+            lead = {"id": "lead", "state": "failed", "thread": "ORCH"}
+            follower = {"id": "next", "state": "merged", "mergedInto": "lead", "thread": "ORCH"}
+            store.state["messages"].extend([lead, follower])
+            store.state["threads"]["ORCH"]["run"] = "running"
             snapshot = super_agent.aggregate_state()
             for _ in range(2):
                 store.state["superAgent"]["controlAt"] = 0
                 super_agent._control_round(snapshot)
             self.assertEqual(log.read_text(), "xx")
+            self.assertEqual(follower["state"], "merged")
+            store.state["superAgent"]["controlAt"] = 0
+            store.state["permissions"].append({"id": "refill-now", "thread": "T03", "state": "waiting"})
+            super_agent._control_round(super_agent.aggregate_state())
+            self.assertEqual(log.read_text(), "xxx")
+            self.assertEqual(follower["state"], "queued")
         for raw in ('{"tool":"shell"}', '{"tool":"ask","category":"tests","text":"Run?"}', 'bad'):
             self.assertEqual(super_engine.parse_reply(raw, chat=True), ("", ""))
+
+    def test_unconfigured_chat_offers_commands_and_failed_call_reports_failure(self):
+        settings = TMP / "chat-config.json"
+        settings.write_text("{}")
+        with patch.object(config, "SETTINGS_FILE", settings):
+            code, out = _post("/api/super/chat", {"text": "What happened yesterday?"})
+            self.assertEqual(code, 200)
+            self.assertIn("working", out["reply"])
+            self.assertIn("task: <work>", out["reply"])
+            self.assertNotIn("could not get", out["reply"])
+            settings.write_text(json.dumps({"engines": {"super": "fixture-agent"}}))
+            script = TMP / "bad_reply.py"
+            script.write_text("import sys, pathlib\nsys.stdin.read()\npathlib.Path(__file__).with_suffix('.called').touch()\nprint('invalid')")
+            with patch.dict(os.environ, BOARD_FIXTURE_AGENT="1", BOARD_FIXTURE_AGENT_CMD=str(script),
+                            BOARD_FIXTURE_DECIDER_MODE="subprocess"):
+                code, out = _post("/api/super/chat", {"text": "What happened yesterday?"})
+                self.assertEqual(code, 200)
+                self.assertTrue(script.with_suffix(".called").exists())
+                self.assertIn("could not get a model reply", out["reply"])
 
     def test_recover_orphaned_queue_without_interrupting_a_running_orchestrator(self):
         from board import super_engine
@@ -155,6 +185,9 @@ print(json.dumps({'event': 'result', 'result': {'response': json.dumps(reply)}})
         follower = {"id": "next", "state": "merged", "mergedInto": "lead", "thread": "ORCH"}
         store.state["messages"].extend([lead, follower])
         store.state["threads"]["ORCH"]["run"] = "running"
+        for choice in ("quiet", "", "invalid"):
+            self.assertEqual(super_engine.sweep(choice), {})
+            self.assertEqual(follower["state"], "merged")
         super_engine.sweep("refill")
         self.assertEqual(follower["state"], "queued")
         self.assertNotIn("mergedInto", follower)
@@ -211,6 +244,65 @@ print(json.dumps({'event': 'result', 'result': {'response': json.dumps(reply)}})
         changes = super_agent.tick()["emitted"]
         self.assertEqual([item["message"] for item in changes], ["Started: /#T02"])
         self.assertEqual(super_agent.tick()["emitted"], [])
+
+    def test_ask_and_its_result_card_count_once_in_both_reports(self):
+        from board import metrics_feedback, stats
+        super_agent.set_mode("active")
+        offset = len(stats._decision_log())
+        store.log_decision({"thread": "T03", "decision": "ask-user", "inputs": {"run": "asked-turn"}})
+        result_cards.record_turn_card("T03", store.state["threads"]["T03"],
+                                      {"id": "asked-turn", "state": "answered", "answer": "choose"})
+        self.assertTrue(any(i["kind"] == "escalation" for i in super_agent.tick()["emitted"]))
+        rows = stats._decision_log()[offset:]
+        self.assertEqual(len(stats.gather(store.state, {}, rows)["escalations"]), 1)
+        for row in rows:
+            row["_at"] = store.ts(row["at"])
+        events, _ = metrics_feedback._owner_burden(rows, [])
+        self.assertEqual([(t, why) for t, why, _ in events], [("T03", "escalation")])
+        self.assertFalse(any(stats.super_surfaced(row) for row in rows))
+        # A later independent failure on this thread has no matching user question.
+        result_cards.record_turn_card("T03", store.state["threads"]["T03"],
+                                      {"id": "next-turn", "state": "failed", "answer": "failed"})
+        super_agent.tick()
+        added = [row for row in stats._decision_log()[offset:] if stats.super_surfaced(row)]
+        self.assertEqual(len(added), 1)
+
+    def test_card_read_outage_preserves_alerts_until_a_successful_empty_read(self):
+        from board import stats
+        super_agent.set_mode("active")
+        repo = store.board_store()
+        assert isinstance(repo, db.SqliteBoardStore)
+        offset = len(stats._decision_log())
+        result_cards.record_turn_card("T03", store.state["threads"]["T03"],
+                                      {"id": "outage-turn", "state": "answered", "answer": "choose"})
+        first = super_agent.tick()
+        self.assertTrue(any(i["kind"] == "escalation" for i in first["emitted"]))
+        with sqlite3.connect(repo.path) as con:
+            con.execute("ALTER TABLE result_cards RENAME COLUMN title TO unavailable_title")
+        try:
+            self.assertFalse(super_agent.tick()["summary"]["cards"]["available"])
+        finally:
+            with sqlite3.connect(repo.path) as con:
+                con.execute("ALTER TABLE result_cards RENAME COLUMN unavailable_title TO title")
+        self.assertEqual(super_agent.tick()["emitted"], [])
+        self.assertEqual(len([r for r in stats._decision_log()[offset:] if stats.super_surfaced(r)]), 1)
+        with sqlite3.connect(repo.path) as con:
+            con.execute("UPDATE result_cards SET status='settled'")
+        super_agent.tick()
+        with sqlite3.connect(repo.path) as con:
+            con.execute("UPDATE result_cards SET status='open'")
+        self.assertTrue(any(i["kind"] == "escalation" for i in super_agent.tick()["emitted"]))
+
+    def test_upgrade_recognizes_title_based_alert_by_card_id(self):
+        super_agent.set_mode("active")
+        card = result_cards.record_turn_card("T03", store.state["threads"]["T03"],
+                                             {"id": "upgrade-turn", "state": "answered", "answer": "choose"})
+        assert card is not None
+        box = store.state["superAgent"]
+        box["feed"] = [{"kind": "escalation", "fingerprint": "prior-title-hash",
+                        "refs": {"card_id": card["card_id"], "thread_id": "T03"}}]
+        for _ in range(2):
+            self.assertFalse(any(i["kind"] == "escalation" for i in super_agent.tick()["emitted"]))
 
     def test_feed_ledger_counts_only_new_owner_interruptions(self):
         from board import stats
@@ -585,7 +677,7 @@ class TestSuperPrimaryChannel(unittest.TestCase):
         box = store.board_store().read_state()["superAgent"]
         self.assertEqual([i["refs"]["thread_id"] for i in box["feed"]], ["T01", "T02"])
 
-    def test_tick_keeps_free_text_out_and_counts_only_new_non_permission_alerts(self):
+    def test_shadow_tick_keeps_free_text_out_and_does_not_count_preview_alerts(self):
         from board import stats
         offset = len(stats._decision_log())
         store.state["permissions"] = [{"id": "p1", "thread": "T03", "state": "waiting", "tool": "Bash",
@@ -601,7 +693,7 @@ class TestSuperPrimaryChannel(unittest.TestCase):
             super_agent.tick(force_digest=True)
         self.assertEqual(super_agent.tick()["emitted"], [])
         rows = [r for r in stats._decision_log()[offset:] if stats.super_surfaced(r)]
-        self.assertEqual([r["thread"] for r in rows], ["T03"])
+        self.assertEqual(rows, [], "shadow previews must not add decisions")
         self.assertNotIn("private-", str(rows))
 
     def test_inbox_takes_orchestrators_and_refuses_worker_threads(self):

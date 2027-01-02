@@ -139,8 +139,17 @@ applies. Super checks exact commands in the thread folder, ownership via `own_or
 prior refusals and policy tiers. A user-only tier always wins. Commits and feature pushes retain Board’s existing
 branch and command checks.
 
-The five-minute watch updates the feed. A fifteen-minute control round prioritizes recovery, merge checks and
-queue refill. Model failure leaves the mechanical sweep running. Only verified PR bindings produce merge deltas.
+The five-minute watch updates the feed. Board independently checks recovery, pull requests and queued work.
+Every fifteen minutes, a changed compact snapshot lets the model request one extra pass of one of those
+checks. A quiet choice, an unchanged snapshot or an unavailable model adds no pass. A merge check only
+schedules work. Only verified PR bindings produce merge deltas.
+
+Without an eligible model, an unrecognized chat request returns status and command help. A failed
+model reply is reported only after an attempted call. Shadow tick previews do not enter the decision
+count. In active mode a question and its result card share one count when the thread and turn match.
+Permission cards count directly. A newly surfaced failure or pause can still count when no question
+represents it. A failed card read keeps earlier alerts open and prevents routine acceptance until recovery.
+
 Super selects signed loopback peers by load and falls back to local ORCH. Off-machine Super placement
 requires a hybrid end-to-end encrypted carrier, which the current direct transport does not provide.
 Running tasks stay where they are.
