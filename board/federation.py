@@ -24,7 +24,7 @@ from typing import Any
 from urllib.parse import urlsplit
 import uuid
 
-from . import config, drivers, federation_guard, store, tailnet
+from . import config, drivers, engines, federation_guard, store, tailnet
 from .db import IdempotencyConflict, SqliteBoardStore, parse_strict_utc, utc_stamp
 from .federation_crypto import BOARD_ID_RE, DEFAULT_ROLE, FederationKeyStore
 from .federation_transport import CompositeTransport, MasterLease, PeerTarget, RemoteTransport, TransportError
@@ -847,7 +847,7 @@ class FleetMirror:
 # ---- Opt-In 1-Minute Fleet Quota Digests & Dispatch Throttling / Rebalancing --------------------------------------
 
 def _needs_claude(payload: dict[str, Any]) -> bool:
-    return bool(payload.get("cloud")) and (payload.get("cloudProvider") or payload.get("engine") or "claude") == "claude"
+    return bool(payload.get("cloud")) and (payload.get("cloudProvider") or payload.get("engine") or engines.CLAUDE) == engines.CLAUDE
 
 
 def _probe_failed(digest: dict[str, Any]) -> bool:
@@ -892,7 +892,7 @@ class QuotaDigestManager:
         for t in threads_map.values():
             if not isinstance(t, dict):
                 continue
-            eng = str(t.get("engine") or "claude")
+            eng = str(t.get("engine") or engines.CLAUDE)
             e_stats = engines_load.setdefault(eng, {"active": 0, "limited": 0})
             if t.get("run") == "running":
                 active_runs += 1
