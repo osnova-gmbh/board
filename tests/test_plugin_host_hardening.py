@@ -114,6 +114,47 @@ class DropInPluginsAreLazy(unittest.TestCase):
             reg.stop_all()
             config.SETTINGS_FILE, config.DATA = old
 
+    def test_a_drop_in_that_exits_on_import_or_start_is_contained_by_the_tick_loop(self) -> None:
+        reg = host.PluginRegistry(data_root=self.data)
+        old = config.SETTINGS_FILE, config.DATA
+        config.SETTINGS_FILE, config.DATA = self.data / "board-settings.json", self.data
+        try:
+            for pid, body in (
+                ("exits-on-import", "import pathlib, sys\n"
+                                    "p = pathlib.Path(__file__).with_name('imports.txt')\n"
+                                    "p.write_text(p.read_text() + 'x' if p.exists() else 'x')\n"
+                                    "sys.exit(7)\n"),
+                ("exits-on-start", "import sys\nfrom board.plugins.host import BasePlugin\n"
+                                   "class P(BasePlugin):\n"
+                                   "    def __init__(self, manifest):\n"
+                                   "        self.manifest = manifest\n"
+                                   "    def start(self, ctx):\n"
+                                   "        sys.exit(8)\n"
+                                   "def create_plugin(manifest):\n"
+                                   "    return P(manifest)\n"),
+            ):
+                folder = self.data / "plugins" / pid
+                folder.mkdir()
+                (folder / "plugin.json").write_text(json.dumps({
+                    "id": pid, "name": pid, "version": "1.0.0", "description": "d",
+                    "entry": "plugin.py:create_plugin"}), encoding="utf-8")
+                (folder / "plugin.py").write_text(body, encoding="utf-8")
+            found = host.discover_external(reg)
+            self.assertTrue({"exits-on-import", "exits-on-start"} <= set(found["added"]), found)
+            for pid in ("exits-on-import", "exits-on-start"):
+                reg.set_enabled(pid, True, persist=True)
+            for _ in range(2):                          # a SystemExit used to escape tick_due and end the loop
+                out = reg.tick_due(force=True)
+                self.assertTrue(out["errors"]["exits-on-import"].endswith("failed to load: SystemExit"), out)
+                self.assertIn("SystemExit: 8", out["errors"]["exits-on-start"])
+                self.assertIn("my-plugin", reg.list_ids())
+            imports = (self.data / "plugins" / "exits-on-import" / "imports.txt").read_text()
+            self.assertEqual(imports, "x")             # the failed import is remembered, not rerun every tick
+            self.assertFalse(reg.describe_one("exits-on-start")["running"])
+        finally:
+            reg.stop_all()
+            config.SETTINGS_FILE, config.DATA = old
+
     def test_a_drop_in_whose_entry_is_missing_is_still_refused_at_discovery(self) -> None:
         (self.data / "plugins" / "my-plugin" / "plugin.py").unlink()
         reg = host.PluginRegistry(data_root=self.data)
@@ -307,3 +348,91 @@ class RoutesFollowThePlugin(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class SettingsWritersShareOneLock(unittest.TestCase):
+    """A plugin toggle and a Settings save landing together both survive in board-settings.json."""
+
+    def test_concurrent_plugin_toggles_and_settings_saves_lose_nothing(self) -> None:
+        from board import runsettings
+        data = pathlib.Path(tempfile.mkdtemp(prefix="board-hardening-settings-"))
+        old = config.SETTINGS_FILE
+        config.SETTINGS_FILE = data / "board-settings.json"
+        config.SETTINGS_FILE.write_text("{}", encoding="utf-8")
+        errors: list[str] = []
+        modes = ["off", "boundary", "pre_idle", "both"]
+        start = threading.Barrier(8)
+
+        def toggle(n: int) -> None:
+            start.wait()
+            for i in range(25):
+                errors.append(host._persist_plugin_enabled(f"p{n}", i % 2 == 0))
+
+        def save(n: int) -> None:
+            start.wait()
+            for i in range(25):
+                errors.append(runsettings.save("compaction.mode", modes[(n + i) % len(modes)]))
+
+        try:
+            threads = [threading.Thread(target=toggle, args=(n,)) for n in range(4)]
+            threads += [threading.Thread(target=save, args=(n,)) for n in range(4)]
+            for t in threads:
+                t.start()
+            for t in threads:
+                t.join(timeout=60)
+            self.assertEqual([e for e in errors if e], [])
+            final = json.loads(config.SETTINGS_FILE.read_text(encoding="utf-8"))
+            self.assertEqual({f"p{n}": {"enabled": True} for n in range(4)},
+                             {k: v for k, v in final.get("plugins", {}).items()})
+            self.assertIn(final["compaction"]["mode"], modes)
+            self.assertIs(runsettings._save_lock, config.SETTINGS_WRITE_LOCK)
+        finally:
+            config.SETTINGS_FILE = old
+
+
+class SlowPluginStartBlocksOnlyItself(unittest.TestCase):
+    """A plugin whose start() hangs (Key Vault, network, a first import) leaves the registry answering."""
+
+    def test_registry_reads_and_other_plugins_proceed_while_one_start_hangs(self) -> None:
+        data = pathlib.Path(tempfile.mkdtemp(prefix="board-hardening-slowstart-"))
+        old = config.SETTINGS_FILE
+        config.SETTINGS_FILE = data / "board-settings.json"
+        config.SETTINGS_FILE.write_text("{}", encoding="utf-8")
+        entered, release = threading.Event(), threading.Event()
+        reg = host.PluginRegistry(data_root=data)
+
+        class Slow(host.BasePlugin):
+            manifest = host.PluginManifest(id="slow-start", name="Slow", version="1.0.0", description="d")
+
+            def start(self, ctx: host.PluginContext) -> None:
+                entered.set()
+                # a start() that waits on another thread which itself asks the registry must not deadlock
+                probe = threading.Thread(target=reg.list_ids)
+                probe.start()
+                probe.join(timeout=5)
+                assert not probe.is_alive(), "the registry lock was held while start() ran"
+                release.wait(timeout=30)
+
+        class Quick(host.BasePlugin):
+            manifest = host.PluginManifest(id="quick", name="Quick", version="1.0.0", description="d")
+
+        reg.register(Slow())
+        reg.register(Quick())
+        toggler = threading.Thread(target=reg.set_enabled, args=("slow-start", True))
+        try:
+            toggler.start()
+            self.assertTrue(entered.wait(timeout=10))
+            t0 = time.monotonic()
+            self.assertEqual(reg.list_ids(), ["quick", "slow-start"])
+            self.assertFalse(reg.describe_one("slow-start")["running"])
+            self.assertTrue(reg.set_enabled("quick", True)["running"])
+            self.assertLess(time.monotonic() - t0, 5.0)
+            release.set()
+            toggler.join(timeout=10)
+            self.assertFalse(toggler.is_alive())
+            self.assertTrue(reg.describe_one("slow-start")["running"])
+            self.assertEqual(reg.stop_all(), ["quick", "slow-start"])
+        finally:
+            release.set()
+            reg.stop_all()
+            config.SETTINGS_FILE = old

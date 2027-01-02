@@ -297,6 +297,16 @@ def _short(value: Any, limit: int = MAX_FIELD_CHARS) -> str:
     return str(value)[:limit] if value is not None else ""
 
 
+_LABEL_UNSAFE = re.compile(r"[^A-Za-z0-9._:@/-]+")
+
+
+def _label(value: Any, limit: int, fallback: str) -> str:
+    """A sender-chosen value reduced to one short token for text that sits OUTSIDE the fence (event headlines and the
+    fence's own header line): no newlines, spaces or markup, so it cannot read as an instruction."""
+    token = _LABEL_UNSAFE.sub("_", str(value or "")).strip("_")[:limit]
+    return token or fallback
+
+
 def normalize_event(raw: Any, *, plugin_id: str, source_kind: str) -> dict[str, Any]:
     """A bounded, JSON-safe record of one ingress event (tainted, untrusted, no binary blobs or secret fields)."""
     d = _plain(raw)
@@ -319,7 +329,7 @@ def normalize_event(raw: Any, *, plugin_id: str, source_kind: str) -> dict[str, 
         out["attachments"] = [{"name": _short(_get(a, "name") or _get(a, "filename") or "", 200),
                                "size": _get(a, "size") if isinstance(_get(a, "size"), int) else None}
                               for a in attachments[:20]]
-    out["trust_level"] = out.get("trust_level") or "external_untrusted"
+    out["trust_level"] = "external_untrusted"          # never the sender's own claim
     out["tainted"] = True
     out["pluginId"] = plugin_id
     out["via"] = source_kind
@@ -441,13 +451,14 @@ class CogitBoardPluginAdapter(BasePlugin):
         level = self._event_level(ctx)
         for ev in fresh:
             marker = fence.new_marker()
-            what = f"{self.manifest.name} {ev.get('kind') or ev.get('type') or 'event'} via {source_kind}"
+            kind = _label(ev.get("kind") or ev.get("type"), 40, "event")
+            what = f"{_label(self.manifest.name, 80, pid)} {kind} via {source_kind}"
             summary: dict[str, Any] = {k: ev[k] for k in ("source", "kind", "channel", "author", "sender", "subject", "title", "url",
                                           "received_at", "trust_level") if k in ev}
             summary["body_text"] = ev.get("body_text", "")
             text = fence.block(what, json.dumps(summary, ensure_ascii=False, indent=1), marker)
-            ident = _short(ev.get("event_id") or ev.get("id") or ev["dedupe_key"], 80)
-            headline = f"{pid}: new external {ev.get('kind') or 'event'} {ident} (tainted, see fenced detail)"
+            ident = _label(ev.get("event_id") or ev.get("id") or ev["dedupe_key"], 80, "unknown")
+            headline = f"{pid}: new external {kind} {ident} (tainted, see fenced detail)"
             try:
                 ctx.emit_event("ingress", headline, level=level, detail=text)
             except Exception as exc:

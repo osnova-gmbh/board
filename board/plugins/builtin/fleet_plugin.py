@@ -47,7 +47,12 @@ def _module(name: str) -> types.ModuleType:
 
 
 def _loaded(name: str) -> types.ModuleType | None:
-    return sys.modules.get(f"{_PKG}.{name}")
+    """The module once fully imported, else ``None``: while another thread is still importing it, ``sys.modules``
+    already holds a partially initialized module whose functions are not defined yet."""
+    mod = sys.modules.get(f"{_PKG}.{name}")
+    if mod is None or getattr(getattr(mod, "__spec__", None), "_initializing", False):
+        return None
+    return mod
 
 
 def federation() -> types.ModuleType:

@@ -1298,7 +1298,13 @@ class H(BaseHTTPRequestHandler):
             # Attach to a session that runs (or ran) without a window: the page's and mobile's only (never AGENT_READS)
             return self._session_attach_get(url)
         elif (mounted := plugin_routes.match_lazy("GET", url.path)) is not None:
-            # /api/plugins, /api/plugins/events, ... and plugin-declared /api/plugin/<id>/* (board/plugins/routes.py)
+            # /api/plugins, /api/plugins/events, ... and plugin-declared /api/plugin/<id>/* (board/plugins/routes.py).
+            # A page-only route needs the page itself: a paired phone (already _authed), or the cookie on this PC from
+            # a caller no agent run started, the same test do_POST makes (an agent holding the cookie counts for nothing)
+            # (computed afresh: a kept-alive connection may carry an earlier request's _authed)
+            if not native:
+                self._authed = bool(mounted.page_only and self._signed_in() and not self.headers.get(relay.HEADER)
+                                    and self._agent() == "")
             return self._mounted_route(mounted, url.path, url.query, None)
         elif url.path == "/api/state":
             # what the page shows (board/payload.py), not the whole state.json (?lazy=1 omits done and stubs waiting)

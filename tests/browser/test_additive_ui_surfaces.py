@@ -346,6 +346,8 @@ def test_additive_ui_surfaces_live_desktop_and_mobile(tmp_path):
         with page.expect_response(lambda r: r.url.endswith("/api/plugins/reload") and r.ok):
             plugins_panel.locator("#plugins-reload").click()
         expect(plugins_panel.locator("#plugins-status")).to_contain_text("Reloaded plugins")
+        # rendered like every other board button (lowercase), not like the handover card it borrows its header from
+        expect(plugins_panel.locator("#plugins-reload")).to_have_css("text-transform", "lowercase")
         page.screenshot(path=OUT / "phase-b-plugins-desktop-1440.png", animations="disabled")
         page.locator("#who-x").click()
 
