@@ -1941,6 +1941,45 @@ class SqliteBoardStore:
                                    (head, repo.lower(), pr, tid)).rowcount)
 
     @staticmethod
+    def open_read_only(path: Path) -> Any | None:
+        """A read-only connection to a board.db someone may be writing (or an old copy nobody writes), else None.
+        mode=ro still makes the -wal and -shm side files of a WAL database when they are missing. They are there while
+        the board has the database open (a writer may be at work: read through them); without them nobody writes, and
+        the file is read as immutable, so nothing at all appears beside it."""
+        if not path.is_file():
+            return None
+        live = path.with_name(path.name + "-wal").exists()
+        try:
+            con = sqlite3.connect(path.resolve().as_uri() + ("?mode=ro" if live else "?mode=ro&immutable=1"), uri=True,
+                                  timeout=5)
+            con.execute("SELECT 1 FROM sqlite_master LIMIT 1")
+            return con
+        except sqlite3.Error:
+            return None
+
+    @staticmethod
+    def table_columns(con: Any, table: str) -> set[str]:
+        """The column names of one table of an open connection (older board.db files lack newer columns)."""
+        if not table.isidentifier():
+            raise ValueError(f"not a table name: {table!r}")
+        return {r[1] for r in con.execute(f"PRAGMA table_info({table})")}
+
+    @staticmethod
+    def recovery_rows(root: Path) -> dict[tuple[str, int], dict[str, Any]]:
+        """PR recovery history by (repo, number), read-only (never creates the file); {} when it is not there yet."""
+        path = root / "pr-recovery.sqlite3"
+        if not path.is_file():
+            return {}
+        out: dict[tuple[str, int], dict[str, Any]] = {}
+        with closing(sqlite3.connect(f"file:{path.as_posix()}?mode=ro", uri=True, timeout=2)) as db:
+            db.row_factory = sqlite3.Row
+            for row in db.execute("SELECT repo, pr, tid, attempts, ejected, escalated FROM prs"):
+                out[(str(row["repo"]).lower(), int(row["pr"]))] = {
+                    "tid": row["tid"] or "", "attempts": int(row["attempts"] or 0),
+                    "ejected": bool(row["ejected"]), "escalated": bool(row["escalated"])}
+        return out
+
+    @staticmethod
     def signal_prs(root: Path, repo: str, numbers: set[int], now: float) -> None:
         with SqliteBoardStore.recovery_database(root) as db:
             if numbers:
