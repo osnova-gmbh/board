@@ -34,6 +34,31 @@ def run_isolated(tmp_path: Path, code: str) -> None:
         assert message["state"] == "failed" and message["queueExhausted"], message
         original = copy.deepcopy(message)
         store.flush()
+
+        def settle_retry(post, expected):
+            # The runner leaves procs before the decision and summary finish saving.
+            # Close the isolated HTTP server, then drain helpers including any they spawn.
+            post.stop()
+            deadline = time.monotonic() + 25
+            while True:
+                workers = [t for t in threading.enumerate() if t is not threading.current_thread()]
+                if not workers:
+                    break
+                for worker in workers:
+                    worker.join(max(0, deadline - time.monotonic()))
+                    assert not worker.is_alive(), worker.name
+            assert expected["state"] == "answered", expected
+
+        def check_history(saved, *expected):
+            # The fixture can record an automatic review after answering. It is not a retry.
+            work = []
+            for row in saved["messages"]:
+                if row.get("review"):
+                    assert row["thread"] == tid and row["by_orch"] and not row.get("retryOf"), row
+                else:
+                    work.append(row["id"])
+            assert work == [m["id"] for m in expected], work
+            assert not store.save_fault_view(), store.save_fault_view()
     """
     script = "import sys; sys.path.insert(0, '.')\n" + textwrap.dedent(setup) + textwrap.dedent(code)
     result = subprocess.run(
@@ -113,16 +138,15 @@ def test_explicit_retry_starts_once_after_exhausted_callback(tmp_path: Path) -> 
             deadline = time.monotonic() + 25
             while time.monotonic() < deadline and (retry["state"] == "queued" or tid in store.procs):
                 time.sleep(0.05)
-            assert retry["state"] == "answered", retry
+            settle_retry(post, retry)
             other["done"] = "unrelated work saved"
             store.flush()
             saved = store.board_store().read_state()
             assert message_content(saved["messages"][0]) == message_content(original)
             assert saved["threads"]["T_OTHER"]["done"] == "unrelated work saved"
-            assert len(saved["messages"]) == 2, saved["messages"]
+            check_history(saved, original, retry)
             starts = [json.loads(line) for line in (config.DATA / "usage.jsonl").read_text().splitlines()]
             assert sum(row.get("ev") == "start" and row.get("thread") == tid for row in starts) == 1, starts
-            assert not store.save_fault_view()
         finally:
             for process in list(store.procs.values()):
                 runs.kill_tree(process)
@@ -172,7 +196,7 @@ def test_fourth_refusal_with_old_failure_text_keeps_finished_history(tmp_path: P
             deadline = time.monotonic() + 25
             while time.monotonic() < deadline and tid in store.procs:
                 time.sleep(0.05)
-            assert retry["state"] == "answered", retry
+            settle_retry(post, retry)
             other["done"] = "saved after fourth refusal"
             store.flush()
             saved = store.board_store().read_state()
@@ -181,7 +205,7 @@ def test_fourth_refusal_with_old_failure_text_keeps_finished_history(tmp_path: P
             assert saved["threads"]["T_OTHER"]["done"] == other["done"]
             starts = [json.loads(line) for line in (config.DATA / "usage.jsonl").read_text().splitlines()]
             assert sum(row.get("ev") == "start" and row.get("thread") == tid for row in starts) == 1, starts
-            assert len(saved["messages"]) == 3 and not store.save_fault_view()
+            check_history(saved, original, finished, retry)
         finally:
             for process in list(store.procs.values()):
                 runs.kill_tree(process)
