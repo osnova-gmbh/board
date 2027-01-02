@@ -1020,8 +1020,8 @@ class H(BaseHTTPRequestHandler):
                                     "label": artifact["label"]}
                                    for card in cards if card["thread_id"] == tid
                                    for artifact in card["artifacts"]]
-        store.log_decision({"thread": grant[0] if grant else "BOARD", "decision": "agent-context",
-                            "message": str(code)})
+        if grant:                     # an unknown token is refused unlogged: any local process could flood the log
+            store.log_decision({"thread": grant[0], "decision": "agent-context", "message": str(code)})
         return self._json(code, result)
 
     def do_GET(self):

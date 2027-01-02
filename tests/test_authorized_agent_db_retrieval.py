@@ -56,7 +56,11 @@ def test_scoped_context():
                          "/api/secrets", "/api/keyhole/credentials", "/api/admin"):
                 assert read(path)[0] == 403
             assert read(context, "")[0] == 401
-            assert read(context, token + "x")[0] == 401
+            logged = len(store.recent_decisions("BOARD", 50))
+            for i in range(20):                 # a local process guessing tokens never grows the decision log
+                assert read(context, f"{token}x{i}")[0] == 401
+            assert len(store.recent_decisions("BOARD", 50)) == logged
+            assert any(d.get("decision") == "agent-context" for d in store.recent_decisions("T1", 50))
             with store.lock:
                 store.state["threads"]["T1"]["capability_profile"] = "review"
             assert read(context)[0] == 403
