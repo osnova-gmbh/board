@@ -259,9 +259,12 @@ class LiveFederationTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls) -> None:
         cls.home = TMP / "fleet"
+        # xdist may run this class on several workers. Each plans both ports before binding.
+        worker = os.environ.get("PYTEST_XDIST_WORKER", "gw0")
+        start = 7950 + 20 * int(worker.removeprefix("gw"))
         cls.boards = exp_fleet.up(
             exp_id="E-302", arms={"b1": {}, "b2": {}}, fleet_home=cls.home, repo_root=ROOT,
-            use_fixture=True, use_fake_gh=True, port_start=7950, port_end=7969,
+            use_fixture=True, use_fake_gh=True, port_start=start, port_end=start + 19,
         )
         cls.urls = {b["arm"]: f"http://127.0.0.1:{b['port']}" for b in cls.boards}
         cls.data = {b["arm"]: pathlib.Path(b["data_dir"]) for b in cls.boards}

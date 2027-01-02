@@ -13,7 +13,7 @@ import tempfile
 import threading
 from typing import Any
 
-from .plugins_builtin import fleet_plugin   # light: loads no federation or fleet code until used
+from .plugins.builtin import fleet_plugin   # light: loads no federation or fleet code until used
 from . import agents, agy_vm_limit, compaction, config, diskjobs, engines, policy, pr_sweep, reset_schedule, rounds, runs, selfupdate, store, trunk_webhooks
 
 ENGINES = [engines.CODEX, engines.CLAUDE, engines.ANTIGRAVITY, engines.PI]
