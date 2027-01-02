@@ -74,6 +74,7 @@ HISTORY = PluginManifest(
     capabilities=("conversation_history", "context_index", "compaction"),
     source="builtin",
     tier="core",
+    on_demand=True,
 )
 
 ORCHESTRATION = PluginManifest(

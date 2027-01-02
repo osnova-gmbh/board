@@ -121,6 +121,8 @@ class LazyPlugin:
 
     # -- the BoardPlugin protocol, delegated (each one is a "first use") ------------------------------------------------
     def start(self, ctx: PluginContext) -> None:
+        if self.manifest.on_demand and self._plugin is None:   # nothing to start: the plugin loads at its first real use
+            return
         self.load().start(ctx)
 
     def stop(self, ctx: PluginContext) -> None:
@@ -129,6 +131,8 @@ class LazyPlugin:
         self._plugin.stop(ctx)
 
     def tick(self, ctx: PluginContext, now: float) -> dict[str, Any]:
+        if self.manifest.on_demand and self._plugin is None:   # an on-demand plugin has no work to tick until it is used
+            return {"ok": True, "idle": True}
         result: dict[str, Any] = self.load().tick(ctx, now)
         return result
 
