@@ -1,4 +1,6 @@
-"""Run with the optional GitHub connector installed and GH_TOKEN set."""
+"""Run with the optional GitHub connector installed and GH_TOKEN set.
+Direct transport needs working DNS. If DNS fails, use --gh to fall back to the GitHub CLI.
+"""
 import os
 import tempfile
 from pathlib import Path
@@ -29,12 +31,18 @@ def verify(repo: str, root: Path, transport=None):
 
 
 if __name__ == "__main__":
+    import argparse
     import sys
     import subprocess
     import httpx
 
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("repo", metavar="OWNER/REPO")
+    parser.add_argument("--gh", action="store_true", help="Fetch through gh api")
+    args = parser.parse_args()
+
     def read(request):
-        if request.method != "GET" or request.url.path != f"/repos/{sys.argv[1]}/issues":
+        if request.method != "GET" or request.url.path != f"/repos/{args.repo}/issues":
             raise ValueError("Unexpected connector request")
         body = subprocess.check_output(["gh", "api", request.url.raw_path.decode()])
         return httpx.Response(200, content=body)
@@ -42,5 +50,5 @@ if __name__ == "__main__":
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
     with tempfile.TemporaryDirectory() as directory:
         os.environ["BOARD_DATA"] = directory
-        result, records = verify(sys.argv[1], Path(directory), httpx.MockTransport(read))
+        result, records = verify(args.repo, Path(directory), httpx.MockTransport(read) if args.gh else None)
         print(result, sorted({event["kind"] for event in records}))

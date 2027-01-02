@@ -31,7 +31,7 @@ from . import cleanup, config, engines, periods, stats, store, usage, measuremen
 DECISION_MARKS = ('"ask-user"', '"pause"', '"park"', '"complete"', '"failover"', '"not-repeated"', '"review-',
                   '"cost_usd"', '"cloud-merge"', '"trunk-pr-merged"')
 # the lines the decider split and the refusal count read (scorecard.py): the engine's own entries, a supervisor's, a refusal
-SPLIT_KEYS = ("_at", "at", "thread", "decision", "source", "by", "verdict", "check")
+SPLIT_KEYS = ("_at", "at", "thread", "decision", "source", "by", "verdict", "check", "engine_secs")
 # the fields of an engine call line the token table and the scorecard read (tokenstats.window): the rest stays on disk
 CALL_KEYS = ("ev", "at", "callId", "kind", "engine", "model", "use", "cost", "serviceTier", "usageStatus", "spend",
              "outcome", "thread", "gen", "exp", "arm", "where", "effort", "repo")
