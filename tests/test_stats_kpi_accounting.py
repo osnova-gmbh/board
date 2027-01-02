@@ -399,6 +399,11 @@ def test_live_emitters_owner_kpis_and_http_stats_endpoint():
             assert metrics["decisionsPerDay"]["numerator"] == 2
             assert (metrics["decisionsPerDay"]["ownerActions"], metrics["decisionsPerDay"]["openEscalations"]) == (0, 2)
             assert metrics["decisionsPerDay"]["automatedEvents"] == 2
+            sources = metrics["decisionsPerDay"]["decisionsBySource"]
+            assert sources == metrics["decisionsPerThread"]["decisionsBySource"]
+            assert sources["thread"] == sources["super"] == {
+                "count": 1, "perHour": 0.006, "perDay": 0.14, "perThread": 0.33}
+            assert sum(row["count"] for row in sources.values()) == 2
 
             # Power of the Swarm: PR #10 (T1 large=3) + T2 non-PR completion (medium=2) = 5 pts (T1 NOT double counted!)
             pow_m = metrics["powerOfSwarm"]

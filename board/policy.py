@@ -5025,6 +5025,15 @@ def _command_verdict(command: str, cwd: str, granted: dict[str, str] | None) -> 
     why_trunk = _trunk_refusal(command, cwd)
     if why_trunk:
         return Verdict("refuse", ["merge-pr"], why_trunk, True)
+    # Resolve before inspecting a project launcher, including dangling links.
+    if cwd and re.fullmatch(r"\./start-agent[.]sh (?:status|dry-run)", command):
+        try:
+            root = pathlib.Path(cwd).resolve(strict=True)
+            launcher = root / "start-agent.sh"
+            if launcher.resolve() != launcher or not launcher.is_file():
+                return Verdict("user", ["flagged-step"], "the launcher must be a regular file in the thread folder")
+        except (OSError, RuntimeError, ValueError):
+            return Verdict("user", ["flagged-step"], "cannot verify the project launcher")
     hits = classify_command(command, cwd, pol)
     # what the rules can't read is unknown, not harmless: a step of the agent's own safety check, decided every time
     # (no go-ahead for the kind covers it: the next command made up at run time says something else)
