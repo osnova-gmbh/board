@@ -552,3 +552,49 @@ def test_orch_messaging_idle_busy_and_post_stop_all_ui(tmp_path: Path) -> None:
             assert not console_errors, console_errors
             browser.close()
 
+
+
+def test_orb_stops_active_turn_at_desktop_and_phone_widths(tmp_path: Path) -> None:
+    import re
+
+    from board.db import SqliteBoardStore
+
+    with live_board(tmp_path / "orb", {"agents": "codex", "orch_intake": False}) as (url, data, _log):
+        with sync_playwright() as pw:
+            browser = pw.chromium.launch(executable_path=os.getenv("BOARD_CHROMIUM"))
+            for width, height in ((1440, 900), (390, 844)):
+                page = browser.new_page(viewport={"width": width, "height": height})
+                page.goto(url, wait_until="domcontentloaded")
+                page.locator("#rows [data-t='ORCH'] .row-name").click()
+                if page.locator("#panel-view").get_attribute("aria-pressed") == "true":
+                    page.locator("#panel-view").click()
+                orb = page.locator("#orb")
+                message = f"HOLD_OPEN orb check {width}"
+                page.locator("#msg").fill(message)
+                expect(orb).to_have_attribute("data-mode", "play")
+                expect(orb.locator(".orb-dot")).to_have_css("background-color", "rgb(59, 89, 72)")
+                expect(orb).to_have_css("border-top-left-radius", re.compile(r"^\d+%$"))
+                _snap(page, f"orb-{width}-idle.png")
+                orb.click()
+                expect(orb).to_have_attribute("data-mode", "stop", timeout=20000)
+                turn = page.locator("#conv .message.user").filter(has_text=message)
+                expect(turn).to_contain_text("running since", timeout=20000)
+                page.mouse.move(0, 0)
+                expect(orb).to_have_css("background-color", "rgb(189, 52, 52)")
+                expect(orb).to_have_css("border-top-left-radius", "6px")
+                _snap(page, f"orb-{width}-running.png")
+                stopped = page.get_by_text("you stopped this run.", exact=False)
+                previous = stopped.count()
+                with page.expect_response("**/api/stop") as stop:
+                    orb.click()
+                assert stop.value.ok
+                expect(stopped).to_have_count(previous + 1, timeout=15000)
+                expect(orb).to_have_attribute("data-mode", "play", timeout=15000)
+                store = SqliteBoardStore(data / "board.db")
+                deadline = time.monotonic() + 15
+                while store.read_state()["threads"]["ORCH"]["run"] == "running":
+                    assert time.monotonic() < deadline, "ORB stop did not end the active turn"
+                    time.sleep(0.1)
+                _snap(page, f"orb-{width}-stopped.png")
+                page.close()
+            browser.close()
