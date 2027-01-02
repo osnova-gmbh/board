@@ -15,6 +15,7 @@ if TYPE_CHECKING:
 
 _LAZY = {
     "FleetPlugin": "fleet",
+    "HistoryPlugin": "history",
     "MorningReportPlugin": "morning_report",
     "StorageBackend": "storage_manager",
     "StorageManagerPlugin": "storage_manager",

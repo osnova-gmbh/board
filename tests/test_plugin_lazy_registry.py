@@ -69,17 +69,17 @@ class StartupImportsNothing(unittest.TestCase):
             "print(json.dumps({'ids': ids, 'before': before, 'after': after, 'enabled': enabled,"
             " 'loaded_before': loaded_before, 'loaded_after': {i: plugins.REGISTRY.is_loaded(i) for i in ids}}))",
             self.data)
-        self.assertEqual(res["ids"], ["fleet", "morning-pr-report", "storage-manager"])
+        self.assertEqual(res["ids"], ["fleet", "history", "morning-pr-report", "storage-manager"])
         self.assertEqual(res["before"], [])
-        self.assertEqual(res["loaded_before"], {"fleet": False, "morning-pr-report": False, "storage-manager": False})
-        self.assertEqual(res["enabled"], {"fleet": True, "morning-pr-report": True, "storage-manager": False})
+        self.assertEqual(res["loaded_before"], {"fleet": False, "history": False, "morning-pr-report": False, "storage-manager": False})
+        self.assertEqual(res["enabled"], {"fleet": True, "history": True, "morning-pr-report": True, "storage-manager": False})
         self.assertEqual(res["after"], ["board.plugins.builtin.storage_manager"])    # only the one viewed
-        self.assertEqual(res["loaded_after"], {"fleet": False, "morning-pr-report": False, "storage-manager": True})
+        self.assertEqual(res["loaded_after"], {"fleet": False, "history": False, "morning-pr-report": False, "storage-manager": True})
 
     def test_start_enabled_loads_only_enabled_plugins(self) -> None:
         (self.data / "board-settings.json").write_text(
             json.dumps({"plugins": {"morning-pr-report": {"enabled": False}, "storage-manager": {"enabled": True},
-                        "fleet": {"enabled": False}}}),
+                        "fleet": {"enabled": False}, "history": {"enabled": False}}}),
             encoding="utf-8")
         res = _fresh_python(
             "import json, sys, os\n"
@@ -93,7 +93,7 @@ class StartupImportsNothing(unittest.TestCase):
             "print(json.dumps({'started': started, 'loaded': {i: reg.is_loaded(i) for i in reg.list_ids()}}))",
             self.data)
         self.assertEqual(res["started"], ["storage-manager"])
-        self.assertEqual(res["loaded"], {"fleet": False, "morning-pr-report": False, "storage-manager": True})
+        self.assertEqual(res["loaded"], {"fleet": False, "history": False, "morning-pr-report": False, "storage-manager": True})
 
     def test_startup_import_time_receipt(self) -> None:
         """BENCH: ``-X importtime`` cumulative microseconds of the plugin package, median of 5 fresh interpreters."""
@@ -245,8 +245,8 @@ class SysModulesSwap(unittest.TestCase):
             "code, body = routes.ROUTER.dispatch(routes.ROUTER.match('GET', '/api/plugins'), routes.RouteRequest('GET', '/api/plugins'))\n"
             "print(json.dumps({'names': names, 'code': code, 'ids': [p['id'] for p in body['plugins']]}))",
             data)
-        self.assertEqual(res["names"], ["api", "board", "fleet", "morning-pr-report", "storage-manager"])
-        self.assertEqual((res["code"], res["ids"]), (200, ["fleet", "morning-pr-report", "storage-manager"]))
+        self.assertEqual(res["names"], ["api", "board", "fleet", "history", "morning-pr-report", "storage-manager"])
+        self.assertEqual((res["code"], res["ids"]), (200, ["fleet", "history", "morning-pr-report", "storage-manager"]))
 
 
 class CompatibilityShims(unittest.TestCase):
