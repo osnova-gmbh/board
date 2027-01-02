@@ -96,4 +96,6 @@ git diff --cached --check
 uv run python -I scripts/pre_pr_check.py
 ```
 
+a thread whose change touches a risk category gets one security review before it is accepted as done ([review gate](board/reviewgate.py)): `authority`, `outside-text`, `artifact-integrity`, `confidential-data`, `secrets`, `network`, `deletion`.
+
 commit and push the feature branch. open one pull request against `staging` with commands and results. reserve `main` for promotion. see the [merge queue](docs/merge-queue.md).

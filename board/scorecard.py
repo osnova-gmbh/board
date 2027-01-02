@@ -372,13 +372,14 @@ def window(facts: Row, lo: float, hi: float, filters: dict[str, list[str]] | Non
     automated = [e for e in _stat_window(facts, "automatedEvents", lo, hi) if inside_ok(e)]
     owner_clicks = decisions_by.get("owner", 0)
     open_escalations = decisions_by.get("escalation", 0)
+    days = max((hi - lo) / m.DAY, 1e-9)
     formula: dict[str, Any] = {
+        "decisionsBySource": stats.decision_sources(all_events, days, len(work)),
         "ownerActions": owner_clicks, "openEscalations": open_escalations, "escalationsToOwner": len(surfaced),
         "automatedEvents": len(automated),
         "automatedBy": {k: sum(1 for e in automated if e.get("why") == k) for k in stats.AUTOMATED},
         "formula": "owner clicks/answers + open escalations awaiting you; automated completions/parks excluded",
     }
-    days = max((hi - lo) / m.DAY, 1e-9)
     inside = m.window_of(runs, lo, hi, _in_time_order(facts, "runList"))
     agent_hours = sum(max(0.0, min(float(r.get("end") or r["at"]), hi) - r["at"]) for r in inside) / 3600
     metrics["decisionsPerThread"] = m.rate(
