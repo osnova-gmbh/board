@@ -66,6 +66,29 @@ Unattended-Upgrade::Automatic-Reboot "false";
 Unattended-Upgrade::Automatic-Reboot-WithUsers "false";
 EOF
 
+step "swap on machines without swap"
+if [ -z "$(swapon --show=NAME --noheadings)" ]; then
+    if [ -e /swapfile ] || [ -L /swapfile ]; then
+        # Reuse completed swap after interrupted setup; never format an unknown existing file.
+        [ ! -L /swapfile ] && [ -f /swapfile ] && [ "$(stat -c %s /swapfile)" = 4294967296 ] &&
+            [ "$(blkid -p -s TYPE -o value /swapfile)" = swap ] ||
+            { echo "existing /swapfile is not a 4 GB swap area; left untouched" >&2; exit 1; }
+    else
+        available=$(df -PB1 / | awk 'NR==2 {print $4}')
+        [ "$available" -ge 5368709120 ] || { echo "need 5 GB free disk to create swap" >&2; exit 1; }
+        install -m 0600 /dev/null /swapfile
+        fallocate -l 4G /swapfile || dd if=/dev/zero of=/swapfile bs=1M count=4096 status=none
+        mkswap /swapfile
+    fi
+    chmod 0600 /swapfile
+    if ! awk '$1 == "/swapfile" {found=1} END {exit !found}' /etc/fstab; then
+        printf '/swapfile none swap sw 0 0\n' >> /etc/fstab
+    fi
+    printf 'vm.swappiness=10\n' > /etc/sysctl.d/90-board-swap.conf
+    sysctl -p /etc/sysctl.d/90-board-swap.conf
+    swapon /swapfile
+fi
+
 step "SSH: keys only"
 cat > /etc/ssh/sshd_config.d/10-board.conf <<'EOF'
 PasswordAuthentication no

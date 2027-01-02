@@ -1396,6 +1396,9 @@ class H(BaseHTTPRequestHandler):
             self._json(200, {**selfupdate.view(), "strayServers": stray_servers.listed()})
         elif url.path == "/api/health":
             self._json(200, selfupdate.health_info(max_age=5.0))
+        elif url.path == "/api/health/system":
+            from . import plugins
+            self._json(200, plugins.view(plugin_id="system-health")["plugin"]["status"])
         elif url.path == "/api/housekeeping":
             # the housekeeping's registry: every job, what it may touch, its schedule, last run and recent actions (read only)
             from . import housekeeping

@@ -31,7 +31,7 @@ import time
 import types
 import uuid
 import zipfile
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from typing import Any, Protocol, runtime_checkable
 
@@ -41,7 +41,10 @@ PLUGIN_ID_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,63}$")
 ENTRY_POINT_GROUP = "board.plugins"
 LOCAL_DIR_SETTING = "discover_local_dir"          # settings "plugins": {"discover_local_dir": true} turns folder discovery on
 RESERVED_IDS = frozenset({LOCAL_DIR_SETTING, "ext"})  # keys/subfolders under plugins that are not plugin ids
-BUILTIN_PLUGIN_IDS = frozenset({"storage-manager", "morning-pr-report"})
+BUILTIN_PLUGIN_IDS = frozenset({"storage-manager", "morning-pr-report", "system-health"})
+# A plugin with this capability holds new local work while the machine needs it (System Health): it runs wherever
+# local work runs, fleet workers included, and ticks on a scheduler lane of its own (tick_admission).
+ADMISSION_CAPABILITY = "local-admission"
 LOCAL_FILE_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,63}\.py$")
 PLUGIN_MANIFEST_FILENAME = "plugin.json"
 SEMVER_RE = re.compile(
@@ -61,6 +64,10 @@ _INSTALL_LOCK = threading.Lock()
 
 def valid_plugin_id(plugin_id: str) -> bool:
     return isinstance(plugin_id, str) and bool(PLUGIN_ID_RE.fullmatch(plugin_id)) and plugin_id not in RESERVED_IDS
+
+
+def guards_admission(plugin: Any) -> bool:
+    return ADMISSION_CAPABILITY in tuple(getattr(getattr(plugin, "manifest", None), "capabilities", ()) or ())
 
 
 def _plugins_runtime_disabled() -> bool:
@@ -411,6 +418,10 @@ class BasePlugin:
     def handle_action(self, ctx: PluginContext, action: str, params: Mapping[str, Any]) -> dict[str, Any]:
         raise ValueError(f"plugin {self.manifest.id!r} does not support action {action!r}")
 
+    def local_dispatch_reason(self, active_local: int) -> str:
+        """Optional cached-only admission hook. Never perform subprocess or network I/O here."""
+        return ""
+
 
 @dataclass
 class _PluginRecord:
@@ -479,6 +490,24 @@ class PluginRegistry:
         self._records: dict[str, _PluginRecord] = {}
         self._data_root = data_root
         self._external: set[str] = set()        # ids found by discovery (entry points, local folder), not built in
+        self._dispatch_readers: tuple[Callable[[int], str], ...] = ()
+
+    def _refresh_dispatch_readers_locked(self) -> None:
+        self._dispatch_readers = tuple(
+            reader for rec in self._records.values()
+            if rec.running and callable(reader := getattr(rec.plugin, "local_dispatch_reason", None))
+        )
+
+    def local_dispatch_reason(self, active_local: int) -> str:
+        # Admission holds store.lock. Do not acquire the registry lock: lifecycle calls may emit Board events.
+        for reader in self._dispatch_readers:
+            try:
+                reason = reader(active_local)
+            except Exception:
+                return "local dispatch delayed: plugin admission check unavailable"
+            if reason:
+                return str(reason)
+        return ""
 
     def _ctx(self, plugin_id: str) -> PluginContext:
         return PluginContext(plugin_id, data_root=self._data_root)
@@ -535,6 +564,7 @@ class PluginRegistry:
             rec.last_error = f"start failed: {type(exc).__name__}: {exc}"
             return False
         rec.running = True
+        self._refresh_dispatch_readers_locked()
         rec.started_at = now
         rec.last_error = ""
         return True
@@ -549,8 +579,10 @@ class PluginRegistry:
             rec.running = False
             rec.stopped_at = now
             rec.last_error = f"stop failed: {type(exc).__name__}: {exc}"
+            self._refresh_dispatch_readers_locked()
             return False
         rec.running = False
+        self._refresh_dispatch_readers_locked()
         rec.stopped_at = now
         return True
 
@@ -618,12 +650,17 @@ class PluginRegistry:
         )
         return self.describe_one(plugin_id)
 
-    def start_enabled(self, *, now: float | None = None) -> list[str]:
-        """Start every registered plugin that is currently enabled in settings."""
+    def _ids(self, admission: bool | None) -> list[str]:
+        """Registered ids; admission True: only plugins that guard local admission, False: only the others."""
+        with self._lock:
+            return sorted(pid for pid, rec in self._records.items()
+                          if admission is None or guards_admission(rec.plugin) == admission)
+
+    def start_enabled(self, *, now: float | None = None, admission: bool | None = None) -> list[str]:
+        """Start every registered plugin that is currently enabled in settings (admission: see _ids)."""
         ts = time.time() if now is None else now
         started: list[str] = []
-        with self._lock:
-            ids = sorted(self._records)
+        ids = self._ids(admission)
         for pid in ids:
             try:
                 enabled = self.is_enabled(pid)
@@ -655,8 +692,9 @@ class PluginRegistry:
             return float(raw)
         return float(default_interval)
 
-    def tick_due(self, *, now: float | None = None, force: bool = False) -> dict[str, Any]:
-        """Reconcile enable/disable settings and run due ``tick()`` hooks for enabled plugins.
+    def tick_due(self, *, now: float | None = None, force: bool = False,
+                 admission: bool | None = None) -> dict[str, Any]:
+        """Reconcile enable/disable settings and run due ``tick()`` hooks for enabled plugins (admission: see _ids).
 
         Safe to attach directly to ``orch.WATCHES``: skips test boards and respects ``BOARD_PLUGINS=0`` unless
         ``force=True``. Never raises out of a single plugin failure.
@@ -667,8 +705,7 @@ class PluginRegistry:
         ticked: list[str] = []
         errors: dict[str, str] = {}
 
-        with self._lock:
-            ids = sorted(self._records)
+        ids = self._ids(admission)
 
         for pid in ids:
             with self._lock:
@@ -1683,11 +1720,14 @@ def ensure_builtins_registered(registry: PluginRegistry | None = None) -> list[s
             return target.list_ids()
         from .plugins_builtin.morning_report import MorningReportPlugin
         from .plugins_builtin.storage_manager import StorageManagerPlugin
+        from .plugins_builtin.system_health import SystemHealthPlugin
 
         if target.get(StorageManagerPlugin.manifest.id) is None:
             target.register(StorageManagerPlugin())
         if target.get(MorningReportPlugin.manifest.id) is None:
             target.register(MorningReportPlugin())
+        if target.get(SystemHealthPlugin.manifest.id) is None:
+            target.register(SystemHealthPlugin())
         if target is REGISTRY:
             _builtins_loaded = True
             try:
@@ -1698,12 +1738,13 @@ def ensure_builtins_registered(registry: PluginRegistry | None = None) -> list[s
         return target.list_ids()
 
 
-def start_enabled(*, now: float | None = None) -> list[str]:
-    """Ensure built-ins are registered and start all plugins enabled in ``board-settings.json``."""
+def start_enabled(*, now: float | None = None, admission: bool | None = None) -> list[str]:
+    """Ensure built-ins are registered and start the plugins enabled in ``board-settings.json``; admission=True starts
+    only the ones that guard local admission (a fleet worker), None all of them."""
     ensure_builtins_registered()
     if _plugins_runtime_disabled():
         return []
-    return REGISTRY.start_enabled(now=now)
+    return REGISTRY.start_enabled(now=now, admission=admission)
 
 
 def stop_all(*, now: float | None = None) -> list[str]:
@@ -1712,9 +1753,21 @@ def stop_all(*, now: float | None = None) -> list[str]:
 
 
 def tick() -> dict[str, Any]:
-    """Periodic hook registered on ``orch.WATCHES``."""
+    """Periodic hook registered on ``orch.WATCHES`` for the plugins that do not guard local admission."""
     ensure_builtins_registered()
-    return REGISTRY.tick_due()
+    return REGISTRY.tick_due(admission=False)
+
+
+def tick_admission() -> dict[str, Any]:
+    """Periodic hook on ``orch.WATCHES`` for the plugins that guard local admission, in every runtime mode. A watch of
+    its own (each watch runs single-flight in its own thread), so a slow plugin never leaves their readings stale."""
+    ensure_builtins_registered()
+    return REGISTRY.tick_due(admission=True)
+
+
+def local_dispatch_reason(active_local: int) -> str:
+    """Read admission hints from running plugins without starting or sampling any plugin."""
+    return REGISTRY.local_dispatch_reason(active_local)
 
 
 def view(*, plugin_id: str | None = None) -> dict[str, Any]:

@@ -483,8 +483,10 @@ def main() -> None:
     from . import routes
     orch.WATCHES.append(routes.tick)                # scheduled routes (the morning report): each due slot runs once
     orch.WATCHES.append(status.resurface_expired_snoozes)  # snoozed threads return to needs you promptly when snooze expires
+    orch.WATCHES.append(plugins.tick_admission)     # hardware protection (System Health): wherever local work runs
     if fleet_mode():
-        print("fleet mode: GitHub pollers, self-update, cleanup and housekeeping are off", flush=True)
+        print("fleet mode: GitHub pollers, self-update, cleanup and housekeeping are off; hardware protection stays on",
+              flush=True)
     else:
         orch.WATCHES.append(rounds.tick)                # ORCH's review round over the threads that need attention
         orch.WATCHES.append(ciwatch.tick)               # red main and red pull requests of board threads reach ORCH
@@ -514,6 +516,8 @@ def main() -> None:
         start_cleanup()
         start_housekeeping()
         plugins.start_enabled()
+    else:
+        plugins.start_enabled(admission=True)   # a fleet worker runs local work: only the plugins that protect it
     for tid, m, pid, log in store.REATTACH:
         store.procs[tid] = type("P", (), {"pid": pid})()
         threading.Thread(target=runs.read_run, args=(tid, m, pid, pathlib.Path(log), True), daemon=True).start()
