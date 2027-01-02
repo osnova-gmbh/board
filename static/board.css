@@ -1365,7 +1365,7 @@ body:not([data-main-view="boards"]) :is(.boards-tabs,#boards-view,#new-board){di
 /* stats tabs: performance and latency (static/board.js "performance and latency tabs"); the page's own variables, so light and dark follow */
 .pf{position:relative;margin:0 0 14px}
 .pf[hidden]{display:none}
-#dash[data-tab="morning"] .pf{display:none}
+#dash[data-tab="morning"] .pf,#dash[data-tab="routes"] .pf{display:none}
 .pf .st-label{margin:14px 0 6px}
 .pf-tiles{display:grid;grid-template-columns:repeat(auto-fit,minmax(140px,1fr));gap:10px;margin:0 0 12px}
 .pf-svg{max-height:none}
