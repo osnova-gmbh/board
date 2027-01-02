@@ -21,8 +21,13 @@ from typing import Any
 
 from . import config, hostmem
 
+# Least time between two samples. Plugins tick once per scheduler round of Board's process (about ten seconds,
+# orch.events_loop), so every round samples; a shorter gap here only keeps round jitter from skipping one.
 SAMPLE_SECONDS = 5.0
-STALE_SECONDS = 30.0
+# A reading this old no longer describes the machine: new local work waits for a fresh one.
+STALE_SECONDS = 60.0
+# PowerShell's start and the CIM processor-load query take seconds on a busy machine, which is when the reading matters.
+WINDOWS_TIMEOUT = 15.0
 MB = 1024 * 1024
 DEFAULTS = {
     "gpu_temp_warn": 80.0, "gpu_temp_pause": 88.0,
@@ -67,26 +72,31 @@ def _temperature(value: Any) -> float | None:
     return round(number, 2) if number is not None and 0 < number <= 150 else None
 
 
-def _command(args: list[str]) -> str:
+def _command(args: list[str], timeout: float = 3) -> str:
     """Fixed commands only, bounded even when a driver or CIM provider hangs."""
     try:
         result = subprocess.run(args, capture_output=True, text=True, encoding="utf-8-sig", errors="replace",
-                                timeout=3, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+                                timeout=timeout, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
         return result.stdout if result.returncode == 0 else ""
     except (OSError, subprocess.SubprocessError):
         return ""
 
 
+NVIDIA_FIELDS = "index,uuid,temperature.gpu,utilization.gpu,power.draw,memory.used,memory.total,memory.free"
+
+
 def parse_nvidia(text: str) -> list[dict[str, Any]]:
     gpus = []
     for row in csv.reader(text.splitlines()):
-        if len(row) != 7:
+        if len(row) != 8:
             continue
-        index, temp, util, power, used, total, free = [part.strip() for part in row]
+        index, uuid, temp, util, power, used, total, free = [part.strip() for part in row]
         gpu_id = _number(index)
         if gpu_id is None or not gpu_id.is_integer():
             continue
-        gpus.append({"index": int(gpu_id), "temp_c": _temperature(temp), "utilization_pct": _number(util),
+        # The UUID names the card even when the driver renumbers the rest after one card drops out.
+        known = uuid if uuid and not uuid.startswith("[") and uuid.upper() != "N/A" else None
+        gpus.append({"index": int(gpu_id), "uuid": known, "temp_c": _temperature(temp), "utilization_pct": _number(util),
                      "power_w": _number(power), "vram_used_mb": _number(used), "vram_total_mb": _number(total),
                      "vram_free_mb": _number(free)})
     return gpus
@@ -208,13 +218,11 @@ def sample(*, platform: str | None = None, thermal_root: Path = Path("/sys/class
     if platform.startswith("linux"):
         _linux(result, thermal_root, meminfo)
     elif platform == "win32":
-        result.update(parse_windows(_command(["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", WINDOWS_QUERY]),
-                                    result["cpu_count"]))
+        query = ["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", WINDOWS_QUERY]
+        result.update(parse_windows(_command(query, timeout=WINDOWS_TIMEOUT), result["cpu_count"]))
     if shutil.which("nvidia-smi"):
-        result["gpus"] = parse_nvidia(_command([
-            "nvidia-smi", "--query-gpu=index,temperature.gpu,utilization.gpu,power.draw,memory.used,memory.total,memory.free",
-            "--format=csv,noheader,nounits",
-        ]))
+        result["gpus"] = parse_nvidia(_command(["nvidia-smi", "--query-gpu=" + NVIDIA_FIELDS,
+                                                "--format=csv,noheader,nounits"]))
     try:
         disk = shutil.disk_usage(disk_path or config.DATA)
         result.update(disk_total_mb=disk.total / MB, disk_free_mb=disk.free / MB)
@@ -237,34 +245,61 @@ def thresholds(raw: Any) -> dict[str, float]:
     return values
 
 
-def assess(reading: dict[str, Any], settings: Any = None, previous: str | dict[str, Any] = "ok") -> dict[str, Any]:
+def _sensors(reading: dict[str, Any]) -> list[tuple[str, str, str, Any]]:
+    """(key, label, kind, temperature) per temperature sensor. A GPU's key is its UUID, else its index, so a pause
+    follows the card that ran hot, whatever the other cards read."""
+    found = [("cpu", "CPU", "cpu", reading.get("cpu_temp_c"))]
+    gpus = reading.get("gpus")
+    for position, gpu in enumerate(gpus if isinstance(gpus, list) else []):
+        if not isinstance(gpu, dict):
+            continue
+        index, uuid = gpu.get("index"), gpu.get("uuid")
+        number = index if isinstance(index, int) and not isinstance(index, bool) else None
+        name = uuid if isinstance(uuid, str) and uuid else str(number) if number is not None else f"#{position}"
+        found.append(("gpu:" + name, f"GPU {number if number is not None else position}", "gpu", gpu.get("temp_c")))
+    return found
+
+
+def assess(reading: dict[str, Any], settings: Any = None, previous: dict[str, Any] | None = None) -> dict[str, Any]:
+    """Cooldown state of one reading. previous: the last assessment; a sensor it paused stays paused until that same
+    sensor reads below its warning temperature (below pause when warning is off), or its pause threshold is set to 0."""
     limits = thresholds(settings)
+    previous = previous if isinstance(previous, dict) else {}
+    latched = {key for key in previous.get("paused_sensors") or [] if isinstance(key, str)}
+    labels = previous.get("sensor_labels") if isinstance(previous.get("sensor_labels"), dict) else {}
+    sensors = _sensors(reading)
+    present = {key for key, *_ in sensors}
+    # A card that paused and then vanished from nvidia-smi (driver reset, fell off the bus) still counts as hot.
+    sensors += [(key, str(labels.get(key) or "GPU"), "gpu", None) for key in sorted(latched - present)
+                if key.startswith("gpu:")]
     reasons: list[str] = []
     warnings: list[str] = []
     paused_sensors: list[str] = []
-    for kind in ("cpu", "gpu"):
-        temperatures = [reading.get("cpu_temp_c")] if kind == "cpu" else [g.get("temp_c") for g in reading.get("gpus", [])]
-        valid = [value for value in map(_number, temperatures) if value is not None]
-        value = max(valid, default=None)
+    sensor_labels: dict[str, str] = {}
+    for key, label, kind, raw in sensors:
         warn, pause = limits[f"{kind}_temp_warn"], limits[f"{kind}_temp_pause"]
-        latched = previous == "pause" if isinstance(previous, str) else kind in previous.get("paused_sensors", [])
-        if value is None and latched and pause:
-            reasons.append(f"{kind.upper()} temperature unavailable after critical reading")
-            paused_sensors.append(kind)
-        if value is not None:
-            reason = f"{kind.upper()} temperature {value:g} C"
-            if pause and (value >= pause or (latched and warn and value >= warn)):
-                reasons.append(reason)
-                paused_sensors.append(kind)
-            elif warn and value >= warn:
-                warnings.append(reason)
+        value = _number(raw)
+        was_paused = key in latched and bool(pause)
+        if value is None:
+            if was_paused:
+                reasons.append(f"{label} temperature unavailable after critical reading")
+                paused_sensors.append(key)
+                sensor_labels[key] = label
+            continue
+        reason = f"{label} temperature {value:g} C"
+        if pause and (value >= pause or (was_paused and value >= (warn or pause))):
+            reasons.append(reason)
+            paused_sensors.append(key)
+            sensor_labels[key] = label
+        elif warn and value >= warn:
+            warnings.append(reason)
     free, load = _number(reading.get("ram_free_mb")), _number(reading.get("load_per_cpu"))
     if free is not None and limits["min_ram_free_mb"] and free < limits["min_ram_free_mb"]:
         reasons.append(f"free RAM {free:.0f} MB")
     if load is not None and limits["max_load_per_cpu"] and load > limits["max_load_per_cpu"]:
         reasons.append(f"load per CPU {load:.2f}")
     return {"state": "pause" if reasons else "warn" if warnings else "ok", "reasons": reasons + warnings,
-            "thresholds": limits, "paused_sensors": paused_sensors}
+            "thresholds": limits, "paused_sensors": paused_sensors, "sensor_labels": sensor_labels}
 
 
 class Monitor:
@@ -274,16 +309,25 @@ class Monitor:
         self._reading: dict[str, Any] = {}
         self._previous: dict[str, Any] = {}
         self._sampled_mono = -math.inf
+        self._error = ""
         self._sampler = sampler
 
-    def refresh(self) -> None:
+    def refresh(self) -> bool:
+        """Take one sample. False when another refresh is under way or the sampler failed: the last reading stays,
+        ages, and turns stale."""
         if not self._sampling.acquire(blocking=False):
-            return
+            return False
         try:
-            reading = self._sampler() if self._sampler is not None else sample()
+            try:
+                reading = self._sampler() if self._sampler is not None else sample()
+            except Exception as exc:        # a broken sensor source must not take the protection down with it
+                with self._lock:
+                    self._error = f"{type(exc).__name__}: {exc}"
+                return False
             with self._lock:
-                self._reading = reading
+                self._reading, self._error = reading, ""
                 self._sampled_mono = time.monotonic()
+            return True
         finally:
             self._sampling.release()
 
@@ -292,7 +336,10 @@ class Monitor:
             reading = copy.deepcopy(self._reading)
             guard = assess(reading, settings, self._previous)
             self._previous = guard
+            age = time.monotonic() - self._sampled_mono
             reading["guard"] = guard
-            reading["stale"] = time.monotonic() - self._sampled_mono > STALE_SECONDS
+            reading["age_s"] = round(age, 1) if math.isfinite(age) else None
+            reading["stale"] = age > STALE_SECONDS
+            reading["sample_error"] = self._error
         return reading
 

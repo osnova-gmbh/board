@@ -8,7 +8,10 @@ import time
 from typing import Any, Protocol
 
 from .. import config, health
-from ..plugins import BasePlugin, PluginContext, PluginManifest
+from ..plugins import ADMISSION_CAPABILITY, BasePlugin, PluginContext, PluginManifest
+
+
+FIRST_SAMPLE_WAIT_S = 2.0
 
 
 class HealthBackend(Protocol):
@@ -20,12 +23,29 @@ class BoardHealthBackend:
         return health.sample(disk_path=disk_path)
 
 
+def admission(report: Mapping[str, Any]) -> tuple[str, str]:
+    """("pause" | "limit" | "ok", why) for new local work, from one report. Admission, the card and Supervisor read
+    this one decision, so the card never says ready while launches wait."""
+    if report.get("stale"):
+        age = report.get("age_s")
+        why = f"no fresh hardware sample for {age:.0f} s" if isinstance(age, (int, float)) else "no hardware sample yet"
+        error = report.get("sample_error")
+        return "pause", why + (f" ({error})" if error else "")
+    guard = report.get("guard") or {}
+    reasons = "; ".join(guard.get("reasons") or [])
+    if guard.get("state") == "pause":
+        return "pause", reasons
+    if guard.get("state") == "warn":
+        return "limit", reasons
+    return "ok", ""
+
+
 class SystemHealthPlugin(BasePlugin):
     manifest = PluginManifest(
         id="system-health", name="System Health", version="0.1.0",
         description="CPU, GPU, RAM, swap, disk and load telemetry with automatic cooldown for new local work.",
         default_enabled=True, tick_interval_s=health.SAMPLE_SECONDS,
-        capabilities=("system-health", "local-admission", "cards", "events"), source="builtin",
+        capabilities=("system-health", ADMISSION_CAPABILITY, "cards", "events"), source="builtin",
         settings_schema={"type": "object", "properties": {
             name: {"type": "number", "minimum": 0, "default": default}
             for name, default in health.DEFAULTS.items()
@@ -38,6 +58,7 @@ class SystemHealthPlugin(BasePlugin):
         self._running = False
         self._ctx: PluginContext | None = None
         self._state = "ok"
+        self._persist_error = ""
         self.monitor = health.Monitor(self._sample)
 
     def _sample(self) -> dict[str, Any]:
@@ -53,15 +74,30 @@ class SystemHealthPlugin(BasePlugin):
     def _record_sample(self, ctx: PluginContext) -> dict[str, Any]:
         self.monitor.refresh()
         report = self.monitor.view(self._settings(ctx))
-        ctx.save_data({"sample": report})
+        # data.json is a record for people; protection runs from memory, so a full or read-only disk never stops it
+        try:
+            ctx.save_data({"sample": report})
+            error = ""
+        except (OSError, TypeError, ValueError) as exc:
+            error = f"{type(exc).__name__}: {exc}"
+        with self._lock:
+            self._persist_error = error
         return report
+
+    def _first_sample(self, ctx: PluginContext) -> None:
+        report = self._record_sample(ctx)
+        with self._lock:
+            self._state = admission(report)[0]
 
     def start(self, ctx: PluginContext) -> None:
         self._ctx = ctx
-        report = self._record_sample(ctx)
         with self._lock:
             self._running = True
-            self._state = report["guard"]["state"]
+        # Board starts plugins before it serves: a quick sampler is ready by then, a slow one (PowerShell on a busy PC)
+        # finishes in the background while new local work waits for its first reading.
+        first = threading.Thread(target=self._first_sample, args=(ctx,), daemon=True, name="system-health-sample")
+        first.start()
+        first.join(FIRST_SAMPLE_WAIT_S)
 
     def stop(self, ctx: PluginContext) -> None:
         with self._lock:
@@ -69,19 +105,20 @@ class SystemHealthPlugin(BasePlugin):
 
     def tick(self, ctx: PluginContext, now: float) -> dict[str, Any]:
         report = self._record_sample(ctx)
-        state = report["guard"]["state"]
+        state = admission(report)[0]
         with self._lock:
             previous, self._state = self._state, state
         if state != previous:
-            text = self._headline(report)
-            ctx.emit_event("cooldown-" + state, "System Health: " + text, level="digest", now_s=now)
+            ctx.emit_event("cooldown-" + state, "System Health: " + self._headline(report), level="digest", now_s=now)
         return report
 
     def status(self, ctx: PluginContext) -> dict[str, Any]:
         with self._lock:
-            running = self._running
+            running, persist_error = self._running, self._persist_error
         report = self.monitor.view(self._settings(ctx))
-        return {"ok": True, "running": running, **report}
+        state, why = admission(report)
+        return {"ok": True, "running": running, **report, "admission": {"state": state, "reason": why},
+                "persist_error": persist_error}
 
     def local_dispatch_reason(self, active_local: int) -> str:
         """Only cached telemetry; admission may hold store.lock."""
@@ -90,35 +127,51 @@ class SystemHealthPlugin(BasePlugin):
         if not running or ctx is None or ctx.settings().get("enabled") is False:
             return ""
         report = self.monitor.view(self._settings(ctx))
-        if report["stale"]:
-            return "hardware telemetry stale: waiting for a fresh sample"
-        guard = report["guard"]
-        if guard["state"] == "pause" or (guard["state"] == "warn" and active_local > 0):
-            return "hardware cooldown: " + "; ".join(guard["reasons"])
+        state, why = admission(report)
+        if state == "pause" or (state == "limit" and active_local > 0):
+            return ("hardware check: " if report["stale"] else "hardware cooldown: ") + why
         return ""
 
     @staticmethod
-    def _headline(report: dict[str, Any]) -> str:
-        guard = report["guard"]
-        if guard["state"] == "pause":
-            return "New local work paused: " + "; ".join(guard["reasons"])
-        if guard["state"] == "warn":
-            return "New local work limited to one run: " + "; ".join(guard["reasons"])
-        return "Hardware ready for local work" if report.get("sampled_at") else "No sample yet"
+    def _headline(report: Mapping[str, Any]) -> str:
+        state, why = admission(report)
+        if state == "pause":
+            return "New local work paused: " + why
+        if state == "limit":
+            return "New local work limited to one run: " + why
+        return "Hardware ready for local work"
+
+    @staticmethod
+    def _gpu_line(gpu: Mapping[str, Any]) -> str:
+        parts = []
+        for key, unit in (("temp_c", " C"), ("utilization_pct", "% busy"), ("power_w", " W")):
+            value = gpu.get(key)
+            parts.append(f"{value:g}{unit}" if isinstance(value, (int, float)) else f"{unit.strip()} unavailable")
+        used, total = gpu.get("vram_used_mb"), gpu.get("vram_total_mb")
+        vram = f"VRAM {used:.0f} of {total:.0f} MB" if isinstance(used, (int, float)) and isinstance(total, (int, float)) \
+            else "VRAM unavailable"
+        return f"GPU {gpu.get('index')}: " + ", ".join(parts + [vram])
 
     def card(self, ctx: PluginContext) -> dict[str, Any]:
         report = self.status(ctx)
         running = report["running"]
-        state = report["guard"]["state"]
+        state = report["admission"]["state"]
         values = {"CPU temperature (C)": report.get("cpu_temp_c"), "Free RAM (MB)": report.get("ram_free_mb"),
                   "Free swap (MB)": report.get("swap_free_mb"), "Free disk (MB)": report.get("disk_free_mb"),
                   "Load per CPU": report.get("load_per_cpu")}
         details = [f"{name}: {value:.1f}" if isinstance(value, (int, float)) else f"{name}: unavailable"
                    for name, value in values.items()]
+        details += [self._gpu_line(gpu) for gpu in report.get("gpus") or [] if isinstance(gpu, dict)]
+        if report.get("sample_error"):
+            details.append("Last sample failed: " + report["sample_error"])
+        if report["persist_error"]:
+            details.append("Saving plugin data failed: " + report["persist_error"])
+        status = {"pause": "critical", "limit": "warn"}.get(state, "warn" if report["persist_error"] else "ok")
+        headline = self._headline(report) + ("; plugin data not saved" if state == "ok" and report["persist_error"] else "")
         return {"pluginId": self.manifest.id, "title": self.manifest.name,
-                "status": ("critical" if state == "pause" else state) if running else "disabled",
-                "headline": self._headline(report) if running else "Off",
-                "details": details, "metrics": {**values, "GPUs": len(report.get("gpus", []))},
+                "status": status if running else "disabled",
+                "headline": headline if running else "Off",
+                "details": details, "metrics": {**values, "GPUs": len(report.get("gpus") or [])},
                 "actions": [{"action": "sample", "label": "Sample now"}], "updatedAt": report.get("sampled_at")}
 
     def handle_action(self, ctx: PluginContext, action: str, params: Mapping[str, Any]) -> dict[str, Any]:

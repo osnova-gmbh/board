@@ -82,23 +82,26 @@ def test_linux_thermal_memory_swap_and_disk(tmp_path, monkeypatch):
 def test_sensor_commands_and_optional_gpu_fields(tmp_path, monkeypatch):
     commands = []
 
-    def command(args):
+    def command(args, timeout=3):
         commands.append(args)
         if args[0] == "sensors":
             return json.dumps({"coretemp-isa-0000": {"Core 0": {"temp2_input": 81.5}},
                                "k10temp-pci-00c3": {"Tctl": {"temp1_input": 83}},
                                "nvme-pci-0100": {"Composite": {"temp1_input": 101}}})
-        return "0, 78, 91, 135.5, 4000, 8000, 4000\n1, N/A, [Not Supported], N/A, 0, 24000, 24000\nbad\n"
+        return ("0, GPU-1f2e3d4c-aaaa-bbbb-cccc-000000000001, 78, 91, 135.5, 4000, 8000, 4000\n"
+                "1, [N/A], N/A, [Not Supported], N/A, 0, 24000, 24000\n0, 78, 91, 135.5, 4000, 8000, 4000\nbad\n")
 
     monkeypatch.setattr(health, "_command", command)
     monkeypatch.setattr(health.shutil, "which", lambda name: name)
     result = health.sample(platform="linux", thermal_root=tmp_path, meminfo=tmp_path / "missing", disk_path=tmp_path)
     assert result["cpu_temp_c"] == 83
-    assert result["gpus"][0] == dict(index=0, temp_c=78, utilization_pct=91, power_w=135.5,
-                                    vram_used_mb=4000, vram_total_mb=8000, vram_free_mb=4000)
-    assert result["gpus"][1]["temp_c"] is None and result["gpus"][1]["vram_total_mb"] == 24000
+    assert result["gpus"][0] == dict(index=0, uuid="GPU-1f2e3d4c-aaaa-bbbb-cccc-000000000001", temp_c=78,
+                                    utilization_pct=91, power_w=135.5, vram_used_mb=4000, vram_total_mb=8000,
+                                    vram_free_mb=4000)
+    assert result["gpus"][1]["uuid"] is None and result["gpus"][1]["temp_c"] is None
+    assert result["gpus"][1]["vram_total_mb"] == 24000 and len(result["gpus"]) == 2
     assert commands[0] == ["sensors", "-j"]
-    assert commands[1][0] == "nvidia-smi"
+    assert commands[1] == ["nvidia-smi", "--query-gpu=" + health.NVIDIA_FIELDS, "--format=csv,noheader,nounits"]
     assert result["ram_free_mb"] is None and result["swap_free_mb"] is None
 
 
@@ -113,8 +116,10 @@ def test_windows_sensor_units_and_pressure(thermal, acpi, expected, tmp_path, mo
                    processors=[dict(LoadPercentage=50)], system=dict(ProcessorQueueLength=4))
     calls = []
 
-    def command(args):
+    def command(args, timeout=3):
         calls.append(args)
+        # PowerShell and the CIM processor query need more than the default on a busy PC
+        assert timeout == health.WINDOWS_TIMEOUT
         return json.dumps(payload)
 
     monkeypatch.setattr(health, "_command", command)
@@ -171,10 +176,14 @@ def test_warning_serializes_concurrent_local_reservations_and_cooling_releases_q
 
 
 def test_hysteresis_defaults_and_disable():
-    assert health.assess(dict(cpu_temp_c=96))["state"] == "pause"
-    assert health.assess(dict(cpu_temp_c=90), previous="pause")["state"] == "pause"
-    assert health.assess(dict(cpu_temp_c=84), previous="pause")["state"] == "ok"
-    assert health.assess({}, previous="ok")["state"] == "ok"
+    hot = health.assess(dict(cpu_temp_c=96))
+    assert hot["state"] == "pause" and hot["paused_sensors"] == ["cpu"]
+    assert health.assess(dict(cpu_temp_c=90), previous=hot)["state"] == "pause"
+    assert health.assess(dict(cpu_temp_c=84), previous=hot)["state"] == "ok"
+    assert health.assess({}, previous=health.assess({}))["state"] == "ok"
+    # Pause threshold only (warning off): the latch holds down to the pause temperature itself
+    no_warning = dict(cpu_temp_warn=0)
+    assert health.assess(dict(cpu_temp_c=94), no_warning, health.assess(dict(cpu_temp_c=96), no_warning))["state"] == "ok"
     invalid = {name: "NaN" for name in health.DEFAULTS}
     assert health.thresholds(invalid) == health.DEFAULTS
     disabled = dict.fromkeys(health.DEFAULTS, 0)
@@ -189,6 +198,124 @@ def test_missing_critical_sensor_does_not_release_cooldown_and_latches_are_indep
     low_ram = health.assess(dict(cpu_temp_c=40, ram_free_mb=1))
     # A previous RAM pause must not latch an unrelated, merely warm CPU at critical severity.
     assert health.assess(dict(cpu_temp_c=87, ram_free_mb=8192), previous=low_ram)["state"] == "warn"
+
+
+def test_losing_the_hot_gpu_reading_keeps_the_pause_while_another_card_is_cool():
+    hot = health.assess(dict(gpus=[dict(index=0, temp_c=99), dict(index=1, temp_c=40)]))
+    assert hot["state"] == "pause" and hot["paused_sensors"] == ["gpu:0"]
+    unreadable = health.assess(dict(gpus=[dict(index=0, temp_c=None), dict(index=1, temp_c=40)]), previous=hot)
+    assert unreadable["state"] == "pause"
+    assert unreadable["reasons"] == ["GPU 0 temperature unavailable after critical reading"]
+    cool = health.assess(dict(gpus=[dict(index=0, temp_c=70), dict(index=1, temp_c=40)]), previous=unreadable)
+    assert cool["state"] == "ok" and cool["paused_sensors"] == []
+    # Switching the GPU pause off releases it explicitly; the CPU latch is untouched by GPU settings
+    assert health.assess(dict(gpus=[dict(index=1, temp_c=40)]), dict(gpu_temp_pause=0), unreadable)["state"] == "ok"
+
+
+def nvidia_rows(*cards):
+    return "".join(f"{index}, {uuid}, {temp}, 50, 120, 1000, 8000, 7000\n" for index, uuid, temp in cards)
+
+
+def test_gpu_pause_follows_the_card_through_nvidia_output_and_local_admission(tmp_path, monkeypatch):
+    # Real parsing, assessment, plugin and admission; only the nvidia-smi process is replaced by its output
+    outputs = iter([
+        nvidia_rows((0, "GPU-hot", 99), (1, "GPU-cool", 40)),
+        nvidia_rows((0, "GPU-hot", "[N/A]"), (1, "GPU-cool", 40)),  # the hot card stops reporting a temperature
+        nvidia_rows((0, "GPU-cool", 40)),                            # it drops out and the driver renumbers the other
+        "",                                                           # nvidia-smi fails outright
+        nvidia_rows((0, "GPU-hot", 83), (1, "GPU-cool", 40)),         # back, still above its warning temperature
+        nvidia_rows((0, "GPU-hot", 70), (1, "GPU-cool", 40)),         # cooled down
+    ])
+    monkeypatch.setattr(health, "_command", lambda args, timeout=3: next(outputs) if args[0] == "nvidia-smi" else "")
+    monkeypatch.setattr(health.shutil, "which", lambda name: name if name == "nvidia-smi" else None)
+    # Only temperatures decide here: this machine's real load must not add a reason of its own
+    config.SETTINGS_FILE.write_text(json.dumps({"health_guard": {"max_load_per_cpu": 0}}))
+
+    class Backend:
+        def sample(self, disk_path):
+            return health.sample(platform="linux", thermal_root=tmp_path, meminfo=tmp_path / "none", disk_path=disk_path)
+
+    plugins.REGISTRY.register(SystemHealthPlugin(Backend()), replace=True)
+    assert plugins.REGISTRY.start_enabled() == ["system-health"]
+    seen = [plugins.local_dispatch_reason(0)]
+    for _ in range(5):
+        plugins.REGISTRY.tick_due(force=True, admission=True)
+        seen.append(plugins.local_dispatch_reason(0))
+    assert seen == ["hardware cooldown: GPU 0 temperature 99 C"] + \
+        ["hardware cooldown: GPU 0 temperature unavailable after critical reading"] * 3 + \
+        ["hardware cooldown: GPU 0 temperature 83 C", ""]
+
+
+def test_unwritable_plugin_data_keeps_cooldown_active_and_reports_the_error(tmp_path, monkeypatch):
+    blocker = tmp_path / "plugins" / "system-health"
+    blocker.parent.mkdir(parents=True, exist_ok=True)
+    blocker.write_text("a file where the plugin's data folder belongs")
+    reading(monkeypatch, cpu_temp_c=99)
+    described = plugins.REGISTRY.describe_one("system-health")
+    assert described["running"] and not described["lastError"]
+    assert plugins.local_dispatch_reason(0) == "hardware cooldown: CPU temperature 99 C"
+    thread, msg = queued("local")
+    assert runs.waits_for_slot("local", msg) and "hardware cooldown" in thread["slotWait"]["text"]
+    assert described["status"]["persist_error"]
+    assert any(line.startswith("Saving plugin data failed: ") for line in described["card"]["details"])
+    ticked = plugins.REGISTRY.tick_due(force=True, admission=True)
+    assert ticked["ticked"] == ["system-health"] and ticked["errors"] == {}
+    assert plugins.local_dispatch_reason(0) == "hardware cooldown: CPU temperature 99 C"
+    blocker.unlink()
+    plugins.REGISTRY.tick_due(force=True, admission=True)
+    assert plugins.REGISTRY.describe_one("system-health")["status"]["persist_error"] == ""
+    assert json.loads((blocker / "data.json").read_text())["sample"]["cpu_temp_c"] == 99
+
+
+def test_sampler_failure_keeps_protection_running_and_holds_launches_until_a_reading(monkeypatch):
+    def broken(**_):
+        raise RuntimeError("sensor driver crashed")
+
+    monkeypatch.setattr(health, "sample", broken)
+    assert plugins.REGISTRY.start_enabled() == ["system-health"]
+    assert plugins.local_dispatch_reason(0) == "hardware check: no hardware sample yet (RuntimeError: sensor driver crashed)"
+    card = plugins.REGISTRY.describe_one("system-health")["card"]
+    assert card["status"] == "critical"
+    assert card["headline"].startswith("New local work paused: no hardware sample yet")
+    reading(monkeypatch, cpu_temp_c=40)
+    assert plugins.local_dispatch_reason(0) == ""
+    assert plugins.REGISTRY.describe_one("system-health")["card"]["headline"] == "Hardware ready for local work"
+
+
+def test_stale_reading_holds_launches_and_card_and_supervisor_say_so(monkeypatch):
+    reading(monkeypatch, cpu_temp_c=40)
+    assert plugins.local_dispatch_reason(0) == ""
+    monkeypatch.setattr(health, "STALE_SECONDS", 0.0)
+    time.sleep(0.05)
+    assert plugins.local_dispatch_reason(0).startswith("hardware check: no fresh hardware sample for ")
+    thread, msg = queued("local")
+    assert runs.waits_for_slot("local", msg) and "no fresh hardware sample" in thread["slotWait"]["text"]
+    card = plugins.REGISTRY.describe_one("system-health")["card"]
+    assert card["status"] == "critical" and card["headline"].startswith("New local work paused: no fresh hardware sample")
+    _, digest = super_agent._compose_digest("shadow", super_agent.aggregate_state(), [], 0)
+    assert "System Health: New local work paused: no fresh hardware sample for" in digest
+
+
+def test_fleet_lane_starts_and_ticks_only_plugins_that_guard_local_work(monkeypatch):
+    ticks = []
+
+    class Optional(plugins.BasePlugin):
+        manifest = plugins.PluginManifest(id="optional-helper", name="Optional", version="1.0.0", description="",
+                                          default_enabled=True, tick_interval_s=1.0)
+
+        def tick(self, ctx, now):
+            ticks.append(now)
+            return {"ok": True}
+
+    plugins.REGISTRY.register(Optional())
+    monkeypatch.setattr(health, "sample", lambda **_: dict(sampled_at=time.time(), cpu_count=4, cpu_temp_c=99, gpus=[]))
+    assert plugins.REGISTRY.start_enabled(admission=True) == ["system-health"]
+    assert not plugins.REGISTRY.describe_one("optional-helper")["running"]
+    assert plugins.local_dispatch_reason(0) == "hardware cooldown: CPU temperature 99 C"
+    assert plugins.REGISTRY.tick_due(force=True, admission=True)["ticked"] == ["system-health"]
+    assert ticks == [] and not plugins.REGISTRY.describe_one("optional-helper")["running"]
+    assert plugins.REGISTRY.tick_due(force=True, admission=False)["ticked"] == ["optional-helper"]
+    assert plugins.REGISTRY.describe_one("system-health")["tickCount"] == 1
 
 
 def test_admission_never_invokes_sensor_io_under_store_lock(monkeypatch):

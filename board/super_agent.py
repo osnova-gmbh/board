@@ -150,6 +150,15 @@ def _safe_quota_rollup() -> dict[str, Any]:
     return {"worst_level": worst, "accounts": compact, "red": sorted(red), "yellow": sorted(yellow), "out": sorted(out_accs)}
 
 
+def _safe_plugin_status() -> dict[str, Any]:
+    """Plugins and their cards (System Health's hardware readings among them); a failing plugin host leaves it empty."""
+    try:
+        return plugins.view()
+    except Exception as exc:
+        print(f"super plugins: {type(exc).__name__}: {exc}", flush=True)
+        return {"plugins": [], "cards": [], "summary": {"total": 0, "enabled": 0, "running": 0}}
+
+
 def _safe_fleet_rollup() -> dict[str, Any]:
     """Registry machines merged with the live federated nodes (by name), so Super sees every board of a fleet."""
     machines: dict[str, str] = {}
@@ -292,7 +301,7 @@ def aggregate_state() -> dict[str, Any]:
     open_cards = _safe_open_cards()
     quota_rollup = _safe_quota_rollup()
     fleet_rollup = _safe_fleet_rollup()
-    plugin_status = plugins.view()
+    plugin_status = _safe_plugin_status()
     noise_filtered = _count_orch_noise()
     urgent_card_tids = _urgent_card_tids(open_cards)
 
