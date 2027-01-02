@@ -419,3 +419,24 @@ def test_federation_stays_off_until_the_settings_say_node_whatever_the_environme
     finally:
         _stop(proc, tmp)
         shutil.rmtree(data, ignore_errors=True)
+
+
+def test_akv_references_fail_closed_without_the_azure_cli_the_image_lacks():
+    # The image installs no Azure CLI; the board's akv:// resolver needs it, so a reference must fail closed, not leak.
+    empty = Path(tempfile.mkdtemp(prefix="board-aca-nocli-"))
+    data = Path(tempfile.mkdtemp(prefix="board-aca-nocli-data-"))
+    env = {k: v for k, v in os.environ.items() if not k.startswith("BOARD_")}
+    env.update(PATH=str(empty), BOARD_DATA=str(data), BOARD_DOTENV="0", AZURE_CLIENT_ID="placeholder")
+    code = ("from board import keyhole\n"
+            "try:\n    keyhole.SecretResolver().resolve('akv://boardvault/mobile-bearer'); print('RESOLVED')\n"
+            "except keyhole.SecretResolutionError as e:\n    print('REFUSED', e)\n")
+    try:
+        done = subprocess.run([sys.executable, "-I", "-c", code], cwd=ROOT, env=env, capture_output=True, text=True,
+                              timeout=60)
+    finally:
+        shutil.rmtree(empty, ignore_errors=True)
+        shutil.rmtree(data, ignore_errors=True)
+    assert done.stdout.startswith("REFUSED "), done.stdout + done.stderr
+    assert "Azure CLI" in done.stdout and "RESOLVED" not in done.stdout
+    assert "apt-get install" in (ROOT / "Dockerfile").read_text(encoding="utf-8")
+    assert "azure-cli" not in (ROOT / "Dockerfile").read_text(encoding="utf-8")

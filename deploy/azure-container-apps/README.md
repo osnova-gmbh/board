@@ -28,13 +28,24 @@ registry the environment can pull from. It runs rootless as `board` (UID 10001) 
 so the board cannot change its own code; the share is mounted with `uid=10001,dir_mode=0700,file_mode=0600`, so the
 board owns `/data` and no other user in the replica can read it.
 
-## Secrets (`akv://`)
+## Secrets
 
-The identity gets `Key Vault Secrets User` on the vault named by `key_vault_name` and its client id is exported as
-`AZURE_CLIENT_ID`, so `akv://<vault>/<secret>` references (`board/keyhole.py`, `board/fleet_secrets.py`) resolve
-through the managed identity. `key_vault_name` is required, because both ingress modes read their secret from it
-(the Tailscale auth key or the mobile bearer), and the secret URLs must name that vault. The grant covers the whole
-vault: use one dedicated to this board.
+The two ingress secrets (the Tailscale auth key, the mobile bearer) are Container Apps Key Vault references: the
+platform reads them with the user-assigned identity, which gets `Key Vault Secrets User` on the vault named by
+`key_vault_name`. That name is required, because both ingress modes read their secret from it, and the secret URLs
+must name that vault. The grant covers the whole vault: use one dedicated to this board.
+
+`akv://<vault>/<secret>` references inside the board (`board/keyhole.py`) do **not** resolve in this image: they
+call the Azure CLI (`board/fleet_secrets.py`, `az keyvault secret show`), which the image does not install, so each
+one fails closed with `SecretResolutionError` ("is the Azure CLI installed?") and reveals nothing. The client id is
+exported as `AZURE_CLIENT_ID` for a managed-identity resolver; until the board has one, put values the board needs
+at runtime in `env://` or `file://` references on the `/data` share instead.
+
+## Runtime scope
+
+This recipe deploys whatever image `board_image` names; it does not pin or attest a model, and the repository image
+lets each thread choose its engine and model. Federation requests are signed with Ed25519 and travel inside the
+tailnet's WireGuard tunnel (and TLS from `tailscale serve`); there is no post-quantum hybrid end-to-end encryption.
 
 ## Ingress
 
