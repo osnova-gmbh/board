@@ -19,7 +19,7 @@ class StateCase(BoardCase):
         # Import actual modules against this case's temporary BOARD_DATA. BoardCase
         # restores the previous module registry after each test; no functions are replaced.
         for name in ('config', 'store', 'brakes', 'decisions', 'textrules'):
-            setattr(self, 'engine_decisions' if name == 'decisions' else name, importlib.import_module('board.' + name))
+            setattr(self, 'engine_decisions' if name == 'decisions' else name, importlib.import_module('board.plugins.core.orchestration.decisions' if name == 'decisions' else 'board.' + name))
         self.store.state.clear()
         self.store.state.update(threads={tid: {'id': tid, 'title': 'demo ' + tid, 'goal': 'make the parser work',
                                          'cwd': str(self.data), 'driver': 'board', 'status': 'need',

@@ -35,14 +35,14 @@ from collections.abc import Mapping
 from dataclasses import dataclass, field
 from typing import Any, Protocol, runtime_checkable
 
-from .. import config, events, fsguard, store
+from .. import config, fsguard
 from . import event_bus
 
 PLUGIN_ID_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,63}$")
 ENTRY_POINT_GROUP = "board.plugins"
 LOCAL_DIR_SETTING = "discover_local_dir"          # settings "plugins": {"discover_local_dir": true} turns folder discovery on
 RESERVED_IDS = frozenset({LOCAL_DIR_SETTING, "ext"})  # keys/subfolders under plugins that are not plugin ids
-BUILTIN_PLUGIN_IDS = frozenset({"agent_runtime", "storage-manager", "morning-pr-report", "fleet", "history"})
+BUILTIN_PLUGIN_IDS = frozenset({"agent_runtime", "storage-manager", "morning-pr-report", "fleet", "history", "orchestration", "stats", "experiments"})
 LOCAL_FILE_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,63}\.py$")
 PLUGIN_MANIFEST_FILENAME = "plugin.json"
 SEMVER_RE = re.compile(
@@ -56,7 +56,6 @@ TAG_RE = re.compile(r"^[a-z0-9][a-z0-9_.:-]{0,63}$")
 MAX_PLUGIN_ARCHIVE_BYTES = 50 * 1024 * 1024
 MAX_PLUGIN_ARCHIVE_FILES = 500
 _IGNORED_COPY_NAMES = frozenset({"__pycache__", ".git", ".DS_Store"})
-_SETTINGS_WRITE_LOCK = threading.Lock()
 _INSTALL_LOCK = threading.Lock()
 
 
@@ -267,6 +266,7 @@ class PluginManifest:
     tier: str = "optional"                    # Plugin Host v2 metadata (optional, safe defaults)
     webhook_auth: str = "none"
     ui_slots: tuple[str, ...] = ()
+    on_demand: bool = False                   # no background work: a lazy stand-in is not loaded to start or tick it
 
     def __post_init__(self) -> None:
         if not valid_plugin_id(self.id):
@@ -297,6 +297,8 @@ class PluginManifest:
             out["webhookAuth"] = self.webhook_auth
         if self.ui_slots:
             out["uiSlots"] = list(self.ui_slots)
+        if self.on_demand:
+            out["onDemand"] = True
         return out
 
 
@@ -356,6 +358,7 @@ class PluginContext:
     def emit_event(self, kind: str, text: str, *, level: str = "soon", now_s: float | None = None,
                    detail: str = "") -> bool:
         """Record a Board/ORCH event scoped to this plugin (``detail``: longer lines sent below the event line)."""
+        from .. import events
         name = f"plugin:{self.plugin_id}:{kind}"
         if detail:                                # passed only when given, so older record_event stand-ins still fit
             return events.record_event("BOARD", name, text, level=level, now_s=now_s, detail=detail)
@@ -364,6 +367,7 @@ class PluginContext:
     def log_decision(self, decision: str, message: str, **extra: Any) -> None:
         """Write an entry to Board's decision log without crashing the plugin on I/O errors."""
         try:
+            from .. import store
             store.log_decision({
                 "thread": "BOARD",
                 "decision": decision,
@@ -424,6 +428,9 @@ class _PluginRecord:
     last_error: str = ""
     tick_count: int = 0
     extra: dict[str, Any] = field(default_factory=dict)
+    # Serializes this plugin's start/stop (and a toggle's save with it). The registry lock is never held while plugin
+    # code runs, so a slow start() or stop() blocks only its own plugin, not reads, webhooks or the other plugins.
+    lifecycle: threading.RLock = field(default_factory=threading.RLock, repr=False, compare=False)
 
 
 def _read_settings_for_write() -> tuple[dict[str, Any], str]:
@@ -449,7 +456,7 @@ def _read_settings_for_write() -> tuple[dict[str, Any], str]:
 
 def _persist_plugin_enabled(plugin_id: str, enabled: bool) -> str:
     """Atomically save ``plugins.<plugin_id>.enabled`` in ``board-settings.json``; returns error string or ``''``."""
-    with _SETTINGS_WRITE_LOCK:
+    with config.SETTINGS_WRITE_LOCK:
         raw, err = _read_settings_for_write()
         if err:
             return err
@@ -501,10 +508,9 @@ class PluginRegistry:
             if manifest.id in self._records and not replace:
                 raise ValueError(f"plugin already registered: {manifest.id}")
             old = self._records.get(manifest.id)
-            if old is not None and old.running:
-                self._stop_record_locked(old, time.time())
             self._records[manifest.id] = _PluginRecord(plugin=plugin)
         if old is not None:
+            self._stop_record(old, time.time())
             _forget_routes(manifest.id)              # a replaced plugin's mounted handlers must not keep answering
 
     def unregister(self, plugin_id: str) -> bool:
@@ -513,8 +519,7 @@ class PluginRegistry:
             rec = self._records.pop(plugin_id, None)
             if rec is None:
                 return False
-            if rec.running:
-                self._stop_record_locked(rec, time.time())
+        self._stop_record(rec, time.time())
         _forget_routes(plugin_id)
         return True
 
@@ -542,6 +547,12 @@ class PluginRegistry:
                 raise KeyError(plugin_id)
             return is_loaded(rec.plugin)
 
+    def registered_manifest(self, plugin_id: str) -> PluginManifest | None:
+        """Read registration metadata without importing or constructing the plugin."""
+        with self._lock:
+            rec = self._records.get(plugin_id)
+            return rec.plugin.manifest if rec is not None else None
+
     def list_ids(self) -> list[str]:
         with self._lock:
             return sorted(self._records)
@@ -551,40 +562,54 @@ class PluginRegistry:
             rec = self._records.get(plugin_id)
             if rec is None:
                 raise KeyError(plugin_id)
+            if plugin_id == "orchestration":
+                return True
             default_enabled = rec.plugin.manifest.default_enabled
         cfg = self._ctx(plugin_id).settings()
         raw = cfg.get("enabled")
         return raw if isinstance(raw, bool) else default_enabled
 
-    def _start_record_locked(self, rec: _PluginRecord, now: float) -> bool:
-        if rec.running:
-            return True
-        ctx = self._ctx(rec.plugin.manifest.id)
-        try:
-            rec.plugin.start(ctx)
-        except Exception as exc:
-            rec.running = False
-            rec.last_error = f"start failed: {type(exc).__name__}: {exc}"
-            return False
-        rec.running = True
-        rec.started_at = now
-        rec.last_error = ""
+    def _start_record(self, rec: _PluginRecord, now: float) -> bool:
+        """Start one plugin under its own lifecycle lock; call without holding the registry lock."""
+        with rec.lifecycle:
+            if rec.running:
+                return True
+            ctx = self._ctx(rec.plugin.manifest.id)
+            try:
+                rec.plugin.start(ctx)
+            except BaseException as exc:             # plugin code may SystemExit: contain it like any failure
+                if isinstance(exc, KeyboardInterrupt):
+                    raise
+                with self._lock:
+                    rec.running = False
+                    rec.last_error = f"start failed: {type(exc).__name__}: {exc}"
+                return False
+            with self._lock:
+                rec.running = True
+                rec.started_at = now
+                rec.last_error = ""
         event_bus.emit(event_bus.PLUGIN_STARTED, {"id": rec.plugin.manifest.id, "at": now})
         return True
 
-    def _stop_record_locked(self, rec: _PluginRecord, now: float) -> bool:
-        if not rec.running:
-            return True
-        ctx = self._ctx(rec.plugin.manifest.id)
-        try:
-            rec.plugin.stop(ctx)
-        except Exception as exc:
-            rec.running = False
-            rec.stopped_at = now
-            rec.last_error = f"stop failed: {type(exc).__name__}: {exc}"
-            return False
-        rec.running = False
-        rec.stopped_at = now
+    def _stop_record(self, rec: _PluginRecord, now: float) -> bool:
+        """Stop one plugin under its own lifecycle lock; call without holding the registry lock."""
+        with rec.lifecycle:
+            if not rec.running:
+                return True
+            ctx = self._ctx(rec.plugin.manifest.id)
+            try:
+                rec.plugin.stop(ctx)
+            except BaseException as exc:             # plugin code may SystemExit: contain it like any failure
+                if isinstance(exc, KeyboardInterrupt):
+                    raise
+                with self._lock:
+                    rec.running = False
+                    rec.stopped_at = now
+                    rec.last_error = f"stop failed: {type(exc).__name__}: {exc}"
+                return False
+            with self._lock:
+                rec.running = False
+                rec.stopped_at = now
         event_bus.emit(event_bus.PLUGIN_STOPPED, {"id": rec.plugin.manifest.id, "at": now})
         return True
 
@@ -597,6 +622,8 @@ class PluginRegistry:
         now: float | None = None,
     ) -> dict[str, Any]:
         """Toggle a plugin on or off, persisting to ``board-settings.json`` and transitioning lifecycle immediately."""
+        if plugin_id == "orchestration" and enabled is False:
+            raise ValueError("Board requires orchestration")
         if not isinstance(enabled, bool):
             raise ValueError("enabled must be a boolean")
         ts = time.time() if now is None else now
@@ -604,14 +631,15 @@ class PluginRegistry:
             rec = self._records.get(plugin_id)
             if rec is None:
                 raise KeyError(plugin_id)
+        with rec.lifecycle:                          # two toggles of one plugin: saved and applied in one order
             if persist:
                 err = _persist_plugin_enabled(plugin_id, enabled)
                 if err:
                     raise RuntimeError(err)
             if enabled:
-                self._start_record_locked(rec, ts)
+                self._start_record(rec, ts)
             else:
-                self._stop_record_locked(rec, ts)
+                self._stop_record(rec, ts)
         self._ctx(plugin_id).log_decision(
             "plugin-toggle",
             f"plugin {plugin_id} {'enabled' if enabled else 'disabled'}",
@@ -636,8 +664,8 @@ class PluginRegistry:
                 continue
             with self._lock:
                 rec = self._records.get(pid)
-                if rec is not None and not rec.running and self._start_record_locked(rec, ts):
-                    started.append(pid)
+            if rec is not None and not rec.running and self._start_record(rec, ts):
+                started.append(pid)
         return started
 
     def stop_all(self, *, now: float | None = None) -> list[str]:
@@ -645,11 +673,10 @@ class PluginRegistry:
         ts = time.time() if now is None else now
         stopped: list[str] = []
         with self._lock:
-            for pid in sorted(self._records):
-                rec = self._records[pid]
-                if rec.running:
-                    self._stop_record_locked(rec, ts)
-                    stopped.append(pid)
+            running = [(pid, self._records[pid]) for pid in sorted(self._records) if self._records[pid].running]
+        for pid, rec in running:
+            self._stop_record(rec, ts)
+            stopped.append(pid)
         return stopped
 
     def _effective_interval(self, plugin_id: str, default_interval: float) -> float:
@@ -685,20 +712,18 @@ class PluginRegistry:
             except KeyError:
                 continue
 
-            if not enabled:
-                with self._lock:
-                    rec = self._records.get(pid)
-                    if rec is not None and rec.running:
-                        self._stop_record_locked(rec, ts)
-                continue
-
             with self._lock:
                 rec = self._records.get(pid)
-                if rec is None:
-                    continue
-                if not rec.running and not self._start_record_locked(rec, ts):
-                    errors[pid] = rec.last_error
-                    continue
+            if rec is None:
+                continue
+            if not enabled:
+                if rec.running:
+                    self._stop_record(rec, ts)
+                continue
+            if not rec.running and not self._start_record(rec, ts):
+                errors[pid] = rec.last_error
+                continue
+            with self._lock:
                 if not force and rec.last_tick_at is not None and ts - rec.last_tick_at < interval:
                     continue
 
@@ -714,7 +739,9 @@ class PluginRegistry:
                         rec.last_error = ""
                 ticked.append(pid)
                 event_bus.emit(event_bus.PLUGIN_TICKED, {"id": pid, "ok": True, "at": ts})
-            except Exception as exc:
+            except BaseException as exc:                 # one plugin's SystemExit must not end the tick loop
+                if isinstance(exc, KeyboardInterrupt):
+                    raise
                 err = f"tick failed: {type(exc).__name__}: {exc}"
                 with self._lock:
                     rec = self._records.get(pid)
@@ -833,6 +860,7 @@ class PluginRegistry:
             **plugin.manifest.to_dict(),
             "enabled": enabled,
             **snap,
+            "settings": {k: v for k, v in ctx.settings().items() if k != "enabled"},
             "status": st,
             "card": card,
         }
@@ -1434,8 +1462,8 @@ def _is_builtin_id(plugin_id: str, registry: PluginRegistry | None = None) -> bo
     if plugin_id in BUILTIN_PLUGIN_IDS:
         return True
     if registry is not None:
-        existing = registry.get(plugin_id)
-        if existing is not None and existing.manifest.source == "builtin":
+        existing = registry.registered_manifest(plugin_id)
+        if existing is not None and existing.source == "builtin":
             return True
     return False
 
@@ -1521,7 +1549,7 @@ def install_plugin(
                 raise FileExistsError(f"plugin {pid!r} is already installed; pass force=True to overwrite")
 
             # Stop and unload any existing instance before swapping files on disk.
-            if target_reg.get(pid) is not None:
+            if target_reg.registered_manifest(pid) is not None:
                 target_reg.unregister(pid)
                 _drop_plugin_modules(pid)
 
@@ -1554,6 +1582,123 @@ def install_plugin(
         "path": str(dest),
         "plugin": info,
     }
+
+
+def uninstall_plugin(plugin_id: str, *, registry: PluginRegistry | None = None) -> dict[str, Any]:
+    """Remove a drop-in plugin installed under ``<DATA>/plugins/<id>/``: stop and unload it, delete its folder
+    (its ``data.json`` included) and forget its settings. Built-in plugins cannot be uninstalled.
+
+    ``settingsCleared`` is False, with ``settingsError``, when the folder went but ``plugins.<id>`` could not be removed
+    from the settings file; uninstalling the same id again then retries only that cleanup."""
+    if not isinstance(plugin_id, str) or not valid_plugin_id(plugin_id):
+        raise ValueError(f"invalid plugin id: {plugin_id!r}")
+    _base, target_reg, _is_temp = _resolve_target_registry(None, registry)
+    if _is_builtin_id(plugin_id, target_reg):
+        raise ValueError(f"cannot uninstall built-in plugin: {plugin_id}")
+    dest = plugins_dir(target_reg._data_root or config.DATA) / plugin_id
+    if _is_link(dest):
+        raise ValueError(f"plugin folder is a symbolic link: {dest}")
+    with _INSTALL_LOCK:
+        known = target_reg.registered_manifest(plugin_id) is not None
+        if known or dest.is_dir():
+            if not (dest / PLUGIN_MANIFEST_FILENAME).is_file():
+                raise ValueError(f"{plugin_id} is not an installed drop-in plugin (nothing to remove from disk)")
+            target_reg.unregister(plugin_id)
+            _drop_plugin_modules(plugin_id)
+            shutil.rmtree(dest)
+        elif not _settings_hold(plugin_id):
+            raise KeyError(plugin_id)
+    with config.SETTINGS_WRITE_LOCK:
+        settings_error = _forget_settings(plugin_id)
+    note = f"uninstalled plugin {plugin_id}" + (f"; its settings remain: {settings_error}" if settings_error else "")
+    target_reg._ctx(plugin_id).log_decision("plugin-uninstall", note, plugin=plugin_id)
+    out: dict[str, Any] = {"id": plugin_id, "removed": True, "settingsCleared": not settings_error}
+    if settings_error:
+        out["settingsError"] = settings_error
+    return out
+
+
+def _settings_hold(plugin_id: str) -> bool:
+    """True when the settings file still has a ``plugins.<id>`` entry (an uninstall whose cleanup failed)."""
+    raw, err = _read_settings_for_write()
+    cfg = raw.get("plugins") if not err else None
+    return isinstance(cfg, dict) and plugin_id in cfg
+
+
+def _forget_settings(plugin_id: str) -> str:
+    """Drop ``plugins.<id>`` from the settings file; "" when done or nothing was there, else why it could not be."""
+    raw, err = _read_settings_for_write()
+    if err:
+        return err
+    cfg = raw.get("plugins")
+    if not isinstance(cfg, dict) or plugin_id not in cfg:
+        return ""
+    del cfg[plugin_id]
+    try:
+        _atomic_write_json(config.SETTINGS_FILE, raw)
+    except OSError as exc:
+        return f"could not save {config.SETTINGS_FILE.name}: {exc}"
+    return ""
+
+
+def _matches_schema_type(val: Any, declared: Any) -> bool:
+    """Whether a scalar fits a JSON-schema ``type`` (a name or a list of names); unknown type names are not checked."""
+    names = declared if isinstance(declared, list) else [declared]
+    checks = {
+        "string": lambda v: isinstance(v, str),
+        "boolean": lambda v: isinstance(v, bool),
+        "integer": lambda v: (isinstance(v, int) and not isinstance(v, bool)) or (isinstance(v, float) and v.is_integer()),
+        "number": lambda v: isinstance(v, (int, float)) and not isinstance(v, bool),
+    }
+    known = [checks[n] for n in names if n in checks]
+    return True if len(known) != len(names) else any(check(val) for check in known)
+
+
+def configure_plugin(plugin_id: str, values: Any) -> dict[str, Any]:
+    """Save scalar settings for one plugin under ``plugins.<id>`` in ``board-settings.json`` (never ``enabled``).
+    When the manifest declares ``settingsSchema.properties``, only those keys are accepted."""
+    ensure_builtins_registered()
+    manifest = REGISTRY.registered_manifest(plugin_id)
+    if manifest is None:
+        raise KeyError(plugin_id)
+    if not isinstance(values, Mapping) or not values:
+        raise ValueError("settings must be a non-empty JSON object")
+    schema = manifest.settings_schema
+    props = schema.get("properties") if isinstance(schema, dict) else None
+    clean: dict[str, Any] = {}
+    for key, val in values.items():
+        if not isinstance(key, str) or not key or key == "enabled" or len(key) > 80:
+            raise ValueError(f"setting name not allowed: {key!r}")
+        if isinstance(props, dict) and key not in props:
+            raise ValueError(f"{plugin_id} has no setting {key!r}")
+        if not (val is None or isinstance(val, (str, int, float, bool))) or (isinstance(val, str) and len(val) > 2000):
+            raise ValueError(f"setting {key!r} must be a short string, number, boolean or null")
+        declared = props[key].get("type") if isinstance(props, dict) and isinstance(props.get(key), dict) else None
+        if val is not None and declared is not None and not _matches_schema_type(val, declared):
+            raise ValueError(f"setting {key!r} must be of type {declared}")
+        clean[key] = val
+    with config.SETTINGS_WRITE_LOCK:
+        raw, err = _read_settings_for_write()
+        if err:
+            raise RuntimeError(err)
+        cfg = raw.get("plugins")
+        if not isinstance(cfg, dict):
+            cfg = raw["plugins"] = {}
+        entry = cfg.get(plugin_id)
+        if not isinstance(entry, dict):
+            entry = cfg[plugin_id] = {}
+        for key, val in clean.items():
+            if val is None:
+                entry.pop(key, None)
+            else:
+                entry[key] = val
+        try:
+            _atomic_write_json(config.SETTINGS_FILE, raw)
+        except OSError as exc:
+            raise RuntimeError(f"could not save {config.SETTINGS_FILE.name}: {exc}") from exc
+    REGISTRY._ctx(plugin_id).log_decision("plugin-config", f"plugin {plugin_id} settings saved: {', '.join(sorted(clean))}",
+                                          plugin=plugin_id)
+    return REGISTRY.describe_one(plugin_id)
 
 
 TEMPLATE_ASSET_DIR = "plugins/template"
@@ -1666,8 +1811,8 @@ def remove_plugin(
             raise ValueError("refusing to remove a symbolic link plugin path")
         manifest_path = dest / PLUGIN_MANIFEST_FILENAME
         if not manifest_path.is_file():
-            existing = target_reg.get(plugin_id)
-            if existing is not None and existing.manifest.source == "entry-point":
+            existing = target_reg.registered_manifest(plugin_id)
+            if existing is not None and existing.source == "entry-point":
                 raise ValueError(
                     f"plugin {plugin_id!r} is provided by an installed Python package; uninstall the package instead"
                 )
@@ -1705,6 +1850,27 @@ _builtins_lock = threading.Lock()
 _builtins_loaded = False
 
 
+def _register_builtins(target: PluginRegistry, *, only: str | None = None) -> None:
+    from .builtin.manifests import BUILTIN_DESCRIBE, BUILTIN_SPECS
+    from .registry import LazyPlugin
+
+    have = set(target.list_ids())
+    for pid, (manifest, rel_target) in BUILTIN_SPECS.items():
+        if pid not in have and (only is None or pid == only):
+            target.register(LazyPlugin(manifest, f"{__package__}.{rel_target}", describe=BUILTIN_DESCRIBE.get(pid)))
+
+
+def start_orchestration(target: PluginRegistry) -> None:
+    """Start the core service on fleet and test boards too, without external discovery."""
+    with _builtins_lock:
+        _register_builtins(target, only="orchestration")
+    target.get("orchestration")  # resolve the lazy class outside the registry lock
+    with target._lock:
+        record = target._records["orchestration"]
+    if not target._start_record(record, time.time()):   # plugin code runs outside the registry lock
+        raise RuntimeError(record.last_error)
+
+
 def ensure_builtins_registered(registry: PluginRegistry | None = None) -> list[str]:
     """Lazily register Board's built-in plugins without starting any background work.
 
@@ -1717,14 +1883,7 @@ def ensure_builtins_registered(registry: PluginRegistry | None = None) -> list[s
     with _builtins_lock:
         if target is REGISTRY and _builtins_loaded:
             return target.list_ids()
-        from .builtin.manifests import BUILTIN_DESCRIBE, BUILTIN_SPECS
-        from .registry import LazyPlugin
-
-        have = set(target.list_ids())
-        for pid, (manifest, rel_target) in BUILTIN_SPECS.items():
-            if pid not in have:                  # a lazy stand-in: the plugin's module is imported on first use
-                target.register(LazyPlugin(manifest, f"{__package__}.builtin.{rel_target}",
-                                           describe=BUILTIN_DESCRIBE.get(pid)))
+        _register_builtins(target)
         if target is REGISTRY:
             _builtins_loaded = True
             try:

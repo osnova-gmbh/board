@@ -58,7 +58,7 @@ sys.exit(1)
 class ReferencePrCompletion(StateCase):
     def setUp(self):
         super().setUp()
-        self.gate = importlib.import_module("board.reviewgate")
+        self.gate = importlib.import_module("board.plugins.core.orchestration.reviewgate")
         self.ghcalls = importlib.import_module("board.ghcalls")
         self.db = importlib.import_module("board.db")
         self.status = importlib.import_module("board.status")

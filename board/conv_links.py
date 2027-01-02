@@ -6,7 +6,7 @@ names them and says where the rest lives (prompt_note); the conversation itself 
 more asks GET /api/context/conversation/<id> (fetch_conversation), which reads Board's own persisted history
 (threads.history_page: the messages table, the archives, the session files) in bounded pages, with credentials scrubbed.
 
-Scoped orchestrators (board/multi_orch.py) keep their turns in the same messages list, under their own orch_id
+Scoped orchestrators (board/plugins/core/orchestration/multi_orch.py) keep their turns in the same messages list, under their own orch_id
 (record_orch_turn), so they persist in board.db like every thread's."""
 import base64
 import copy

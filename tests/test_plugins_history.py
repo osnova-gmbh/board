@@ -55,6 +55,31 @@ class HistoryPluginLazy(unittest.TestCase):
         self.assertEqual("['context_layer']", self.run_py(code))
 
 
+    def test_a_started_board_leaves_history_unloaded_until_first_use(self):
+        # The tick runs at 00:30 UTC: at or after its hour the morning-report plugin makes a report, which loads
+        # conv_links itself, so a run of the suite later in the day would see it loaded by that plugin, not by history.
+        code = ("import json, sys, os, time\n"
+                "os.environ['BOARD_PLUGINS'] = '1'\n"
+                "os.environ['TZ'] = 'UTC'; time.tzset()\n"
+                "sys.path.insert(0, '.')\n"
+                "from board import plugins, config\n"
+                "config.is_test_board = lambda *a, **k: False\n"
+                "reg = plugins.PluginRegistry(data_root=config.DATA)\n"
+                "plugins.ensure_builtins_registered(reg)\n"
+                "started = reg.start_enabled()\n"
+                "ticked = reg.tick_due(force=True, now=time.time() // 86400 * 86400 + 1800)\n"
+                "mods = lambda: sorted(m for m in sys.modules if m in ('board.plugins.builtin.history', 'board.conv_links', "
+                "'board.context_layer'))\n"
+                "a = {'started': 'history' in started, 'ticked': 'history' in ticked['ticked'], 'running': "
+                "reg.describe_one is not None and reg._records['history'].running, 'loaded': reg.is_loaded('history'), "
+                "'mods': mods()}\n"
+                "reg.run_action('history', 'index', {})\n"
+                "print(json.dumps({'boot': a, 'after': {'loaded': reg.is_loaded('history'), 'mods': mods()}}))")
+        got = json.loads(self.run_py(code).splitlines()[-1])
+        self.assertEqual({"started": True, "ticked": True, "running": True, "loaded": False, "mods": []}, got["boot"])
+        self.assertEqual({"loaded": True, "mods": ["board.context_layer", "board.plugins.builtin.history"]}, got["after"])
+
+
 class HistoryPluginBehavior(unittest.TestCase):
     def setUp(self):
         self.addCleanup(setattr, store, "save_and_push", store.save_and_push)

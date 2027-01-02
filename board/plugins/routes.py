@@ -230,6 +230,41 @@ def _post_install(req: RouteRequest) -> RouteResult:
                  "card": res["plugin"].get("card")}
 
 
+def _post_uninstall(req: RouteRequest) -> RouteResult:
+    pid = req.body.get("id")
+    if not isinstance(pid, str) or not pid.strip():
+        return 400, {"error": "id must be a non-empty plugin id"}
+    try:
+        res = _plugins().uninstall_plugin(pid.strip())
+    except KeyError:
+        return 404, {"error": f"unknown plugin: {pid.strip()}"}
+    except ValueError as e:
+        return 400, {"error": str(e)}
+    except Exception as e:
+        return 500, {"error": f"plugin uninstall failed: {type(e).__name__}"}
+    if not res.get("settingsCleared", True):
+        # The folder is gone but plugins.<id> is still in the settings file: say so, and uninstalling again retries it.
+        return 500, {**res, "error": f"{res['id']} was removed, but its settings could not be cleared "
+                                     f"({res.get('settingsError')}); uninstall it again to retry"}
+    return 200, {"ok": True, **res}
+
+
+def _post_config(req: RouteRequest) -> RouteResult:
+    pid = req.body.get("id")
+    if not isinstance(pid, str) or not pid.strip():
+        return 400, {"error": "id must be a non-empty plugin id"}
+    try:
+        return 200, {"ok": True, "plugin": _plugins().configure_plugin(pid.strip(), req.body.get("settings"))}
+    except KeyError:
+        return 404, {"error": f"unknown plugin: {pid.strip()}"}
+    except ValueError as e:
+        return 400, {"error": str(e)}
+    except RuntimeError as e:
+        return 409, {"error": str(e)}
+    except Exception as e:
+        return 500, {"error": f"plugin config failed: {type(e).__name__}"}
+
+
 def _post_action(req: RouteRequest) -> RouteResult:
     pid, action, params = req.body.get("id"), req.body.get("action"), req.body.get("params")
     if not isinstance(pid, str) or not pid.strip():
@@ -267,21 +302,24 @@ def _post_webhook(req: RouteRequest) -> RouteResult:
         raise RouteRefused(413, "too large")
     raw = req.read_raw(size) if (size and req.read_raw is not None) else b""
     pid = req.params.get("tail", "")
+    # The caller is unauthenticated: unknown, disabled and webhook-less plugins all answer the same 404 (no way to list
+    # what is installed), and no message from plugin code is sent back to it.
+    headers = {k: v for k, v in req.headers.items() if k.lower() not in _WEBHOOK_DROPPED_HEADERS}
     try:
-        res = _plugins().dispatch_webhook(pid, dict(req.headers.items()), raw)
-    except KeyError:
+        res = _plugins().dispatch_webhook(pid, headers, raw)
+    except (KeyError, RuntimeError):          # unknown, disabled or not running, NotImplementedError (no handler)
         return 404, {"error": "unknown plugin"}
-    except NotImplementedError as e:          # a RuntimeError subclass: caught first
-        return 400, {"error": str(e)}
-    except RuntimeError as e:
-        return 409, {"error": str(e)}
     except PermissionError:
         return 401, {"error": "webhook signature refused"}
-    except ValueError as e:
-        return 400, {"error": str(e)}
+    except ValueError:
+        return 400, {"error": "webhook refused"}
     except Exception as e:
         return 500, {"error": f"plugin webhook failed: {type(e).__name__}"}
     return 200, res
+
+
+# The board's own credentials never reach a plugin's webhook handler.
+_WEBHOOK_DROPPED_HEADERS = frozenset({"cookie", "authorization", "proxy-authorization"})
 
 
 def _get_routes(req: RouteRequest) -> RouteResult:
@@ -393,6 +431,10 @@ def _register_host_routes(router: Router) -> None:
     router.add("POST", "/api/plugins/reload", _post_reload, page_only=True, summary="rediscover external plugins")
     router.add("POST", "/api/plugins/install", _post_install, page_only=True,
                summary="install a local plugin directory or .zip {source, force}")
+    router.add("POST", "/api/plugins/uninstall", _post_uninstall, page_only=True,
+               summary="uninstall a drop-in plugin {id}")
+    router.add("POST", "/api/plugins/config", _post_config, page_only=True,
+               summary="save a plugin's settings {id, settings}")
     router.add("POST", "/api/plugins/action", _post_action, summary="run a plugin action {id, action, params}")
     router.add("POST", "/api/plugins/webhook/", _post_webhook, prefix=True, stage="public",
                summary="signed inbound webhook for a plugin")

@@ -8,7 +8,7 @@ from collections.abc import Mapping
 from typing import Any
 
 from . import manifests
-from .fleet_plugin import PLUGIN_ID, RUNTIME, federation, restart_federation, runtime_status, start_runtime, stop_runtime
+from .fleet_plugin import PLUGIN_ID, RUNTIME, fleet_view, restart_federation, runtime_status, start_runtime, stop_runtime
 from ..host import BasePlugin, PluginContext
 
 
@@ -40,7 +40,7 @@ class FleetPlugin(BasePlugin):
             "details": [f"Federation: {'running as ' + fed['role'] if fed['running'] else 'not running'}",
                         f"Autoscale: {'running' if auto['running'] else 'off'}"],
             "metrics": {"federationRunning": int(fed["running"]), "autoscaleRunning": int(auto["running"])},
-            "actions": [{"action": "restart_federation", "label": "Restart federation"}] if st["enabled"] else [],
+            "actions": [{"action": "restart_federation", "label": "Restart federation"}] if RUNTIME.armed and st["enabled"] else [],
             "updatedAt": None,
         }
 
@@ -52,8 +52,10 @@ class FleetPlugin(BasePlugin):
         if action == "status":
             return runtime_status()
         if action == "restart_federation":
+            if not RUNTIME.armed:
+                raise RuntimeError("fleet is not armed on this board")
             RUNTIME.submit(restart_federation)
             return {**runtime_status(), "queued": "restart_federation"}
         if action == "nodes":
-            return dict(federation().fleet_view())
+            return fleet_view()
         raise ValueError(f"unknown fleet action: {action}")

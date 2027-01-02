@@ -19,6 +19,9 @@ Design (all stdlib, importable at no cost: no thread starts until the first subs
   for each one, so they keep the same per-subscriber order, bound and flush guarantees as sync callbacks. A callback that
   raises is counted and logged once per subscription; it never reaches the publisher or other subscribers. Slow
   callbacks (over ``slow_callback_s``) are counted, so a plugin hogging a worker is visible in :meth:`EventBus.stats`.
+- **Stalls are isolated.** A supervisor thread watches the workers: while a callback has run longer than ``stall_s``
+  and other subscriptions wait, it starts a spare worker (up to ``max_workers``), so a plugin that hangs its callback
+  cannot starve every other subscriber. A spare retires after ``spare_idle_s`` without work.
 - **Measured.** Every delivery records its dispatch latency (publish to callback start, ``perf_counter_ns``) in a
   bounded ring; :meth:`EventBus.stats` reports p50/p99/max and throughput counters.
 """
@@ -43,6 +46,9 @@ TOPIC_RE = re.compile(r"^[a-z0-9][a-z0-9_.:-]{0,127}$")
 PATTERN_RE = re.compile(r"^(\*|[a-z0-9][a-z0-9_.:-]{0,127}(\.\*)?)$")
 DEFAULT_MAX_QUEUE = 1024
 DEFAULT_WORKERS = 2
+DEFAULT_MAX_WORKERS = 16
+DEFAULT_STALL_S = 1.0
+DEFAULT_SPARE_IDLE_S = 5.0
 DISPATCH_BATCH = 64
 LATENCY_SAMPLES = 8192
 
@@ -69,7 +75,7 @@ class Topic(Generic[T]):
     description: str = ""
 
     def __post_init__(self) -> None:
-        if not isinstance(self.name, str) or not TOPIC_RE.match(self.name):
+        if not isinstance(self.name, str) or not TOPIC_RE.fullmatch(self.name):
             raise ValueError(f"invalid topic name: {self.name!r}")
 
 
@@ -94,7 +100,7 @@ class Subscription:
         self.pattern = pattern
         self.callback = callback
         self.name = name
-        self.is_async = inspect.iscoroutinefunction(callback)
+        self.is_async = inspect.iscoroutinefunction(callback) or inspect.iscoroutinefunction(type(callback).__call__)
         self.max_queue = max_queue
         self.policy = policy
         self.active = True
@@ -181,15 +187,24 @@ class EventBus:
     """Thread-safe, non-blocking pub/sub with bounded per-subscriber queues (see the module docstring)."""
 
     def __init__(self, *, workers: int = DEFAULT_WORKERS, default_max_queue: int = DEFAULT_MAX_QUEUE,
-                 slow_callback_s: float = 0.1, name: str = "board-bus") -> None:
+                 slow_callback_s: float = 0.1, name: str = "board-bus", max_workers: int | None = None,
+                 stall_s: float = DEFAULT_STALL_S, spare_idle_s: float = DEFAULT_SPARE_IDLE_S) -> None:
         if workers < 1:
             raise ValueError("workers must be >= 1")
+        if stall_s <= 0 or spare_idle_s <= 0:
+            raise ValueError("stall_s and spare_idle_s must be > 0")
         if default_max_queue < 1:
             raise ValueError("default_max_queue must be >= 1")
         self.name = name
         self.default_max_queue = default_max_queue
         self.slow_callback_s = slow_callback_s
         self._n_workers = workers
+        self._max_workers = max(workers, DEFAULT_MAX_WORKERS if max_workers is None else int(max_workers))
+        self.stall_s = stall_s
+        self.spare_idle_s = spare_idle_s
+        self._supervisor: threading.Thread | None = None
+        self._busy: dict[threading.Thread, int] = {}      # worker -> perf_counter_ns its current callback started, 0 idle
+        self.spares_started = 0
         self._lock = threading.Lock()                     # subscribe/unsubscribe/start/close only: never on publish
         self._subs: tuple[Subscription, ...] = ()
         self._routes: dict[str, tuple[Subscription, ...]] = {}   # copy-on-write topic -> matching subscriptions
@@ -208,7 +223,7 @@ class EventBus:
                   policy: OverflowPolicy | str = OverflowPolicy.DROP_OLDEST, name: str = "") -> Subscription:
         """Subscribe ``callback`` to a topic, a ``prefix.*`` pattern or ``*``. Starts the workers on first use."""
         pattern = topic.name if isinstance(topic, Topic) else str(topic)
-        if not PATTERN_RE.match(pattern):
+        if not PATTERN_RE.fullmatch(pattern):
             raise ValueError(f"invalid topic pattern: {pattern!r}")
         if not callable(callback):
             raise TypeError("callback must be callable")
@@ -258,7 +273,7 @@ class EventBus:
             name = topic.name
         else:
             name = topic
-            if not TOPIC_RE.match(name):
+            if not TOPIC_RE.fullmatch(name):
                 raise ValueError(f"invalid topic name: {name!r}")
         return Event(name, payload, next(self._seq), time.perf_counter_ns())
 
@@ -290,9 +305,44 @@ class EventBus:
     # ---- dispatch -----------------------------------------------------------------------------------------------------
     def _ensure_workers_locked(self) -> None:
         while len(self._workers) < self._n_workers:
-            t = threading.Thread(target=self._worker, name=f"{self.name}-dispatch-{len(self._workers)}", daemon=True)
-            self._workers.append(t)
-            t.start()
+            self._start_worker_locked(spare=False)
+        if self._supervisor is None:
+            self._supervisor = threading.Thread(target=self._supervise, name=f"{self.name}-supervisor", daemon=True)
+            self._supervisor.start()
+
+    def _start_worker_locked(self, *, spare: bool) -> None:
+        t = threading.Thread(target=self._worker, args=(spare,),
+                             name=f"{self.name}-{'spare' if spare else 'dispatch'}-{len(self._workers)}", daemon=True)
+        self._busy[t] = 0
+        self._workers.append(t)
+        t.start()
+
+    def _stalled_locked(self, now_ns: int) -> int:
+        limit = int(self.stall_s * 1e9)
+        return sum(1 for t in tuple(self._workers) if (b := self._busy.get(t, 0)) and now_ns - b > limit)
+
+    def _supervise(self) -> None:
+        """Start a spare worker while stalled callbacks leave fewer than ``workers`` free and events are waiting."""
+        interval = min(0.25, self.stall_s / 2)
+        while not self._closed:
+            time.sleep(interval)
+            if self._ready.empty():
+                continue
+            with self._lock:
+                if self._closed:
+                    return
+                free = len(self._workers) - self._stalled_locked(time.perf_counter_ns())
+                if free < self._n_workers and len(self._workers) < self._max_workers:
+                    self.spares_started += 1
+                    self._start_worker_locked(spare=True)
+
+    def _retire_spare(self, me: threading.Thread) -> bool:
+        with self._lock:
+            if len(self._workers) <= self._n_workers or me not in self._workers:
+                return False
+            self._workers.remove(me)
+            self._busy.pop(me, None)
+            return True
 
     def _ensure_loop_locked(self) -> None:
         if self._loop is not None:
@@ -310,62 +360,77 @@ class EventBus:
         self._loop_thread.start()
         started.wait(5)
 
-    def _worker(self) -> None:
+    def _worker(self, spare: bool) -> None:
+        me = threading.current_thread()
         ready = self._ready
         lat = self._latency_ns
+        busy = self._busy
         slow_ns = int(self.slow_callback_s * 1e9)
         while True:
-            sub = ready.get()
+            if spare:
+                try:
+                    sub = ready.get(timeout=self.spare_idle_s)
+                except queue.Empty:
+                    if self._retire_spare(me):
+                        return
+                    continue
+            else:
+                sub = ready.get()
             if sub is _STOP:
                 return
             for ev in sub._take(DISPATCH_BATCH):
                 if not sub.active:
                     break
                 start = time.perf_counter_ns()
+                busy[me] = start
                 lat.append(start - ev.published_ns)
-                if sub.is_async:
-                    self._run_async(sub, ev)
-                    if time.perf_counter_ns() - start > slow_ns:
-                        sub.slow += 1
-                    continue
                 try:
-                    sub.callback(ev)
+                    if sub.is_async:
+                        self._run_async(sub, ev)
+                    else:
+                        sub.callback(ev)
                     sub.delivered += 1
-                except Exception as exc:
+                except BaseException as exc:
+                    # Plugin cancellation and exit must not strand the batch or retire this worker.
                     self._callback_failed(sub, exc)
+                busy[me] = 0
                 if time.perf_counter_ns() - start > slow_ns:
                     sub.slow += 1
             if sub._finish_batch():
-                ready.put(sub)                          # more waiting: back of the line, so others get a turn
+                ready.put(sub)
 
     def _run_async(self, sub: Subscription, ev: Event[Any]) -> None:
-        """Run one ``async def`` callback on the bus loop and wait for it on this worker.
-
-        Waiting keeps async subscribers under the same rules as sync ones: one event at a time per subscriber, in
-        order, bounded by its queue (a blocked coroutine holds back its own queue, which then drops or pushes back,
-        instead of piling up unbounded tasks on the loop), and ``flush``/``close`` return only after it finished."""
         loop = self._loop
         if loop is None:
-            return
+            raise BusClosed(self.name)
+
+        async def invoke() -> BaseException | None:
+            try:
+                await sub.callback(ev)
+                return None
+            except BaseException as exc:
+                # asyncio re-raises SystemExit and KeyboardInterrupt out of the loop unless caught inside the task.
+                return exc
+
+        coro = invoke()
         try:
-            fut = asyncio.run_coroutine_threadsafe(sub.callback(ev), loop)
-        except RuntimeError as exc:                     # loop closed during shutdown
-            self._callback_failed(sub, exc)
-            return
-        try:
-            fut.result()
-            sub.delivered += 1
-        except BaseException as exc:
-            if isinstance(exc, (KeyboardInterrupt, SystemExit)):
-                raise
-            self._callback_failed(sub, exc)
+            future = asyncio.run_coroutine_threadsafe(coro, loop)
+        except RuntimeError:
+            coro.close()
+            raise
+        failure = future.result()
+        if failure is not None:
+            raise failure
 
     def _callback_failed(self, sub: Subscription, exc: BaseException) -> None:
         sub.errors += 1
-        first = not sub.last_error
-        sub.last_error = f"{type(exc).__name__}: {exc}"[:300]
-        if first:
-            print(f"event bus: subscriber {sub.name} failed: {sub.last_error}", file=sys.stderr, flush=True)
+        # Both /api/plugins/bus and stderr are observable. Never format plugin exception values.
+        sub.last_error = type(exc).__name__[:100]
+        if sub.errors == 1:
+            try:
+                print(f"event bus: subscriber {sub.id} failed: {sub.last_error}", file=sys.stderr, flush=True)
+            except Exception:
+                return  # A closed diagnostic stream must not stop delivery.
 
     # ---- introspection & lifecycle ------------------------------------------------------------------------------------
     def flush(self, timeout: float = 5.0) -> bool:
@@ -392,6 +457,8 @@ class EventBus:
         return {
             "name": self.name,
             "workers": len(self._workers),
+            "stalledWorkers": self._stalled_locked(time.perf_counter_ns()),
+            "sparesStarted": self.spares_started,
             "published": self.published,
             "unrouted": self.unrouted,
             "delivered": sum(s.delivered for s in subs),
@@ -425,6 +492,8 @@ class EventBus:
             self._ready.put(_STOP)
         for t in workers:
             t.join(timeout)
+        if self._supervisor is not None:
+            self._supervisor.join(timeout)
         loop, self._loop = self._loop, None
         if loop is not None:
             loop.call_soon_threadsafe(loop.stop)

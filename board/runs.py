@@ -16,10 +16,8 @@ import uuid
 from functools import wraps
 from typing import Any
 from . import retries
-from . import (agents, agy_vm_limit, batches, brakes, buttons, cloud, cloudmerge, compaction, config, continuity, decisions, engines, grants, holds, intake, limits, orch, orders, ownbranches, peers, permissions, probes, prompts, reviewgate, reviews,
-               status, steer, store, summaries, taint, textrules, usage)
+from . import agents, agy_vm_limit, batches, brakes, buttons, cloud, cloudmerge, compaction, config, continuity, engines, grants, holds, intake, limits, orders, ownbranches, peers, permissions, probes, prompts, status, steer, store, summaries, taint, textrules, usage
 from . import cloudend, cloudoverflow, local_worktree, quiet, quota, senders, skills_check, winverify
-from . import federation_guard
 from . import hostmem
 from . import classifier        # (apart: the line above is edited by every change)
 from .engines import events
@@ -106,6 +104,7 @@ def agent_env(**extra):
 
 def fail_start(tid, msg, why):
     """The run couldn't start: the message fails with the reason, the thread waits for the user."""
+    from .plugins.core.orchestration import reviews
     ready = cloud.available_providers() if msg.get("review") and store.state["threads"][tid].get("cloud") else None
     moved = False
     with store.lock:
@@ -235,6 +234,7 @@ def opening(tid, msg):
     """The message a run starts with, as the agent reads it. The user's own words in a thread come framed as theirs,
     to be answered first (board/steer.py); the orchestrator's and other agents' messages, reviews and the
     orchestrator's own row are passed on as they are."""
+    from .plugins.core.orchestration import reviews
     if msg.get("review") and store.state["threads"][tid].get("kind") == "review":
         return reviews.review_prompt(tid, msg, msg["review"])      # a Pi reviewer: told what to review (start_run)
     own = msg.get("principal") == "user" and not (msg.get("by_orch") or msg.get("from_agent") or msg.get("review") or msg.get("auto")) and tid != "ORCH"
@@ -519,6 +519,13 @@ def check_slot_waits() -> list[str]:
     return released
 
 
+def _federation_waits(tid, msg):
+    if not msg.get("untrusted_remote"):
+        return False
+    from .plugins.builtin import fleet_plugin
+    return fleet_plugin.federation_guard().waits(tid, msg)
+
+
 def free_slots() -> list[str]:
     """Start the threads that wait for a local or cloud slot, longest waiting first, while slots are free. Returns
     them. A pool that fills on the way (another run took its slot) is skipped from then on: the other pools' waiting
@@ -547,7 +554,7 @@ def free_slots() -> list[str]:
             t = store.state["threads"][tid]
             want = t["slotWait"].get("msg")
             queued = [m for m in store.state["messages"] if m["thread"] == tid and m["state"] == "queued"
-                      and not _closed_to(t, m) and not federation_guard.waits(tid, m)]
+                      and not _closed_to(t, m) and not _federation_waits(tid, m)]
             m = next((m for m in queued if m.get("id") == want), None) or \
                 next((m for m in queued if m.get("now")), queued[0] if queued else None)
             if m is None or stop_held(t):
@@ -604,8 +611,10 @@ def start_run(tid, msg):
     the orchestrator three times within one second, each resuming the same conversation (and a work thread three times). A
     start while another start or run of the thread is going is skipped: the message stays queued, and the going
     run's end (or the queue sweep) starts it. A review is the exception: it runs in a thread of its own."""
-    if federation_guard.hold(tid, msg):
-        return                                     # came through federation: it waits for the owner's click
+    if msg.get("untrusted_remote"):
+        from .plugins.builtin import fleet_plugin
+        if fleet_plugin.federation_guard().hold(tid, msg):
+            return                                 # waits for the owner's click
     me = threading.get_ident()
     side = bool(msg.get("review")) and (store.state["threads"].get(tid) or {}).get("kind") != "review"
     with store.lock:
@@ -685,6 +694,7 @@ def stale_continue(tid, msg):
 
 
 def _start_run(tid, msg):
+    from .plugins.core.orchestration import orch, reviews
     from . import cloudturns
     with store.lock:
         t = store.state["threads"][tid]
@@ -809,9 +819,11 @@ def _start_run(tid, msg):
     # messages typed during its runs go into a folder nothing reads and are all released at once (4 Dec)
     with store.lock:
         # Placement can change during preflight. Check the same row we snapshot for launch.
-        if federation_guard.is_remote(msg) and (store.state["threads"].get(tid) is not t
-                                                or federation_guard.waits(tid, msg)):
-            return
+        if msg.get("untrusted_remote"):
+            from .plugins.builtin import fleet_plugin
+            guard = fleet_plugin.federation_guard()
+            if guard.is_remote(msg) and (store.state["threads"].get(tid) is not t or guard.waits(tid, msg)):
+                return
         t["runner"] = False
         t.pop("steerDir", None)
         t.pop("runnerEngine", None)
@@ -1592,6 +1604,7 @@ def _read_run(
     watch: steer.ReplyWatch,
     resume: bool = False,
 ) -> None:
+    from .plugins.core.orchestration import decisions, orch, reviewgate, reviews
     final, live, cost = None, [], None
     errored = False                                # the run itself ended in an error (Claude's is_error result)
     activity_recorded = False
@@ -2387,7 +2400,7 @@ def _read_run(
                 t["lastRunEndedAt"] = time.time()
         if (current and not closed and not unresolved and msg.get("answer")
                 and msg.get("state") == "answered" and not msg.get("review")):
-            from . import rounds as _rounds
+            from .plugins.core.orchestration import rounds as _rounds
             pr_refs = _rounds.prs_of(tid, t)
             if pr_refs:
                 ref_repo, _, ref_num = pr_refs[-1].rpartition("#")
@@ -2529,7 +2542,7 @@ def compact_prompt(tid, extra=""):
 def _next_queued(tid):
     t = store.state["threads"].get(tid) or {}
     queued = [m for m in store.state["messages"] if m["thread"] == tid and m["state"] == "queued"
-              and not _closed_to(t, m) and not federation_guard.waits(tid, m)]
+              and not _closed_to(t, m) and not _federation_waits(tid, m)]
     if t.get("waitingWinVerify"):
         queued = [m for m in queued if not m.get("by_orch") or m.get("orch_kind") == "win-verify"]
     if tid == "ORCH":                    # one lane per thread: what the intake run holds waits for it to end
@@ -2627,6 +2640,7 @@ def _engine_auto_overhead(ev: dict[str, Any]) -> dict[str, int]:
 
 
 def _compact_wait(tid, msg, p, log_path, before, orch_row):
+    from .plugins.core.orchestration import orch
     try:
         p.wait(1800)
     except Exception:
@@ -2837,6 +2851,7 @@ def stop_run(tid, by="user", *, force: bool = False):
     `deciding`, `observingCloud`, `cloudObservedPending`, `slotWait`) so a user-stopped thread never silently
     restarts. Cloud threads also signal/mark remote cancellation (Claude session stop order; Codex cloud guard
     cancellation mark; Antigravity cancel mark)."""
+    from .plugins.core.orchestration import reviews
     if tid == "ORCH":
         intake.stop()                # the orchestrator's intake run stops with it
     with store.lock:
@@ -3015,7 +3030,8 @@ def _child_pids(pid: int) -> list[int]:
     """Direct children of pid: /proc on Linux, `ps` on macOS/BSD."""
     kids: set[int] = set()
     task_dir = pathlib.Path(f"/proc/{pid}/task")
-    if task_dir.is_dir():
+    # Some Linux kernels expose task directories without the optional children file.
+    if (task_dir / str(pid) / "children").is_file():
         try:
             for task in task_dir.iterdir():
                 try:
@@ -3241,7 +3257,7 @@ def stranded(now_s=None) -> list[tuple[str, dict]]:
         by_id[m.get("id")] = m
         st = m.get("state")
         if st == "queued":
-            if not federation_guard.waits(m["thread"], m):      # one from another board waits for the owner's click
+            if not _federation_waits(m["thread"], m):      # one from another board waits for the owner's click
                 queued_by_tid.setdefault(m["thread"], []).append(m)
         elif st == "merged" and m.get("thread") == "ORCH":
             orch_merged.append(m)
@@ -3378,3 +3394,11 @@ def sweep_queue() -> list[str]:
         store.save_and_push()
         limits.flush_rest_events()
     return started
+
+
+def __getattr__(name: str) -> Any:
+    """Preserve access to the shared collaborators without loading them at startup."""
+    if name in {"decisions", "orch", "reviewgate", "reviews"}:
+        from importlib import import_module
+        return import_module(f".plugins.core.orchestration.{name}", __package__)
+    raise AttributeError(name)

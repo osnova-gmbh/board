@@ -15,7 +15,7 @@ BODY = ('Evidence: inspected 5 reports; identified 4 gaps and 1 blocked finding.
 class CompletionReports(StateCase):
     def setUp(self):
         super().setUp()
-        self.rounds = importlib.import_module('board.rounds')
+        self.rounds = importlib.import_module('board.plugins.core.orchestration.rounds')
         self.assessments = importlib.import_module('board.assessments')
         self.db = importlib.import_module('board.db')
         self.store.state['threads']['T2']['status'] = 'done'

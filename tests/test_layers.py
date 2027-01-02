@@ -21,11 +21,11 @@ HERE = pathlib.Path(__file__).resolve().parent.parent
 BOARD = HERE / "board"
 RANK = {"core": 0, "authority": 1, "engines": 1, "orchestration": 2, "surface": 3}
 LAYER = {
-    "core": "backend hostmem retries senders db skills thread_ids startwhen_models quiet fsguard cleanup stray_servers storage fence shapes config store textrules stops ghcalls periods pricing usage stats generations quality statscache statsview tokenstats measurements cycle scorecard statsimport cloudturns systemd fleet fleet_secrets fleet_autoscale fleet_lifecycle housekeeping memjobs diskjobs reset_schedule agy_vm_limit supervisor_handover compaction resources result_cards capabilities context_layer tags super_playbook",
+    "core": "backend hostmem retries senders db skills thread_ids startwhen_models quiet fsguard cleanup stray_servers storage fence shapes config store textrules stops ghcalls periods pricing usage stats generations quality statscache statsview tokenstats measurements cycle scorecard statsimport cloudturns systemd vault fleet fleet_secrets fleet_autoscale fleet_lifecycle housekeeping memjobs diskjobs reset_schedule agy_vm_limit supervisor_handover compaction resources result_cards capabilities context_layer tags super_playbook",
     "authority": "actor policy permissions grants useronly peers ownbranches drivers classifier mobile_auth federation_crypto federation_guard tailnet production keyhole taint",
     "engines": "agents steer session_attach",
-    "orchestration": "dag_dispatch branchmerge cloudcensus cloudend assessments delivery local_worktree scratch adopt followups openwork cloudhelper cloudmerge cloudoverflow cloudobserve winverify pr_recovery pr_scope hotfixsweep pr_replacements pr_sweep mergequeue trunk_webhooks skills_check runs orch multi_orch super_agent intake limits holds waits startwhen ciwatch claims continuity comeback quota parked settle selfupdate probes steps threads status discard cloud events orders decider decisions brakes summaries reviewgate reviews visual_review rounds prompts buttons batches watchdog federation_transport federation threadcontrol plugins metrics_feedback conv_links morning_report cogit_plugins decision_models",
-    "surface": "brief filelinks relay web payload pagefiles app runsettings federation_http cli",
+    "orchestration": "dag_dispatch branchmerge cloudcensus cloudend assessments delivery local_worktree scratch adopt followups openwork cloudhelper cloudmerge cloudoverflow cloudobserve winverify pr_recovery pr_scope hotfixsweep pr_replacements pr_sweep mergequeue trunk_webhooks skills_check runs intake limits holds waits startwhen ciwatch claims continuity comeback quota parked selfupdate probes steps threads status discard cloud events orders brakes summaries visual_review prompts buttons batches watchdog federation_transport federation threadcontrol plugins metrics_feedback conv_links morning_report cogit_plugins decision_models",
+    "surface": "brief filelinks relay web payload pagefiles app runsettings federation_http cli cli_dynamic",
 }
 LAYER_OF = {m: layer for layer, names in LAYER.items() for m in names.split()}
 
@@ -175,6 +175,20 @@ class Layers(unittest.TestCase):
         gone = sorted(KNOWN_UPWARD - upward())
         self.assertEqual(gone, [], "fixed: delete these lines from KNOWN_UPWARD")
 
+    def test_security_package_keeps_its_layers_and_its_shims(self):
+        pkg = BOARD / "security"
+        names = {p.stem for p in pkg.glob("*.py")} - {"__init__"}
+        self.assertEqual(names, set(SECURITY_MODULES), "register new board/security modules in tests/test_layers.py")
+        for name in SECURITY_MODULES:
+            shim = (BOARD / f"{name}.py").read_text(encoding="utf-8")
+            self.assertIn(f'importlib.import_module("board.security.{name}")', shim, f"board/{name}.py must stay a shim")
+            self.assertIn("sys.modules[__name__].__class__ = _Alias", shim, f"board/{name}.py must delegate to the moved module")
+            self.assertNotIn("\ndef ", shim, f"board/{name}.py must hold no code of its own")
+            for imp in module_imports_in_package(pkg / f"{name}.py"):
+                if imp in LAYER_OF and name in LAYER_OF:
+                    self.assertLessEqual(RANK[LAYER_OF[imp]], RANK[LAYER_OF[name]],
+                                         f"board/security/{name}.py imports the higher layer module {imp}")
+
     def test_engines_do_not_import_the_layers_above_them(self):
         for p in sorted((BOARD / "engines").glob("*.py")):
             for imp in module_imports_in_package(p):
@@ -205,7 +219,10 @@ class Layers(unittest.TestCase):
         expected = {"__init__", "cli", "cogit", "event_bus", "host", "registry", "routes"}
         self.assertEqual({p.stem for p in pkg.glob("*.py")}, expected, "register new board/plugins modules here")
         self.assertEqual({p.stem for p in (pkg / "builtin").glob("*.py")},
-                         {"__init__", "agent_runtime_plugin", "fleet", "fleet_plugin", "history", "manifests", "morning_report", "storage_manager"})
+                         {"__init__", "agent_runtime_plugin", "experiments", "fleet", "fleet_plugin", "history", "manifests", "morning_report", "stats", "stats_plugin", "storage_manager"})
+        self.assertEqual({p.stem for p in (pkg / "core/orchestration").glob("*.py")},
+                         {"__init__", "plugin", "decisions", "engine", "multi_orch", "orch", "resolution", "reviewgate",
+                          "reviews", "rounds", "supervisor"})
         # The package root imports nothing at runtime: every host name resolves on first use.
         self.assertEqual(module_imports(pkg / "__init__.py"), set())
         for light in ("event_bus", "routes"):
@@ -259,8 +276,9 @@ class Layers(unittest.TestCase):
                     )
 
 
-FLEET_MODULES = ("federation", "federation_crypto", "federation_http", "federation_transport", "fleet", "fleet_autoscale",
-                 "fleet_lifecycle")
+SECURITY_MODULES = ("actor", "capabilities", "drivers", "keyhole", "mobile_auth", "peers", "relay", "tailnet")
+FLEET_MODULES = ("federation", "federation_crypto", "federation_guard", "federation_http", "federation_transport",
+                 "fleet", "fleet_autoscale", "fleet_lifecycle", "fleet_secrets")
 PURE_ENGINE_MODULES = ("caps", "cloudreceipts", "codex_paths", "events", "gate", "git", "handover", "host", "limits", "pricing", "quota",
                        "text", "usage", "wording")
 

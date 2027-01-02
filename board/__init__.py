@@ -18,6 +18,12 @@ class _Board(_types.ModuleType):
     board/db.py and the rest, a daemon, a script) does not load it (board/store/__init__.py)."""
 
     def __getattr__(self, name: str):
+        if name in {"orch", "multi_orch", "rounds", "reviews", "reviewgate", "decisions", "decider", "settle"}:
+            # Keep existing from-board imports bound to the single plugin module instance.
+            module = {"decider": "engine", "settle": "resolution"}.get(name, name)
+            import importlib
+            return importlib.import_module(
+                f".plugins.core.orchestration.{module}", self.__name__)
         if name != "store":
             raise AttributeError(f"module {self.__name__!r} has no attribute {name!r}")
         import importlib

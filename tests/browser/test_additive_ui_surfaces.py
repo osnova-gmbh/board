@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import json
 import os
+import subprocess
 import sys
 import time
 from pathlib import Path
@@ -346,6 +347,8 @@ def test_additive_ui_surfaces_live_desktop_and_mobile(tmp_path):
         with page.expect_response(lambda r: r.url.endswith("/api/plugins/reload") and r.ok):
             plugins_panel.locator("#plugins-reload").click()
         expect(plugins_panel.locator("#plugins-status")).to_contain_text("Reloaded plugins")
+        # rendered like every other board button (lowercase), not like the handover card it borrows its header from
+        expect(plugins_panel.locator("#plugins-reload")).to_have_css("text-transform", "lowercase")
         page.screenshot(path=OUT / "phase-b-plugins-desktop-1440.png", animations="disabled")
         page.locator("#who-x").click()
 
@@ -592,6 +595,12 @@ def test_rolling_endpoints_and_xss_scheme_rejection(tmp_path):
 def test_plugin_install_draft_survives_reload_and_clears_on_install(tmp_path, width):
     """Install from disk through the real page, then check persistence after restart."""
     _seed_board(tmp_path)
+    # Importing manifests opens the plugin host's store. Keep it out of the test process and the live board.
+    builtin_ids = json.loads(subprocess.check_output(
+        [sys.executable, "-c", "import json; from board.plugins.builtin.manifests import BUILTIN_SPECS; "
+         "print(json.dumps(sorted(BUILTIN_SPECS)))"],
+        cwd=ROOT, env=dict(os.environ, BOARD_DATA=str(tmp_path / "manifest-data")), timeout=30,
+    ))
     source = tmp_path / "sample"
     source.mkdir()
     manifest = {"id": "sample", "name": "Sample", "version": "1.0.0",
@@ -617,9 +626,7 @@ def test_plugin_install_draft_survives_reload_and_clears_on_install(tmp_path, wi
                 page.locator('#who [data-settings-tab="Plugins"]').click()
             assert response.value.ok
             rows = response.value.json()["plugins"]
-            # imported here, not at collection: the plugin host's imports load the board state (tests/test_index_ui.py)
-            from board.plugins.builtin.manifests import BUILTIN_SPECS
-            assert BUILTIN_SPECS.keys() <= {row["id"] for row in rows}
+            assert set(builtin_ids) <= {row["id"] for row in rows}
             panel = page.locator("#settings-plugins")
             expect(panel.locator("[data-plugin-id]")).to_have_count(len(rows))
             for row in rows:

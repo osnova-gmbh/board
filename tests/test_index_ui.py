@@ -2303,7 +2303,8 @@ class AdditiveUiSurfacesAndDefectFixes(unittest.TestCase):
             "mod = importlib.util.module_from_spec(spec); "
             "spec.loader.exec_module(mod); "
             "s = sys.modules.get('board.store'); "          # the package may be there (board.db lives in it) but unloaded
-            "assert s is None or 'state' not in vars(s), 'board.store loaded at collection time'"
+            "assert s is None or 'state' not in vars(s), 'board.store loaded at collection time'; "
+            "assert 'board.plugins.host' not in sys.modules, 'plugin host imported at collection time'"
         )
         # -I and cwd: this checkout's board, whatever directory or PYTHON* settings earlier tests left in the worker
         res = subprocess.run([sys.executable, "-I", "-c", probe], capture_output=True, text=True, timeout=30, cwd=ROOT)

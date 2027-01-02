@@ -5,8 +5,9 @@ import threading
 import time
 from collections.abc import Iterable, Mapping
 from typing import Any
-from . import agents, db, engines, fence, followups, openwork, quality, quota, supervisor_handover
-from . import batches, config, decider, events, intake, orders, status, store, textrules, threads, useronly
+from .... import agents, db, engines, fence, followups, openwork, quality, quota, supervisor_handover
+from .... import batches, config, events, intake, orders, status, store, textrules, threads, useronly
+from . import engine as decision_engine
 
 def flush_events(now_s: float | None = None) -> str | None:
     """When the most urgent waiting event is due (its time + its level's delay) and ORCH is idle, send ONE message to
@@ -127,7 +128,7 @@ def orch_recheck() -> None:
 
 
 def _watch_name(watch: Any, seen: set[str]) -> str:
-    mod = str(getattr(watch, "__module__", "") or "").removeprefix("board.")
+    mod = str(getattr(watch, "__module__", "") or "").removeprefix("board.plugins.core.orchestration.").removeprefix("board.")
     qual = str(getattr(watch, "__qualname__", "") or getattr(watch, "__name__", "") or type(watch).__name__)
     base = f"{mod}.{qual}" if mod else qual
     name = base
@@ -212,6 +213,9 @@ def watch_health() -> dict[str, dict[str, Any]]:
 
 
 def events_loop() -> None:
+    from ... import event_bus
+    from .plugin import WATCH
+
     while True:
         try:
             orch_recheck()
@@ -233,6 +237,7 @@ def events_loop() -> None:
             flush_events()
         except Exception as e:
             print("events:", type(e).__name__, e, flush=True)
+        event_bus.emit(WATCH, time.monotonic())
         dispatch_watches()                    # each watch runs single-flight off the loop so stalls never starve siblings
         time.sleep(10)
 
@@ -478,7 +483,7 @@ def board_view(run_id: str = "") -> str:
 def notes(run_id: str = "") -> str:
     """What the board puts before every message that goes to ORCH."""
     problem = store.save_problem()           # state.json can't be saved: the orchestrator hears it with every message
-    from . import quota
+    from .... import quota
     return (f"The board's warning: {problem}\n\n" if problem else "") + board_view(run_id) + answered_note() + intake.note() \
         + quota.note()
 
@@ -537,7 +542,7 @@ def _reask_orch(gen: int, before: tuple[str, str], answered: list[dict[str, Any]
         "NEEDS YOU: <one short line for what is still open, or nothing>",
         "OPTION: <label, 1-4 words> | <the message the button sends>   (one per still-open choice, usually 3 and at most 6, recommended first; none if nothing is open)",
     ])
-    text, info = decider.ENGINE(prompt, str(config.HERE))
+    text, info = decision_engine.ENGINE(prompt, str(config.HERE))
     summ = textrules.parse_summary(text)
     with store.lock:
         o = store.state["threads"].get("ORCH")

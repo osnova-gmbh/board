@@ -13,7 +13,7 @@ from http.server import ThreadingHTTPServer
 from collections.abc import Callable
 from typing import IO, Any
 from . import retries
-from . import agents, ciwatch, cleanup, cloudturns, fsguard, holds, intake, config, continuity, decisions, grants, limits, multi_orch, orch, pagefiles, payload, permissions, plugins, quiet, relay, rounds, runs, selfupdate, startwhen, status, steps, store, summaries, super_agent, textrules, threads, trunk_webhooks, waits, web
+from . import agents, ciwatch, cleanup, cloudturns, fsguard, holds, intake, config, continuity, grants, limits, pagefiles, payload, permissions, plugins, quiet, relay, runs, selfupdate, startwhen, status, steps, store, summaries, textrules, threads, trunk_webhooks, waits, web
 
 
 class Server(ThreadingHTTPServer):
@@ -173,6 +173,7 @@ def redecide_cut_off() -> list[str]:
     thread's own review message) is decided straight from that message, as when it came in. Any other is moved on
     by what it already has (a queued message, a card, a hold, a wait), so the restart's note goes: nothing is asked.
     Returns the threads decided again."""
+    from .plugins.core.orchestration import decisions
     with store.lock:
         marked = [tid for tid, t in store.state["threads"].items() if t.pop("redecideAtStart", None)]
     picked = decisions.redecide_waiting("the board restarted while the engine was deciding", only=marked) if marked else []
@@ -349,6 +350,7 @@ SWITCH_INTERVAL_S = 0.001   # how long a busy Python thread keeps the GIL while 
 def main() -> None:
     # A quick request (GET /api/health, a click, the cookie handoff) hands the GIL over at each socket read and write;
     # behind ~100 ms of pure-Python page-state building each hand-over waited a full interval.
+    from .plugins.core.orchestration import decisions, multi_orch, orch, rounds
     sys.setswitchinterval(SWITCH_INTERVAL_S)
     selfupdate.mark_start()
     wrong_folder = "" if os.environ.get("BOARD_CANARY") == "1" else selfupdate.folder_mismatch()
@@ -457,7 +459,6 @@ def main() -> None:
         threading.Thread(target=summaries.summarize, args=(answer,), daemon=True).start()
     threading.Thread(target=permissions.watch_permissions, daemon=True).start()
     steps.resume()                               # steps the orchestrator was deciding when the board stopped
-    orch.add_watch(decisions.policy_changed)   # policy.json edited by hand: waiting threads are decided again
     orch.add_watch(runs.auto_continue_due)     # the continue a broken-off run was promised, kept in the state: a restart keeps it
     orch.add_watch(runs.auto_compact_due)      # opt-in pre-idle and settled boundary auto-compaction (default off)
     orch.add_watch(limits.resume_due)          # threads that wait for the usage limit or rest go on after it
@@ -468,14 +469,9 @@ def main() -> None:
     orch.add_watch(quota.tick)
     orch.add_watch(comeback.tick)              # an engine marked out is probed (at start, then every 45 min): back by itself
     orch.add_watch(quota.wake_parked_work)     # work parked while every build subscription was spent: woken on a reset
-    orch.add_watch(decisions.stale_deciding)   # a row that says "deciding" while nothing decides it is decided again
-    orch.add_watch(decisions.undecided_answers)   # a finished answer with no decision carried out on it is decided again
-    orch.add_watch(decisions.auto_accept_due)  # guarded auto-accept for verified complete threads after configured minutes
     orch.add_watch(runs.sweep_queue)           # a queued message never waits on nothing (runs.stranded)
     from . import threadcontrol
     orch.add_watch(threadcontrol.tick)         # a re-dispatched brief goes in once its old run has ended
-    from . import settle
-    orch.add_watch(settle.sweep)               # routine needs-you endings are settled by the decision engine or ORCH
     orch.add_watch(startwhen.due)              # threads that wait to start: started once their conditions hold
     from . import dag_dispatch
     orch.add_watch(dag_dispatch.reconcile_watch)  # a DAG dispatch cut off by a restart is rolled back; cancel policy
@@ -485,7 +481,6 @@ def main() -> None:
     if fleet_mode():
         print("fleet mode: GitHub pollers, self-update, cleanup and housekeeping are off", flush=True)
     else:
-        orch.add_watch(rounds.tick)                # ORCH's review round over the threads that need attention
         orch.add_watch(ciwatch.tick)               # red main and red pull requests of board threads reach ORCH
         orch.add_watch(trunk_webhooks.reconcile_tick)  # offline safety net for tracked open Trunk-queued PRs
         from . import claims, cloudhelper, cloudobserve, hotfixsweep, pr_recovery, watchdog
@@ -497,8 +492,6 @@ def main() -> None:
         orch.add_watch(watchdog.tick)
         orch.add_watch(cleanup.disk_pressure_tick)
         orch.add_watch(plugins.tick)
-        orch.add_watch(super_agent.retire_watch)  # auto-retire completed scoped batch orchestrators (not in shadow mode)
-        orch.add_watch(super_agent.periodic_tick) # calm executive supervisor tick (shadow by default)
     from .daemons.watchdog import split_daemons_enabled
     if split_daemons_enabled():
         orch.add_watch(sync_watchdog_runs)     # BOARD_SPLIT_DAEMONS=1: board-watchdog's runs reach the page
@@ -507,6 +500,7 @@ def main() -> None:
     threading.Thread(target=parked.recover, daemon=True, name="parked-recover").start()
     if not fleet_mode():
         start_loop("selfupdate", selfupdate.loop)       # merged to main: fast-forward and restart, quietly
+    plugins.start_orchestration(plugins.REGISTRY)
     start_loop("orch-events", orch.events_loop)         # batched engine events to ORCH (pending ones survive a restart)
     if not fleet_mode():
         start_cleanup()
@@ -518,7 +512,6 @@ def main() -> None:
     with store.lock:
         runs.refresh_local_running()
         payload.feed.update(store.state)
-    threading.Thread(target=web.warm_stats, daemon=True, name="warm-stats").start()
     print(f"the board: http://127.0.0.1:{config.PORT}", flush=True)
     if not store.CANARY:
         store.start_writer()

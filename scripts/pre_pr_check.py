@@ -716,6 +716,8 @@ def module_name_for_path(rel_path: str) -> str | None:
         parts[-1] = parts[-1][:-3]
     if not parts or not all(p.isidentifier() for p in parts):
         return None
+    if len(parts) == 3 and parts[:2] == ["board", "security"]:
+        return f"board.{parts[2]}"      # moved modules keep their old name (board/<mod>.py is a shim for them): callers import that
     return canonical_module(".".join(parts))
 
 

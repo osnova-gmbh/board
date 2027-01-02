@@ -1640,7 +1640,8 @@ def _work_auto_check(tid: str, msg: dict[str, Any], repo: str, branch: str, run_
 
 
 def _auto_check(tid: str, msg: dict[str, Any], repo: str, branch: str, run_id: str) -> None:
-    from . import cloudmerge, decisions, status, threads
+    from . import cloudmerge, status, threads
+    from .plugins.core.orchestration import decisions
     sent_receipt = False
     allow_passthrough = False
     fail_reason = ""
