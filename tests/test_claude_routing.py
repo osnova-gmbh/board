@@ -26,6 +26,7 @@ OPUS, SONNET = "claude-opus-5-5", "claude-sonnet-5-5"
 
 
 def settings(**kw):
+    kw.setdefault("local_free_mb_min", 0)          # a start must not wait on this host's free memory (a loaded CI worker)
     return mock.patch.object(config, "setting", lambda name, default=None: kw.get(name, default))
 
 
