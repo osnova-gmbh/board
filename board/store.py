@@ -1722,6 +1722,30 @@ def _reload_thread(tid: str) -> None:
         _index[tid] = dq
 
 
+def decisions_since(tid: str, cut_s: float) -> list[dict[str, Any]]:
+    """Every logged entry of the thread stamped at or after cut_s, oldest first, read from the log files themselves
+    (the current month and the one before), not from the index: the index keeps only the last INDEX_KEEP entries, and
+    a window that needs more (the per-hour brake of a busy thread) would be cut short. Takes no lock: callers must not
+    hold store.lock for this file read."""
+    needle = json.dumps(tid)
+    out: list[dict[str, Any]] = []
+    for path in log_files()[-2:]:
+        try:
+            with open(path, encoding="utf-8", errors="replace") as f:
+                for line in f:
+                    if needle not in line:
+                        continue
+                    try:
+                        d = json.loads(line)
+                    except ValueError:
+                        continue
+                    if isinstance(d, dict) and d.get("thread") == tid and ts(d.get("at")) >= cut_s:
+                        out.append(d)
+        except OSError:
+            continue
+    return out
+
+
 def _file_size() -> int:
     try:
         return DECISIONS_LOG.stat().st_size

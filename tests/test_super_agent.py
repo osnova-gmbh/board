@@ -194,6 +194,23 @@ class TestSuperAgent(unittest.TestCase):
         super_agent.tick()
         self.assertEqual(total(), first + 1)
 
+    def test_a_scoped_orchestrators_delegated_decisions_are_not_counted_as_noise(self):
+        # a scoped orchestrator's queue carries every kind the board routes to it; only the chatter (rests, handoffs,
+        # waits) is noise, never an ask-user, pause or complete it still has to act on
+        oid = multi_orch.spawn_scoped(["T03"], summary="one")["orch_id"]
+        with store.lock:
+            store.state["orchestrators"][oid]["pending_events"] = [
+                {"thread": "T03", "decision": kind, "line": f"T03 {kind}", "at": 1.0, "level": "soon"}
+                for kind in ("ask-user", "pause", "complete", "park")]
+        keys = super_agent._orch_noise_keys()
+        self.assertEqual({k for k in keys if k.startswith("ev:")}, set(), "delegated decisions are not chatter")
+        with store.lock:
+            chatter = {"thread": "T03", "decision": "rest", "line": "T03 rests", "at": 2.0, "level": "normal"}
+            store.state["orchestrators"][oid]["pending_events"].append(dict(chatter))
+            store.state["orchEvents"]["pending"].append(dict(chatter, mirrored=True))    # its mirror in ORCH's queue
+        self.assertEqual({k for k in super_agent._orch_noise_keys() if k.startswith("ev:")},
+                         {"ev:T03:rest:2.0:T03 rests"}, "the chatter counts, once with its mirror")
+
     def test_concurrent_ticks_run_one_at_a_time(self):
         import threading
         inside, overlap = [0], []
