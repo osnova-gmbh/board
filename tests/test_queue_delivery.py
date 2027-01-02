@@ -566,7 +566,7 @@ class Sweeper(Base):
 
     def test_the_board_runs_the_sweeper(self):
         src = (HERE / "board" / "core" / "app.py").read_text(encoding="utf-8")
-        self.assertIn("orch.WATCHES.append(runs.sweep_queue)", src)
+        self.assertIn("orch.add_watch(runs.sweep_queue)", src)
 
 
 class RetryAndDrop(Base):

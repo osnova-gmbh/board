@@ -146,6 +146,7 @@ TARGET_TEST_MAP: dict[str, tuple[str, ...]] = {
     "scripts/pre_pr_check.py": ("tests/test_pre_pr_check.py",),
     "board/local_worktree.py": ("tests/test_local_worktree.py",),
     "board/cleanup.py": ("tests/test_self_cleanup.py",),
+    "board/fsguard.py": ("tests/test_self_cleanup.py",),
     "board/selfupdate.py": ("tests/test_self_update.py", "tests/test_selfupdate_canary_wave4a.py"),
     "board/app.py": ("tests/test_restart_continue_engines.py", "tests/test_windows_codex_restart.py"),
     "board/config.py": ("tests/test_windows_codex_restart.py", "tests/test_dual_environment_workflow.py"),

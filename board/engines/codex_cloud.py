@@ -94,10 +94,10 @@ def provision_client(root: pathlib.Path | None = None, *, allow_missing_rust: bo
 
 def auto_provision() -> dict[str, Any]:
     """Best-effort startup provisioning of .cloud-clients/codex-exec when local Codex lacks cloud support."""
-    from .. import cleanup
+    from .. import fsguard
     if os.environ.get("BOARD_AUTO_PROVISION_CODEX_CLOUD", "1") == "0":
         return {"ok": True, "status": "skipped", "reason": "disabled by BOARD_AUTO_PROVISION_CODEX_CLOUD"}
-    if cleanup.is_test_data(config.DATA):
+    if fsguard.is_test_data(config.DATA):
         return {"ok": True, "status": "skipped", "reason": "test data directory"}
     if os.environ.get("BOARD_CODEX_CLOUD") or config.setting("codex_cloud_executable", ""):
         return {"ok": True, "status": "skipped", "reason": "explicit codex_cloud_executable configured"}

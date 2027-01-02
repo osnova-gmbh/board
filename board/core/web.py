@@ -1125,8 +1125,8 @@ class H(BaseHTTPRequestHandler):
             self._json(200, runsettings.describe())
         elif self.path == "/api/fleet/threads":
             # a master's nodes and their threads, read-only, from its own mirror (board/federation.py)
-            from .. import federation
-            self._json(200, federation.fleet_view())
+            from ..plugins_builtin import fleet_plugin
+            self._json(200, fleet_plugin.federation().fleet_view())
         elif self.path == "/api/usage":
             self._json(200, usage.summary_with_compaction())
         elif url.path == "/api/file":
@@ -1972,7 +1972,8 @@ class H(BaseHTTPRequestHandler):
         """POST /api/threads/place {board, first_message, title?, engine?}: the new-thread form's "runs on" choice of
         one of this master's nodes (board/federation.py). The thread is made on that board, runs in its cloud, and is
         listed here read-only. The page's only: no agent and no relay calls it."""
-        from .. import federation
+        from ..plugins_builtin import fleet_plugin
+        federation = fleet_plugin.federation()
         first = str(body.get("first_message") or "").strip()
         title = (" ".join(str(body.get("title") or "").split()) or threads.title_from(first)) if first else ""
         engine = str(body.get("engine") or "").strip().lower()

@@ -36,7 +36,7 @@ import time
 from collections.abc import Iterable, Mapping
 from typing import Any
 
-from . import cleanup, store, tags
+from . import fsguard, store, tags
 from .core import config
 
 PLUGIN_ID = "morning-pr-report"
@@ -207,7 +207,7 @@ def github_default() -> bool:
         return False
     if env in ("1", "true", "yes", "on"):
         return True
-    return not cleanup.is_test_data()
+    return not fsguard.is_test_data()
 
 
 def _gh_list(repo: str) -> tuple[list[dict[str, Any]], str]:
