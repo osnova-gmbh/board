@@ -159,9 +159,51 @@ class DeepLinks(unittest.TestCase):
         for kept in ("#app/settings/appearance", "#app/threads/need", "#app/boards"):
             self.assertEqual(routes.check_deep_link(kept), kept, "an app link other than the stats stays as it is")
         for bad in ("javascript:alert(1)", "#plugin/../x", "https://example.invalid/#plugin/stats",
-                    "#plugin/stats/routes\n", "#app/stats/routes\n", "#plugin/Stats/x", "#T12", "#plugin/stats/morning report", "#stats/morning-report", 7):
+                    "#plugin/stats/routes\n", "#app/stats/routes\n", "#plugin/Stats/x", "#T12", "#plugin/stats/morning report", "#stats/morning-report", 7,
+                    "#plugin/stats\n", "#plugin/stats/morning-report\n"):
             with self.subTest(bad=bad), self.assertRaises(routes.RouteError):
                 routes.check_deep_link(bad)
+
+
+class ExactValidation(unittest.TestCase):
+    def test_a_trailing_newline_never_slips_past_the_checks(self) -> None:
+        for bad in ({"daily": "08:00\n"}, {"daily": "08:00\n", "tz": "local"}):
+            with self.subTest(bad=bad), self.assertRaises(routes.RouteError):
+                routes.check_schedule(bad)
+        with self.assertRaises(routes.RouteError):
+            routes.create_route({"id": "nightly\n", "schedule": {"daily": "08:00"}, "deep_link": "#plugin/stats\n"})
+
+
+class ConcurrentRunNow(Isolated):
+    def test_a_second_run_now_while_one_runs_is_refused_and_posts_nothing(self) -> None:
+        entered, release = threading.Event(), threading.Event()
+        kept = routes.HANDLERS[routes.MORNING]
+
+        def slow(ctx: dict[str, Any]) -> str:
+            entered.set()
+            release.wait(10)
+            return kept[0][2](ctx)
+        routes.HANDLERS[routes.MORNING] = [("refresh", kept[0][1], slow), kept[1]]
+        self.addCleanup(routes.HANDLERS.__setitem__, routes.MORNING, kept)
+        out: list[dict[str, Any]] = []
+        first = threading.Thread(target=lambda: out.append(routes.run_route(routes.MORNING, "manual",
+                                                                            now_s=utc(2027, 1, 1, 8))))
+        first.start()
+        self.assertTrue(entered.wait(10))
+        try:
+            with self.assertRaises(routes.RouteError):
+                routes.run_route(routes.MORNING, "manual", now_s=utc(2027, 1, 1, 8))
+        finally:
+            release.set()
+            first.join(20)
+        self.assertEqual(len(out), 1)
+        view = routes.get_route(routes.MORNING)
+        self.assertEqual(view["runCount"], 1, "only the first run was recorded")
+        with store.lock:
+            posted = [m for m in store.state["messages"] if m.get("thread") == out[0]["thread"]]
+        self.assertEqual(len(posted), 1)
+        routes.run_route(routes.MORNING, "manual", now_s=utc(2027, 1, 1, 9))   # free again once it finished
+        self.assertEqual(routes.get_route(routes.MORNING)["runCount"], 2)
 
 
 class PersistentThread(Isolated):

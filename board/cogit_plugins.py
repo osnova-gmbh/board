@@ -29,7 +29,7 @@ import time
 from collections.abc import Iterable, Mapping
 from typing import Any
 
-from . import config, fence
+from . import config, events, fence
 from .plugins import BasePlugin, BoardPlugin, PluginContext, PluginManifest, valid_plugin_id
 
 COGIT_ENTRY_POINT_GROUP = "cogit.plugins"
@@ -297,6 +297,28 @@ def _short(value: Any, limit: int = MAX_FIELD_CHARS) -> str:
     return str(value)[:limit] if value is not None else ""
 
 
+_LABEL = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.:@-]*")
+
+
+def _label(value: Any, default: str, limit: int = 40) -> str:
+    """An outside value shown outside the fence (the event's kind, its id) only when it is one short token of
+    [A-Za-z0-9_.:@-]; anything else (spaces, sentences) is the default there, and the whole value stays inside the
+    fenced JSON."""
+    out = str(value or "")
+    return out if len(out) <= limit and _LABEL.fullmatch(out) else default
+
+
+def fenced_detail(what: str, summary: Mapping[str, Any], marker: str, limit: int) -> str:
+    """The fenced block of one event, whole within limit characters: the inner text is cut (and says so) before it is
+    fenced, so the board's own cut of a long detail can never drop the closing fence line."""
+    inner = json.dumps(dict(summary), ensure_ascii=False, indent=1)
+    text = fence.block(what, inner, marker)
+    while len(text) > limit and inner:
+        inner = inner[:max(0, len(inner) - (len(text) - limit) - 8)]
+        text = fence.block(what, inner + " …[cut]", marker)
+    return text
+
+
 def normalize_event(raw: Any, *, plugin_id: str, source_kind: str) -> dict[str, Any]:
     """A bounded, JSON-safe record of one ingress event (tainted, untrusted, no binary blobs or secret fields)."""
     d = _plain(raw)
@@ -449,13 +471,14 @@ class CogitBoardPluginAdapter(BasePlugin):
         level = self._event_level(ctx)
         for ev in fresh:
             marker = fence.new_marker()
-            what = f"{self.manifest.name} {ev.get('kind') or ev.get('type') or 'event'} via {source_kind}"
+            kind = _label(ev.get("kind") or ev.get("type"), "event")
+            what = f"{self.manifest.name} {kind} via {source_kind}"
             summary: dict[str, Any] = {k: ev[k] for k in ("source", "kind", "channel", "author", "sender", "subject", "title", "url",
-                                          "received_at", "trust_level") if k in ev}
+                                          "received_at", "trust_level", "event_id") if k in ev}
             summary["body_text"] = ev.get("body_text", "")
-            text = fence.block(what, json.dumps(summary, ensure_ascii=False, indent=1), marker)
-            ident = _short(ev.get("event_id") or ev.get("id") or ev["dedupe_key"], 80)
-            headline = f"{pid}: new external {ev.get('kind') or 'event'} {ident} (tainted, see fenced detail)"
+            text = fenced_detail(what, summary, marker, events.DETAIL_MAX)
+            ident = _label(ev.get("event_id") or ev.get("id") or ev["dedupe_key"], "event", 80)
+            headline = f"{pid}: new external {kind} {ident} (tainted, see fenced detail)"
             try:
                 ctx.emit_event("ingress", headline, level=level, detail=text)
             except Exception as exc:

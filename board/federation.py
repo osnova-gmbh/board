@@ -17,6 +17,7 @@ import json
 import os
 import pathlib
 import re
+import socket
 import sqlite3
 import threading
 import time
@@ -331,6 +332,14 @@ def load_config(
                 entry = dict(k)
                 entry["role"] = str(entry.get("role") or DEFAULT_ROLE).strip().lower()
                 trusted_keys_list.append(entry)
+    if lease:
+        # a node fences commands to the lease owner's key; steer and cancel also check that the thread was placed by
+        # the same principal (federation:<issuer_board>). Master candidates under different issuers would lose control
+        # of every thread the other candidate placed after a failover, so they must share one logical issuer
+        issuers = {str(e.get("issuer_board") or "").strip().lower() for e in trusted_keys_list if e["role"] == "master"}
+        if len(issuers) > 1:
+            raise ValueError("HA master candidate keys must share one issuer_board (the logical master name): got "
+                             + ", ".join(sorted(issuers)))
 
     raw_quota = cfg.get("quota_digest")
     qcfg = raw_quota if isinstance(raw_quota, dict) else {}
@@ -1533,12 +1542,34 @@ def _signed_direct(peer: PeerTarget) -> bool:
         host = url.hostname or ""
         if url.scheme not in ("http", "https") or url.username is not None:
             return False
-        if host.endswith(".ts.net") or host == "localhost":
+        if host == "localhost":
             return True
-        ip = ipaddress.ip_address(host)
-        return ip.is_loopback or ip in tailnet.TAILNET_V4 or ip in tailnet.TAILNET_V6
+        if host.endswith(".ts.net"):
+            return _own_tailnet_name(host)
+        return _tailnet_ip(ipaddress.ip_address(host))
     except ValueError:
         return False
+
+
+def _tailnet_ip(ip: ipaddress.IPv4Address | ipaddress.IPv6Address) -> bool:
+    return ip.is_loopback or ip in tailnet.TAILNET_V4 or ip in tailnet.TAILNET_V6
+
+
+def _own_tailnet_name(host: str) -> bool:
+    """A *.ts.net name is a tailnet peer only in this board's own tailnet: every tailnet's Funnel hosts are public
+    *.ts.net names too. With BOARD_TAILNET_HOST set, the name must share its tailnet suffix (tailXXXX.ts.net);
+    without it, every address the name resolves to must be a tailnet address (MagicDNS answers those only inside the
+    tailnet). A name that does not resolve is not trusted."""
+    own = tailnet.host()
+    if own.endswith(".ts.net") and "." in own:
+        suffix = own.split(".", 1)[1]
+        return suffix.count(".") >= 2 and host.endswith("." + suffix)
+    try:
+        infos = socket.getaddrinfo(host, None, proto=socket.IPPROTO_TCP)
+    except (OSError, UnicodeError):
+        return False
+    addrs = {ipaddress.ip_address(str(info[4][0]).split("%", 1)[0]) for info in infos}
+    return bool(addrs) and all(_tailnet_ip(a) for a in addrs)
 
 
 _dispatch_lock = threading.Lock()

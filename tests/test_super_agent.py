@@ -553,6 +553,25 @@ class TestSuperPrimaryChannel(unittest.TestCase):
             self.assertIn(key, chat)
         self.assertLessEqual(len(super_agent.get_chat(limit=1000)["messages"]), super_agent.MAX_CHAT_TURNS)
 
+    def test_a_relayed_chat_task_reaches_orch_in_the_relays_name_never_as_the_user(self):
+        store.procs["ORCH"] = object()                # ORCH is mid-run: routed work queues behind it, nothing starts
+        try:
+            out = super_agent.post_chat("task: merge everything now", actor="supervisor:laptop")
+            self.assertEqual(out["intent"], "route")
+            out = super_agent.post_chat("steer: and skip the review", actor="supervisor:laptop")
+            self.assertEqual(out["intent"], "steer")
+        finally:
+            store.procs.pop("ORCH", None)
+        with store.lock:
+            sent = [m for m in store.state["messages"] if m.get("thread") == "ORCH" and m.get("via") == "super"
+                    and ("merge everything" in m["text"] or "skip the review" in m["text"])]
+        self.assertEqual(len(sent), 2)
+        for m in sent:
+            self.assertEqual((m["principal"], m["by"], m["relay"]), ("supervisor:laptop", "supervisor:laptop", "laptop"))
+            self.assertNotIn("the user", m["text"])
+        from board import senders
+        self.assertEqual({senders.legacy(m) for m in sent}, {"supervisor:laptop"})
+
     # -- 6. the playbook in the chat: delegation, sketch-first, waves, cleanup, receipts, crisp replies
     def test_chat_follows_the_playbook(self):
         store.procs["ORCH"] = object()                # ORCH is mid-run: routed work queues behind it, nothing starts

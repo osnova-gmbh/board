@@ -404,7 +404,7 @@ def check_deep_link(link: Any) -> str:
 def create_route(body: dict[str, Any]) -> dict[str, Any]:
     """A new route from POST /api/routes: id, title, schedule, handler (a registered one), deep_link, enabled."""
     pid = str(body.get("id") or "").strip().lower()
-    if not ROUTE_KEY.match(pid):
+    if not ROUTE_KEY.fullmatch(pid):
         raise RouteError("id is lowercase letters, digits and dashes (at most 40)")
     handler = str(body.get("handler") or MORNING)
     if handler not in HANDLERS:
@@ -563,6 +563,9 @@ def run_route(pid: str, trigger: str = "manual", *, now_s: float | None = None, 
             raise KeyError(pid)
         if slot and (p.get("lastSlot") == slot or (pid, slot) in _running):
             return {"skipped": True, "slot": slot}
+        if not slot and any(key == pid for key, _ in _running):
+            # a second "run now" while one is still running would post the same report twice to the thread
+            raise RouteError("this route is already running: wait for the run to finish")
         _running.add((pid, slot))
     t0 = time.monotonic()
     try:

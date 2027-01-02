@@ -155,6 +155,16 @@ class ContainerStartup(unittest.TestCase):
                               capture_output=True, text=True, timeout=60)
         self.assertEqual(done.stdout.strip(), "127.0.0.1", done.stderr)
 
+    def test_policy_and_settings_share_one_folder_when_both_data_variables_are_set(self):
+        base = Path(tempfile.mkdtemp(prefix="board-both-data-"))
+        env = {k: v for k, v in os.environ.items() if not k.startswith("BOARD_")} | {
+            "BOARD_DATA": str(base / "data"), "BOARD_DATA_DIR": str(base / "volume"), "BOARD_DOTENV": "0"}
+        done = subprocess.run([sys.executable, "-I", "-c", "from board import config, policy; "
+                               "print(policy.POLICY_FILE.parent); print(config.SETTINGS_FILE.parent); "
+                               "print(config.AUTHORITY_FILE.parent)"], cwd=ROOT, env=env,
+                              capture_output=True, text=True, timeout=60)
+        self.assertEqual(done.stdout.split(), [str(base / "data")] * 3, done.stderr)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -50,7 +50,10 @@ BUILTIN_PROFILES: dict[str, dict[str, Any]] = {
 }
 
 _NAME = re.compile(r"^[A-Za-z0-9_.-]{1,64}$")
-_SECRETISH = re.compile(r"(?i)(token|secret|passw|api[_-]?key|private[_-]?key|credential|auth)")
+_SECRETISH = re.compile(r"(?i)(token|secret|passw|api[_-]?key|private[_-]?key|credential|auth|bearer|cookie"
+                        r"|(?:^|[_-])(?:key|pat|session)(?:$|[_-]))")
+_SECRET_FLAG = re.compile(r"(?i)^--?[a-z0-9_-]*(token|secret|passw|api[_-]?key|private[_-]?key|credential|auth|bearer"
+                          r"|cookie|(?:^|[_-])(?:key|pat)(?:$|[_-]))[a-z0-9_-]*(=.+)?$")
 
 
 def normalize_profile(raw: Any) -> str:
@@ -113,9 +116,13 @@ def server_problem(definition: Any) -> str:
     env = definition.get("env", {})
     if not isinstance(env, Mapping) or not all(isinstance(k, str) and isinstance(v, str) for k, v in env.items()):
         return "env maps names to strings"
-    leaked = sorted(k for k in env if _SECRETISH.search(k))
+    from .resources import _looks_like_raw_secret
+    leaked = sorted(k for k, v in env.items() if _SECRETISH.search(k) or _looks_like_raw_secret(v))
     if leaked:
         return "env holds what looks like a raw credential (" + ", ".join(leaked) + "): use a board-managed broker"
+    # the definition reaches the agent's command line (--mcp-config), where every local user's ps sees it
+    if any(_SECRET_FLAG.match(a) or _looks_like_raw_secret(a) for a in args):
+        return "args hold what looks like a raw credential: use a board-managed broker"
     return ""
 
 

@@ -2363,3 +2363,49 @@ def test_either_board_can_take_over_signed_outbox_delivery(tmp_path):
     finally:
         listener.shutdown()
         listener.server_close()
+
+
+def test_a_ts_net_peer_counts_as_tailnet_only_in_this_boards_own_tailnet(monkeypatch):
+    kid, private, public = generate_keypair(issuer="master")
+
+    def peer(url: str) -> PeerTarget:
+        return PeerTarget(board_id="worker", url=url, key_id=kid, private_key_b64=private, peer_public_key_b64=public)
+    monkeypatch.setenv("BOARD_TAILNET_HOST", "board-1.tail1234.ts.net")
+    assert federation._signed_direct(peer("https://board-2.tail1234.ts.net:7825"))
+    for other in ("https://board-2.othertail.ts.net:7825",          # another tailnet's (Funnel) host: public
+                  "https://tail1234.ts.net.evil.invalid:7825", "https://ts.net:7825",
+                  "https://board-2.xtail1234.ts.net:7825"):
+        assert not federation._signed_direct(peer(other)), other
+    for ok in ("http://127.0.0.1:7825", "https://100.101.102.103:7825", "http://localhost:7825"):
+        assert federation._signed_direct(peer(ok)), ok
+    assert not federation._signed_direct(peer("https://203.0.113.7:7825"))
+    monkeypatch.delenv("BOARD_TAILNET_HOST")
+    # without this board's own tailnet name, the peer name must resolve to tailnet addresses only
+    monkeypatch.setattr(federation.socket, "getaddrinfo",
+                        lambda host, *a, **k: [(0, 0, 0, "", ("100.64.1.2" if "mine" in host else "198.51.100.9", 0))])
+    assert federation._signed_direct(peer("https://board-2.mine.ts.net:7825"))
+    assert not federation._signed_direct(peer("https://board-2.funnel.ts.net:7825"))
+
+    def unresolvable(*a, **k):
+        raise socket.gaierror("no such name")
+    monkeypatch.setattr(federation.socket, "getaddrinfo", unresolvable)
+    assert not federation._signed_direct(peer("https://board-2.mine.ts.net:7825"))
+
+
+def test_ha_nodes_refuse_master_candidates_under_different_issuers(tmp_path):
+    first, _, pub1 = generate_keypair(issuer="board-1-1")
+    second, _, pub2 = generate_keypair(issuer="board-1-2")
+    base = {"mode": "node", "board_id": "worker", "lease_db": str(tmp_path / "lease.db")}
+    split = [{"key_id": first, "issuer_board": "board-1-1", "public_key_b64": pub1, "role": "master"},
+             {"key_id": second, "issuer_board": "board-1-2", "public_key_b64": pub2, "role": "master"}]
+    with pytest.raises(ValueError, match="share one issuer_board"):
+        federation.load_config(dict(base, trusted_keys=split))
+    shared = [dict(e, issuer_board="board-1") for e in split]
+    cfg = federation.load_config(dict(base, trusted_keys=shared))
+    assert {e["issuer_board"] for e in cfg.trusted_keys} == {"board-1"}
+    # without a lease (no failover) distinct issuers stay allowed
+    federation.load_config({"mode": "node", "board_id": "worker", "trusted_keys": split})
+    # both candidates then act as one principal, so either one may steer or cancel what the other placed
+    ks = FederationKeyStore(SqliteBoardStore(tmp_path / "node.db"))
+    ks.sync_trusted_keys(cfg.trusted_keys)
+    assert ks.resolve(first).principal == ks.resolve(second).principal
