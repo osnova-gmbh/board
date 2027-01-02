@@ -591,8 +591,7 @@ def mark(key: str, now_s: float) -> bool:
                         if named:
                             c["forPr"] = named
                             changed = True
-                    if c.get("forPr") and c.get("forPrState") != "MERGED" and \
-                            now_s - float(c.get("checked") or 0) >= PR_EVERY:
+                    if c.get("forPr") and c.get("forPrState") != "MERGED" and _ask_due(c, now_s, PR_EVERY):
                         c["checked"] = now_s
                         asks.append((tid, c))
                     continue
@@ -600,7 +599,7 @@ def mark(key: str, now_s: float) -> bool:
                     # a closed pull request or a finished run that failed (the condition can't hold any more unless
                     # someone reopens or re-runs it) is asked only every FINISHED_EVERY seconds
                     over = c.get("prState") in ("CLOSED", "MERGED") or c.get("runStatus") == "COMPLETED"
-                    if now_s - float(c.get("checked") or 0) >= (FINISHED_EVERY if over else PR_EVERY):
+                    if _ask_due(c, now_s, FINISHED_EVERY if over else PR_EVERY):
                         c["checked"] = now_s                 # asked now: not again before PR_EVERY
                         asks.append((tid, c))
                 elif _met_now(c, sw.get("set") or "", now_s):
@@ -619,6 +618,13 @@ def mark(key: str, now_s: float) -> bool:
     elif asks:
         changed = _check_prs(asks) or changed
     return changed
+
+
+def _ask_due(c: dict[str, Any], now_s: float, every: float) -> bool:
+    """gh may be asked about this condition again: its last ask is every seconds old, or lies in the future (a clock
+    that ran ahead before a reboot, or before the time was set at boot, would otherwise hold the wait for that long)."""
+    last = float(c.get("checked") or 0)
+    return now_s - last >= every or last > now_s + every
 
 
 def unmet(c: dict[str, Any], set_at: str, now_s: float) -> bool:
