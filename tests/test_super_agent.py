@@ -194,6 +194,23 @@ class TestSuperAgent(unittest.TestCase):
         super_agent.tick()
         self.assertEqual(total(), first + 1)
 
+    def test_a_scoped_orchestrators_delegated_decisions_are_not_counted_as_noise(self):
+        # a scoped orchestrator's queue carries every kind the board routes to it; only the chatter (rests, handoffs,
+        # waits) is noise, never an ask-user, pause or complete it still has to act on
+        oid = multi_orch.spawn_scoped(["T03"], summary="one")["orch_id"]
+        with store.lock:
+            store.state["orchestrators"][oid]["pending_events"] = [
+                {"thread": "T03", "decision": kind, "line": f"T03 {kind}", "at": 1.0, "level": "soon"}
+                for kind in ("ask-user", "pause", "complete", "park")]
+        keys = super_agent._orch_noise_keys()
+        self.assertEqual({k for k in keys if k.startswith("ev:")}, set(), "delegated decisions are not chatter")
+        with store.lock:
+            chatter = {"thread": "T03", "decision": "rest", "line": "T03 rests", "at": 2.0, "level": "normal"}
+            store.state["orchestrators"][oid]["pending_events"].append(dict(chatter))
+            store.state["orchEvents"]["pending"].append(dict(chatter, mirrored=True))    # its mirror in ORCH's queue
+        self.assertEqual({k for k in super_agent._orch_noise_keys() if k.startswith("ev:")},
+                         {"ev:T03:rest:2.0:T03 rests"}, "the chatter counts, once with its mirror")
+
     def test_concurrent_ticks_run_one_at_a_time(self):
         import threading
         inside, overlap = [0], []
@@ -491,6 +508,12 @@ class TestSuperPrimaryChannel(unittest.TestCase):
             code, chat, _ = _post.request("/api/super/chat")
             self.assertEqual(code, 200)
             self.assertIs(chat["fullScreen"], enabled)
+            self.assertIs(store.board_store().read_state()["superAgent"]["fullScreen"], enabled, "kept in board.db")
+        for bad in ({}, {"enabled": 1}, {"enabled": None}):
+            self.assertEqual(_post(path, bad)[0], 400, bad)
+        # a worker's agent call is not the page: it can't flip the owner's layout
+        self.assertEqual(_post(path, {"enabled": True}, agent="T03", cookie=False)[0], 403)
+        self.assertIs(super_agent.get_chat()["fullScreen"], False)
 
     def test_chat_is_durable_and_hides_orchestrator_chatter(self):
         store.log_decision({"thread": "ORCH", "decision": "events", "source": "rule", "message": "Events (board, 10:00)"})
@@ -623,6 +646,19 @@ class TestSuperPrimaryChannel(unittest.TestCase):
         code, out = _post("/api/super/chat", {"text": "go active", "fork": b})
         self.assertEqual(out["intent"], "fork-plan")
         self.assertEqual(super_agent.get_mode(), "shadow", "a fork never changes the board")
+        # heavy work and a UI change whose sketch is picked would go to ORCH from the main channel: a fork only plans
+        store.procs["ORCH"] = object()                # ORCH is mid-run: anything routed would queue, nothing starts
+        try:
+            for text in ("implement a retry queue only in fork b", "restyle the Super header: go with option 2 in fork b"):
+                code, out = _post("/api/super/chat", {"text": text, "fork": b})
+                self.assertEqual(code, 200, out)
+                self.assertEqual(out["intent"], "fork-plan", text)
+                self.assertIn("(delegate)", out["reply"])
+        finally:
+            store.procs.pop("ORCH", None)
+        with store.lock:
+            self.assertFalse([m for m in store.state["messages"] if m.get("thread") == "ORCH"],
+                             "a fork never hands work to ORCH")
 
         main = super_agent.get_chat(limit=200)
         fork_a = super_agent.get_chat(limit=200, fork=a)
@@ -631,7 +667,7 @@ class TestSuperPrimaryChannel(unittest.TestCase):
         self.assertNotIn("only in fork a", " ".join(m["text"] for m in main["messages"]))
         self.assertNotIn("only in fork a", " ".join(m["text"] for m in fork_b["messages"]))
         self.assertEqual(len(fork_a["messages"]), 6)
-        self.assertEqual(len(fork_b["messages"]), 4)
+        self.assertEqual(len(fork_b["messages"]), 8)
         self.assertEqual({f["id"] for f in main["forks"]}, {a, b})
 
         code, _ = _post("/api/super/chat", {"text": "hi", "fork": "fk_missing"})

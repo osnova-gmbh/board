@@ -274,6 +274,17 @@ def started(pid: int) -> int | None:
     return None
 
 
+def boot_id() -> str:
+    """This machine's boot: a new value after every reboot (Linux), '' where the system can't say. A process id saved
+    under another boot can never be the same process, whatever its start time reads (clock ticks since boot)."""
+    if not sys.platform.startswith("linux"):
+        return ""
+    try:
+        return pathlib.Path("/proc/sys/kernel/random/boot_id").read_text(encoding="ascii").strip()
+    except OSError:
+        return ""
+
+
 def run_roots(state: dict[str, Any], procs: dict[str, Any]) -> dict[int, str]:
     """The process of every agent run that is going: pid -> thread id."""
     roots: dict[int, str] = {}

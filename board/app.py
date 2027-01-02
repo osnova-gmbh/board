@@ -261,7 +261,10 @@ def reconcile_startup_state(state: dict[str, Any], reattached: set[str]) -> None
                 thread["status"] = "need"
         msg.pop("live", None)
         if msg.get("answer"):
+            # the answer came in before the crash: stamp it, or start_when "answers" waits (answeredAt >= set) and
+            # the chain behind this thread would never start after the restart
             msg["state"] = "answered"
+            msg["answeredAt"] = msg.get("answeredAt") or store.now()
             continue
         msg["state"] = "stopped"
         if phase == "running" and msg.get("id") and isinstance(thread, dict) and thread.get("cwd"):

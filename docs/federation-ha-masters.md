@@ -1,16 +1,21 @@
 # Direct federation Master failover prototype
 
-Run two hybrid boards with the same logical board_id and response signing
-identity. Give each a unique candidate_id matching its outbound key_id.
+For outbound command failover, set either board to master mode. Each can
+keep its own board_id (for example board-1-1 and board-1-2). Use a distinct
+signing key per candidate, consistent across its peers. The lease uses
+that outbound key_id by default. An explicit candidate_id must match it.
 Nodes trust both candidate keys and both candidates trust the same nodes.
 Configure lease_db on every participant pointing at one durable SQLite
 file on a trusted volume supporting cross-process SQLite locks and synced
 clocks. Use one process per candidate. Never reset or copy the authority
 while the fleet is running.
 
-On a node configure the usual direct peer named master with its verification
-key and set federation.master_urls to a list of objects with id (candidate_id)
-and url (direct origin). Each request resolves the active URL before signing.
+For node reads routed to the active master, run both candidates as hybrid
+boards with the same logical board_id and response signing identity.
+Set federation.master_peer_id on the node to that configured direct peer
+(default master). Set federation.master_urls to a list of objects with
+id (candidate key_id) and url (direct origin). Each request resolves the
+active URL before signing and verifies the same logical peer identity.
 Nodes normally serve inbound pulls. Both candidates keep mirrors warm.
 
 Every second or faster each candidate attempts a zero-wait immediate

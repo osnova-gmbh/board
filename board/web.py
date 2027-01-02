@@ -3235,6 +3235,14 @@ class H(BaseHTTPRequestHandler):
                 code, result = self._command_result(body, thread_id, message_text, request_id, repository, admission)
             except threads.Draining as exc:      # the fleet tool drained this board: no new thread (docs/fleet.md)
                 code, result = 409, {"error": str(exc)}
+            except BaseException:
+                # An unhandled error must still release the reservation, or the sender's SENDER_LIMIT slot stays
+                # held for good and every later request from it is refused with 429 backend_overloaded.
+                try:
+                    repository.finish(admission, None)
+                except OSError:
+                    pass
+                raise
             repository.finish(admission, result if code == 200 else None)
         except OSError:
             return self._json(503, {"error": "capacity_unavailable"})
