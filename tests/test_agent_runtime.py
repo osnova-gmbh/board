@@ -20,12 +20,14 @@ def test_builtin_registry_publishes_to_existing_consumers(tmp_path):
         from dataclasses import replace
         from threading import Event
         from board import agents, engines, plugins, runsettings, store
-        from board.plugins_builtin.agent_runtime_plugin import AgentRuntimePlugin
 
         host = plugins.PluginRegistry()
         plugins.ensure_builtins_registered(host)
         plugins.ensure_builtins_registered(host)
+        assert not host.is_loaded("agent_runtime")
+        assert "board.plugins.builtin.agent_runtime_plugin" not in sys.modules
         plugin = host.get("agent_runtime")
+        from board.plugins_builtin.agent_runtime_plugin import AgentRuntimePlugin
         assert isinstance(plugin, AgentRuntimePlugin)
         assert host.is_enabled("agent_runtime") and plugin.manifest.tier == "core"
         assert plugin.registry is engines.REGISTRY

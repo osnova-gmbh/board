@@ -63,14 +63,42 @@ def module_imports(path: pathlib.Path) -> set[str]:
     return out
 
 
+# Packages that take a layer as one module: every file in them counts, and imports inside the package are its own.
+LAYERED_PACKAGES = ("plugins",)
+
+
 def modules() -> list[str]:
-    return sorted(p.stem for p in BOARD.glob("*.py") if p.stem != "__init__")
+    flat = {p.stem for p in BOARD.glob("*.py") if p.stem != "__init__"}
+    return sorted(flat | {name for name in LAYERED_PACKAGES if (BOARD / name / "__init__.py").is_file()})
+
+
+def package_imports(pkg: str) -> set[str]:
+    """The board modules any file of board/<pkg>/ (at any depth) imports at module level, outside the package itself."""
+    out: set[str] = set()
+    root = BOARD / pkg
+    for path in sorted(root.rglob("*.py")):
+        parts = [pkg, *path.relative_to(root).parent.parts]          # the package the file lives in, below board/
+        for node in ast.parse(path.read_text(encoding="utf-8")).body:
+            if not isinstance(node, ast.ImportFrom) or node.level == 0:
+                continue
+            base = parts[:len(parts) - (node.level - 1)]
+            if node.level - 1 > len(parts):
+                continue
+            targets = [[*base, *node.module.split(".")]] if node.module else [[*base, a.name] for a in node.names]
+            for t in targets:
+                if t and t[0] != pkg:
+                    out.add(t[0])
+    return out
+
+
+def imports_of(m: str) -> set[str]:
+    return package_imports(m) if m in LAYERED_PACKAGES and (BOARD / m).is_dir() else module_imports(BOARD / f"{m}.py")
 
 
 def upward() -> set[str]:
     found = set()
     for m in modules():
-        for imp in module_imports(BOARD / f"{m}.py"):
+        for imp in imports_of(m):
             if imp in LAYER_OF and m in LAYER_OF and RANK[LAYER_OF[imp]] > RANK[LAYER_OF[m]]:
                 found.add(f"{m} -> {imp}")
     return found
@@ -113,29 +141,57 @@ class Layers(unittest.TestCase):
                              f"board/engines/{name}.py must stay pure and import nothing from board outside board/engines/")
 
     def test_builtin_plugins_do_not_import_surface_layer(self):
-        pkg = BOARD / "plugins_builtin"
-        self.assertTrue(pkg.is_dir(), "missing board/plugins_builtin package")
-        for p in sorted(pkg.glob("*.py")):
-            for imp in module_imports_in_package(p):
-                if imp in LAYER_OF:
-                    self.assertLessEqual(
-                        RANK[LAYER_OF[imp]],
-                        RANK["orchestration"],
-                        f"board/plugins_builtin/{p.name} must not import surface module {imp}",
-                    )
+        pkg = BOARD / "plugins" / "builtin"
+        self.assertTrue(pkg.is_dir(), "missing board/plugins/builtin package")
+        for imp in package_imports("plugins"):
+            if imp in LAYER_OF:
+                self.assertLessEqual(RANK[LAYER_OF[imp]], RANK["orchestration"],
+                                     f"board/plugins/ must not import surface module {imp}")
+        shim = BOARD / "plugins_builtin"
+        self.assertTrue((shim / "__init__.py").is_file(), "keep the board/plugins_builtin compatibility shim")
+        for p in sorted(shim.glob("*.py")):
+            self.assertEqual(module_imports_in_package(p), set(), f"board/plugins_builtin/{p.name} is a shim only")
+
+    def test_plugins_package_is_registered_and_lazy(self):
+        pkg = BOARD / "plugins"
+        expected = {"__init__", "cli", "cogit", "event_bus", "host", "registry", "routes"}
+        self.assertEqual({p.stem for p in pkg.glob("*.py")}, expected, "register new board/plugins modules here")
+        self.assertEqual({p.stem for p in (pkg / "builtin").glob("*.py")},
+                         {"__init__", "agent_runtime_plugin", "fleet", "fleet_plugin", "manifests", "morning_report", "storage_manager"})
+        # The package root imports nothing at runtime: every host name resolves on first use.
+        self.assertEqual(module_imports(pkg / "__init__.py"), set())
+        for light in ("event_bus", "routes"):
+            self.assertEqual(module_imports_in_package(pkg / f"{light}.py"), set(),
+                             f"board/plugins/{light}.py imports no board module at module level (cheap to import)")
+
+    def test_package_imports_resolve_relative_levels(self):
+        with tempfile.TemporaryDirectory(prefix="board-layer-test-") as tmp:
+            folder = pathlib.Path(tmp)
+            (folder / "plugins" / "builtin").mkdir(parents=True)
+            (folder / "plugins" / "__init__.py").write_text("", encoding="utf-8")
+            (folder / "plugins" / "host.py").write_text("from .. import store, config\nfrom . import registry\n",
+                                                          encoding="utf-8")
+            (folder / "plugins" / "builtin" / "x.py").write_text("from ... import web\nfrom ..host import A\n",
+                                                                   encoding="utf-8")
+            with mock.patch(__name__ + ".BOARD", folder):
+                self.assertEqual(package_imports("plugins"), {"store", "config", "web"})
 
     def test_fleet_subsystem_loads_only_through_its_plugin(self):
-        """Federation and fleet provisioning are one lazy plugin (board/plugins_builtin/fleet_plugin.py): no module
+        """Federation and fleet provisioning are one lazy plugin (board/plugins/builtin/fleet_plugin.py): no module
         outside them imports one at module level, and the plugin itself imports none of them at any level."""
         fleet = set(FLEET_MODULES)
         for m in modules():
             if m in fleet:
                 continue
-            self.assertEqual(module_imports(BOARD / f"{m}.py") & fleet, set(),
+            self.assertEqual(imports_of(m) & fleet, set(),
                              f"{m} imports the fleet at module level: reach it through fleet_plugin, inside a function")
-        plugin = BOARD / "plugins_builtin" / "fleet_plugin.py"
-        self.assertEqual(any_board_imports_in_package(plugin) & fleet, set())
-        self.assertEqual(module_imports_in_package(plugin), {"config", "plugins"})
+        for name in ("fleet_plugin.py", "fleet.py"):
+            plugin = BOARD / "plugins" / "builtin" / name
+            self.assertEqual(any_board_imports_in_package(plugin) & fleet, set(), name)
+        # The light helpers import only config from the board (level 3 from board/plugins/builtin/): never the host.
+        helpers = ast.parse((BOARD / "plugins" / "builtin" / "fleet_plugin.py").read_text(encoding="utf-8")).body
+        self.assertEqual({(n.level, n.module, tuple(a.name for a in n.names)) for n in helpers
+                          if isinstance(n, ast.ImportFrom) and n.level}, {(3, None, ("config",))})
         for p in sorted((BOARD / "experiments").glob("*.py")):
             self.assertEqual(any_board_imports_in_package(p) & (fleet | {"plugins_builtin"}), set(), p.name)
 

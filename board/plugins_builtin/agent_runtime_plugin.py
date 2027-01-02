@@ -1,17 +1,7 @@
-"""The core runtime is usable before plugin discovery and while optional plugins are stopped."""
-from typing import Any
+"""Compatibility shim: moved to :mod:`board.plugins.builtin.agent_runtime_plugin` (same module object, aliased in ``sys.modules``)."""
+from __future__ import annotations
 
-from ..engines import REGISTRY
-from ..plugins import BasePlugin, PluginContext, PluginManifest
+import importlib
+import sys
 
-
-class AgentRuntimePlugin(BasePlugin):
-    manifest = PluginManifest(
-        id="agent_runtime", name="Agent runtime", version="1.0.0",
-        description="Local agent drivers and their runtime capabilities",
-        default_enabled=True, capabilities=("agent_runtime",), tier="core", source="builtin",
-    )
-    registry = REGISTRY
-
-    def status(self, ctx: PluginContext) -> dict[str, Any]:
-        return {"ok": True, "engines": list(self.registry.names(work=True))}
+sys.modules[__name__] = importlib.import_module("board.plugins.builtin.agent_runtime_plugin")
