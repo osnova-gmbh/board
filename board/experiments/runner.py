@@ -256,6 +256,7 @@ def run_paired_tasks(
     *,
     executor: TaskExecutor,
     probe: ProbeFn,
+    probe_spend_usd: Callable[[], float] | None = None,
     ledger_path: pathlib.Path,
     evidence_dir: pathlib.Path,
     exp_dir: pathlib.Path | None = None,
@@ -275,7 +276,7 @@ def run_paired_tasks(
         return res
 
     arm_names = list(spec.arms.keys())
-    control_arm, variant_arm = arm_names[0], arm_names[1]
+    control_arm = arm_names[0]
     caps = BudgetCaps.from_dict(spec.budget)
     abort = PreflightAbortController(spec.id, evidence_dir)
     t0 = time.monotonic()
@@ -288,12 +289,14 @@ def run_paired_tasks(
     if arm_generations:
         for name, fp in arm_generations.items():
             gen_ids[name] = str(fp.get("gen") or "")
-        if not spec.id.startswith("AA-") and len(spec.arms) >= 2:
-            ignore = {"settings_hash", "knobs"} if spec.factor.get("setting") else set()
-            ignore |= {"knobs"} if spec.factor.get("env") else set()
-            drifted = generations.compare_parts(arm_generations[control_arm], arm_generations[variant_arm], ignore=ignore)
-        elif spec.id.startswith("AA-"):
-            drifted = generations.compare_parts(arm_generations[control_arm], arm_generations[variant_arm])
+        ignore: set[str] = set()
+        if not spec.id.startswith("AA-"):
+            if spec.factor.get("setting"):
+                ignore.update({"settings_hash", "knobs"})
+            if spec.factor.get("env"):
+                ignore.add("knobs")
+        for variant_arm in arm_names[1:]:
+            drifted.extend(generations.compare_parts(arm_generations[control_arm], arm_generations[variant_arm], ignore=ignore))
 
     spent_usd = 0.0
     lost_runs = 0
@@ -398,6 +401,8 @@ def run_paired_tasks(
             else expectation_for_arm(spec.arms[arm_name])
         )
         receipt = probe(arm_name, spec.arms[arm_name], expect)
+        if probe_spend_usd:
+            spent_usd = probe_spend_usd()
         if not abort.record_receipt(arm_name, "canary", receipt):
             res = ResultRecord(
                 id=spec.id,
@@ -486,46 +491,13 @@ def run_paired_tasks(
             reason=stop_reason,
         )
     else:
-        c_wins = v_wins = ties = 0
-        c_cost = v_cost = 0.0
-        for pair in outcomes.values():
-            if control_arm not in pair or variant_arm not in pair:
-                continue
-            cr, vr = pair[control_arm], pair[variant_arm]
-            c_ok, v_ok = bool(cr.get("passed")), bool(vr.get("passed"))
-            c_cost += float(cr.get("cost_usd") or 0.0)
-            v_cost += float(vr.get("cost_usd") or 0.0)
-            if c_ok and not v_ok:
-                c_wins += 1
-            elif v_ok and not c_ok:
-                v_wins += 1
-            else:
-                ties += 1
-        verdict, nums = evaluate_paired_rule(
-            spec.rule,
-            control_wins=c_wins,
-            variant_wins=v_wins,
-            ties=ties,
-            control_cost=c_cost,
-            variant_cost=v_cost,
-            min_pairs=expected_pairs,
-        )
+        verdict, nums = _score_arms(spec, outcomes, expected_pairs)
         nums["tasks_started"] = total_runs
         nums["expected_pairs"] = expected_pairs
         if arm_data_dirs and (
             spec.factor.get("setting") == "compaction" or any("compaction" in cfg for cfg in spec.arms.values())
         ):
             nums["compaction"] = collect_compaction_summary(arm_data_dirs)
-        if spec.id.startswith("AA-"):
-            # A/A sanity pass: requires at least one completed pair, no early stop, and no large gap.
-            pairs = c_wins + v_wins + ties
-            if (stop_verdict == "stopped" and pairs < expected_pairs) or pairs == 0:
-                verdict = "inconclusive"
-            else:
-                verdict = "confirmed" if abs(c_wins - v_wins) <= max(2, int(0.4 * pairs)) else "invalid"
-        elif stop_verdict == "stopped" and (c_wins + v_wins + ties) < expected_pairs:
-            # Stopped before the planned sample was scored: whatever the partial numbers say, it is not a verdict.
-            verdict = "inconclusive"
         res = ResultRecord(
             id=spec.id,
             verdict=verdict,
@@ -547,15 +519,66 @@ def run_paired_tasks(
     return res
 
 
-def _pick_ablation_arms(arm_names: list[str], summaries: dict[str, dict[str, Any]]) -> tuple[str, str]:
-    """(winner, baseline) for a bundle: the higher pass rate wins, then the lower cost; a tie goes to the variant."""
-    control, variant = arm_names[0], arm_names[1]
-    c, v = summaries.get(control, {}), summaries.get(variant, {})
-    if (c.get("pass_rate", 0.0), -float(c.get("total_cost_usd") or 0.0)) > (
-        v.get("pass_rate", 0.0), -float(v.get("total_cost_usd") or 0.0)
-    ):
-        return control, variant
-    return variant, control
+def _score_arms(
+    spec: ExperimentSpec, outcomes: dict[str, dict[str, dict[str, Any]]], expected: int
+) -> tuple[str, dict[str, Any]]:
+    """Keep the first contrast primary. Report additional comparisons as exploratory."""
+    control, *variants = spec.arms
+    comparisons: dict[str, dict[str, Any]] = {}
+    complete = expected > 0 and len(outcomes) == expected
+    for variant in variants:
+        c_wins = v_wins = ties = 0
+        c_cost = v_cost = 0.0
+        for pair in outcomes.values():
+            if control not in pair or variant not in pair:
+                continue
+            cr, vr = pair[control], pair[variant]
+            if cr.get("lost") or vr.get("lost"):
+                continue
+            c_cost += float(cr.get("cost_usd") or 0.0)
+            v_cost += float(vr.get("cost_usd") or 0.0)
+            if bool(cr.get("passed")) == bool(vr.get("passed")):
+                ties += 1
+            elif cr.get("passed"):
+                c_wins += 1
+            else:
+                v_wins += 1
+        verdict, stats = evaluate_paired_rule(
+            spec.rule, control_wins=c_wins, variant_wins=v_wins, ties=ties,
+            control_cost=c_cost, variant_cost=v_cost, min_pairs=expected,
+        )
+        if stats["pairs"] != expected or not expected:
+            complete = False
+            verdict = "inconclusive"
+        elif spec.id.startswith("AA-"):
+            verdict = "confirmed" if abs(c_wins - v_wins) <= max(2, int(0.4 * expected)) else "invalid"
+        comparisons[variant] = {**stats, "verdict": verdict}
+
+    nums = comparisons[variants[0]].copy()
+    primary = nums.pop("verdict")
+    if len(variants) > 1:
+        nums.update(control=control, primary_variant=variants[0], comparisons=comparisons)
+    if not complete:
+        return "inconclusive", nums
+    if spec.id.startswith("AA-"):
+        return ("invalid" if any(c["verdict"] == "invalid" for c in comparisons.values()) else "confirmed"), nums
+    if spec.design == "bundle":
+        # Rank in declaration order, preferring a variant to control on an exact tie.
+        def rank(name: str) -> tuple[int, float, bool]:
+            rows = [pair[name] for pair in outcomes.values()]
+            return (sum(bool(r.get("passed")) for r in rows),
+                    -math.fsum(float(r.get("cost_usd") or 0) for r in rows), name != control)
+
+        winner = max(spec.arms, key=rank)
+        baseline = control if winner != control else max(variants, key=rank)
+        try:
+            nums["ablation_manifest"] = {
+                "winner": winner, "baseline": baseline,
+                "specs": generate_ablation_specs(spec, winner_arm=winner, baseline_arm=baseline),
+            }
+        except SpecError as exc:
+            nums["ablation_manifest"] = {"winner": winner, "baseline": baseline, "specs": [], "error": str(exc)}
+    return str(primary), nums
 
 
 def run_dag_experiment(
@@ -674,36 +697,16 @@ def run_dag_experiment(
     if stop_verdict == "invalid":
         return finish(ResultRecord(id=spec.id, verdict="invalid", numbers=nums, generations={}, spent=spent(),
                                    invalid_runs=lost_runs, reason=stop_reason), "invalid")
-    control, variant = arm_names[0], arm_names[1]
-    c_rows = {str(r.get("task_id")): r for r in arm_results.get(control, [])}
-    v_rows = {str(r.get("task_id")): r for r in arm_results.get(variant, [])}
-    c_wins = v_wins = ties = 0
-    c_cost = v_cost = 0.0
-    for tid in sorted(set(c_rows) & set(v_rows)):
-        cr, vr = c_rows[tid], v_rows[tid]
-        c_cost += float(cr.get("cost_usd") or 0.0)
-        v_cost += float(vr.get("cost_usd") or 0.0)
-        c_ok, v_ok = bool(cr.get("passed")), bool(vr.get("passed"))
-        if c_ok and not v_ok:
-            c_wins += 1
-        elif v_ok and not c_ok:
-            v_wins += 1
-        else:
-            ties += 1
-    verdict, paired = evaluate_paired_rule(spec.rule, control_wins=c_wins, variant_wins=v_wins, ties=ties,
-                                           control_cost=c_cost, variant_cost=v_cost, min_pairs=len(tasks))
+    outcomes: dict[str, dict[str, dict[str, Any]]] = {str(task["id"]): {} for task in tasks}
+    for arm, rows in arm_results.items():
+        for row in rows:
+            tid = str(row.get("task_id"))
+            if tid not in outcomes or arm in outcomes[tid]:
+                return finish(ResultRecord(id=spec.id, verdict="invalid", numbers=nums, generations={}, spent=spent(),
+                                           reason="unknown or duplicate task receipt"), "invalid")
+            outcomes[tid][arm] = row
+    verdict, paired = _score_arms(spec, outcomes, len(tasks))
     nums.update(paired)
-    if stop_verdict == "stopped" and (c_wins + v_wins + ties) < len(tasks):
-        verdict = "inconclusive"
-    if spec.design == "bundle" and control in summaries and variant in summaries:
-        winner, baseline = _pick_ablation_arms(arm_names, summaries)
-        try:
-            nums["ablation_manifest"] = {
-                "winner": winner, "baseline": baseline,
-                "specs": generate_ablation_specs(spec, winner_arm=winner, baseline_arm=baseline),
-            }
-        except SpecError as exc:
-            nums["ablation_manifest"] = {"winner": winner, "baseline": baseline, "specs": [], "error": str(exc)}
     res = ResultRecord(id=spec.id, verdict=verdict, numbers=nums, generations={}, spent=spent(),
                        invalid_runs=lost_runs, reason=stop_reason)
     return finish(res, "stopped" if stop_verdict == "stopped" else "decided")

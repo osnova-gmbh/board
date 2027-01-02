@@ -116,6 +116,38 @@ class BundleSpecTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             generate_ablation_specs(spec, winner_arm="big", id_prefix="a1")
 
+    def test_third_arm_wins_complete_bundle_only(self) -> None:
+        raw = bundle_raw(budget={**BUDGET, "boards": 3})
+        raw["arms"]["third"] = {**raw["arms"]["big"], "model": "fixture-third"}
+        spec = spec_from_dict(raw)
+        tasks = [{"id": str(i)} for i in range(6)]
+
+        class ArithmeticAdapter:
+            def build_arm_dag(self, spec, name, cfg, tasks):
+                return {"arm": name}
+
+            def dispatch_arm(self, dag, *, dry_run):
+                return dag
+
+            def collect_arm_results(self, receipt, *, timeout_s):
+                return [{"task_id": task["id"], "passed": receipt["arm"] == "third"}
+                        for task in receipt["tasks"] if task["id"] != missing or receipt["arm"] != "third"]
+
+        for missing in ("", "5"):
+            result = run_dag_experiment(spec, tasks, adapter=ArithmeticAdapter(), ledger_path=TMP / "three.jsonl")
+            self.assertEqual(result.verdict, "inconclusive", result.reason)
+            stats = result.numbers["comparisons"]["third"]
+            if missing:
+                self.assertEqual(stats["pairs"], 5)
+                self.assertNotIn("ablation_manifest", result.numbers)
+                continue
+            self.assertEqual(stats["verdict"], "confirmed")
+            manifest = result.numbers["ablation_manifest"]
+            self.assertEqual((manifest["winner"], manifest["baseline"]), ("third", "small"))
+            self.assertEqual([s["ablates"] for s in manifest["specs"]], ["model", "effort"])
+            for followup in manifest["specs"]:
+                self.assertEqual(validate_spec(spec_from_dict(followup), blocked_names=[]), [])
+
     def test_arm_summary_numbers(self) -> None:
         rows = [
             {"passed": True, "turns": 2, "decisions": 1, "latency_s": 10.0, "cost_usd": 0.5, "tokens": 100},
