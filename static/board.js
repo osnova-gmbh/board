@@ -2955,7 +2955,9 @@
     document.body.classList.toggle("full-super",on);
     $("full-super").setAttribute("aria-pressed",String(on));
     try{ localStorage.setItem("board.fullSuper",String(on)); }catch{}
-    if(on) $("super-msg").focus();
+    // Super's box is hidden while the screens show; the text box then sits in the panel instead. focus whichever is
+    // on screen, so the keyboard never lands on <body> when Full-Screen opens
+    if(on){ const box=[$("super-msg"),$("msg")].find(el=>el&&!el.disabled&&el.getClientRects().length); if(box) box.focus(); }
   }
   try{ if(localStorage.getItem("board.fullSuper")==="true") setFullSuper(true,false); }catch{}
   document.addEventListener("click",e=>{

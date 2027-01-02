@@ -161,6 +161,10 @@ def _walk(browser, url: str, width: int, height: int, errors: list[str]) -> None
     tabs = page.locator("#rchat-tabs [data-rchat-tab]")
     expect(tabs).to_have_count(2)
     expect(page.locator('#rchat-tabs [data-rchat-tab="T42"]')).to_have_attribute("aria-selected", "true")
+    # WCAG 2.5.8: every tab and its close key is at least 24x24 CSS px, the close key most of all (it sits next to the tab)
+    for key in page.locator("#rchat-tabs button").all():
+        box_ = key.bounding_box()
+        assert box_ and box_["width"] >= 24 and box_["height"] >= 24, (key.get_attribute("aria-label") or key.inner_text(), box_)
     expect(head).to_be_visible()
     expect(box).to_have_attribute("placeholder", "write to Super")
     assert page.locator("#msg").get_attribute("placeholder") != "write to Super"
@@ -199,6 +203,24 @@ def _walk(browser, url: str, width: int, height: int, errors: list[str]) -> None
         page.keyboard.press("Alt+Shift+f")
     assert restored.value.ok
     expect(page.locator("#full-super")).to_have_attribute("aria-pressed", "false")
+    # Full-Screen from the screens view: Super's box is hidden there, so the keyboard lands on the visible text box,
+    # never on <body>; leaving Full-Screen keeps the board's screens
+    expect(page.locator("#super-msg")).to_be_focused()
+    page.locator("#panel-view").click()
+    expect(page.locator("#super-pane")).to_be_hidden()
+    with page.expect_response("**/api/super/full-screen") as entered:
+        page.keyboard.press("Alt+Shift+f")
+    assert entered.value.ok
+    expect(page.locator("#full-super")).to_have_attribute("aria-pressed", "true")
+    expect(page.locator("#msg")).to_be_focused()
+    expect(page.locator("#msg")).to_be_visible()
+    _no_overflow(page, width)
+    page.screenshot(path=SHOTS / f"full-screens-{width}.png", animations="disabled")
+    with page.expect_response("**/api/super/full-screen") as left_full:
+        page.keyboard.press("Alt+Shift+f")
+    assert left_full.value.ok
+    expect(page.locator("#full-super")).to_have_attribute("aria-pressed", "false")
+    expect(page.locator("#scr-feed")).to_be_visible()
     context.close()
 
 

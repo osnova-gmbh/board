@@ -1329,7 +1329,8 @@ body:not([data-main-view="boards"]) :is(.boards-tabs,#boards-view,#new-board){di
 .rchat-tab{flex:none;display:inline-flex;align-items:center;border:1px solid var(--line);border-radius:999px;background:var(--field)}
 .rchat-tab.on{border-color:var(--green);background:var(--wash)}
 .rchat-tab button{border:0;background:none;color:var(--ink);font:500 11px var(--mono);padding:4px 4px 4px 10px;cursor:pointer;text-transform:none}
-.rchat-tab button.rchat-x{padding:4px 9px 4px 4px;color:var(--muted)}
+.rchat-tab button{min-height:24px}
+.rchat-tab button.rchat-x{padding:4px 9px 4px 4px;min-width:24px;color:var(--muted)}
 .rchat-tab button.rchat-x:hover{color:var(--ink)}
 .rchat-keys{flex:none;display:flex;gap:6px}
 .rchat-keys .key{width:36px;height:36px}
