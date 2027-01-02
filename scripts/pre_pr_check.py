@@ -2174,6 +2174,11 @@ def _pytest_command(include_playwright: bool = False, parallel: bool = False) ->
 
 
 def playwright_chromium_available() -> bool:
+    # The browser tests launch BOARD_CHROMIUM when it is set (a Chromium installed apart from Playwright's own
+    # download); the gate must accept the same browser the tests will run, or it refuses a suite that would pass.
+    pinned = os.environ.get("BOARD_CHROMIUM", "").strip()
+    if pinned:
+        return os.path.isfile(pinned) and os.access(pinned, os.X_OK)
     probe_code = (
         "import pathlib; from playwright.sync_api import sync_playwright; "
         "p = sync_playwright().start(); "
