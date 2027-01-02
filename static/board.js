@@ -1902,7 +1902,7 @@
         +(p.lastError?`<p class="plugin-err">${esc(p.lastError)}</p>`:"")
         +`</div>`;
     }).join("") : `<p class="who-note">${pluginsState.busy?"Loading plugins…":pluginsState.err?"":"No plugins registered."}</p>`;
-    box.innerHTML=`<article class="settings-card"><div class="handover-head"><h3>Installed plugins</h3><a href="#plugin/routes">Routes</a><div class="handover-acts"><span class="panel-drawer-pill">${esc(sum.total||0)} total · ${esc(sum.enabled||0)} enabled · ${esc(sum.running||0)} running</span><button type="button" class="button" id="plugins-reload" data-plugin-reload${pluginsState.busy?" disabled":""}>Reload plugins</button></div></div>`
+    box.innerHTML=`<article class="settings-card"><div class="handover-head"><h3>Installed plugins</h3><div class="handover-acts"><button type="button" class="button" data-open-routes>Routes</button><span class="panel-drawer-pill">${esc(sum.total||0)} total · ${esc(sum.enabled||0)} enabled · ${esc(sum.running||0)} running</span><button type="button" class="button" id="plugins-reload" data-plugin-reload${pluginsState.busy?" disabled":""}>Reload plugins</button></div></div>`
       +(pluginsState.err?`<p class="plugin-err" role="alert">${esc(pluginsState.err)}</p>`:"")
       +(pluginsState.status?`<p class="who-note" id="plugins-status" role="status">${esc(pluginsState.status)}</p>`:`<p class="who-note" id="plugins-status" role="status">Toggle built-in or discovered plugins. External plugins stay disabled until enabled here.</p>`)
       +`<div class="plugin-list">${rows}</div></article>`
@@ -2058,6 +2058,7 @@
   document.addEventListener("click",e=>{
     if(e.target.closest("[data-handover-refresh]")){ loadHandover(false); return; }
     if(e.target.closest("[data-handover-check]")){ loadHandover(true); return; }
+    if(e.target.closest("[data-open-routes]")){ location.hash="#plugin/routes"; return; }
     if(e.target.closest("[data-plugin-reload]")){ reloadPlugins(); return; }
   });
   document.addEventListener("change",e=>{
@@ -2665,6 +2666,10 @@
         return response.json();
       });
       if(request!==revision || !canvas.open) return;
+      if(action?.action==="create" && data.createdId){
+        location.hash = "#plugin/routes/"+encodeURIComponent(data.createdId);
+        return;
+      }
       const routes = data.routes;
       const next = JSON.stringify([id,routes]);
       if(refresh && (dirty || snapshot===next || pane.contains(document.activeElement))) return;
