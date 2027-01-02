@@ -55,6 +55,27 @@ class StartupImportsNothing(unittest.TestCase):
         self.assertEqual(sorted(set(mods) & targets), [])
         self.assertEqual([m for m in mods if m.startswith("board.plugins.builtin.")], [])
 
+    def test_default_registration_and_rejected_settings_keep_all_targets_cold(self) -> None:
+        result = _fresh_python("""
+import json, sys, server
+from board import plugins
+from board.plugins.builtin.manifests import BUILTIN_SPECS
+ids = plugins.ensure_builtins_registered()
+for pid in BUILTIN_SPECS:
+    assert pid in ids
+    assert plugins.REGISTRY.registered_manifest(pid) is BUILTIN_SPECS[pid][0]
+    try:
+        plugins.configure_plugin(pid, {"enabled": False})
+    except ValueError:
+        pass
+    else:
+        raise AssertionError(pid)
+targets = {"board.plugins." + target.split(":")[0] for _, target in BUILTIN_SPECS.values()}
+print(json.dumps({"imports": sorted(targets.intersection(sys.modules)),
+                  "loaded": [pid for pid in BUILTIN_SPECS if plugins.REGISTRY.is_loaded(pid)]}))
+""", self.data)
+        self.assertEqual(result, {"imports": [], "loaded": []})
+
     def test_viewing_storage_does_not_load_stats_or_reports(self) -> None:
         res = _fresh_python(
             "import json, sys\n"
