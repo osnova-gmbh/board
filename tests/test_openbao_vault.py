@@ -263,7 +263,7 @@ def test_keyhole_resolves_openbao_and_caches(bao):
     env = {"BAO_ADDR": bao.addr, "BAO_TOKEN": TOKEN}
     r = keyhole.SecretResolver(environ=env)
     assert r.resolve("openbao://kv/apps/upstream#value").reveal() == SECRET
-    r.resolve("openbao://kv/apps/upstream#value")
+    assert r.resolve("openbao://kv/apps/upstream#value").reveal() == SECRET
     assert len([s for s in bao.seen if s[0] == "GET"]) == 1
 
 
@@ -277,15 +277,34 @@ def test_keyhole_openbao_fails_closed_without_config_and_on_error(bao):
     assert SECRET not in str(e.value) and TOKEN not in str(e.value)
 
 
+def test_keyhole_selects_openbao_fields_and_redacts_resolved_values(bao):
+    bao.data["apps/upstream"]["other"] = "synthetic-secondary-value"
+    resolver = keyhole.SecretResolver(environ={"BAO_ADDR": bao.addr, "BAO_TOKEN": TOKEN})
+    for suffix, expected in (("", SECRET), ("#other", "synthetic-secondary-value"), ("#value", SECRET)):
+        resolved = resolver.resolve(f"openbao://kv/apps/upstream{suffix}")
+        assert resolved.reveal() == expected
+        assert str(resolved) == fs.REDACTED
+        redactor = keyhole.SecretRedactor(resolved)
+        assert redactor.scrub_bytes(f"before {expected} after".encode()) == (b"before <secret> after", 1)
+    assert {path for method, path, _ in bao.seen if method == "GET"} == {"/v1/kv/data/apps/upstream"}
+
+
 def test_keyhole_akv_is_still_the_default_for_akv_refs():
     got = []
 
     class V:
-        name = "v"
+        def __init__(self, name):
+            self.name = name
 
         def get(self, n):
-            got.append(n)
-            return fs.Secret("x")
+            got.append((self.name, n))
+            return fs.Secret(f"synthetic-{self.name}")
 
-    r = keyhole.SecretResolver(vault_factory=lambda v: V(), openbao_factory=lambda m: pytest.fail("no"))
-    assert r.resolve("akv://my-vault/my-secret").reveal() == "x" and got == ["my-secret"]
+    r = keyhole.SecretResolver(vault_factory=V, openbao_factory=lambda m: pytest.fail("unexpected mount"))
+    for vault in ("first-vault", "second-vault"):
+        resolved = r.resolve(f"akv://{vault}/my-secret")
+        assert resolved.reveal() == f"synthetic-{vault}"
+        assert str(resolved) == fs.REDACTED
+        redactor = keyhole.SecretRedactor(resolved)
+        assert redactor.scrub_text(f"value=synthetic-{vault}") == ("value=<secret>", 1)
+    assert got == [("first-vault", "my-secret"), ("second-vault", "my-secret")]
