@@ -3013,34 +3013,55 @@
   // Messages written while Super is still answering queue up here and go out one by one, in the order typed:
   // the box clears at once, so the user keeps typing short follow-ups without waiting or losing any.
   const superQueue=[];
+  let pendingSuper="", superSentTimer;
+  function delivery(label,body=""){
+    clearTimeout(superSentTimer);
+    const note=$("super-delivery");
+    note.hidden=!label;
+    note.textContent=label+(body?"\n"+body:"");
+    note.scrollTop=0;
+  }
+  function showDelivery(){
+    const count=superQueue.length;
+    const waiting=superQueue.map(text=>"Queued: "+text);
+    delivery("Sending"+(count?" · "+count+" queued":""),[pendingSuper,...waiting].join("\n"));
+  }
   async function sendSuper(text,fromBox){
     text=(text||"").trim();
-    if(!text){ status("type a message for Super first",true); return; }
+    if(!text){ if(!superSending) delivery("Type a message for Super first."); return; }
     const box=$("super-msg"), orb=$("super-orb");
     if(fromBox&&box&&box.value.trim()===text){ box.value=""; delete drafts.SUPER; saveDrafts(); }
-    if(superSending){ superQueue.push(text); status("queued ("+superQueue.length+"): Super answers in order."); return; }
+    if(superSending){ superQueue.push(text); showDelivery(); return; }
+    const dot=orb.querySelector(".orb-dot");
+    if(dot) dot.textContent="";
     superSending=true;
     orb.dataset.mode="stop";
     orb.title="Stop waiting and clear queued messages. Actions already accepted by Super can still finish.";
     orb.setAttribute("aria-label",orb.title);
     try{
       for(let next=text; next!==undefined; next=superQueue.shift()){
-        orb.dataset.state="sending"; status("sending to Super…"+(superQueue.length?" ("+superQueue.length+" queued)":""));
+        pendingSuper=next;
+        showDelivery();
+        orb.dataset.state="sending";
         try{
           superRequest=new AbortController();
           const j=await post("/api/super/chat",{text:next},20000,superRequest);
           if(j&&j.chat){ superChat=j.chat; superChatAt=Date.now(); if(j.chat.mode==="shadow"||j.chat.mode==="active"){ superMode=j.chat.mode; updateSuperPill(); } }
           renderSuperChannel(true);
-        }catch(e){ status(e.message||String(e),true); superQueue.length=0; orb.dataset.state="idle"; return; }
+        }catch(e){
+          const stopped=superRequest.signal.reason==="stopped";
+          superQueue.length=0;
+          delivery(stopped ? "Stopped waiting. Super may still finish. Queue cleared." : e.message||String(e), next);
+          orb.dataset.state="idle"; return; }
       }
-      const dot=orb.querySelector(".orb-dot"); orb.dataset.state="sent"; if(dot) dot.textContent="✓"; status("Super answered.");
-      setTimeout(()=>{ orb.dataset.state="idle"; if(dot) dot.textContent=""; },1500);
+      orb.dataset.state="sent"; if(dot) dot.textContent="✓"; delivery("Super answered.");
+      superSentTimer=setTimeout(()=>{ delivery(""); orb.dataset.state="idle"; if(dot) dot.textContent=""; },1500);
     }
     finally{
       orb.dataset.mode="play";
       orb.title="Send to Super";
       orb.setAttribute("aria-label",orb.title);
-      superSending=false; renderSuperChannel(true); }
+      pendingSuper=""; superSending=false; renderSuperChannel(true); }
   }
   document.addEventListener("keydown",e=>{ if(e.target&&e.target.id==="super-msg"&&e.key==="Enter"&&!e.shiftKey&&!e.isComposing){ e.preventDefault(); sendSuper(e.target.value,true); } });
   document.addEventListener("click",e=>{ if(!e.target.closest("#super-orb")) return;
