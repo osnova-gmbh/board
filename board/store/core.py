@@ -1,5 +1,9 @@
 """The shared state: SQLite loaded once at import (with its start-up clean-ups), the lock around it, saving it
 and pushing it to the page (server-sent events), and the decisions log. Every module changes store.state in place."""
+# This file is the body of the board.store module itself (board/store/__init__.py runs it in that module's namespace on
+# first use): `from board import store; store.state`. Imported under a name of its own it would be a second state.
+if __name__ != __package__:
+    raise ImportError(f"board/store/core.py is the body of {__package__}: import {__package__}, not {__name__}")
 import atexit
 import copy
 import calendar
@@ -19,12 +23,13 @@ import time
 import uuid
 from itertools import compress, islice
 from typing import Any
-from . import config, orders, payload as page_payload, peers, quiet, senders
-from .engines import CODEX, engine_of
+from .. import config, payload as page_payload, peers, quiet
+from . import backend, orders, senders
+from ..engines import CODEX, engine_of
 from .db import (BoardStore, FinishedMessageConflict, MESSAGE_VIEW_FIELDS, SnapshotRows, SqliteBoardStore,
                  canonical, message_content, message_finished, verify_parity)
 
-lock = threading.RLock()
+lock: threading.RLock = threading.RLock()
 listeners: list[queue.Queue[str]] = page_payload.feed.listeners   # the open pages' queues (board/payload.py)
 procs: dict[str, Any] = {}   # thread id -> Popen
 
@@ -81,7 +86,7 @@ def _recover(got):
     for message in got["messages"]:
         if not message.get("principal"):
             message["principal"] = senders.legacy(message)
-    from . import stops
+    from .. import stops
     stops.normalize_state(got, now_iso=now())
     return got
 
@@ -177,6 +182,8 @@ def ensure_decision_threads(repo: BoardStore) -> bool:
 
 def board_store() -> BoardStore:
     """Select the persistence backend once; callers depend only on BoardStore."""
+    if (os.environ.get(backend.BACKEND_ENV) or backend.SQLITE).strip().lower() != backend.SQLITE:
+        return backend.select_backend().board_store()      # the one setting that moves the board off SQLite (backend.py)
     db_path = config.STATE_FILE.with_name("board.db")
     sig = _db_file_sig(db_path)
     if sig is not None:
@@ -214,7 +221,7 @@ def preserve_finished(msg, *, carry_authority=False):
             previous["retried"] = msg["id"]  # old failures must not offer a second automatic retry
         state["messages"].insert(index, previous)
         if carry_authority:
-            from . import grants
+            from .. import grants
             grants.continue_message(state["threads"][msg["thread"]], previous["id"], msg["id"])
 
 
@@ -261,7 +268,7 @@ def load() -> dict[str, Any]:
     """Load persisted state from board.db, falling back to legacy state.json/state.pending.json only before migration."""
     repository = board_store()
     if isinstance(repository, SqliteBoardStore):
-        from . import cloudturns
+        from .. import cloudturns
         cloudturns.migrate_legacy(repository.path.parent)
         repository.backfill_principals()
     saved = repository.read_state()
@@ -296,7 +303,7 @@ state = {"threads": {}, "messages": [], "permissions": []} if CANARY else load()
 
 def _attach_identities() -> None:
     """Enrich the running Board once. Keep load() lossless for raw snapshots and exports."""
-    from . import thread_ids
+    from . import ids as thread_ids
     repo = board_store()
     ids = repo.thread_ids() if isinstance(repo, SqliteBoardStore) else {}
     for code, t in state["threads"].items():
@@ -402,13 +409,13 @@ CUT_OFF_ANSWER = "the run ended while the board was down."
 
 
 def _find_pidless_run(tid: str, known: set[int]) -> tuple[int, str, str] | None:
-    from . import adopt
+    from .. import adopt
     return adopt.find_run(tid, skip=known)
 
 
 def _watchdog_sync_at_start():
     """BOARD_SPLIT_DAEMONS=1: runs board-watchdog owns are its own; this board neither re-attaches nor cuts them off."""
-    from .daemons import watchdog as split
+    from ..daemons import watchdog as split
     if CANARY or not split.split_daemons_enabled():
         return split.RunLeaseSync(frozenset(), frozenset(), False)
     return split.sync_run_leases_into_state(board_store(), state, CUT_OFF_ANSWER)
@@ -466,7 +473,7 @@ def _orphan_runs() -> list[dict[str, Any]]:
     above), and the process went on under init. Such a run is adopted as its thread's run, as a re-attached one is;
     one the board can't take (its thread is gone or done, or the thread already holds a live run) is stopped, so it
     never works beside another. Returns the decisions to log."""
-    from . import adopt
+    from .. import adopt
     notes: list[dict[str, Any]] = []
     held = {r[0] for r in REATTACH} | _WATCHDOG_AT_START.managed
     roots = sorted(adopt.run_roots(skip=_known), key=lambda r: r[4], reverse=True)      # newest first
@@ -626,7 +633,7 @@ def save_and_push(tids: Any = None):
         if named is not None and not live_only:
             live_tids = named
         if not live_only:
-            from . import cycle
+            from .. import cycle
             cycle.transition(state)
         orch_changed = False
         if not live_only or live_tids is None or "ORCH" in live_tids:
@@ -636,7 +643,7 @@ def save_and_push(tids: Any = None):
         # Retire unsafe global grants inherited from an older board on the next save.
         allowed = state.get("alwaysAllowed")
         if isinstance(allowed, dict) and isinstance(allowed.get("classes"), dict):
-            from . import grants
+            from .. import grants
             for name in grants.NO_ALWAYS:
                 allowed["classes"].pop(name, None)
         feed = page_payload.feed
@@ -1724,7 +1731,7 @@ def log_decision(entry: dict[str, Any]) -> None:
     entry["at"] = now()
     if "gen" not in entry:
         try:
-            from . import generations
+            from .. import generations
             gen = generations.current()
             if gen:
                 entry["gen"] = gen
@@ -1735,7 +1742,7 @@ def log_decision(entry: dict[str, Any]) -> None:
     if arm := os.environ.get("BOARD_EXP_ARM"):
         entry.setdefault("arm", arm)
     thread = entry.get("thread")
-    from .status import lifecycle_decision_source
+    from ..status import lifecycle_decision_source
     point_source = lifecycle_decision_source(entry)
     if point_source:
         entry.setdefault("pointId", entry.get("id") or uuid.uuid4().hex)
@@ -1743,7 +1750,7 @@ def log_decision(entry: dict[str, Any]) -> None:
         with lock:
             entry["userMessageId"] = last_user_message(thread, state["messages"]).get("id")
             if entry["decision"] not in ("approve", "answer"):
-                from . import retries
+                from .. import retries
                 t = state["threads"].get(thread, {})
                 t.pop("decisionRests", None)
                 for scope in ("engine", "stuck", "redecide"):
