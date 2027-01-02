@@ -628,12 +628,13 @@ def engine_busy(t: dict[str, Any], command: str) -> dict[str, Any] | None:
             "by": "one at a time", "why": f"{last.get('thread')} {last.get('what')} at {at}; one thread at a time"}
 
 
-def keys_read_by_policy(tool: str, inp: dict[str, Any]) -> bool:
+def keys_read_by_policy(tool: str, inp: dict[str, Any], cwd: str = "") -> bool:
     """A shell command that names a key file: the command classifier says what it does with it (only using a key is
     the agent's own; creating one, reading it out, moving, changing or deleting it is not), so the policy decides it
     like any other step. 5 Dec: `ls -la ~/.ssh` and `ssh -i key host uptime` got the user's card for naming a key."""
     command = inp.get("command")
-    return tool in ("Bash", "PowerShell") and isinstance(command, str) and bool(policy.credential_kinds(command))
+    return (tool in ("Bash", "PowerShell") and isinstance(command, str)
+            and (bool(policy.credential_kinds(command, cwd)) or policy.new_fixture_command(command, cwd)))
 
 
 def keys_file(t: dict[str, Any], req: dict[str, Any]) -> tuple[str, dict[str, Any]]:
@@ -949,7 +950,7 @@ def _route(t: dict[str, Any] | None, req: dict[str, Any], *, guard_only: bool = 
             return "allow", {"by": "policy", "classes": v.classes, "why": v.why}
         if t.get("engine") == "codex" and v.action == "user" and not secret_request(tool, inp):
             return "card", {"policy": {"classes": v.classes, "why": v.why}}
-    if secret_request(tool, inp) and not keys_read_by_policy(tool, inp):
+    if secret_request(tool, inp) and not keys_read_by_policy(tool, inp, str(req.get("cwd") or t.get("cwd") or "")):
         return keys_file(t, req)
     run = str(req.get("run") or "") or None
     command = inp.get("command") if tool in ("Bash", "PowerShell") else None
