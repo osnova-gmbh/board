@@ -110,6 +110,47 @@ class DropInPluginsAreLazy(unittest.TestCase):
             reg.stop_all()
             config.SETTINGS_FILE, config.DATA = old
 
+    def test_a_drop_in_that_exits_on_import_or_start_is_contained_by_the_tick_loop(self) -> None:
+        reg = host.PluginRegistry(data_root=self.data)
+        old = config.SETTINGS_FILE, config.DATA
+        config.SETTINGS_FILE, config.DATA = self.data / "board-settings.json", self.data
+        try:
+            for pid, body in (
+                ("exits-on-import", "import pathlib, sys\n"
+                                    "p = pathlib.Path(__file__).with_name('imports.txt')\n"
+                                    "p.write_text(p.read_text() + 'x' if p.exists() else 'x')\n"
+                                    "sys.exit(7)\n"),
+                ("exits-on-start", "import sys\nfrom board.plugins.host import BasePlugin\n"
+                                   "class P(BasePlugin):\n"
+                                   "    def __init__(self, manifest):\n"
+                                   "        self.manifest = manifest\n"
+                                   "    def start(self, ctx):\n"
+                                   "        sys.exit(8)\n"
+                                   "def create_plugin(manifest):\n"
+                                   "    return P(manifest)\n"),
+            ):
+                folder = self.data / "plugins" / pid
+                folder.mkdir()
+                (folder / "plugin.json").write_text(json.dumps({
+                    "id": pid, "name": pid, "version": "1.0.0", "description": "d",
+                    "entry": "plugin.py:create_plugin"}), encoding="utf-8")
+                (folder / "plugin.py").write_text(body, encoding="utf-8")
+            found = host.discover_external(reg)
+            self.assertTrue({"exits-on-import", "exits-on-start"} <= set(found["added"]), found)
+            for pid in ("exits-on-import", "exits-on-start"):
+                reg.set_enabled(pid, True, persist=True)
+            for _ in range(2):                          # a SystemExit used to escape tick_due and end the loop
+                out = reg.tick_due(force=True)
+                self.assertIn("SystemExit: 7", out["errors"]["exits-on-import"])
+                self.assertIn("SystemExit: 8", out["errors"]["exits-on-start"])
+                self.assertIn("my-plugin", reg.list_ids())
+            imports = (self.data / "plugins" / "exits-on-import" / "imports.txt").read_text()
+            self.assertEqual(imports, "x")             # the failed import is remembered, not rerun every tick
+            self.assertFalse(reg.describe_one("exits-on-start")["running"])
+        finally:
+            reg.stop_all()
+            config.SETTINGS_FILE, config.DATA = old
+
     def test_a_drop_in_whose_entry_is_missing_is_still_refused_at_discovery(self) -> None:
         (self.data / "plugins" / "my-plugin" / "plugin.py").unlink()
         reg = host.PluginRegistry(data_root=self.data)

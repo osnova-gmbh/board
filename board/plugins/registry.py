@@ -94,7 +94,8 @@ class LazyPlugin:
             if self._plugin is not None:
                 return self._plugin
             if self._error is not None:
-                raise PluginLoadError(f"plugin {self.manifest.id} failed to load: {self._error}") from self._error
+                err = self._error
+                raise PluginLoadError(f"plugin {self.manifest.id} failed to load: {type(err).__name__}: {err}") from err
             t0 = time.perf_counter()
             try:
                 obj = self._factory()
@@ -102,7 +103,9 @@ class LazyPlugin:
                 real = getattr(plugin, "manifest", None)
                 if isinstance(real, PluginManifest) and real.id != self.manifest.id:
                     raise ValueError(f"lazy target {self._target} declares id {real.id!r}, expected {self.manifest.id!r}")
-            except Exception as exc:
+            except BaseException as exc:               # a broken plugin may even SystemExit while importing
+                if isinstance(exc, KeyboardInterrupt):
+                    raise
                 self._error = exc
                 raise PluginLoadError(f"plugin {self.manifest.id} failed to load: {type(exc).__name__}: {exc}") from exc
             if isinstance(real, PluginManifest):

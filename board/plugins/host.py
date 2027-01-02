@@ -564,7 +564,9 @@ class PluginRegistry:
             ctx = self._ctx(rec.plugin.manifest.id)
             try:
                 rec.plugin.start(ctx)
-            except Exception as exc:
+            except BaseException as exc:             # plugin code may SystemExit: contain it like any failure
+                if isinstance(exc, KeyboardInterrupt):
+                    raise
                 with self._lock:
                     rec.running = False
                     rec.last_error = f"start failed: {type(exc).__name__}: {exc}"
@@ -584,7 +586,9 @@ class PluginRegistry:
             ctx = self._ctx(rec.plugin.manifest.id)
             try:
                 rec.plugin.stop(ctx)
-            except Exception as exc:
+            except BaseException as exc:             # plugin code may SystemExit: contain it like any failure
+                if isinstance(exc, KeyboardInterrupt):
+                    raise
                 with self._lock:
                     rec.running = False
                     rec.stopped_at = now
@@ -720,7 +724,9 @@ class PluginRegistry:
                         rec.last_error = ""
                 ticked.append(pid)
                 event_bus.emit(event_bus.PLUGIN_TICKED, {"id": pid, "ok": True, "at": ts})
-            except Exception as exc:
+            except BaseException as exc:                 # one plugin's SystemExit must not end the tick loop
+                if isinstance(exc, KeyboardInterrupt):
+                    raise
                 err = f"tick failed: {type(exc).__name__}: {exc}"
                 with self._lock:
                     rec = self._records.get(pid)

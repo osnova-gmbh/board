@@ -17,7 +17,8 @@ Design (all stdlib, importable at no cost: no thread starts until the first subs
   events are delivered in publish order and never concurrently (its callback needs no lock of its own); different
   subscriptions run in parallel. ``async def`` callbacks run on one private asyncio loop thread; the worker waits
   for each one, so they keep the same per-subscriber order, bound and flush guarantees as sync callbacks. A callback that
-  raises is counted and logged once per subscription; it never reaches the publisher or other subscribers. Slow
+  raises (``SystemExit`` included) is counted and logged once per subscription; it never reaches the publisher, the
+  dispatch workers, the async loop or other subscribers. Slow
   callbacks (over ``slow_callback_s``) are counted, so a plugin hogging a worker is visible in :meth:`EventBus.stats`.
 - **Measured.** Every delivery records its dispatch latency (publish to callback start, ``perf_counter_ns``) in a
   bounded ring; :meth:`EventBus.stats` reports p50/p99/max and throughput counters.
@@ -177,6 +178,25 @@ class Subscription:
 _STOP = object()
 
 
+class _Escaped(Exception):
+    """Carries a SystemExit/KeyboardInterrupt out of an async callback as an ordinary exception."""
+
+    def __init__(self, original: BaseException) -> None:
+        super().__init__(str(original))
+        self.original = original
+
+
+async def _contained(coro: Any) -> Any:
+    """Await one async callback so that SystemExit or KeyboardInterrupt cannot escape into the shared loop.
+
+    asyncio re-raises those two out of ``run_forever``: without this, one plugin coroutine calling ``sys.exit()`` stops
+    the bus loop thread, and the worker waiting on its future (and every async subscriber after it) hangs for good."""
+    try:
+        return await coro
+    except (SystemExit, KeyboardInterrupt) as exc:
+        raise _Escaped(exc) from None
+
+
 class EventBus:
     """Thread-safe, non-blocking pub/sub with bounded per-subscriber queues (see the module docstring)."""
 
@@ -331,7 +351,7 @@ class EventBus:
                 try:
                     sub.callback(ev)
                     sub.delivered += 1
-                except Exception as exc:
+                except BaseException as exc:            # even SystemExit: a plugin must not kill a shared worker
                     self._callback_failed(sub, exc)
                 if time.perf_counter_ns() - start > slow_ns:
                     sub.slow += 1
@@ -348,16 +368,16 @@ class EventBus:
         if loop is None:
             return
         try:
-            fut = asyncio.run_coroutine_threadsafe(sub.callback(ev), loop)
-        except RuntimeError as exc:                     # loop closed during shutdown
+            fut = asyncio.run_coroutine_threadsafe(_contained(sub.callback(ev)), loop)
+        except BaseException as exc:                    # loop closed during shutdown, or the call itself raised
             self._callback_failed(sub, exc)
             return
         try:
             fut.result()
             sub.delivered += 1
+        except _Escaped as exc:
+            self._callback_failed(sub, exc.original)
         except BaseException as exc:
-            if isinstance(exc, (KeyboardInterrupt, SystemExit)):
-                raise
             self._callback_failed(sub, exc)
 
     def _callback_failed(self, sub: Subscription, exc: BaseException) -> None:
