@@ -1617,6 +1617,19 @@ def uninstall_plugin(plugin_id: str, *, registry: PluginRegistry | None = None) 
     return {"id": plugin_id, "removed": True}
 
 
+def _matches_schema_type(val: Any, declared: Any) -> bool:
+    """Whether a scalar fits a JSON-schema ``type`` (a name or a list of names); unknown type names are not checked."""
+    names = declared if isinstance(declared, list) else [declared]
+    checks = {
+        "string": lambda v: isinstance(v, str),
+        "boolean": lambda v: isinstance(v, bool),
+        "integer": lambda v: (isinstance(v, int) and not isinstance(v, bool)) or (isinstance(v, float) and v.is_integer()),
+        "number": lambda v: isinstance(v, (int, float)) and not isinstance(v, bool),
+    }
+    known = [checks[n] for n in names if n in checks]
+    return True if len(known) != len(names) else any(check(val) for check in known)
+
+
 def configure_plugin(plugin_id: str, values: Any) -> dict[str, Any]:
     """Save scalar settings for one plugin under ``plugins.<id>`` in ``board-settings.json`` (never ``enabled``).
     When the manifest declares ``settingsSchema.properties``, only those keys are accepted."""
@@ -1636,6 +1649,9 @@ def configure_plugin(plugin_id: str, values: Any) -> dict[str, Any]:
             raise ValueError(f"{plugin_id} has no setting {key!r}")
         if not (val is None or isinstance(val, (str, int, float, bool))) or (isinstance(val, str) and len(val) > 2000):
             raise ValueError(f"setting {key!r} must be a short string, number, boolean or null")
+        declared = props[key].get("type") if isinstance(props, dict) and isinstance(props.get(key), dict) else None
+        if val is not None and declared is not None and not _matches_schema_type(val, declared):
+            raise ValueError(f"setting {key!r} must be of type {declared}")
         clean[key] = val
     with config.SETTINGS_WRITE_LOCK:
         raw, err = _read_settings_for_write()

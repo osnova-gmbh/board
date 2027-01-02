@@ -1339,7 +1339,7 @@
       more=`<dl class="cv-dl">${dl.map(([k,v])=>`<dt>${esc(k)}</dt><dd>${esc(v)}</dd>`).join("")}</dl>`;
       if(props&&Object.keys(props).length) more+=`<form class="cv-form" data-cvp-config="${id}">`+Object.entries(props).map(([k,def])=>{
         const cur=(p.settings&&p.settings[k]!==undefined)?p.settings[k]:(def&&def.default!==undefined?def.default:"");
-        return `<label>${esc(k)}<input name="${esc(k)}" autocomplete="off" value="${esc(cur)}"></label>`;}).join("")+`<button type="submit" class="button primary"${cvp.busy?" disabled":""}>save settings</button></form>`;
+        return `<label>${esc(k)}<input name="${esc(k)}" data-type="${esc((def&&def.type)||"string")}" autocomplete="off" value="${esc(cur)}"></label>`;}).join("")+`<button type="submit" class="button primary"${cvp.busy?" disabled":""}>save settings</button></form>`;
     }
     return `<article class="cv-row" data-plugin-id="${id}"><div class="cv-row-h"><div class="cv-title"><strong>${esc(p.name||p.id)}</strong><span class="cv-id">${id}${p.version?" · v"+esc(p.version):""}</span><span class="panel-drawer-pill">${esc(p.source||"builtin")}</span><span class="panel-drawer-pill${bad?" warn":p.running?" active":""}">${bad?"error":p.running?"running":p.enabled?"enabled":"stopped"}</span></div><div class="cv-acts">${acts.join("")}</div></div>`
       +(p.description?`<p class="cv-desc">${esc(p.description)}</p>`:"")+more+`</article>`;
@@ -1363,6 +1363,14 @@
           return `<article class="cv-row" data-plugin-id="${esc(p.id)}"><div class="cv-row-h"><div class="cv-title"><strong>${esc(p.name||p.id)}</strong><span class="panel-drawer-pill${e||st.ok===false?" warn":p.running?" active":""}">${e||st.ok===false?"error":p.running?"healthy":p.enabled?"enabled, not running":"off"}</span></div><span class="cv-id">${p.tickCount||0} ticks${p.lastTickAt?" · last "+esc(new Date(p.lastTickAt*1000).toLocaleTimeString()):""}</span></div>${e?`<p class="canvas-err">${esc(e)}</p>`:""}</article>`;}).join("");
     }
     canvasApp(box,{tabs,tab:cvp.tab,acts:`<button type="button" class="button" id="cvp-reload"${cvp.busy?" disabled":""}>reload</button>`,body});
+  }
+  // a setting is read by the type its schema declares: a string stays exactly as typed ("0012", "false"), never a number or boolean
+  function cvpParse(v,type,name){
+    if(v==="") return null;
+    if(type==="integer"){ if(!/^-?\d+$/.test(v)) throw new Error(name+" must be a whole number."); return Number(v); }
+    if(type==="number"){ const n=Number(v); if(!Number.isFinite(n)) throw new Error(name+" must be a number."); return n; }
+    if(type==="boolean"){ if(v!=="true"&&v!=="false") throw new Error(name+" must be true or false."); return v==="true"; }
+    return v;
   }
   async function cvpLoad(status){
     cvp.busy=true; cvp.err=""; if(status!==undefined) cvp.status=status; cvpRender();
@@ -1395,7 +1403,8 @@
         e.preventDefault();
         const cf=e.target.closest("[data-cvp-config]");
         if(cf){ const id=cf.dataset.cvpConfig, settings={};
-          new FormData(cf).forEach((v,k)=>{ settings[k]=String(v)===""?null:(/^-?\d+(\.\d+)?$/.test(String(v))?Number(v):(v==="true"?true:(v==="false"?false:String(v)))); });
+          try{ cf.querySelectorAll("input[name]").forEach(i=>{ settings[i.name]=cvpParse(i.value,i.dataset.type,i.name); }); }
+          catch(err){ cvp.err=err.message; cvpRender(); return; }
           await cvpDo("/api/plugins/config",{id,settings},`Saved settings for ${id}.`); return; }
         if(e.target.id==="cvp-install-form"){
           const spec=($("cvp-install-spec").value||"").trim(); cvp.draft=spec;

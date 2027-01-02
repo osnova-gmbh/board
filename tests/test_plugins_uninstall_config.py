@@ -43,6 +43,15 @@ class UninstallConfigureTests(unittest.TestCase):
         self.assertTrue(folder.is_dir())
         info = plugins.configure_plugin(pid, {"label": "hi"})
         self.assertEqual(info["settings"], {"label": "hi"})
+        self.assertTrue(plugins._matches_schema_type(3, "integer") and not plugins._matches_schema_type("3", "integer"))
+        self.assertTrue(plugins._matches_schema_type(True, "boolean") and not plugins._matches_schema_type(1, "boolean"))
+        for text in ("0012", "false", "1e3", " 7"):                  # a string setting keeps exactly what was typed
+            self.assertEqual(plugins.configure_plugin(pid, {"label": text})["settings"], {"label": text})
+            saved_now = json.loads(config.SETTINGS_FILE.read_text(encoding="utf-8"))
+            self.assertEqual(saved_now["plugins"][pid]["label"], text)
+        for wrong in (12, False, 1.5):                               # and a value of another type is refused
+            with self.assertRaises(ValueError):
+                plugins.configure_plugin(pid, {"label": wrong})
         with self.assertRaises(ValueError):
             plugins.configure_plugin(pid, {"not-declared": 1})
         with self.assertRaises(ValueError):
