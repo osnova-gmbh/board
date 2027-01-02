@@ -198,19 +198,29 @@ def test_idempotent_receipt_survives_restart(tmp_path):
 def test_process_death_rolls_back_whole_snapshot(tmp_path):
     path = tmp_path / "board.db"
     state = {"threads": {"T": {"title": "before"}}, "messages": [], "permissions": []}
-    SqliteBoardStore(path).write_state(state)
+    SqliteBoardStore(path)
+    initial = path.read_bytes()
     script = '''
-import os, sys
+import json, os, sqlite3, sys
 from pathlib import Path
 from board.db import SqliteBoardStore
 class Interrupted(SqliteBoardStore):
     def _put_thread(self, con, tid, body, ids):
         super()._put_thread(con, tid, body, ids)
         os._exit(73)
-Interrupted(Path(sys.argv[1])).write_state({"threads": {"T": {"title": "after"}}, "messages": []})
+path = Path(sys.argv[1])
+# Pin the original snapshot so the committed state cannot be checkpointed.
+reader = sqlite3.connect(path)
+reader.execute("BEGIN")
+assert reader.execute("SELECT COUNT(*) FROM threads").fetchone() == (0,)
+SqliteBoardStore(path).write_state(json.loads(sys.argv[2]))
+Interrupted(path).write_state({"threads": {"T": {"title": "after"}}, "messages": []})
 '''
-    result = subprocess.run([sys.executable, "-c", script, str(path)], cwd=Path(__file__).resolve().parents[1], check=False)
+    result = subprocess.run([sys.executable, "-c", script, str(path), json.dumps(state)],
+                            cwd=Path(__file__).resolve().parents[1], timeout=30, check=False)
     assert result.returncode == 73
+    assert path.read_bytes() == initial
+    assert (tmp_path / "board.db-wal").stat().st_size > 32
     assert SqliteBoardStore(path).read_state() == state
 
 
