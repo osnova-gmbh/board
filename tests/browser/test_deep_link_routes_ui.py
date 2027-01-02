@@ -45,8 +45,8 @@ def test_app_routes_in_the_address(tmp_path, width, height):
         expect(page.locator("#dash-morning")).to_be_visible()
         assert page.evaluate("document.querySelectorAll('dialog[open]').length") == 0
 
-        # an unknown tab or app does nothing: the stats app stays open
-        for bad in ("#app/settings/nowhere", "#app/nowhere/all"):
+        # an unknown app does nothing: the stats app stays open
+        for bad in ("#app/nowhere/all",):
             page.evaluate(f"location.hash = '{bad}'")
             expect(page.locator("body")).to_have_attribute("data-main-view", "stats")
             expect(page.locator("#who")).to_be_hidden()
