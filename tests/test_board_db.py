@@ -2,7 +2,7 @@
 import ast
 import copy
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
 import threading
 import os
 import sqlite3
@@ -244,6 +244,35 @@ def test_open_reader_does_not_block_writer_or_require_replace(tmp_path):
             resume.set()
         assert future.result(timeout=5) == before
     assert SqliteBoardStore(path).get_thread("T") == ({"n": 2}, 2)
+
+
+def test_read_only_pr_recovery_never_initializes_the_ledger(tmp_path):
+    path = tmp_path / "pr-recovery.sqlite3"
+    assert SqliteBoardStore.read_only_pr_recovery(tmp_path) == []
+    assert not path.exists()
+
+    path.touch()
+    assert SqliteBoardStore.read_only_pr_recovery(tmp_path) == []
+    assert path.read_bytes() == b""
+
+    path.write_bytes(b"invalid database")
+    assert SqliteBoardStore.read_only_pr_recovery(tmp_path) == []
+    assert path.read_bytes() == b"invalid database"
+
+
+def test_read_only_metrics_support_legacy_thread_ids_without_migration(tmp_path):
+    path = tmp_path / "board.db"
+    assert SqliteBoardStore.read_only_permission_bodies(path) is None
+    assert not path.exists()
+    with closing(sqlite3.connect(path)) as con, con:
+        con.execute("CREATE TABLE threads(id TEXT PRIMARY KEY, body_json TEXT)")
+        con.execute("INSERT INTO threads VALUES ('T1', '{}')")
+        con.execute("CREATE TABLE permissions(thread_id TEXT, body_json TEXT)")
+        con.execute("INSERT INTO permissions VALUES ('T1', '{}')")
+    before = path.read_bytes()
+    assert SqliteBoardStore.read_only_permission_bodies(path) == [("{}", "T1")]
+    assert list(SqliteBoardStore.iter_thread_bodies_readonly(path, ["T1"])) == [("T1", "{}")]
+    assert path.read_bytes() == before
 
 
 def test_sqlite_dialect_is_encapsulated():
