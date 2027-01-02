@@ -429,7 +429,7 @@ def test_super_distributes_owner_tasks_across_healthy_peers(fleet, tmp_path):
         assert code == 200 and result["intent"] == "route", result
         assert result["reply"].endswith(f"on {node}.")
         tid = result["reply"].split()[1]
-        assert _wait(lambda: tid in _node_db(folder).read_state()["threads"])
+        assert _wait(lambda tid=tid, folder=folder: tid in _node_db(folder).read_state()["threads"])
 
 
 @pytest.mark.parametrize("fleet", [[NODE, "node-b"]], indirect=True)
