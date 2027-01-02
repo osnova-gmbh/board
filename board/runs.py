@@ -214,7 +214,7 @@ def launch_facts(args, cfg=None):
     model and effort, in its run.json (cfg; read from the runner's arguments when not given). A cloud session runs on
     the model and requested effort its run.json names."""
     args = [str(a) for a in (args or [])]
-    if len(args) == 5 and args[1] == "-I" and pathlib.Path(args[2]).name == "federation_model.py":
+    if len(args) == 6 and args[1] == "-I" and pathlib.Path(args[2]).name == "federation_model.py":
         return {"engine": "llama.cpp", "model": federation_model.MODEL, "effort": ""}
     runner = next((r for r in RUNNERS if len(args) >= 2 and pathlib.Path(args[-2]).name == r), "")
     if runner and cfg is None:

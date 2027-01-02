@@ -11,7 +11,7 @@ import time
 
 def serve():
     sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
-    from board import app, config, federation_model
+    from board import app, config, federation, federation_model
     from board.engines import cloud
     from board.engines.base import RunPlan
 
@@ -25,6 +25,8 @@ def serve():
 
     cloud.ENGINE = FixtureCloud()
     # This process tests the queue and steering protocol with a bounded non-model worker.
+    defaults = federation.live_thread_defaults
+    federation.live_thread_defaults = lambda: {**defaults(), "federationLocalApproval": False, "engine": "claude"}
     federation_model.plan_run = cloud.ENGINE.plan_run
     app.main()
 

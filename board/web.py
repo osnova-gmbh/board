@@ -2083,11 +2083,7 @@ class H(BaseHTTPRequestHandler):
                 data["text"] = text
                 if op == "thread.dispatch":
                     data["title"] = (_str_field(body, "title") or threads.title_from(text))[:200]
-                    engine = _str_field(body, "engine")
-                    if engine:
-                        if engine not in (CLAUDE, CODEX, ANTIGRAVITY):
-                            raise ValueError("unknown cloud engine")
-                        data["engine"] = engine
+                    federation.require_local_dispatch(body)
             result = federation.queue_remote(op, _str_field(body, "request_id"), node, tid, data)
         except ValueError as exc:
             return self._json(400, {"error": str(exc)})

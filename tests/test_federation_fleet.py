@@ -520,15 +520,16 @@ def test_failed_cloud_probe_is_visible_and_blocks_placement(fleet):
         federation.place_on_node(NODE, "report", "write a report")
 
 
-def _accept_on_peer(port, tid):
-    """The peer owner accepts the finished run via the normal page route."""
+def _accept_on_peer(port, tid, path="/api/status"):
+    """Exercise an owner action via the normal page route."""
     with closing(HTTPConnection("127.0.0.1", port, timeout=5)) as conn:
         conn.request("GET", "/login")
         with conn.getresponse() as response:
             assert response.status == 303
             cookie = response.getheader("Set-Cookie").split(";", 1)[0]
             response.read()
-        conn.request("POST", "/api/status", json.dumps({"thread": tid, "status": "done", "by": "you"}),
+        body = {"thread": tid} if path != "/api/status" else {"thread": tid, "status": "done", "by": "you"}
+        conn.request("POST", path, json.dumps(body),
                      {"Origin": f"http://127.0.0.1:{port}", "Cookie": cookie, "Content-Type": "application/json"})
         with conn.getresponse() as response:
             assert response.status == 200, response.read()
@@ -541,7 +542,7 @@ def test_dispatched_runners_complete_and_take_live_controls(fleet, peer_ports, t
     assert _wait(lambda: _fleet_view(post)["summary"]["boards_healthy"] == 3)
 
     def dispatch(path, rid):
-        code, result = post(path, {"request_id": rid, "text": "inspect build " + rid, "engine": "claude"})
+        code, result = post(path, {"request_id": rid, "text": "inspect build " + rid})
         assert code == 202, result
         return result["board"], result["thread"]
 
@@ -586,7 +587,7 @@ def test_dispatched_runners_complete_and_take_live_controls(fleet, peer_ports, t
 
 
 @pytest.mark.parametrize("fleet", [[NODE, "node-b"]], indirect=True)
-def test_dispatch_respects_engine_readiness_without_rerouting_retries(fleet):
+def test_dispatch_refuses_provider_overrides_before_enqueue_and_ignores_cloud_health(fleet, peer_ports):
     post, _ = fleet
     _switch(post, "master")
     assert _wait(lambda: _fleet_view(post)["summary"]["boards_healthy"] == 3)
@@ -595,13 +596,21 @@ def test_dispatch_respects_engine_readiness_without_rerouting_retries(fleet):
     failed = {"generated_at": datetime.now(UTC).isoformat(), "cloud_claude": {"healthy": False}}
     runtime.quota.ingest_peer_digest(NODE, failed)
     path = "/api/federation/dispatch"
-    task = {"request_id": "ready", "text": "inspect build", "engine": "claude"}
-    code, placed = post(path, task)
-    assert code == 202 and placed["board"] == "node-b"
+    task = {"request_id": "ready", "text": "inspect build"}
+    peer = f"/api/federation/peers/{NODE}/threads"
+    for route in (path, peer):
+        for override in ({"engine": "claude"}, {"engine": "codex"}, {"cloud": True},
+                         {"cloudProvider": "codex"}, {"provider": "external"}, {"model": "other"}):
+            code, reply = post(route, {**task, **override})
+            assert code == 409 and "local inference" in reply["error"]
+            assert not runtime.repository.federation_target("fleet:ready")
     runtime.quota.ingest_peer_digest("node-b", failed)
+    code, placed = post(path, task)
+    assert code == 202 and placed["board"] == NODE
     code, retry = post(path, task)
     assert code == 202 and retry["delivery_id"] == placed["delivery_id"]
-    assert post(path, {"request_id": "default", "text": "inspect build"})[0] == 409
-    peer = f"/api/federation/peers/{NODE}/threads"
-    assert post(peer, dict(task, request_id="pinned"))[0] == 409
-    assert post(peer, dict(task, request_id="other", engine="codex"))[0] == 202
+    tid = placed["thread"]
+    db = _node_db(fleet[1])
+    assert _wait(lambda: db.read_state()["threads"].get(tid, {}).get("federationHeld"))
+    _accept_on_peer(peer_ports[NODE], tid, "/api/threads/federation-run")
+    assert _wait(lambda: not db.read_state()["threads"][tid]["cloud"])

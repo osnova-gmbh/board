@@ -42,6 +42,7 @@
   "_runtime_credentials_mode": "0600",
   "_runtime_credentials_example": {
     "node_private_key_b64": "<ed25519-private-seed-b64u-for-this-board>",
+    "model_publisher_b64": "<independently-verified-ed25519-publisher-public-key-base64>",
     "hpke_private_key": "<local-hybrid-private-material>",
     "gateway_auth_token": "<bearer-token-presented-by-cogit-messaging-to-remote-v1-gateway>",
     "peers": {

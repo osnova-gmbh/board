@@ -44,10 +44,11 @@ transport errors are visible. Endpoint SQLite stores still contain application d
 
 For local inference install the optional runtime with
 `uv sync --locked --extra federation-model` and retain that extra when launching Board.
-Provision the following files under the peer's owner-controlled
+Pin the independently verified publisher’s raw Ed25519 public key in standard Base64 as
+`model_publisher_b64` in the peer’s `runtime/federation-keys.json`. A key shipped alongside
+the weights is ignored. Provision these files under the peer’s owner-controlled
 `runtime/federation-model` directory. No model or trust root ships with Board.
 
-* `publisher.b64` contains an independently verified publisher's raw Ed25519 public key in standard Base64.
 * `manifest.json` contains a JSON object with `model` equal to `qwen4-abliterated`,
   `format` equal to `gguf` and `sha256` equal to the lowercase SHA-256 digest of `model.gguf`.
 * `manifest.sig` holds the publisher's raw Ed25519 signature over the exact manifest bytes.
@@ -56,7 +57,7 @@ Provision the following files under the peer's owner-controlled
 The publisher attests the variant. A model name alone cannot establish its training
 history. Board verifies the manifest again in an isolated inference process and hashes
 a private copy before loading it. Allow temporary disk space for one copy per run.
-This adapter provides text inference only. Cloud dispatch can deliver and persist a
-job but cannot run an unattested cloud model. To run locally the receiving owner must
-choose local placement and release the held message. A failed cloud run requires a
-retry after changing placement. No automatic provider fallback is permitted.
+This adapter provides text inference only. The Master rejects cloud,
+provider, engine and model overrides on dispatch. The Peer holds incoming dispatches
+until its owner selects “run it here”. That action switches the thread to local
+execution and ends remote steering and cancellation. No provider fallback is permitted.

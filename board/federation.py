@@ -1171,7 +1171,8 @@ def live_thread_defaults() -> dict[str, Any]:
     """What a thread another board makes here gets from this board: this board drives it, in its own default folder
     (another board's paths mean nothing here), so its run can start: in the cloud, or here after the owner's click."""
     from . import threads as board_threads            # orchestration peer, imported late
-    return {"cwd": board_threads.default_folder(), "driver": "board", "run": "idle"}
+    return {"cwd": board_threads.default_folder(), "driver": "board", "run": "idle",
+            "federationLocalApproval": True}
 
 
 class FederationRuntime:
@@ -1550,6 +1551,11 @@ def _signed_peer(peer: PeerTarget) -> bool:
 _dispatch_lock = threading.Lock()
 
 
+def require_local_dispatch(payload: dict[str, Any]) -> None:
+    if any(payload.get(k) for k in ("cloud", "provider", "cloudProvider", "engine", "model")):
+        raise PlacementError("federation requires peer-approved local inference without provider or model overrides")
+
+
 def queue_remote(op: str, request_id: str, node: str, tid: str, payload: dict[str, Any]) -> dict[str, Any]:
     """Only local database work here. The runtime delivers in peer order and polls changes independently."""
     rt = active_runtime()
@@ -1559,27 +1565,25 @@ def queue_remote(op: str, request_id: str, node: str, tid: str, payload: dict[st
         raise ValueError("a stable request_id is required")
     rid = "fleet:" + request_id
     if op == "thread.dispatch":
+        require_local_dispatch(payload)
         tid = rt.cfg.board_id[:24] + "-" + uuid.uuid5(uuid.NAMESPACE_URL, rt.cfg.board_id + "/" + rid).hex
     elif not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.:-]{0,63}", tid) or tid == "ORCH":
         raise ValueError("invalid remote thread")
     with _dispatch_lock:
         peers = {k: v for k, v in rt.cfg.peers.items() if _signed_peer(v)}
         previous = rt.repository.federation_target(rid)
-        needs_claude = op == "thread.dispatch" and _needs_claude({**payload, "cloud": True})
         if node in ("", "auto") and op == "thread.dispatch":
             node = previous
             if not node:
                 load = rt.repository.federation_load()
                 eligible = {k: v for k, v in peers.items() if load.get(k, 0) < v.max_inflight_threads
                             and rt.mirror.peer_health(k).get("last_ok_at")}
-                decision = rt.quota.select_dispatch_target(eligible, cloud_claude=needs_claude, mirror=rt.mirror)
+                decision = rt.quota.select_dispatch_target(eligible, mirror=rt.mirror)
                 candidates = [c for c in decision["candidates"] if c["eligible"]]
                 if not candidates:
                     raise PlacementError("no healthy peer with capacity")
                 node = min(candidates, key=lambda c: (c["throttle_state"] != "green", c["quota_pressure"],
                            max(c["active_runs"], load.get(c["board_id"], 0)), c["board_id"]))["board_id"]
-        elif needs_claude and not previous and _probe_failed(rt.quota.fleet_quota_digests().get(node, {})):
-            raise PlacementError("Cloud Claude unavailable: check fleet health and refresh OAuth or update the CLI")
         if node not in peers:
             raise PlacementError("a configured signed encrypted tailnet peer is required")
         try:
