@@ -21,7 +21,8 @@ from board.plugins_builtin.system_health import SystemHealthPlugin
 @pytest.fixture(autouse=True)
 def isolated_monitor(tmp_path, monkeypatch):
     settings = tmp_path / "settings.json"
-    settings.write_text("{}")
+    # Board's own free-memory floor is not under test: this host's free memory must not hold a launch
+    settings.write_text(json.dumps({"local_free_mb_min": 0}))
     monkeypatch.setattr(config, "SETTINGS_FILE", settings)
     registry = plugins.PluginRegistry(data_root=tmp_path)
     registry.register(SystemHealthPlugin())
@@ -339,7 +340,7 @@ def test_supervisor_includes_plugin_hardware_pressure(monkeypatch):
 
 
 def test_cooldown_survives_queue_sweeps_and_cooling_launches_a_real_run(monkeypatch):
-    config.SETTINGS_FILE.write_text(json.dumps({"agents": "fixture-agent", "fixture_agent": {
+    config.SETTINGS_FILE.write_text(json.dumps({"agents": "fixture-agent", "local_free_mb_min": 0, "fixture_agent": {
         "enabled": True, "decider_mode": "stub", "decision": "complete"}}))
     monkeypatch.setenv("BOARD_FIXTURE_AGENT", "1")
     reading(monkeypatch, cpu_temp_c=99)
