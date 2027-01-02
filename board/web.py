@@ -974,7 +974,7 @@ class H(BaseHTTPRequestHandler):
         return True
 
     def _routes(self, body: dict[str, Any] | None = None):
-        import sqlite3
+        from .db import DatabaseError
         from . import routes
         try:
             return self._json(200, routes.view(body))
@@ -982,7 +982,7 @@ class H(BaseHTTPRequestHandler):
             return self._json(404, {"error": "Route not found"})
         except ValueError as exc:
             return self._json(400, {"error": str(exc)})
-        except sqlite3.Error:
+        except DatabaseError:
             return self._json(503, {"error": "Routes unavailable. Try again."})
 
     def _agent_context(self):

@@ -17,7 +17,6 @@ import json
 import os
 import pathlib
 import re
-import sqlite3
 import threading
 import time
 from typing import Any
@@ -25,7 +24,7 @@ from urllib.parse import urlsplit
 import uuid
 
 from . import config, drivers, federation_guard, store, tailnet
-from .db import IdempotencyConflict, SqliteBoardStore, parse_strict_utc, utc_stamp
+from .db import DatabaseError, IdempotencyConflict, SqliteBoardStore, parse_strict_utc, utc_stamp
 from .federation_crypto import BOARD_ID_RE, DEFAULT_ROLE, FederationKeyStore
 from .federation_transport import CompositeTransport, MasterLease, PeerTarget, RemoteTransport, TransportError
 
@@ -535,7 +534,7 @@ class OutboxWorker:
             if peer.lease and peer.candidate:
                 try:
                     owner, epoch = peer.lease.current()
-                except sqlite3.Error:
+                except DatabaseError:
                     owner = ""
                 if owner != peer.candidate:
                     return {"delivery_id": delivery_id, "target_board": target_board, "outcome": "standby"}

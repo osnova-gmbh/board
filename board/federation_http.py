@@ -13,13 +13,13 @@ import hmac
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import socket
-import sqlite3
 import sys
 import threading
 import time
 from typing import Any
 from urllib.parse import parse_qs, unquote, urlsplit
 
+from .db import DatabaseError
 from .federation_transport import MasterLease
 from . import (
     agents,
@@ -353,7 +353,7 @@ class RemoteFederationHandler(BaseHTTPRequestHandler):
         if self.server.lease:
             try:
                 owner, epoch = self.server.lease.current()
-            except sqlite3.Error:
+            except DatabaseError:
                 return 503, {"error": "lease unavailable"}, False
             if not owner or key.key_id != owner or cmd.get("leader_epoch") != epoch:
                 return 503, {"error": "stale leader"}, False
