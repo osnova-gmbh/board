@@ -1,4 +1,6 @@
-"""Run with the optional GitHub connector installed and GH_TOKEN set. Use --gh for CLI access."""
+"""Run with the optional GitHub connector installed and GH_TOKEN set.
+Direct transport needs working DNS. If DNS fails, use --gh to fall back to the GitHub CLI.
+"""
 import os
 import tempfile
 from pathlib import Path
