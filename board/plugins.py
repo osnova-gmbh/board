@@ -447,7 +447,10 @@ def _read_settings_for_write() -> tuple[dict[str, Any], str]:
 
 
 def _persist_plugin_enabled(plugin_id: str, enabled: bool) -> str:
-    """Atomically save ``plugins.<plugin_id>.enabled`` in ``board-settings.json``; returns error string or ``''``."""
+    return _persist_fields(plugin_id, {"enabled": enabled})
+
+
+def _persist_fields(plugin_id: str, fields: dict[str, Any]) -> str:
     with _SETTINGS_WRITE_LOCK:
         raw, err = _read_settings_for_write()
         if err:
@@ -460,7 +463,7 @@ def _persist_plugin_enabled(plugin_id: str, enabled: bool) -> str:
         if not isinstance(entry, dict):
             entry = {}
             plugins_cfg[plugin_id] = entry
-        entry["enabled"] = bool(enabled)
+        entry.update(fields)
         try:
             _atomic_write_json(config.SETTINGS_FILE, raw)
         except OSError as exc:
@@ -550,6 +553,38 @@ class PluginRegistry:
         rec.running = False
         rec.stopped_at = now
         return True
+
+    def configure(self, plugin_id: str, changes: dict[str, Any] | None) -> dict[str, Any]:
+        """Expose only declared scalar controls. PluginContext.settings reads changes on demand."""
+        plugin = self.get(plugin_id)
+        if plugin is None:
+            raise KeyError(plugin_id)
+        schema = plugin.manifest.settings_schema or {}
+        props = schema.get("properties")
+        types = {"boolean": (bool,), "string": (str,), "integer": (int,), "number": (int, float)}
+        fields = {}
+        if isinstance(props, dict):
+            for key, spec in props.items():
+                if key == "enabled" or not isinstance(spec, dict) or spec.get("readOnly"):
+                    continue
+                if spec.get("type") in tuple(types) and spec.get("format") != "password":
+                    fields[key] = spec
+        if changes is not None:
+            if not isinstance(changes, dict) or not changes:
+                raise ValueError("Expected plugin settings")
+            for key, value in changes.items():
+                if key not in fields or type(value) not in types[fields[key]["type"]]:
+                    raise ValueError("Invalid plugin setting")
+                spec = fields[key]
+                if "enum" in spec and value not in spec["enum"]:
+                    raise ValueError("Invalid choice")
+                if isinstance(value, (float, int)) and not isinstance(value, bool):
+                    if not math.isfinite(value) or value < spec.get("minimum", value) or value > spec.get("maximum", value):
+                        raise ValueError("Number outside allowed range")
+            if _persist_fields(plugin_id, changes):
+                raise RuntimeError("Could not save plugin settings")
+        current = self._ctx(plugin_id).settings()
+        return {key: current.get(key, spec.get("default")) for key, spec in fields.items()}
 
     def set_enabled(
         self,

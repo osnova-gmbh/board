@@ -1,9 +1,9 @@
 """Federation switched per board in Settings: a master places a thread on a node and lists the node's threads.
 
-Two real boards on loopback. The master is this process (real SQLite, the real Settings route, the real page routes over
+Two or three real boards on loopback. The master is this process (real SQLite, the real Settings route, the real page routes over
 HTTP with the page's cookie, the production FederationRuntime started from its settings file and 0600 runtime keys).
-The node is a separate board process (server.py) whose settings switch it to "node": the master reaches it over its
-signed federation listener only. Nothing is stubbed between the two.
+Each peer runs Board in a separate process. The live runner case installs a fixture cloud engine before app.main().
+Master uses the signed federation listener. The test also acts as a peer owner to accept a finished thread.
 """
 from __future__ import annotations
 
@@ -30,7 +30,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from board import config, federation, runsettings, store, web
+from board import config, federation, runs, runsettings, store, web
 from board.db import SqliteBoardStore
 from board.federation_crypto import generate_keypair
 from provider_environment import isolate_provider_discovery
@@ -63,10 +63,10 @@ def _listening(port: int) -> bool:
         return False
 
 
-def _start_node(data: Path, master_kid: str, master_pub: str, node_priv: str, node=NODE, *, entry="server.py"):
+def _start_node(data: Path, master_kid: str, master_pub: str, node_priv: str, node=NODE, *, live=False, entry="server.py"):
     """A whole board in its own process, switched to "node" in its settings file, its signing key in runtime/."""
     data.mkdir(parents=True)
-    if node == "node-b":
+    if node == "node-b" and not live:
         pr = {"repo": "example/project", "number": 12, "state": "MERGED", "notes": "internal"}
         _node_db(data).write_state({"threads": {"T9": {"id": "T9", "status": "done", "pr": pr}},
                                     "messages": [], "permissions": []})
@@ -87,6 +87,9 @@ def _start_node(data: Path, master_kid: str, master_pub: str, node_priv: str, no
                BOARD_AUTHORITY=str(data / "authority.md"), BOARD_SELF_UPDATE="0", BOARD_CLEANUP="0",
                BOARD_NO_BROWSER="1", BOARD_POLICY=str(data / "policy.json"), BOARD_SWEEP_AFTER_S="3600")
     log = (data / "stderr.log").open("wb")
+    if live:
+        entry = "tests/fixtures/federation_cloud.py"
+        env["BOARD_SWEEP_AFTER_S"] = "0.1"
     proc = subprocess.Popen([sys.executable, "-I", entry], cwd=ROOT, env=env, stderr=log)
 
     def healthy():
@@ -99,7 +102,7 @@ def _start_node(data: Path, master_kid: str, master_pub: str, node_priv: str, no
         except (OSError, HTTPException):
             return False
     assert _wait(healthy, 60), (data / "stderr.log").read_text(errors="replace")
-    return proc, log, fed_port
+    return proc, log, fed_port, port
 
 
 def _node_db(data: Path) -> SqliteBoardStore:
@@ -107,7 +110,12 @@ def _node_db(data: Path) -> SqliteBoardStore:
 
 
 @pytest.fixture()
-def fleet(tmp_path, monkeypatch, request):
+def peer_ports():
+    return {}
+
+
+@pytest.fixture()
+def fleet(tmp_path, monkeypatch, request, peer_ports):
     master = tmp_path / "master"
     master.mkdir()
     monkeypatch.setattr(config, "DATA", master)
@@ -118,6 +126,9 @@ def fleet(tmp_path, monkeypatch, request):
     store.board_store().write_state(store.state)
     mk, mpriv, mpub = generate_keypair(issuer="main")
     nodes = getattr(request, "param", [NODE])
+    live = nodes == "live"
+    if live:
+        nodes = [NODE, "node-b"]
     running = []
     peers = {}
     post = real_post.poster(web)
@@ -125,7 +136,9 @@ def fleet(tmp_path, monkeypatch, request):
         for node in nodes:
             _, node_priv, node_pub = generate_keypair(issuer=node)
             data = tmp_path / node
-            proc, log, port = _start_node(data, mk, mpub, node_priv, node, entry=getattr(request.module, "NODE_ENTRY", "server.py"))
+            proc, log, port, peer_ports[node] = _start_node(
+                data, mk, mpub, node_priv, node, live=live, entry=getattr(request.module, "NODE_ENTRY", "server.py")
+            )
             running.append((proc, log, data))
             peers[node] = {"url": f"http://127.0.0.1:{port}", "key_id": mk,
                            "peer_public_key_b64": node_pub, "timeout_s": 3}
@@ -138,6 +151,9 @@ def fleet(tmp_path, monkeypatch, request):
     finally:
         federation.stop_active()
         post.stop()
+        if live:
+            for _, _, data in running:
+                (data / "end-trial").touch()
         for proc, log, _data in running:
             proc.terminate()
             proc.wait(timeout=10)
@@ -323,6 +339,86 @@ def test_a_node_seeds_its_existing_threads_as_changes_once(tmp_path, monkeypatch
         rt.stop()
 
 
+def test_role_switch_reloads_directory_and_excludes_self(fleet):
+    post, _ = fleet
+    path = "/api/federation/role"
+    raw = json.loads(config.SETTINGS_FILE.read_text())
+    section = raw["federation"]
+    section["board_id"] = "other"
+    section["peers"]["other"] = section["peers"].pop(NODE)
+    config.SETTINGS_FILE.write_text(json.dumps(raw))
+    assert post(path, {"role": "master"})[0] == 400
+    assert post(path, {"role": "invalid"})[0] == 400
+    assert post(path, {"role": "master"}, agent="T5")[0] == 403
+    assert federation.active_runtime() is None
+    section["peers"][NODE] = section["peers"]["other"]
+    config.SETTINGS_FILE.write_text(json.dumps(raw))
+    assert post(path, {"role": "master"}) == (200, {"role": "master"})
+    rt = federation.active_runtime()
+    assert rt.cfg.board_id == "other" and set(rt.cfg.peers) == {NODE}
+    assert post(path, {"role": "peer"}) == (200, {"role": "node"})
+    assert federation.active_runtime().cfg.emits_changes
+    assert federation.load_config().role == "node"
+    assert post("/api/threads/place", {"board": NODE, "first_message": "x"})[0] == 409
+
+
+@pytest.mark.parametrize("fleet", [[]], indirect=True)
+def test_promotion_is_local_and_peer_polling_recovers_after_demotion(fleet, tmp_path):
+    """A directory is not a leader lease. A master stops listening until explicitly demoted."""
+    post, _ = fleet
+    path = "/api/federation/role"
+    port = _free_port()
+    other_kid, other_priv, other_pub = generate_keypair(issuer=NODE)
+    kid, private, public = generate_keypair(issuer="main")
+    raw = json.loads(config.SETTINGS_FILE.read_text())
+    raw["federation"].update(remote_port=port, remote_host="127.0.0.1", trusted_keys=[
+        {"key_id": other_kid, "issuer_board": NODE, "public_key_b64": other_pub, "role": "master"},
+    ])
+    raw["federation"]["peers"][NODE] = {
+        "url": f"http://127.0.0.1:{_free_port()}", "key_id": kid, "peer_public_key_b64": other_pub,
+    }
+    config.SETTINGS_FILE.write_text(json.dumps(raw))
+    federation.save_runtime_credentials({
+        "node_private_key_b64": private, "peers": {NODE: {"private_key_b64": private}},
+    })
+    target = federation.PeerTarget(board_id="main", url=f"http://127.0.0.1:{port}", key_id=other_kid,
+                                   private_key_b64=other_priv, peer_public_key_b64=public, require_signed_receipts=True)
+    other = federation.FederationRuntime(
+        federation.FederationConfig(enabled=True, role="master", board_id=NODE, peers={"main": target},
+                                    poll_interval_s=0.3),
+        SqliteBoardStore(tmp_path / "other.db"), reconcile_live_state=False,
+    )
+    other.start()
+    try:
+        assert post(path, {"role": "peer"}) == (200, {"role": "node"})
+        assert _wait(lambda: other.mirror.peer_health("main").get("last_ok_at"))
+        assert other.mirror.peer_health("main")["healthy"]
+        assert post(path, {"role": "master"}) == (200, {"role": "master"})
+        rt = federation.active_runtime()
+        assert rt is not None and rt.cfg.runs_master and other.cfg.runs_master
+        assert not _listening(port)
+        assert _wait(lambda: other.mirror.peer_health("main").get("healthy") is False)
+        assert post(path, {"role": "peer"}) == (200, {"role": "node"})
+        assert _fleet_view(post)["nodes"] == []
+        assert _wait(lambda: other.mirror.peer_health("main")["healthy"])
+    finally:
+        other.stop()
+
+
+def test_role_rejects_bad_port_without_replacing_master(fleet):
+    post, _ = fleet
+    path = "/api/federation/role"
+    assert post(path, {"role": "master"})[0] == 200
+    rt = federation.active_runtime()
+    assert post(path, {"role": "master"})[0] == 200
+    assert federation.active_runtime() is rt
+    raw = json.loads(config.SETTINGS_FILE.read_text())
+    raw["federation"]["remote_port"] = 65536
+    config.SETTINGS_FILE.write_text(json.dumps(raw))
+    assert post(path, {"role": "peer"})[0] == 400
+    assert federation.active_runtime() is rt
+    assert federation.load_config().runs_master
+
 @pytest.mark.parametrize("fleet", [[NODE, "node-b"]], indirect=True)
 def test_signed_dispatch_retry_load_steer_and_cancel(fleet, tmp_path):
     post, first = fleet
@@ -402,3 +498,86 @@ def test_explicit_peer_dispatch_retry_and_force_stop(fleet, tmp_path):
     assert post(f"{path}/{tid}/force-stop", {"request_id": "explicit-stop"})[0] == 202
     assert _wait(lambda: mirrored()["stopped"])
     assert target.read_state()["threads"][tid]["hold"]["stop"]
+
+
+def test_failed_cloud_probe_is_visible_and_blocks_placement(fleet):
+    post, _ = fleet
+    _switch(post, "master")
+    runtime = federation.active_runtime()
+    assert runtime is not None
+    probe = {"healthy": False, "diagnostic": "Refresh OAuth"}
+    runtime.quota.ingest_peer_digest(NODE, {"cloud_claude": probe})
+    code, body, _ = post.request("/api/federation/health")
+    assert code == 200
+    local = body["cloud_claude"]
+    assert local["healthy"] is None or isinstance(local["healthy"], bool)
+    assert isinstance(local["diagnostic"], str)
+    node = next(n for n in body["fleet"]["nodes"] if n["board"] == NODE)
+    assert node["quota"]["cloud_claude"] == probe
+    with pytest.raises(federation.PlacementError, match="Cloud Claude"):
+        federation.place_on_node(NODE, "report", "write a report")
+
+
+def _accept_on_peer(port, tid):
+    """The peer owner accepts the finished run via the normal page route."""
+    with closing(HTTPConnection("127.0.0.1", port, timeout=5)) as conn:
+        conn.request("GET", "/login")
+        with conn.getresponse() as response:
+            assert response.status == 303
+            cookie = response.getheader("Set-Cookie").split(";", 1)[0]
+            response.read()
+        conn.request("POST", "/api/status", json.dumps({"thread": tid, "status": "done", "by": "you"}),
+                     {"Origin": f"http://127.0.0.1:{port}", "Cookie": cookie, "Content-Type": "application/json"})
+        with conn.getresponse() as response:
+            assert response.status == 200, response.read()
+
+
+@pytest.mark.parametrize("fleet", ["live"], indirect=True)
+def test_dispatched_runners_complete_and_take_live_controls(fleet, peer_ports, tmp_path):
+    post, first = fleet
+    _switch(post, "master")
+    assert _wait(lambda: _fleet_view(post)["summary"]["boards_healthy"] == 3)
+
+    def dispatch(path, rid):
+        code, result = post(path, {"request_id": rid, "text": "inspect build " + rid, "engine": "claude"})
+        assert code == 202, result
+        return result["board"], result["thread"]
+
+    def row(node, tid):
+        return next((r for r in _fleet_view(post)["threads"] if (r["board"], r["thread"]) == (node, tid)), {})
+
+    a, finished = dispatch("/api/federation/dispatch", "finish")
+    assert a == NODE
+    b, controlled = dispatch("/api/federation/peers/node-b/threads", "control")
+    assert b == "node-b"
+    second = tmp_path / b
+    for node, tid in ((a, finished), (b, controlled)):
+        assert _wait(lambda node=node, tid=tid: row(node, tid).get("run") == "running")
+        assert row(node, tid)["status"] == "working"
+        assert _wait((tmp_path / node / tid / "steer").is_dir)
+
+    db = _node_db(second)
+    thread = db.get_thread(controlled)[0]
+    pid, started = thread["pid"], thread["pidStarted"]
+    assert runs.pid_alive(pid, started)
+    path = f"/api/federation/peers/{b}/threads/{controlled}"
+    assert post(path + "/steer", {"request_id": "adjust", "text": "include lint"})[0] == 202
+    assert _wait(lambda: any(m["state"] == "steered" and m["thread"] == controlled
+                             for m in db.read_state()["messages"]))
+    received = (second / controlled / "received").read_text(encoding="utf-8")
+    assert "include lint" in received and "no user consent" in received
+    assert runs.pid_alive(pid, started)
+    assert post(path + "/cancel", {"request_id": "cancel"})[0] == 202
+    assert _wait(lambda: not runs.pid_alive(pid, started))
+    assert _wait(lambda: row(b, controlled).get("stopped") and row(b, controlled)["run"] == "idle")
+    assert row(b, controlled)["status"] == "need"
+
+    assert "inspect build finish" in (first / finished / "prompt").read_text(encoding="utf-8")
+    (first / finished / "finish").touch()
+    assert _wait(lambda: row(a, finished).get("run") == "idle" and row(a, finished).get("pr"))
+    pr = _node_db(first).get_thread(finished)[0]["pr"]
+    assert (pr["repo"], pr["number"]) == ("example/project", 42)
+    _accept_on_peer(peer_ports[a], finished)
+    assert _wait(lambda: row(a, finished).get("status") == "done")
+    mirrored = row(a, finished)["pr"]
+    assert (mirrored["repo"], mirrored["number"], mirrored["url"]) == (pr["repo"], pr["number"], pr["url"])

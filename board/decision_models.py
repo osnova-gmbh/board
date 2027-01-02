@@ -22,7 +22,9 @@ from __future__ import annotations
 import dataclasses
 import importlib.metadata
 import inspect
+import hashlib
 import json
+import logging
 import os
 import re
 import threading
@@ -466,4 +468,85 @@ def configured_provider(settings: Mapping[str, Any] | None = None, **kw: Any) ->
     try:
         return build_provider(str(cfg.get("backend") or "jev"), cfg, **kw)
     except (DecisionModelError, ValueError):
+        return None
+
+
+# --- the pre-dispatch scope gate (POST /api/threads/new): is this brief one deliverable, or several bundled? ---------------
+SCOPE_OPTIONS: dict[str, str] = {
+    "single": "the brief asks for one focused deliverable (one change, one pull request) that one agent can finish",
+    "split": "the brief bundles several distinct deliverables or pull requests, or is far too large for one thread",
+}
+SCOPE_INSTRUCTIONS = ("A new coding thread is about to be dispatched with the brief below. Is it one focused deliverable "
+                      "(choose single), or does it bundle several distinct deliverables or pull requests, or is it "
+                      "oversized for one thread (choose split)?")
+SCOPE_MIN_CHARS = 400          # a shorter brief is never challenged: the gate costs nothing for the common small thread
+SCOPE_TIMEOUT_S = 5.0          # the gate is fast or it is skipped: dispatch never waits on a slow model
+SCOPE_MAX_SPLITS = 6
+SCOPE_PROMPT = ("Do you really want to dispatch this as one thread? Rewrite/split it or resubmit with "
+                "`confirm_bundled=true`.")
+_ITEM = re.compile(r"^\s*(?:\d{1,2}[.)]|[-*\u2022]|\(?[a-z][.)])\s+(\S.*)$", re.IGNORECASE)
+_scope_log = logging.getLogger(__name__ + ".scope")
+_scope_lock = threading.Lock()
+SCOPE_PROVIDER_TTL_S = 60.0     # a provider (and its resolved key) is reused this long, so a rotated key is picked up
+_scope_provider: tuple[str, Any, float] | None = None     # (settings fingerprint, provider, built at)
+
+
+def proposed_splits(text: str) -> list[str]:
+    """The brief's own top-level list items (numbered or bulleted lines), each cut to 120 characters, as the suggested
+    separate threads; empty when the brief has no list. Pure."""
+    items = [m.group(1).strip()[:120] for line in text.splitlines() if (m := _ITEM.match(line))]
+    return items[:SCOPE_MAX_SPLITS] if len(items) >= 2 else []
+
+
+def challenge_id(title: str, text: str) -> str:
+    """A stable short id of one brief (the same brief always gets the same id)."""
+    return hashlib.sha256(f"{title.strip()}\n{text.strip()}".encode()).hexdigest()[:12]
+
+
+def _scope_provider_for(settings: Mapping[str, Any] | None) -> Any | None:
+    """The configured provider with its timeout capped for the gate; built once per settings value, under a lock."""
+    global _scope_provider
+    cfg = settings_of(settings)
+    if cfg.get("enabled") is not True:
+        return None
+    cfg["timeout_s"] = min(_num(cfg.get("timeout_s"), SCOPE_TIMEOUT_S) or SCOPE_TIMEOUT_S, SCOPE_TIMEOUT_S)
+    fingerprint = json.dumps([cfg, consent_given(cfg)], sort_keys=True, default=str)
+    now = time.monotonic()
+    with _scope_lock:
+        if _scope_provider is not None and _scope_provider[0] == fingerprint and now - _scope_provider[2] < SCOPE_PROVIDER_TTL_S:
+            return _scope_provider[1]
+    provider = configured_provider({SETTINGS_KEY: cfg})
+    with _scope_lock:
+        _scope_provider = (fingerprint, provider, now) if provider is not None else None
+    return provider
+
+
+def scope_check(title: str, text: str, settings: Mapping[str, Any] | None = None,
+                provider: DecisionModelProvider | None = None) -> dict[str, Any] | None:
+    """Ask the decision model whether a brief bundles several deliverables. None: let it through (a small brief, no model
+    configured, or the model failed or was unsure: fail open with a warning, so dispatch never waits on it). Otherwise
+    the challenge: ``{needs_confirmation, challenge_id, reason, proposed_splits, prompt}``. Never raises; holds no lock
+    of the board's while it waits on the network."""
+    try:
+        if len(text.strip()) < SCOPE_MIN_CHARS:
+            return None
+        chosen = provider or _scope_provider_for(settings)
+        if chosen is None:
+            return None
+        request = DecisionRequest({"title": title.strip()[:200], "brief": text}, SCOPE_OPTIONS, SCOPE_INSTRUCTIONS,
+                                  question_id="brief_scope")
+        result = chosen.decide(request)
+        if result.error or not result.choice:
+            _scope_log.warning("scope gate skipped: decision model unavailable (%s)", result.error or "no answer")
+            return None
+        if result.choice != "split" or result.escalate:      # single, or a low-confidence split: dispatch goes on
+            return None
+        splits = proposed_splits(text)
+        conf = f" (confidence {result.confidence:.2f})" if result.confidence is not None else ""
+        return {"needs_confirmation": True, "challenge_id": challenge_id(title, text),
+                "reason": f"The decision model judges this brief to bundle several deliverables or to be too large for one "
+                          f"thread{conf}.",
+                "proposed_splits": splits, "prompt": SCOPE_PROMPT}
+    except Exception as exc:        # never let the gate break a dispatch
+        _scope_log.warning("scope gate skipped: %s", type(exc).__name__)
         return None

@@ -1,5 +1,6 @@
 (function(){
   const $=id=>document.getElementById(id);
+  const bootHash=location.hash;   // syncView drops an app link that does not match the view it draws first; the link on load is opened from this copy
 
   // The head script applies the saved theme before paint; the dark-mode switch lives in the settings app (appearance tab).
   {
@@ -509,7 +510,7 @@
     const rowOff = rowHide(t);   // the orchestrator's row: no button its latest answer closed or a thread's row asks
     // a button already sent (or on its way) says so and can't be sent twice, here as in the chat (optMark)
     const optBtns = (t.options||[]).map((o,i)=>{ if(dropOpt(t,o)||rowOff.has(i)) return ""; const mk=optMark(t.id,o.text||o.label);
-      return `<button class="act${o.rec&&!t.complete&&!mk?" primary":""}${o.review?" review":""}${mk?" sent":""}" data-act-opt="${i}" data-thread="${esc(t.id)}" title="${esc(o.text||o.label)}"${onBoard&&!mk?"":" disabled"}>${mk?esc(mk)+" ":""}${esc(o.label)}${o.grants&&o.grants.length?` <span class="grants">· ${esc(o.grants.join(", "))}</span>`:""}</button>`; }).join("");
+      return `<button class="act${o.rec&&!t.complete&&!mk?" primary":""}${o.review?" review":""}${mk?" sent":""}" data-act-opt="${i}" data-thread="${esc(t.id)}" title="${esc(o.text||o.label)}"${(onBoard||o.deep_link)&&!mk?"":" disabled"}>${mk?esc(mk)+" ":""}${esc(o.label)}${o.grants&&o.grants.length?` <span class="grants">· ${esc(o.grants.join(", "))}</span>`:""}</button>`; }).join("");
     const doneBtn = `<button class="act${t.complete?" primary accept-button":""}" data-act-status="done" data-thread="${esc(t.id)}" title="${t.complete?"the goal is reached; accept it (the other buttons are optional extras)":"close this thread"}">${t.complete?"accept":"move to done"}</button>`;
     const acts = perms.length
       ? `<button class="act primary" data-act-perm="${esc(perms[0].id)}" data-allow="1">allow</button><button class="act" data-act-perm="${esc(perms[0].id)}" data-allow="0">deny</button>`
@@ -545,8 +546,12 @@
     if(fleet.role!=="master"&&fleet.role!=="hybrid") return;
     fleet.nodes.forEach(n=>{ if(n.self) return; const o=document.createElement("option"); o.value="board:"+n.board; o.dataset.node=n.board;
       o.textContent=`board ${n.board} · its cloud`+(n.healthy?"":" (not reached yet)"); box.appendChild(o); }); }
-  async function loadFleet(){ try{ const r=await fetchWithin("/api/fleet/threads",{cache:"no-store"},5000); if(!r.ok) return;
-      const was=JSON.stringify(fleet); fleet=await r.json(); if(JSON.stringify(fleet)!==was){ fleetOptions(); renderTable(); if(typeof fcRender==="function") fcRender(); } }catch(_){} }
+  let fleetAvailable=false;
+  async function loadFleet(){ try{ const r=await fetchWithin("/api/fleet/threads",{cache:"no-store"},5000); if(!r.ok) throw Error();
+      const was=JSON.stringify(fleet); fleet=await r.json();
+      fleetAvailable=true;
+      refreshPeers();
+       if(JSON.stringify(fleet)!==was){ fleetOptions(); renderTable(); if(typeof fcRender==="function") fcRender(); } }catch(_){ fleetAvailable=false; refreshPeers(); } }
   function renderTable(){ const _y=window.scrollY, _tc=document.querySelector(".table-container"), _ty=_tc?_tc.scrollTop:0, _tx=_tc?_tc.scrollLeft:0; try{ renderTable0(); } finally { if(_tc){ _tc.scrollTop=_ty; _tc.scrollLeft=_tx; } if(Math.abs(window.scrollY-_y)>1) window.scrollTo(window.scrollX,_y); } }
   function renderTable0(){
     const c={need:0,working:0,paused:0,waiting:0,done:0};
@@ -1105,7 +1110,7 @@
     const fixedWait=tabOf(t)==="waiting"&&waitFixed(t);
     const qBtns=doneQ+(fixedWait?[]:t.options||[]).map((o,i)=>{ if(dropOpt(t,o)||hideOpt.has(i)) return ""; const u=optMark(t.id,o.text||o.label,all);
       const idx=qSlot<OPT_KEYS.length?qSlot++:-1, hint=idx>=0&&!u&&onBoard?OPT_KEYS[idx]:"";
-      return `<button class="button${o.rec&&!u&&!doneQ?" primary":""}${o.review?" review":""}${u?" sent":""}" data-i="${i}" title="${esc(o.text||o.label)}"${idx>=0?` data-kbd-idx="${idx}" data-kbd="${esc(OPT_KEYS[idx])}"`:""} ${u||!onBoard?"disabled":""}>${hint?`<kbd class="kbd-hint" aria-hidden="true">${esc(hint)}</kbd>`:""}${u?esc(u)+" ":""}${esc(o.label)}${o.grants&&o.grants.length?` <span class="grants">· ${esc(o.grants.join(", "))}</span>`:""}</button>`; }).join("")
+      return `<button class="button${o.rec&&!u&&!doneQ?" primary":""}${o.review?" review":""}${u?" sent":""}" data-i="${i}" title="${esc(o.text||o.label)}"${idx>=0?` data-kbd-idx="${idx}" data-kbd="${esc(OPT_KEYS[idx])}"`:""} ${u||!(onBoard||o.deep_link)?"disabled":""}>${hint?`<kbd class="kbd-hint" aria-hidden="true">${esc(hint)}</kbd>`:""}${u?esc(u)+" ":""}${esc(o.label)}${o.grants&&o.grants.length?` <span class="grants">· ${esc(o.grants.join(", "))}</span>`:""}</button>`; }).join("")
       +(redecidable(t)?againBtn(t.id):"");   // where its row has it: "decide again", quietly, after the thread's own buttons
     // the orchestrator's buttons can be hidden when you dealt with them elsewhere
     const notNow=orchT&&ansRec>=0 ? `<button class="qb" data-dismiss="${esc(all[ansRec].id)}" title="hide these buttons: you've dealt with it">not now ✕</button>` : "";
@@ -1286,6 +1291,8 @@
   }
   function setMainView(v){
     if(!["boards","threads","stats","settings"].includes(v)) v="threads";
+    // leaving the app an app link named drops the link from the address (openDeepLink sets it again when it opens one)
+    if(location.hash.startsWith("#app/")&&!location.hash.startsWith("#app/"+v+"/")&&location.hash!=="#app/"+v) history.replaceState(null,"",sel?"#"+sel:location.pathname+location.search);
     mainView=v;
     try{ localStorage.setItem(MAIN_VIEW_KEY,v==="stats"||v==="settings"?"threads":v); }catch(_){}   // the stats keep their own memory (dashKeep)
     if(typeof dashShow==="function"&&(v==="stats")!==!!dashOn){ dashShow(v==="stats"); return; }   // dashShow syncs the view
@@ -1898,14 +1905,19 @@
         +(p.description?`<p class="plugin-desc">${esc(p.description)}</p>`:"")
         +(caps.length?`<div class="plugin-caps">${caps.map(c=>`<span class="panel-drawer-pill">${esc(c)}</span>`).join("")}</div>`:"")
         +(card&&card.headline?`<div class="plugin-card-line">${esc(card.headline)}${details.length?" · "+details.map(x=>esc(x)).join(" · "):""}</div>`:"")
+        +(Object.keys(p.settingsSchema?.properties||{}).length?`<button type="button" class="button" data-configure${pluginsState.busy?" disabled":""}>Configure</button><div class="plugin-fields"></div>`:"")
         +(p.lastError?`<p class="plugin-err">${esc(p.lastError)}</p>`:"")
         +`</div>`;
     }).join("") : `<p class="who-note">${pluginsState.busy?"Loading plugins…":pluginsState.err?"":"No plugins registered."}</p>`;
-    box.innerHTML=`<article class="settings-card"><div class="handover-head"><h3>Installed plugins</h3><div class="handover-acts"><span class="panel-drawer-pill">${esc(sum.total||0)} total · ${esc(sum.enabled||0)} enabled · ${esc(sum.running||0)} running</span><button type="button" class="button" id="plugins-reload" data-plugin-reload${pluginsState.busy?" disabled":""}>Reload plugins</button></div></div>`
+    box.innerHTML=`<article class="settings-card"><div class="handover-head"><h3>Installed plugins</h3><div class="handover-acts"><button type="button" class="button" data-open-routes>Routes</button><span class="panel-drawer-pill">${esc(sum.total||0)} total · ${esc(sum.enabled||0)} enabled · ${esc(sum.running||0)} running</span><button type="button" class="button" id="plugins-reload" data-plugin-reload${pluginsState.busy?" disabled":""}>Reload plugins</button></div></div>`
       +(pluginsState.err?`<p class="plugin-err" role="alert">${esc(pluginsState.err)}</p>`:"")
       +(pluginsState.status?`<p class="who-note" id="plugins-status" role="status">${esc(pluginsState.status)}</p>`:`<p class="who-note" id="plugins-status" role="status">Toggle built-in or discovered plugins. External plugins stay disabled until enabled here.</p>`)
       +`<div class="plugin-list">${rows}</div></article>`
       +`<form class="settings-card" id="plugin-install-form"><h3>Install plugin</h3><p class="who-note">Install a plugin from a local path or package spec (optional server capability).</p><div class="settings-inline"><input id="plugin-install-spec" name="spec" autocomplete="off" spellcheck="false" aria-label="Plugin path or package spec" placeholder="path/to/plugin.py or package spec" value="${esc(pluginsState.installDraft||"")}"><button type="submit" class="button" id="plugin-install-btn"${pluginsState.installBusy?" disabled":""}>Install</button></div><p class="who-note" id="plugin-install-status" role="status">${esc(pluginsState.installStatus||"")}</p></form>`;
+    for(const button of box.querySelectorAll("[data-configure]")){
+      const row=button.closest(".plugin-row");
+      button.onclick=()=>configurePlugin(button,list.find(p=>p.id===row.dataset.pluginId));
+    }
     const form=$("plugin-install-form");
     if(form) form.onsubmit=async e=>{
       e.preventDefault();
@@ -1933,6 +1945,49 @@
       }
       pluginsState.installBusy=false; renderPlugins();
     };
+  }
+  async function configurePlugin(button,plugin){
+    const area=button.nextElementSibling;
+    button.disabled=true;
+    area.textContent="Loading…";
+    try{
+      const {values}=await post("/api/plugins/configure",{id:plugin.id});
+      const form=document.createElement("form");
+      const inputs=new Map();
+      for(const [key,value] of Object.entries(values)){
+        const spec=plugin.settingsSchema.properties[key];
+        const label=document.createElement("label");
+        label.className="settings-field";
+        label.textContent=spec.title||key;
+        const field=document.createElement("input");
+        field.type=spec.type==="boolean"?"checkbox":spec.type==="string"?"text":"number";
+        if(field.type==="checkbox") field.checked=value===true;
+        else field.value=value??"";
+        if(field.type==="number"){
+          field.required=true;
+          field.step=spec.type==="integer"?"1":"any";
+        }
+        inputs.set(key,field);
+        label.append(field);
+        form.append(label);
+      }
+      const save=document.createElement("button"), note=document.createElement("output");
+      save.className="button";
+      save.textContent="Save settings";
+      form.append(save,note);
+      form.onsubmit=async event=>{
+        event.preventDefault();
+        save.disabled=true;
+        note.textContent="Saving…";
+        try{
+          const changes=Object.fromEntries(Array.from(inputs,([key,f])=>[key,f.type==="checkbox"?f.checked:f.type==="number"?f.valueAsNumber:f.value]));
+          await post("/api/plugins/configure",{id:plugin.id,changes});
+          note.textContent="Saved";
+        }catch(error){ note.textContent=error.message; }
+        finally{ save.disabled=false; }
+      };
+      area.replaceChildren(inputs.size?form:"No editable settings");
+    }catch(error){ area.textContent=error.message; button.disabled=false; }
   }
   async function loadPlugins(statusMsg){
     pluginsState={...pluginsState,busy:true,err:""}; if(statusMsg!==undefined) pluginsState.status=statusMsg;
@@ -2031,9 +2086,20 @@
   // federation tab: this board's role (a setting) and the boards it is federated with (the fleet, as loadFleet keeps it)
   function drawFederation(items){
     const box=$("settings-federation"); if(!box) return;
-    const nodes=Array.isArray(fleet.nodes)?fleet.nodes:[];
-    const list=nodes.length?nodes.map(n=>`<li class="fed-node"><b>${esc(n.board||"board")}</b> <span class="who-note">${n.self?"this board":"peer"} · ${n.healthy===false?"unreachable":"connected"}</span></li>`).join(""):`<li class="who-note">No federated boards. Federation is ${esc(fleet.role||"off")} on this board.</li>`;
-    box.innerHTML=`<article class="settings-card"><h3>Fleet federation</h3>`+items.map(settingField).join("")+`</article><article class="settings-card"><h3>Boards</h3><ul class="fed-list">${list}</ul></article>`;
+    box.innerHTML=`<article class="settings-card"><h3>Fleet federation</h3><p id="fed-mode"></p>`+items.map(settingField).join("")+`</article>
+      <article class="settings-card"><h3>Boards</h3><ul class="fed-list" id="fed-health"></ul></article>
+      <article class="settings-card"><h3>Pre-flight</h3><p id="fed-check" role="status"></p></article>`;
+    refreshPeers();
+  }
+  function refreshPeers(){
+    if(!$("fed-health")) return;
+    const nodes=fleetAvailable && Array.isArray(fleet.nodes)?fleet.nodes:[];
+    const peers=nodes.filter(n=>!n.self);
+    const healthy=peers.filter(n=>n.healthy===true).length;
+    $("fed-mode").textContent="Active mode · "+(fleetAvailable?fleet.role:"unknown");
+    $("fed-health").innerHTML=nodes.map(n=>`<li class="fed-node"><b>${esc(n.board)}</b> · ${n.self?"this board":"peer"} · ${n.healthy===true?"connected":n.healthy===false?"unreachable":"unknown"}</li>`).join("") || "<li>No peer data</li>";
+    $("fed-check").textContent=!fleetAvailable?"Fleet status unavailable":fleet.role==="off"?"Federation off":
+      !peers.length?"No peers to check":(healthy===peers.length?"Ready":"Check peers")+" · "+healthy+" of "+peers.length+" peers healthy";
   }
   function selectSettingsTab(name){ if(!settingsPanels[name]) name="general";
     for(const [n,id] of Object.entries(settingsPanels)) $(id).hidden=n!==name;
@@ -2057,6 +2123,7 @@
   document.addEventListener("click",e=>{
     if(e.target.closest("[data-handover-refresh]")){ loadHandover(false); return; }
     if(e.target.closest("[data-handover-check]")){ loadHandover(true); return; }
+    if(e.target.closest("[data-open-routes]")){ location.hash="#plugin/routes"; return; }
     if(e.target.closest("[data-plugin-reload]")){ reloadPlugins(); return; }
   });
   document.addEventListener("change",e=>{
@@ -2626,8 +2693,119 @@
     if(!matchMedia("(max-width:820px)").matches) return;
     const pane=$("rchat"); (pane&&!pane.hidden?pane:document.querySelector(".panel")).scrollIntoView({block:"start",behavior});
   }
-  function goHash(){ const h=hashThread(); if(h&&(S.threads[h]||(/^(?:T\d+|[a-f0-9-]{36})$/i.test(h)&&S.tabCounts))){ selectThread(h); revealPhonePanel(); } }
+  function goHash(){ if(deepLinkTarget(location.hash)){ openDeepLink(location.hash); return; } const h=hashThread(); if(h&&(S.threads[h]||(/^(?:T\d+|[a-f0-9-]{36})$/i.test(h)&&S.tabCounts))){ selectThread(h); revealPhonePanel(); } }
   window.addEventListener("hashchange",goHash);
+  // Plugin canvases share hash navigation and the native modal focus boundary.
+  const canvases = new Map();
+  const canvas = document.createElement("dialog");
+  canvas.className = "plugin-canvas";
+  canvas.innerHTML = '<header><h2></h2><button class="button">Close</button></header><section></section>';
+  canvas.querySelector("button").onclick = ()=>canvas.close();
+  canvas.onclose = ()=>{ if(location.hash.startsWith("#plugin/")) location.hash=""; };
+  function openCanvas(){
+    const [,plugin,id=""] = location.hash.split("/");
+    if(!location.hash.startsWith("#plugin/") || !canvases.has(plugin)){
+      if(canvas.open) canvas.close();
+      return;
+    }
+    const app = canvases.get(plugin);
+    canvas.querySelector("h2").textContent = app.name;
+    if(!canvas.isConnected) document.body.append(canvas);
+    if(!canvas.open) canvas.showModal();
+    app.render(id);
+  }
+
+  const pane = canvas.querySelector("section");
+  const endpoint = "/api/plugins/routes";
+  let revision = 0;
+  let saving = false;
+  let snapshot = "";
+  let dirty = false;
+  pane.oninput = ()=>{ dirty = true; };
+  async function renderRoutes(id, action=null, refresh=false){
+    const request = ++revision;
+    if(action) saving = true;
+    try{
+      const data = action ? await post(endpoint,action) : await fetchWithin(endpoint,{cache:"no-store"},POST_WAIT).then(async response=>{
+        if(!response.ok) throw new Error("Cannot load routes");
+        return response.json();
+      });
+      if(request!==revision || !canvas.open) return;
+      if(action?.action==="create" && data.createdId){
+        location.hash = "#plugin/routes/"+encodeURIComponent(data.createdId);
+        return;
+      }
+      const routes = data.routes;
+      const next = JSON.stringify([id,routes]);
+      if(refresh && (dirty || snapshot===next || pane.contains(document.activeElement))) return;
+      dirty = false;
+      snapshot = next;
+      const route = id ? routes.find(item=>item.id===id) : routes[0];
+      const links = routes.map(item=>`<a href="#plugin/routes/${encodeURIComponent(item.id)}"
+        aria-current="${item===route}">${esc(item.name)}<br><code>${esc(item.id)}</code> · ${item.paused?"Paused":"Active"}</a>`).join("");
+      const create = `<details ${routes.length?"":"open"}><summary>New route</summary>
+        <form data-action="create"><input required name="name" aria-label="Route name" placeholder="Route name" maxlength="120">
+        <textarea required name="stations" aria-label="Stations" placeholder="One station per line"></textarea>
+        <button class="button">Create route</button></form></details>`;
+      pane.innerHTML = `<nav aria-label="Routes">${links}${create}</nav><article></article>`;
+      const detail = pane.querySelector("article");
+      if(!route){
+        detail.textContent = id?"Route not found":"Create a route to start your first run.";
+        return;
+      }
+      const latest = route.runs[0];
+      const running = latest && !latest.finished;
+      const stations = route.stations.map((station,index)=>{
+        let state = "Waiting";
+        if(index<latest?.completed) state="Done";
+        if(index===latest?.completed) state=route.paused?"Paused":"Current";
+        return `<li data-state="${state}">${esc(station)} · ${state}</li>`;
+      });
+      const history = route.runs.map(run=>`<p>${esc(new Date(run.started*1000).toLocaleString())} ·
+        ${run.finished?"Complete":route.paused?"Paused":"Running"} · ${run.completed}/${route.stations.length}
+        <br><code>${esc(run.id)}</code><br>${esc(run.feedback)}</p>`);
+      detail.innerHTML = `<h3>${esc(route.name)}</h3><code>${esc(route.id)}</code>
+        <ol>${stations.join("")}</ol>
+        <button class="button" data-action="${route.paused?"resume":"pause"}">${route.paused?"Resume":"Pause"}</button>
+        <button class="button" data-action="${running?"advance":"trigger"}" ${route.paused?"disabled":""}>${running?"Complete station":"Trigger"}</button>
+        <form data-action="adapt"><label>Feedback for next run<textarea required maxlength="2000" name="feedback">${esc(route.feedback)}</textarea></label>
+        <button class="button">Adapt next run</button></form>
+        <h3>Run history</h3>${history.join("")||"No runs yet"}`;
+      pane.onclick = event=>{
+        const actionName = event.target.closest("button")?.dataset.action;
+        if(actionName && !saving) renderRoutes(route.id,{action:actionName,id:route.id,run:latest?.id,station:latest?.completed});
+      };
+    }catch(error){
+      if(request!==revision) return;
+      let alert = pane.querySelector('[role="alert"]');
+      if(!alert){
+        alert = document.createElement("p");
+        alert.role = "alert";
+        pane.prepend(alert);
+      }
+      alert.textContent = error.message;
+    }finally{
+      if(action) saving = false;
+    }
+  }
+  pane.onsubmit = event=>{
+    event.preventDefault();
+    if(saving) return;
+    const form = event.target;
+    const fields = Object.fromEntries(new FormData(form));
+    if(fields.stations) fields.stations = fields.stations.split("\n").filter(line=>line.trim());
+    const id = location.hash.split("/")[2] || pane.querySelector('[aria-current=true]')?.hash.split("/")[2];
+    renderRoutes(id,{action:form.dataset.action,id,...fields});
+  };
+  canvases.set("routes",{name:"Routes",render:renderRoutes});
+  window.addEventListener("hashchange",openCanvas);
+  openCanvas();
+  setInterval(()=>{
+    if(canvas.open && !document.hidden && !saving && !pane.contains(document.activeElement)
+      && !pane.querySelector("details[open]") && !dirty){
+      renderRoutes(location.hash.split("/")[2]||"",null,true);
+    }
+  },5000);
 
   document.addEventListener("click",e=>{ const g=e.target.closest("[data-goto]"); if(!g) return; e.preventDefault(); if(S.threads[g.dataset.goto]){ selectThread(g.dataset.goto); } });
   document.addEventListener("click",async e=>{
@@ -2654,6 +2832,7 @@
       try{ await scrPost(tid,"/api/stop",{thread:tid},SLOW_WAIT); status(tid+": stopping. it ends its turn first."); }catch(err){ stopAsked.delete(tid); renderTable(); status(err.message,true); } return; }
     const ap=e.target.closest("[data-act-perm]"); if(ap){ e.stopPropagation(); ap.disabled=true; try{ await scrPost(ap.closest("[data-t]")?.dataset.t,"/api/permission",{id:ap.dataset.actPerm,allow:ap.dataset.allow==="1",always:false}); }catch(err){ ap.disabled=false; status(err.message,true); } return; }
     const ao=e.target.closest("[data-act-opt]"); if(ao){ e.stopPropagation(); const t=S.threads[ao.dataset.thread]; const o=t&&(t.options||[])[+ao.dataset.actOpt]; if(!o) return;
+      if(o.deep_link){ followDeepLink(o); return; }
       if(sel!==t.id){ selectThread(t.id); } sendOpt(t.id,o.text||o.label); return; }
     // "decide again" on a waiting row or under an open thread's answer; an older server has no /api/redecide (404)
     const rd=e.target.closest("[data-redecide]"); if(rd){ e.stopPropagation(); const id=rd.dataset.redecide; rd.disabled=true;
@@ -2672,6 +2851,7 @@
     const qb=e.target.closest(".quick .button"); if(qb&&(qb.dataset.i!=null||qb.dataset.oi!=null)){ const t=S.threads[sel]; if(!t) return;
       const m=qb.dataset.oi!=null&&msgById(qb.dataset.mid);
       const o=qb.dataset.oi!=null ? m&&(m.options||[])[+qb.dataset.oi] : (t.options||[])[+qb.dataset.i];
+      if(o&&o.deep_link){ followDeepLink(o); return; }
       if(o) sendOpt(t.id,o.text||o.label); return; }
     const ol=e.target.closest("[data-older]"); if(ol){ loadOlder(ol.dataset.older,ol); return; }
     const dx=e.target.closest("[data-dismiss]"); if(dx){ dismissed.add(dx.dataset.dismiss); saveDismissed(); renderPanel(); return; }
@@ -3067,7 +3247,7 @@
       // message on the card and is never preselected: its short label alone could hide what it sends
       (t.options||[]).forEach((o,i)=>{ if(dropOpt(t,o)||hide.has(i)) return; const mk=optMark(t.id,o.text||o.label);
         const risky=DESTRUCTIVE.test((o.label||"")+" "+(o.text||"")); if((risky||o.gen)&&!mk) warn.push(`“${o.label}” sends: ${o.text||o.label}`);
-        acts.push({grants:o.grants, label:(mk?mk+" ":"")+o.label, title:o.text||o.label, primary:!!o.rec&&!t.complete&&!mk&&!risky&&!o.gen, off:!onBoard||!!mk, path:"/api/send", body:{thread:t.id,text:o.text||o.label,by:"you",via:"button"}}); });
+        acts.push({grants:o.grants, label:(mk?mk+" ":"")+o.label, title:o.text||o.label, primary:!!o.rec&&!t.complete&&!mk&&!risky&&!o.gen, off:!(onBoard||o.deep_link)||!!mk, path:"/api/send", body:{thread:t.id,text:o.text||o.label,by:"you",via:"button"}, ...(o.deep_link?{deep:o}:{})}); });
       // a cloud task's question: no "continue" (the server refuses it), the chat takes the written answer
       if(!acts.length&&onBoard&&!base.orch&&!t.startWhen&&!t.held&&!cloudAsks(t)&&(tab!=="waiting"||(!onHold(t)&&!t.complete))) acts.push({label:"continue", primary:tab!=="waiting", path:"/api/continue", body:{thread:t.id}}); }
     // "open the chat" only when the card has no other button: the thread's id at the card's top already opens it
@@ -3260,6 +3440,7 @@
     const s=scrList.find(x=>x.key===key); if(!s) return false;
     const a=k>=0 ? s.acts[k] : {path:"/api/send",body:{thread:s.tid,text,by:"you",via:"typed"}}; if(!a||a.off) return false;
     if(a.local==="chat"){ selectThread(s.tid); setView("chat"); return true; }
+    if(a.deep){ followDeepLink(a.deep); return true; }
     if(s.state!=="open") return false;
     if(scrPending.has(key)) return false;
     scrPending.add(key); scrActions(scrIndex());
@@ -3315,7 +3496,6 @@
       if(e.defaultPrevented||e.altKey||e.ctrlKey||e.metaKey||e.isComposing||e.repeat) return;
       if(isTypingTarget(e.target)||isTypingTarget(document.activeElement)) return;
       if(ctx||snoozeOpen||(document.querySelector&&document.querySelector("dialog[open]"))) return;
-      const bm=$("board-menu"); if(bm&&!bm.hidden) return;
       const idx=optKeyIndex(e.key); if(idx<0) return;
       const btn=triageShortcutButton(idx); if(!btn) return;
       e.preventDefault(); btn.click();
@@ -3793,6 +3973,96 @@ ${note}${d.scorecard?"</details>":""}
     try{ const j=await post("/api/stats/baseline",{name,from:a.get("from"),to:a.get("to")}); cmpList=null; cmpQ.baseline=j.id||""; }
     catch(e){ alert("couldn't record the baseline: "+(e.message||e)); }
     cmpLoad(); }
+  // ---- the performance and latency tabs of the stats (board/perfstats.py: GET /api/stats/performance; the tokens and
+  // spend come from GET /api/stats/tokens). Inline SVG in the page's own colours (the theme's variables, so light and
+  // dark follow the page), a tooltip on hover and on keyboard focus, no library and nothing fetched from elsewhere.
+  let pfData=null, pfTok=null, pfErr="", pfSeq=0, pfTries=0;
+  const pfSecs=v=>v==null?"–":v<1?Math.round(v*1000)+" ms":v<90?String(+v.toFixed(v<10?1:0))+" s":Math.round(v/60)+" min";
+  const pfInt=n=>{ n=Number(n)||0; return n>=1e9?(n/1e9).toFixed(1)+"B":n>=1e6?(n/1e6).toFixed(1)+"M":n>=1e3?Math.round(n/1e3)+"K":String(Math.round(n)); };
+  function pfAxis(max){ const raw=(max||1)/4, mag=Math.pow(10,Math.floor(Math.log10(raw))), step=[1,2,5,10].map(m=>m*mag).find(s=>s>=raw);
+    return {step,top:Math.max(step,Math.ceil(max/step)*step)}; }
+  function pfGrid(W,H,L,R,T,B,top,step,fmt,bs,xs){ let o="";
+    for(let v=0;v<=top+step/1e6;v+=step){ const y=T+(H-T-B)*(1-v/top); o+=`<line class="dash-grid" x1="${L}" x2="${W-R}" y1="${y.toFixed(1)}" y2="${y.toFixed(1)}"/><text class="dash-ax" x="${L-6}" y="${(y+3).toFixed(1)}" text-anchor="end">${esc(fmt(v))}</text>`; }
+    const every=bs.length>12?3:1;
+    bs.forEach((b,i)=>{ if(i%every===0) o+=`<text class="dash-ax" x="${xs(i).toFixed(1)}" y="${H-B+14}" text-anchor="middle">${esc(b.label)}</text>`; });
+    return o; }
+  const pfW=()=>{ const w=($("pf-"+dashTab)||{}).clientWidth||720; return Math.max(300,Math.min(720,Math.round(w))); };
+  function pfThroughput(bs){ const W=pfW(),H=W<500?200:230,L=34,R=8,T=10,B=34, n=bs.length||1, max=Math.max(1,...bs.map(b=>Math.max(b.started,b.finished)));
+    const {top,step}=pfAxis(max), y=v=>T+(H-T-B)*(1-v/top), bw=(W-L-R)/n, cx=i=>L+i*bw+bw/2, pad=Math.min(6,bw*0.18);
+    let o=`<svg class="dash-svg pf-svg" viewBox="0 0 ${W} ${H}" role="img" aria-label="runs started and finished per ${bs.length>12?"hour":"day"}">`+pfGrid(W,H,L,R,T,B,top,step,String,bs,cx);
+    bs.forEach((b,i)=>{ const ok=Math.max(0,b.finished-b.failed), x=L+i*bw+pad, w=Math.max(1,bw-2*pad);
+      if(ok) o+=`<rect class="pf-ok" x="${x.toFixed(1)}" y="${y(ok).toFixed(1)}" width="${w.toFixed(1)}" height="${Math.max(.5,y(0)-y(ok)).toFixed(1)}"/>`;
+      if(b.failed) o+=`<rect class="pf-bad" x="${x.toFixed(1)}" y="${y(ok+b.failed).toFixed(1)}" width="${w.toFixed(1)}" height="${Math.max(.5,y(ok)-y(ok+b.failed)).toFixed(1)}"/>`; });
+    o+=`<polyline class="dash-thr" points="${bs.map((b,i)=>`${cx(i).toFixed(1)},${y(b.started).toFixed(1)}`).join(" ")}"/>`;
+    bs.forEach((b,i)=>{ o+=`<rect class="pf-hit" tabindex="0" x="${(L+i*bw).toFixed(1)}" y="${T}" width="${bw.toFixed(1)}" height="${H-T-B}" data-pf-tip="${esc(`${b.label}: ${b.started} started, ${b.finished} finished, ${b.failed} failed`)}" aria-label="${esc(`${b.label}: ${b.started} started, ${b.finished} finished, ${b.failed} failed`)}"/>`; });
+    return o+"</svg>"; }
+  function pfLatency(bs){ const W=pfW(),H=W<500?200:230,L=W<500?44:46,R=8,T=10,B=34, n=bs.length||1, vals=bs.flatMap(b=>[b.p50,b.p95]).filter(v=>v!=null), max=Math.max(1,...vals);
+    const {top,step}=pfAxis(max), y=v=>T+(H-T-B)*(1-v/top), bw=(W-L-R)/n, cx=i=>L+i*bw+bw/2;
+    let o=`<svg class="dash-svg pf-svg" viewBox="0 0 ${W} ${H}" role="img" aria-label="decision latency, median and 95th percentile, per ${bs.length>12?"hour":"day"}">`+pfGrid(W,H,L,R,T,B,top,step,pfSecs,bs,cx);
+    const line=(k,cls)=>{ let seg=[], o2=""; const flush=()=>{ if(seg.length>1) o2+=`<polyline class="${cls}" points="${seg.join(" ")}"/>`; seg=[]; };
+      bs.forEach((b,i)=>{ if(b[k]==null){ flush(); return; } seg.push(`${cx(i).toFixed(1)},${y(b[k]).toFixed(1)}`); }); flush();
+      return o2+bs.map((b,i)=>b[k]==null?"":`<circle class="${cls}-dot" cx="${cx(i).toFixed(1)}" cy="${y(b[k]).toFixed(1)}" r="3"/>`).join(""); };
+    o+=line("p95","pf-p95")+line("p50","pf-p50");
+    bs.forEach((b,i)=>{ const t=b.decisions?`${b.label}: p50 ${pfSecs(b.p50)}, p95 ${pfSecs(b.p95)}, ${b.decisions} decision${b.decisions===1?"":"s"}`:`${b.label}: no decisions`;
+      o+=`<rect class="pf-hit" tabindex="0" x="${(L+i*bw).toFixed(1)}" y="${T}" width="${bw.toFixed(1)}" height="${H-T-B}" data-pf-tip="${esc(t)}" aria-label="${esc(t)}"/>`; });
+    return o+"</svg>"; }
+  // rows of bars: each { label, parts:[[value,colour index,name]], note, tip }
+  function pfRows(rows,aria){ const W=pfW(), wide=W>=560, L=wide?190:4, R=wide?230:4, RH=wide?28:46, H=Math.max(RH,rows.length*RH)+4, max=Math.max(1,...rows.map(r=>r.parts.reduce((a,p)=>a+p[0],0)));
+    let o=`<svg class="dash-svg pf-svg pf-rows" viewBox="0 0 ${W} ${H}" role="img" aria-label="${esc(aria)}">`;
+    rows.forEach((r,i)=>{ const y=2+i*RH, by=wide?y+5:y+20, bh=wide?RH-12:RH-26; let x=L;
+      const lab=r.label.length>(wide?30:42)?r.label.slice(0,wide?29:41)+"…":r.label;
+      o+=wide?`<text class="dash-ax pf-lab" x="${L-8}" y="${y+RH/2+3}" text-anchor="end">${esc(lab)}</text>`:`<text class="dash-ax pf-lab" x="${L}" y="${y+13}">${esc(lab)}</text><text class="dash-ax" x="${W-R}" y="${y+13}" text-anchor="end">${esc(r.note)}</text>`;
+      r.parts.forEach(([v,k])=>{ const w=(W-L-R)*v/max; if(w<=0) return; o+=`<rect x="${x.toFixed(1)}" y="${by}" width="${Math.max(1,w).toFixed(1)}" height="${bh}" fill="${DASH_COLORS[k%DASH_COLORS.length]}"/>`; x+=w; });
+      if(wide) o+=`<text class="dash-ax" x="${(W-R+8).toFixed(1)}" y="${y+RH/2+3}">${esc(r.note)}</text>`;
+      o+=`<rect class="pf-hit" tabindex="0" x="0" y="${y}" width="${W}" height="${RH}" data-pf-tip="${esc(r.tip)}" aria-label="${esc(r.tip)}"/>`; });
+    return o+"</svg>"; }
+  function pfTokenRows(tok,period){ const w=(tok&&tok.windows||[]).find(x=>x.key===(period==="day"?"1d":"7d"))||null; if(!w) return "";
+    const rows=(w.rows||[]).map(r=>{ const t=(r.new||0)+(r.cacheWrite||0)+(r.output||0), sp=r.spend==null?"spend unknown":"$"+Number(r.spend).toFixed(2);
+      return {label:`${r.engine} · ${r.model||"?"}`, parts:[[r.new||0,0,"new input"],[r.cacheWrite||0,2,"cache writes"],[r.output||0,1,"output"]], note:`${pfInt(t)} tokens · ${sp}`,
+        tip:`${r.engine} ${r.model||""}: ${pfInt(r.new)} new input, ${pfInt(r.cacheWrite)} cache writes, ${pfInt(r.output)} output, ${pfInt(r.cacheRead)} cache reads (left out of the bar); ${sp}`}; });
+    if(!rows.length) return `<p class="dash-note">no measured tokens in this period.</p>`;
+    return pfRows(rows,"tokens and estimated spend per engine and model")+`<div class="dash-legend"><span class="dash-key"><i style="background:${DASH_COLORS[0]}"></i>new input</span><span class="dash-key"><i style="background:${DASH_COLORS[2]}"></i>cache writes</span><span class="dash-key"><i style="background:${DASH_COLORS[1]}"></i>output</span></div>`; }
+  function pfHealthRows(engines){ const rows=(engines||[]).map(e=>{ const rate=e.failRate==null?"no finished runs":Math.round(100*e.failRate)+"% failed";
+      return {label:e.engine, parts:[[Math.max(0,e.finished-e.failed),0,"ok"],[e.failed,1,"failed"]], note:`${e.runs} runs · ${rate}`,
+        tip:`${e.engine}: ${e.runs} runs, ${e.finished} finished, ${e.failed} failed (${rate}); run time median ${pfSecs(e.medianSecs)}, p95 ${pfSecs(e.p95Secs)}`}; });
+    return rows.length?pfRows(rows,"runs and failures per engine")+`<div class="dash-legend"><span class="dash-key"><i style="background:${DASH_COLORS[0]}"></i>finished</span><span class="dash-key"><i style="background:${DASH_COLORS[1]}"></i>failed</span></div>`:`<p class="dash-note">no runs in this period.</p>`; }
+  function pfHtml(tab,d,tok,err,period){
+    const per=[["day","24 hours"],["week","7 days"]].map(([k,l])=>`<button class="dash-chip" data-pf-period="${k}" aria-pressed="${period===k}">${l}</button>`).join("");
+    const head=`<div class="dash-head"><strong class="dash-title">${esc(tab)}</strong><div class="dash-per">${per}</div></div>`;
+    if(err&&!d) return head+`<div class="empty"><strong>couldn't load the numbers</strong><p>${esc(err)}</p></div>`;
+    if(!d) return head+`<div class="empty"><strong>counting</strong><p>reading the runs and decisions.</p></div>`;
+    const bs=d.buckets||[], unit=period==="day"?"hour":"day";
+    if(tab==="latency"){ const l=d.latency||{};
+      return head+`<div class="pf-tiles"><div class="st-card"><div class="st-label">decision latency · p50</div><div class="st-val" data-pf-val="p50">${esc(pfSecs(l.p50))}</div></div><div class="st-card"><div class="st-label">decision latency · p95</div><div class="st-val" data-pf-val="p95">${esc(pfSecs(l.p95))}</div></div><div class="st-card"><div class="st-label">decisions measured</div><div class="st-val">${esc(l.n||0)}</div></div></div>`
+        +(l.n?pfLatency(bs)+`<div class="dash-legend"><span class="dash-key"><i style="background:var(--green)"></i>p50</span><span class="dash-key"><i style="background:var(--orange)"></i>p95</span></div>`:`<div class="empty"><strong>no decisions measured</strong><p>the decision engine has not answered in this period.</p></div>`)
+        +`<p class="dash-note">how long the decision engine took to answer, per ${unit}; a run's own time is under performance.</p>`; }
+    const tot=bs.reduce((a,b)=>({s:a.s+b.started,f:a.f+b.finished,x:a.x+b.failed}),{s:0,f:0,x:0});
+    return head+`<div class="st-label">runs per ${unit}: ${tot.s} started, ${tot.f} finished, ${tot.x} failed</div>`+pfThroughput(bs)
+      +`<div class="dash-legend"><span class="dash-key"><i class="pf-k-ok"></i>finished</span><span class="dash-key"><i class="pf-k-bad"></i>failed</span><span class="dash-key"><i class="dash-key-thr"></i>started</span></div>`
+      +`<div class="st-label">tokens and estimated spend</div>`+(pfTokenRows(tok,period)||`<p class="dash-note">${tok?"no figures for this period.":"token figures unavailable."}</p>`)
+      +`<div class="st-label">engine health</div>`+pfHealthRows(d.engines); }
+  function pfRender(){ for(const tab of ["performance","latency"]){ const box=$("pf-"+tab); if(!box) continue;
+      box.innerHTML=pfHtml(tab,pfData,pfTok,pfErr,dashQ.period)+`<div class="pf-tip" role="status" hidden></div>`; } pfLastW=pfW(); }
+  async function pfLoad(){ if(dashTab!=="performance"&&dashTab!=="latency") return; const seq=++pfSeq;
+    const get=async u=>{ const r=await fetch(u,{cache:"no-store"}); const j=await r.json().catch(()=>({})); if(!r.ok) throw new Error(j.error||("HTTP "+r.status)); return j; };
+    const [p,t]=await Promise.allSettled([get("/api/stats/performance?period="+encodeURIComponent(dashQ.period)),get("/api/stats/tokens")]);
+    if(seq!==pfSeq) return;
+    if(p.status==="fulfilled"){ if(p.value.building){ pfErr=""; if(pfTries++<20) setTimeout(()=>{ if(seq===pfSeq&&dashOn) pfLoad(); },700); } else { pfData=p.value; pfErr=""; pfTries=0; } }
+    else pfErr=p.reason?.message||String(p.reason);
+    pfTok=t.status==="fulfilled"?t.value:null; pfRender(); }
+  let pfRaf=0, pfLastW=0;
+  window.addEventListener("resize",()=>{ if(!dashOn||(dashTab!=="performance"&&dashTab!=="latency")) return; cancelAnimationFrame(pfRaf); pfRaf=requestAnimationFrame(()=>{ const w=pfW(); if(w!==pfLastW){ pfLastW=w; pfRender(); } }); });
+  function pfTip(e){ const box=e.currentTarget, tip=box.querySelector(".pf-tip"); if(!tip) return; const h=e.target.closest&&e.target.closest("[data-pf-tip]");
+    if(!h){ tip.hidden=true; return; }
+    tip.textContent=h.dataset.pfTip; tip.hidden=false;
+    const b=box.getBoundingClientRect(), r=h.getBoundingClientRect(), px=e.clientX||r.left+r.width/2, py=e.clientY||r.top;
+    tip.style.left=Math.max(4,Math.min(b.width-tip.offsetWidth-4,px-b.left-tip.offsetWidth/2))+"px"; tip.style.top=Math.max(4,py-b.top-tip.offsetHeight-12)+"px"; }
+  // the tabs themselves are the stats' own (dashTabSet): its "dash-tab" event loads the numbers of these two
+  { const s=$("dash"); if(s){ s.addEventListener("dash-tab",e=>{ if(e.detail==="performance"||e.detail==="latency"){ pfRender(); pfLoad(); } });
+      s.addEventListener("click",e=>{ const p=e.target.closest("[data-pf-period]"); if(p){ dashQ.period=p.dataset.pfPeriod; pfData=null; dashKeep(); pfRender(); pfLoad(); dashLoad(); } });
+      for(const tab of ["performance","latency"]){ const box=$("pf-"+tab); if(!box) continue;
+        for(const ev of ["pointermove","pointerover","focusin"]) box.addEventListener(ev,pfTip);
+        for(const ev of ["pointerleave","focusout"]) box.addEventListener(ev,()=>{ const t=box.querySelector(".pf-tip"); if(t) t.hidden=true; }); } } }
   let dashOn=false, dashSeq=0;
   const dashQ={period:"week",by:"engine",f:{},open:{},baseline:"",sort:null};
   // the page reloads itself when the board's files change (checkPage below): the stats stay open across it, with their
@@ -3802,17 +4072,37 @@ ${note}${d.scorecard?"</details>":""}
   function dashKept(){ try{ const k=JSON.parse(sessionStorage.getItem(DASH_KEY)||"null"); return k&&typeof k==="object"?k:null; }catch(_){ return null; } }
   // the stats' own tabs (the shared .tabs skeleton in the toolbar): each stats section carries data-stab; the morning report
   // is its own panel, drawn in place (no pop-up)
-  const DASH_TABS=["overview","performance","quality","latency","morning"];
+  const DASH_TABS=["overview","performance","quality","latency","morning","routes"];
   let dashTab="overview";
   const DASH_EVIDENCE_TAB={measures:"performance",tokens:"performance",delivery:"performance",leading:"quality",cycle:"latency"};
   function dashTag(){ const box=$("dash-body"); if(!box) return;
     for(const el of box.children){ if(el.id==="dash-cy") el.dataset.stab="latency"; else if(el.classList.contains("sc-runs")) el.dataset.stab="performance";
       else if(el.classList.contains("sc")) for(const c of el.children) c.dataset.stab=DASH_EVIDENCE_TAB[c.dataset.evidence]||"overview"; } }
+  const statsPrefix="#plugin/stats/";
+  function statsRoute(){
+    const hash=location.hash;
+    if(hash.startsWith("#app/stats")){ const tab=(deepLinkTarget(hash)||{}).tab||"overview"; return DASH_TABS.includes(tab)?tab:"overview"; }   // the app link names the same tabs
+    if(!hash.startsWith(statsPrefix)) return "";
+    const slug=hash.slice(statsPrefix.length);
+    if(slug==="morning-report") return "morning";
+    return DASH_TABS.includes(slug)?slug:"";
+  }
+  function followStatsRoute(){
+    const tab=statsRoute();
+    if(tab){
+      dashTab=tab;
+      if(dashOn) dashTabSet(tab);
+      else dashShow(true);
+    }else if(dashOn&&!deepLinkTarget(location.hash)) dashShow(false);   // another app's link is opened by openDeepLink
+  }
   function dashTabSet(t){ if(!DASH_TABS.includes(t)) t="overview"; dashTab=t;
+    // the address follows the tab in the form it was opened by: an app link (#app/stats/...) or the plugin route
+    if(dashOn&&!location.hash.startsWith("#app/stats")) history.replaceState(null,"",statsPrefix+(t==="morning"?"morning-report":t));
     const s=$("dash"); if(s) s.dataset.tab=t;
     document.querySelectorAll(".stats-tabs [data-stab-go]").forEach(b=>b.setAttribute("aria-selected",String(b.dataset.stabGo===t)));
     const m=$("dash-morning"); if(m) m.hidden=t!=="morning";
-    const b=$("dash-body"); if(b) b.hidden=t==="morning";
+    const pp=$("dash-routes"); if(pp) pp.hidden=t!=="routes";
+    const b=$("dash-body"); if(b) b.hidden=t==="morning"||t==="routes";
     dashKeep();
     if(s&&dashOn) s.dispatchEvent(new CustomEvent("dash-tab",{detail:t})); }
   const DASH_REFRESH_MS=700, DASH_REFRESH_MAX=10;
@@ -3840,6 +4130,7 @@ ${note}${d.scorecard?"</details>":""}
     catch(e){ if(seq===dashSeq) box.innerHTML=`<div class="empty"><strong>couldn't load the numbers</strong><p>${esc(e.message||String(e))}</p></div>`; }
     finally{ if(seq===dashSeq) box.removeAttribute("aria-busy"); } }
   function dashShow(on){ dashOn=!!on; const s=$("dash"), b=$("dash-open"); if(!s) return;
+    if(!dashOn&&statsRoute()) history.replaceState(null,"",location.pathname+location.search);
     s.hidden=!dashOn; document.body.classList.toggle("in-dash",dashOn);
     mainView=dashOn?"stats":(mainView==="stats"?"threads":mainView); syncView();
     dashKeep();
@@ -3853,7 +4144,9 @@ ${note}${d.scorecard?"</details>":""}
       if(["day","week"].includes(q.period)) dashQ.period=q.period;
       if(DASH_DIMS.some(d=>d[0]===q.by)) dashQ.by=q.by;
       for(const [k] of DASH_DIMS) if(q.f&&typeof q.f[k]==="string") dashQ.f[k]=q.f[k];
-      dashShow(true); }
+    }
+    window.addEventListener("hashchange",followStatsRoute);
+    if(statsRoute()||kept?.on){ dashTab=statsRoute()||dashTab; dashShow(true); }
     const tabs=document.querySelector(".toolbar .threads-tabs"); if(tabs) tabs.addEventListener("click",e=>{ if(dashOn&&e.target.closest(".tab")) dashShow(false); },true);
     const stabs=document.querySelector(".toolbar .stats-tabs"); if(stabs){
       stabs.addEventListener("click",e=>{ const t=e.target.closest("[data-stab-go]"); if(t) dashTabSet(t.dataset.stabGo); });
@@ -3926,6 +4219,74 @@ ${note}${d.scorecard?"</details>":""}
           status(`board "${name}": setup thread ${j.thread||j.id||""} started`.trim(),false); }
         catch(err){ say(err.message,true); } finally{ making=false; go.disabled=false; } };
     } }
+  // ---- deep links: a button may carry deep_link "#plugin/<plugin>/<tab>" (board/routes.py; an older "#app/<app>/<tab>" too).
+  // its click opens that plugin
+  // (boards, threads, stats, settings) and tab in place, with no pop-up and no reply sent, and acks the route's run, which settles
+  // its thread until the next run. the same link in the address opens it too (goHash). stats' "morning-report" is its
+  // "morning" tab; a threads tab is one of its filters
+  // settings is a canvas app too (#app/settings/appearance); the short form #<app>/<tab> names one of the four apps;
+  // "needs" and "needs-you" are the threads' "needs you" tab
+  const APP_TAB_ALIAS={stats:{"morning-report":"morning"},threads:{needs:"need","needs-you":"need"}};
+  const DEEP_APPS=["boards","threads","stats","settings"];
+  function deepLinkTarget(href){ const h=String(href||""), m=/^#(app\/)?([a-z0-9][a-z0-9-]*)(?:\/([a-z0-9][a-z0-9-]*))?\/?$/i.exec(h); if(!m) return null;
+    const app=m[2].toLowerCase(), raw=(m[3]||"").toLowerCase();
+    if(!m[1]&&!DEEP_APPS.includes(app)) return null;   // #T42 is a thread, not an app
+    return {app,tab:(APP_TAB_ALIAS[app]||{})[raw]||raw,href:"#app/"+app+(raw?"/"+raw:"")}; }
+  function openDeepLink(href){ const d=deepLinkTarget(href); if(!d) return false;
+    const {app,tab}=d;
+    if(!DEEP_APPS.includes(app)){ status("this board has no app "+app,true); return false; }
+    if(app==="settings"&&tab&&typeof settingsPanels==="object"&&settingsPanels[tab]) selectSettingsTab(tab);   // opens on the linked tab
+    setMainView(app);
+    if(app==="stats") dashTabSet(tab||"overview");
+    else if(app==="threads"&&tab){ const t=document.querySelector(`.toolbar .threads-tabs .tab[data-f="${CSS.escape(tab)}"]`); if(t) t.click(); }
+    if(mainView!==app) return false;                       // the view did not open: nothing was delivered
+    history.replaceState(null,"",d.href); return true; }
+  // ---- routes (board/routes.py): every scheduled route as a first-class card, its permanent route id, its ordered
+  // stations with the last run's status and timings, its KPI feedback, its runs and its live adaptations.
+  // GET /api/routes, POST /api/routes/<key>/run. the stats plugin's "routes" tab (#plugin/stats/routes)
+  const prMs=v=>v==null?"—":v<1000?v+" ms":(v/1000).toFixed(1)+" s";
+  const prPct=v=>v==null?"—":Math.round(v*100)+"%";
+  const prDur=v=>v==null?"—":v<90?v+" s":v<5400?Math.round(v/60)+" min":(v/3600).toFixed(1)+" h";
+  function prRoute(p){
+    const last=p.lastRun||{}, byId={}; for(const st of (last.stations||[])) byId[st.id]=st;
+    const stations=(p.stations||[]).map((st,i)=>{ const r=byId[st.id]||{}; const s=r.status||"idle";
+      return `<li class="pr-st s-${esc(s)}" data-station="${esc(st.id)}" title="${esc(st.label)}${r.note?" · "+esc(r.note):""}">${i+1}. ${esc(st.id)} <i>${esc(s)}${r.ms!=null&&s==="ok"?" · "+prMs(r.ms):""}</i></li>`; }).join("");
+    const k=p.kpis||{};
+    const kpi=(label,v,key)=>`<div class="pr-kpi" data-kpi="${key}"><span>${esc(label)}</span><b>${esc(String(v))}</b></div>`;
+    const runs=(p.runs||[]).slice().reverse().map(r=>`<tr data-run="${r.n}"><td>#${r.n}</td><td>${esc(String(r.at||"").replace("T"," ").slice(0,16))}</td><td>${esc(r.trigger||"")}</td><td class="s-${esc(r.status||"ok")}">${esc(r.status||"ok")}</td><td>${prMs(r.ms)}</td><td>${r.acked?"opened":"—"}</td><td>${esc(clip(r.summary||"",90))}</td></tr>`).join("");
+    const adapt=(p.adaptations||[]).slice().reverse().map(a=>`<li data-adapt="${esc(a.kind)}">${esc(String(a.at||"").replace("T"," ").slice(0,16))} · ${esc(a.kind)}: ${esc(a.why||"")}</li>`).join("");
+    return `<article class="pr-route" data-route="${esc(p.routeId)}"><div class="pr-head"><h3>${esc(p.title)}</h3><span class="pr-id">${esc(p.routeId)}</span>`
+      +`<span class="pr-meta">${esc(p.schedulePlain||"")} · ${p.enabled?"next "+esc(String(p.nextRunAt||"").replace("T"," ").slice(0,16))+" utc":"paused"}${p.thread?` · thread <a href="#" data-goto="${esc(p.thread)}">${esc(p.thread)}</a>`:""}${p.deepLink?` · <a href="${esc(p.deepLink)}">${esc(p.deepLink)}</a>`:""}</span>`
+      +`<button type="button" class="button" data-pr-run="${esc(p.id)}">run now</button></div>`
+      +`<ol class="pr-stations" aria-label="stations in order">${stations}</ol>`
+      +`<div class="pr-kpis">${kpi("runs",k.runs||0,"runs")}${kpi("success",prPct(k.successRate),"success")}${kpi("mean run",prMs(k.meanMs),"meanMs")}${kpi("opened",prPct(k.ackRate),"ack")}${kpi("time to open",prDur(k.meanAckS),"ackS")}</div>`
+      +(runs?`<table class="pr-runs"><thead><tr><th>run</th><th>at (utc)</th><th>trigger</th><th>status</th><th>took</th><th>delivery</th><th>summary</th></tr></thead><tbody>${runs}</tbody></table>`:`<p class="who-note">no runs yet.</p>`)
+      +(adapt?`<ul class="pr-adapt" aria-label="adaptations">${adapt}</ul>`:"")+`</article>`; }
+  async function prLoad(){ const box=$("dash-routes"); if(!box) return;
+    try{ const r=await fetch("/api/routes",{cache:"no-store"}); const j=await r.json().catch(()=>({}));
+      if(!r.ok) throw new Error(r.status===404?"this board has no routes yet: restart it from the menu":(j.error||"no answer"));
+      box.innerHTML=(j.routes||[]).map(prRoute).join("")||`<p class="who-note">no scheduled routes.</p>`; }
+    catch(e){ box.innerHTML=`<div class="empty"><strong>couldn't load the routes</strong><p>${esc(e.message||String(e))}</p></div>`; } }
+  { const d=$("dash"), box=$("dash-routes");
+    if(d) d.addEventListener("dash-tab",e=>{ if(e.detail==="routes") prLoad(); });
+    if(dashOn&&dashTab==="routes") prLoad();      // opened before this listener existed (a fresh page on the tab)
+    if(box) box.addEventListener("click",async e=>{ const b=e.target.closest("[data-pr-run]"); if(!b) return; b.disabled=true;
+      try{ await post("/api/routes/"+encodeURIComponent(b.dataset.prRun)+"/run",{},SLOW_WAIT); }catch(err){ status(err.message,true); }
+      await prLoad(); }); }
+  // a #plugin/<plugin>/<tab> link goes to the address (the plugins' own routers take it: the stats' tabs, a plugin's canvas)
+  // only a plugin this page has: the stats (a tab it knows) or a plugin canvas. true once it is open
+  function openPluginLink(href){ const m=/^#plugin\/([a-z0-9][a-z0-9-]*)(?:\/([a-z0-9][a-z0-9-]*))?$/.exec(href||""); if(!m) return false;
+    if(m[1]==="stats"){ const tab=m[2]==="morning-report"?"morning":(m[2]||"overview"); if(!DASH_TABS.includes(tab)) return false;
+      if(!dashOn) dashShow(true);
+      dashTabSet(tab); return dashOn&&dashTab===tab; }
+    if(!canvases.has(m[1])) return false;
+    if(location.hash!==href) location.hash=href; else openCanvas();
+    return true; }
+  // the run is acked (its deliver station done, its thread settled) only when the link really opened something
+  function followDeepLink(o){
+    const opened=String(o.deep_link||"").startsWith("#plugin/")?openPluginLink(o.deep_link):openDeepLink(o.deep_link);
+    if(!opened){ status("this board can't open "+o.deep_link+": the run stays open",true); return; }
+    if(o.route) post("/api/routes/"+encodeURIComponent(o.route)+"/ack",{}).catch(err=>status(err.message,true)); }
   // the board page reloads itself when static/index.html, board.js or board.css changes, so an open tab never runs old code.
   // it waits while you're typing, editing a waiting message, selecting text, using the right-click menu or the "who decides" panel.
   let pageSig=null, noPageSig=false;
@@ -4067,5 +4428,6 @@ ${note}${d.scorecard?"</details>":""}
   let checkPageBusy=false;
   checkPage(); setInterval(checkPage,4000);
   const newsTimer=setInterval(()=>{ if(connected) showNews(); },3000);
+  if(deepLinkTarget(bootHash)) openDeepLink(bootHash);
   connect(); tick();
 })();

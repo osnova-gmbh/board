@@ -20,6 +20,7 @@ sys.path.insert(0, str(HERE))
 sys.path.insert(0, str(ROOT / "tests" / "fixtures"))
 
 from test_ui_e2e import OUT, server
+from test_plugins_standard_e2e import _write_standard_plugin_dir
 
 TABS = ["general", "engines", "federation", "plugins", "appearance"]
 
@@ -52,7 +53,28 @@ def _walk(page, errors, width: int, shot: str) -> None:
         expect(page.locator(f"#settings-{tab}")).to_be_visible()
         assert page.locator("#who .canvas-panel:visible").count() == 1
         _no_overflow(page, width)
-    expect(page.locator("#settings-federation")).to_have_count(1)
+    page.locator("#tab-federation").click()
+    expect(page.locator("#fed-mode")).to_contain_text("Active mode")
+    expect(page.locator("#fed-check")).to_have_text("Federation off")
+    page.locator("#tab-plugins").click()
+    row = page.locator('[data-plugin-id="telemetry-echo"]')
+    toggle = row.locator("[data-plugin-toggle]")
+    toggle.check()
+    expect(toggle).to_be_enabled()
+    expect(toggle).to_be_checked()
+    row.locator("[data-configure]").click()
+    field = row.get_by_label("prefix")
+    field.fill(shot)
+    row.get_by_text("Save settings").click()
+    expect(row.locator("output")).to_have_text("Saved")
+    _no_overflow(page, width)
+    page.screenshot(path=str(OUT / f"plugin-{shot}.png"))
+    toggle.uncheck()
+    expect(toggle).to_be_enabled()
+    expect(toggle).not_to_be_checked()
+    row.locator("[data-configure]").click()
+    expect(field).to_have_value(shot)
+    expect(page.locator("dialog[open]")).to_have_count(0)
     page.locator('#who [data-settings-tab="general"]').click()
     expect(page.locator("#settings-runs .settings-field").first).to_be_visible(timeout=20000)
     # dark mode belongs to appearance
@@ -78,8 +100,10 @@ def _walk(page, errors, width: int, shot: str) -> None:
 
 
 def test_settings_canvas_app(tmp_path):
+    _write_standard_plugin_dir(tmp_path / "plugins" / "telemetry-echo")
     with server(tmp_path, claude=tmp_path / "absent-claude") as (url, _), sync_playwright() as pw:
         browser = pw.chromium.launch(executable_path=os.getenv("BOARD_CHROMIUM"))
+        OUT.mkdir(parents=True, exist_ok=True)
         errors: list[str] = []
         try:
             for tag, size, width in (("desktop", {"width": 1440, "height": 900}, 1440), ("mobile", {"width": 390, "height": 844}, 390)):
