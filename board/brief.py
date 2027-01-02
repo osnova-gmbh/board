@@ -58,8 +58,8 @@ REQUIRED = tuple(k for k, v in FIELDS.items() if v[1])
 ENGINE_FEATURES: dict[str, dict[str, Any]] = {
     engines.CLAUDE: {"effort": "--effort / session_context.effort", "ultracode": "--settings ultracode / xhigh in the cloud",
                      "speed": "--settings fastMode on Opus 5.5 and Fable 5.2, local runs only"},
-    engines.CODEX: {"effort": "model_reasoning_effort, passed through (none in the cloud)",
-                    "ultracode": "effort ultra where the model advertises it (local only)",
+    engines.CODEX: {"effort": "model_reasoning_effort locally / --effort on Codex Cloud with CLI 0.180.0+",
+                    "ultracode": "effort ultra where the model advertises it",
                     "speed": "service_tier: ultrafast where the model advertises it, else priority (local only)"},
     engines.ANTIGRAVITY: {"effort": "agy --effort / ACP thought_level", "ultracode": "", "speed": ""},
     engines.PI: {"effort": "pi --thinking (Pi clamps it)", "ultracode": "", "speed": ""},
@@ -113,10 +113,7 @@ def plan(engine: str, cloud: bool, body: dict[str, Any], model: str = "") -> tup
     notes: list[str] = []
     where = f"{engine} {'cloud' if cloud else 'local'}"
     if effort:
-        if engine == engines.CODEX and cloud:
-            notes.append(f"effort {effort} left out: Codex Cloud takes no effort")
-        else:
-            fields["effort"], fields["briefEffort"] = effort, True     # (older threads all carry a written "high")
+        fields["effort"], fields["briefEffort"] = effort, True     # (older threads all carry a written "high")
     if ultracode:
         if engine == engines.CLAUDE:
             if CLAUDE_NO_XHIGH.search(model):
@@ -124,17 +121,20 @@ def plan(engine: str, cloud: bool, body: dict[str, Any], model: str = "") -> tup
             fields["ultracode"] = True
             if cloud:
                 notes.append("ultracode in a cloud session runs at xhigh (the cloud documents no ultracode)")
-        elif engine == engines.CODEX and not cloud:
+        elif engine == engines.CODEX:
             from . import config
             efforts = config.codex_efforts(model) if model else None
             if efforts is not None and "ultra" not in efforts:
                 return f"ultracode on Codex runs at effort ultra, and {model} doesn't offer it", {}, []
             fields["ultracode"] = True
-            notes.append("ultracode runs as Codex effort ultra" + (f" (in place of effort {effort})" if effort else ""))
+            note = "ultracode runs as Codex effort ultra" + (f" (in place of effort {effort})" if effort else "")
+            notes.append(note + (" when the cloud client supports --effort" if cloud else ""))
         else:
             notes.append(f"ultracode left out: {where} has no ultracode")
     if speed:
-        if speed == "fast" and (cloud or engine in (engines.PI, engines.ANTIGRAVITY)):
+        if speed == "fast" and cloud and engine == engines.CODEX:
+            notes.append("speed fast left out: Codex service tier is local only")
+        elif speed == "fast" and (cloud or engine in (engines.PI, engines.ANTIGRAVITY)):
             notes.append(f"speed fast left out: {where} has no speed control")
         elif speed == "normal" and engine in (engines.PI, engines.ANTIGRAVITY):
             pass

@@ -86,8 +86,8 @@ doc fix). Codex: tiny, small and medium on `codex_model_small` at high, large an
 
 | field | Claude | Codex | Pi | Antigravity |
 |---|---|---|---|---|
-| `effort` | `--effort` / `session_context.effort` | `model_reasoning_effort`, max and ultra as they are; Codex Cloud: left out | `--thinking` (Pi clamps it) | `--effort` / ACP `thought_level` |
-| `ultracode` | `--settings` ultracode with the Workflow tool, xhigh in a cloud session; refused on a model without xhigh | effort `ultra` where the model offers it, else refused; cloud: left out | left out | left out |
+| `effort` | `--effort` / `session_context.effort` | `model_reasoning_effort` locally, `--effort` on Codex Cloud with CLI 0.180.0+ | `--thinking` (Pi clamps it) | `--effort` / ACP `thought_level` |
+| `ultracode` | `--settings` ultracode with the Workflow tool, xhigh in a cloud session; refused on a model without xhigh | effort `ultra` where the model offers it, else refused | left out | left out |
 | `speed: fast` | fast mode on Opus 5.5 and Fable 5.2, normal on any other model; cloud: left out | `service_tier` ultrafast where the model advertises it, else priority; cloud: left out | left out | left out |
 | `speed: normal` | no fast mode | no `service_tier` sent | – | – |
 | `cloud: true` | cloud session | Codex Cloud | refused | its cloud |
@@ -99,9 +99,10 @@ and surrounding spaces. Empty or invalid `codex_speed` falls back to `default_sp
 `default_speed` falls back to normal. Settings are read fresh for each decision. A valid per-brief `speed` always
 wins, including `normal` to opt out of a fast default. New threads get no `tier`; older Codex threads retain their
 saved tier behavior before settings are considered (`fast`/`ultrafast` means fast; other saved tiers mean normal).
-Claude fast mode still requires a supported model. Cloud runs ignore both speed settings; Codex Cloud emits no
-local `-c`/`--config` or `-p`/`--profile` flags (the native cloud client rejects them).
-A cloud session gets the `ultracode`
+Claude fast mode still requires a supported model. Cloud runs ignore both speed settings. Codex Cloud reserves
+`-c`/`--config` and `-p`/`--profile` for local runs. The runner checks the selected client's help before sending an
+effort override. Older clients use the Cloud thread's default.
+A Claude Cloud session gets the `ultracode`
 key only with the setting `cloud_ultracode`: true. The thread's row shows the model and effort of its latest run.
 
 (`--via` names the assistant in the log and on the page; `--port` / `BOARD_PORT` and `--data` / `BOARD_DATA` find a
