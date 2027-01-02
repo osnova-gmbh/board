@@ -25,8 +25,8 @@ from urllib.parse import urlsplit
 import uuid
 
 from . import config, drivers, federation_guard, store, tailnet
-from .db import IdempotencyConflict, SqliteBoardStore, parse_strict_utc, utc_stamp
 from .engines.caps import CLAUDE
+from .db import IdempotencyConflict, SqliteBoardStore, parse_strict_utc, utc_stamp
 from .federation_crypto import BOARD_ID_RE, DEFAULT_ROLE, FederationKeyStore
 from .federation_transport import CompositeTransport, MasterLease, PeerTarget, RemoteTransport, TransportError
 
