@@ -98,14 +98,21 @@ def _play(browser, url: str, width: int, height: int) -> dict:
         held = []
         page.route("**/api/super/chat", lambda route: held.append(route) if route.request.method == "POST"
                    else route.continue_())
+        delivery = page.locator("#super-delivery")
         box.fill("status held")
         orb.click()
         expect(orb).to_have_attribute("data-mode", "stop")
         expect(orb).to_have_attribute("data-state", "sending")
         assert (orb.get_attribute("aria-label") or "").startswith("Stop waiting"), orb.get_attribute("aria-label")
+        expect(delivery).to_be_in_viewport()
+        expect(delivery).to_have_text("Sending\nstatus held")
+        page.screenshot(path=shots / f"orb-{tag}-sending.png", animations="disabled")
         box.fill("status queued")
         box.press("Enter")
         expect(box).to_have_value("")
+        expect(delivery).to_have_text("Sending · 1 queued\nstatus held\nQueued: status queued")
+        expect(delivery).to_be_in_viewport()
+        expect(page.locator("#p-sub")).not_to_contain_text("queued")
         page.screenshot(path=shots / f"orb-{tag}-2-stop.png", animations="disabled")
         assert len(held) == 1, "the queued message waits its turn behind the one in flight"
 
@@ -114,6 +121,9 @@ def _play(browser, url: str, width: int, height: int) -> dict:
         expect(orb).to_have_attribute("data-mode", "play")
         expect(orb).to_have_attribute("aria-label", "Send to Super")
         expect(orb).to_have_attribute("data-state", "idle")
+        expect(delivery).to_have_text("Stopped waiting. Super may still finish. Queue cleared.\nstatus held")
+        expect(delivery).to_be_in_viewport()
+        expect(page.locator("#p-sub")).not_to_contain_text("Stopped waiting")
         page.screenshot(path=shots / f"orb-{tag}-3-stopped.png", animations="disabled")
         page.unroute("**/api/super/chat")
         for route in held:
@@ -133,8 +143,28 @@ def _play(browser, url: str, width: int, height: int) -> dict:
         expect(page.locator("#super-chat .message.super").last).to_contain_text("Round:")
         expect(orb).to_have_attribute("data-mode", "play")
         assert _user_texts(page)[-2:] == ["status", "round"]
+        expect(delivery).to_have_text("Super answered.")
+        expect(page.locator("#p-sub")).not_to_contain_text("Super answered.")
         dims = page.evaluate("({sw: document.documentElement.scrollWidth, iw: window.innerWidth})")
         page.screenshot(path=shots / f"orb-{tag}-4-after.png", animations="disabled")
+        expect(delivery).to_be_hidden()
+        page.screenshot(path=shots / f"orb-{tag}-recovered.png", animations="disabled")
+        # Release two actual POSTs in order. The second becomes the only pending turn.
+        held.clear()
+        page.route("**/api/super/chat", lambda route: held.append(route) if route.request.method == "POST"
+                   else route.continue_())
+        box.fill("status")
+        orb.click()
+        box.fill("round")
+        box.press("Enter")
+        expect(delivery).to_contain_text("1 queued")
+        held[0].continue_()
+        expect(delivery).to_have_text("Sending\nround")
+        expect(orb).to_have_attribute("data-mode", "stop")
+        held[1].continue_()
+        expect(delivery).to_have_text("Super answered.")
+        expect(delivery).to_be_hidden()
+        assert _user_texts(page)[-2:] == ["status", "round"]
     finally:
         video = page.video
         context.close()
