@@ -1586,7 +1586,10 @@ def install_plugin(
 
 def uninstall_plugin(plugin_id: str, *, registry: PluginRegistry | None = None) -> dict[str, Any]:
     """Remove a drop-in plugin installed under ``<DATA>/plugins/<id>/``: stop and unload it, delete its folder
-    (its ``data.json`` included) and forget its settings. Built-in plugins cannot be uninstalled."""
+    (its ``data.json`` included) and forget its settings. Built-in plugins cannot be uninstalled.
+
+    ``settingsCleared`` is False, with ``settingsError``, when the folder went but ``plugins.<id>`` could not be removed
+    from the settings file; uninstalling the same id again then retries only that cleanup."""
     if not isinstance(plugin_id, str) or not valid_plugin_id(plugin_id):
         raise ValueError(f"invalid plugin id: {plugin_id!r}")
     _base, target_reg, _is_temp = _resolve_target_registry(None, registry)
@@ -1597,24 +1600,45 @@ def uninstall_plugin(plugin_id: str, *, registry: PluginRegistry | None = None) 
         raise ValueError(f"plugin folder is a symbolic link: {dest}")
     with _INSTALL_LOCK:
         known = target_reg.registered_manifest(plugin_id) is not None
-        if not known and not dest.is_dir():
+        if known or dest.is_dir():
+            if not (dest / PLUGIN_MANIFEST_FILENAME).is_file():
+                raise ValueError(f"{plugin_id} is not an installed drop-in plugin (nothing to remove from disk)")
+            target_reg.unregister(plugin_id)
+            _drop_plugin_modules(plugin_id)
+            shutil.rmtree(dest)
+        elif not _settings_hold(plugin_id):
             raise KeyError(plugin_id)
-        if not (dest / PLUGIN_MANIFEST_FILENAME).is_file():
-            raise ValueError(f"{plugin_id} is not an installed drop-in plugin (nothing to remove from disk)")
-        target_reg.unregister(plugin_id)
-        _drop_plugin_modules(plugin_id)
-        shutil.rmtree(dest)
     with config.SETTINGS_WRITE_LOCK:
-        raw, err = _read_settings_for_write()
-        cfg = raw.get("plugins") if not err else None
-        if isinstance(cfg, dict) and plugin_id in cfg:
-            del cfg[plugin_id]
-            try:
-                _atomic_write_json(config.SETTINGS_FILE, raw)
-            except OSError:
-                pass
-    target_reg._ctx(plugin_id).log_decision("plugin-uninstall", f"uninstalled plugin {plugin_id}", plugin=plugin_id)
-    return {"id": plugin_id, "removed": True}
+        settings_error = _forget_settings(plugin_id)
+    note = f"uninstalled plugin {plugin_id}" + (f"; its settings remain: {settings_error}" if settings_error else "")
+    target_reg._ctx(plugin_id).log_decision("plugin-uninstall", note, plugin=plugin_id)
+    out: dict[str, Any] = {"id": plugin_id, "removed": True, "settingsCleared": not settings_error}
+    if settings_error:
+        out["settingsError"] = settings_error
+    return out
+
+
+def _settings_hold(plugin_id: str) -> bool:
+    """True when the settings file still has a ``plugins.<id>`` entry (an uninstall whose cleanup failed)."""
+    raw, err = _read_settings_for_write()
+    cfg = raw.get("plugins") if not err else None
+    return isinstance(cfg, dict) and plugin_id in cfg
+
+
+def _forget_settings(plugin_id: str) -> str:
+    """Drop ``plugins.<id>`` from the settings file; "" when done or nothing was there, else why it could not be."""
+    raw, err = _read_settings_for_write()
+    if err:
+        return err
+    cfg = raw.get("plugins")
+    if not isinstance(cfg, dict) or plugin_id not in cfg:
+        return ""
+    del cfg[plugin_id]
+    try:
+        _atomic_write_json(config.SETTINGS_FILE, raw)
+    except OSError as exc:
+        return f"could not save {config.SETTINGS_FILE.name}: {exc}"
+    return ""
 
 
 def _matches_schema_type(val: Any, declared: Any) -> bool:
