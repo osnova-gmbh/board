@@ -4,7 +4,6 @@ services:
   board:
     build: .
     image: board:local
-    init: true
     restart: unless-stopped
     ports:
       - "${BOARD_PUBLISH:-127.0.0.1:7820}:7820"

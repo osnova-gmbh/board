@@ -10,8 +10,8 @@ variable "name_prefix" {
   default     = "board"
 
   validation {
-    condition     = can(regex("^[a-z][a-z0-9]{2,14}$", var.name_prefix))
-    error_message = "name_prefix: 3-15 lowercase letters or digits, starting with a letter."
+    condition     = length(var.name_prefix) >= 3 && length(var.name_prefix) <= 15 && can(regex("^[a-z][a-z0-9]*(-[a-z0-9]+)?$", var.name_prefix))
+    error_message = "name_prefix: 3-15 lowercase letters or digits with one optional internal hyphen, starting with a letter."
   }
 }
 
@@ -76,4 +76,17 @@ variable "tailnet_users" {
   description = "BOARD_TAILNET_USERS: comma separated tailnet logins allowed in (tailscale mode)."
   type        = string
   default     = ""
+}
+
+
+variable "expected_location" {
+  description = "Optional region guard for an existing resource group."
+  type        = string
+  default     = ""
+}
+
+variable "serve_federation" {
+  description = "Expose the signed node listener on tailnet HTTPS port 8443."
+  type        = bool
+  default     = false
 }

@@ -61,7 +61,7 @@ def test_ingress_modes_and_probes():
 
 
 def test_data_volume_is_an_azure_files_share_at_data():
-    assert 'storage_type = "AzureFile"' in ALL
+    assert re.search(r'storage_type\s+= "AzureFile"', ALL)
     assert 'path = "/data"' in ALL
     assert re.search(r'name\s+= "BOARD_DATA"\s+value = "/data"', ALL)
     assert 'access_mode                  = "ReadWrite"' in ALL
