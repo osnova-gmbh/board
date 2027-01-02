@@ -1,0 +1,6 @@
+board_image                 = "<registry>/<image>:<tag>"
+ingress_mode                = "tailscale"
+key_vault_name              = "<vault-name>"
+tailscale_authkey_secret_id = "https://<vault-name>.vault.azure.net/secrets/<secret-name>"
+tailnet_host                = "<board>.<tailnet>.ts.net"
+tailnet_users               = "<login@example.com>"

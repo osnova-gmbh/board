@@ -20,6 +20,8 @@ Not verified: OpenDive's architecture docs (`docs/cua-driver.md`, `docs/latency.
 
 ## What was measured here
 
+**Scope.** A headless/Xvfb benchmark of a real Board server on a seeded temp board with the zero-cost fixture engine, not a run against a live Board with real agents and a full-size history, and not a run of OpenDive, Freefall or any vendor click loop. Page-side times (act, app) and snapshot/screenshot costs are measured; model times are assumptions. A live-Board run is not needed for the adopt/adapt decision below.
+
 `scripts/bench_opendive_board.py` starts a real `server.py` on a seeded 60-thread board (fixture engine, temp data folder) and drives it with Playwright Chromium, headless or headed under Xvfb. Four actions, 20 rounds each after one warm-up round, 1440x900:
 
 - click a filter tab, open a thread, switch the Bridge view (screens/chat key), toggle Settings (the gear, which opens the settings canvas app), on the `staging` UI.
