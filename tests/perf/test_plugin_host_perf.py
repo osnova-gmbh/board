@@ -376,7 +376,7 @@ class GilContentionTests(HostFixture):
         for spinners in (0, 2, 4):
             stop = threading.Event()
 
-            def spin() -> None:
+            def spin(stop: threading.Event = stop) -> None:
                 n = 0
                 while not stop.is_set():
                     n += sum(range(200))
