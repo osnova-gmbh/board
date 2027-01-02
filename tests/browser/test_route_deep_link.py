@@ -97,3 +97,67 @@ def test_routes_tab_shows_each_route_with_its_stations_runs_and_kpis(tmp_path):
         route.locator('a[href="#plugin/stats/morning-report"]').click()
         expect(page.locator("#dash-morning")).to_be_visible()
         browser.close()
+
+
+def _route_row_button(page, url, tid):
+    row = page.locator(f'#rows tr[data-t="{tid}"]')
+    expect(row).to_be_visible(timeout=15000)
+    return row.locator("button[data-act-opt]").first
+
+
+def test_an_app_link_opens_its_app_and_a_link_that_cannot_open_is_not_acked(tmp_path):
+    build(tmp_path)
+    with server(tmp_path, overrides={"BOARD_MORNING_GH": "0"}) as (url, _), sync_playwright() as pw:
+        browser = pw.chromium.launch(executable_path=os.getenv("BOARD_CHROMIUM"))
+        page = browser.new_page(viewport={"width": 1440, "height": 900})
+        page.goto(url)
+        expect(page.locator("#rows tr[data-t]").first).to_be_visible()
+        patch = page.request.fetch(url + "/api/routes/morning-report", method="PATCH", headers={"Origin": url},
+                                   data={"deep_link": "#app/settings/appearance"})
+        assert patch.status == 200, patch.text()
+        assert patch.json()["route"]["deepLink"] == "#app/settings/appearance", "an app link is kept as it is"
+        tid = _run(page, url)["thread"]
+        _route_row_button(page, url, tid).click()
+        page.wait_for_function("document.body.dataset.mainView === 'settings'", timeout=10000)
+        page.wait_for_function("() => fetch('/api/routes/morning-report').then(r => r.json())"
+                               ".then(j => j.route.lastRun.acked === true)", timeout=10000)
+
+        # a link to a plugin this page doesn't have opens nothing: the run is not acked and its thread stays open
+        page.goto(url)
+        expect(page.locator("#rows tr[data-t]").first).to_be_visible()
+        patch = page.request.fetch(url + "/api/routes/morning-report", method="PATCH", headers={"Origin": url},
+                                   data={"deep_link": "#plugin/no-such-plugin/tab"})
+        assert patch.status == 200, patch.text()
+        _run(page, url)
+        _route_row_button(page, url, tid).click()
+        page.wait_for_timeout(1500)
+        got = page.request.get(url + "/api/routes/morning-report").json()["route"]["lastRun"]
+        assert got["acked"] is False
+        assert [s["status"] for s in got["stations"]][-1] == "waiting"
+        assert page.request.get(url + "/api/state").json()["threads"][tid]["status"] == "need"
+        browser.close()
+
+
+def test_the_routes_tab_fits_a_phone(tmp_path):
+    OUT.mkdir(parents=True, exist_ok=True)
+    build(tmp_path)
+    with server(tmp_path, overrides={"BOARD_MORNING_GH": "0"}) as (url, _), sync_playwright() as pw:
+        browser = pw.chromium.launch(executable_path=os.getenv("BOARD_CHROMIUM"))
+        page = browser.new_page(viewport={"width": 390, "height": 844}, has_touch=True)
+        page.goto(url)
+        expect(page.locator("#rows tr[data-t]").first).to_be_visible()
+        _run(page, url)
+        _run(page, url)
+        page.goto(url + "/#plugin/stats/routes")
+        route = page.locator('#dash-routes [data-route="R-morning-report"]')
+        expect(route.locator('tr[data-run="2"]')).to_be_visible(timeout=15000)
+        route.scroll_into_view_if_needed()
+        assert page.evaluate("document.documentElement.scrollWidth") <= 390, "the page does not widen"
+        box = route.bounding_box()
+        assert box is not None and box["x"] >= 0 and box["x"] + box["width"] <= 390
+        summary = route.locator('tr[data-run="2"] td').last
+        sbox = summary.bounding_box()
+        assert sbox is not None and sbox["width"] >= 250, f"the summary has room to read: {sbox}"
+        assert sbox["x"] + sbox["width"] <= box["x"] + box["width"] + 1, "the summary stays inside its card"
+        capture(page, [], "routes-tab-phone.png", "routes tab, phone")
+        browser.close()
