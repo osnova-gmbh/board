@@ -282,6 +282,7 @@ def _needs_you_triage_locked(urgent_card_tids: set[str]) -> dict[str, Any]:
 def aggregate_state() -> dict[str, Any]:
     """Build a compact executive rollup across orchestrators, threads, open cards, quota, and fleet.
     Strict upward isolation: reads only structured metadata/rollups, never raw thread transcripts."""
+    from . import decisions, rounds
     orchs = multi_orch.list_orchestrators(include_retired=True)
     retire_ready = multi_orch.candidates_to_retire()
     open_cards = _safe_open_cards()
@@ -293,6 +294,13 @@ def aggregate_state() -> dict[str, Any]:
     with store.lock:
         triage = _needs_you_triage_locked(urgent_card_tids)
         threads_map = store.state.get("threads") or {}
+        with rounds.indexed():
+            now = time.time()
+            stalled = [tid for tid, t in threads_map.items() if isinstance(t, dict) and t.get("status") == "working"
+                       and rounds.idle_working(tid, t, now)]
+        merged = sorted({str(p.get("ref") or f"{p.get('repo')}#{p.get('number')}")
+                         for t in threads_map.values() if isinstance(t, dict) and decisions.pr_merged_verified(t)
+                         and isinstance(p := t.get("pr"), dict) and (p.get("ref") or p.get("number"))})
         perms = store.state.get("permissions") or []
         counts = {"total": 0, "working": 0, "need": 0, "done": 0, "complete": 0, "held": 0}
         closed_tids: set[str] = set()
@@ -338,7 +346,7 @@ def aggregate_state() -> dict[str, Any]:
             "retired_scoped": len(retired_scoped),
             "retire_ready": [str(o["orch_id"]) for o in retire_ready],
         },
-        "threads": counts,
+        "threads": counts, "stalled": stalled[:24], "merged": merged,
         "cards": {
             "open_total": len(open_cards),
             "escalations": len(escalation_cards),
@@ -610,10 +618,10 @@ def settle_routine_needs_you(*, actor: str = "super") -> list[str]:
 def _tick(*, now: str | None = None, force_digest: bool = False) -> dict[str, Any]:
     stamp = now or store.now()
     mode = get_mode()
+    executed = super_engine.settle_waiting() if mode == "active" else []
     snapshot = aggregate_state()
     candidates = evaluate_candidates(snapshot)
 
-    executed: list[dict[str, Any]] = []
     counterfactuals_added: list[dict[str, Any]] = []
     new_feed_items: list[dict[str, Any]] = []
 
@@ -719,7 +727,13 @@ def _tick(*, now: str | None = None, force_digest: bool = False) -> dict[str, An
 
         box["standingAlerts"] = standing
         # Emit one calm digest when state materially changed (or explicitly forced).
-        if force_digest or box.get("lastDigestFingerprint") != digest_fp:
+        changed = box.get("lastDigestFingerprint") != digest_fp
+        if mode == "active":
+            facts, changes = super_engine.delta(snapshot, box.get("reported", {}), executed, len(new_feed_items))
+            box["reported"] = facts
+            changed = bool(changes)
+            digest_title, digest_msg = "Board changes", " · ".join(changes) or "No changes."
+        if force_digest or changed:
             digest_item = {
                 "id": f"sf_{uuid.uuid4().hex[:10]}",
                 "at": stamp,
@@ -878,7 +892,7 @@ def periodic_tick() -> dict[str, Any] | None:
         return None
     _last_periodic_mono = now_mono
     result = tick()
-    if result["mode"] == "active" and _control_lock.acquire(False):
+    if result["mode"] == "active":
         threading.Thread(target=_control_round, args=(result["summary"],), daemon=True).start()
     return result
 
@@ -887,6 +901,8 @@ _control_lock = threading.Lock()
 
 
 def _control_round(snapshot: dict[str, Any]) -> None:
+    if not _control_lock.acquire(False):
+        return
     try:
         now = time.time()
         with store.lock:
@@ -894,7 +910,7 @@ def _control_round(snapshot: dict[str, Any]) -> None:
             if box["mode"] != "active" or now - box.get("controlAt", 0) < super_engine.CONTROL_SECONDS:
                 return
             previous = box.get("controlState")
-            state = {k: v for k, v in snapshot.items() if k != "noise_filtered"}
+            state = super_engine.compact(snapshot)
             box["controlAt"] = now
             box["controlState"] = state
             memory = copy.deepcopy(box.get("delegations", {}))
@@ -1290,7 +1306,7 @@ def _respond_raw(text: str, actor: str, *, fork: str) -> tuple[str, str]:
             box = _box_locked()
             history = copy.deepcopy(_turns_locked(box, fork)[-7:-1])
             memory = copy.deepcopy(box.get("delegations", {}))
-        tool, answer = super_engine.ENGINE.think(aggregate_state(), message=text, history=history, memory=memory)
+        tool, answer = super_engine.ENGINE.think(super_engine.compact(aggregate_state()), message=text, history=history, memory=memory)
         if tool == "answer":
             return answer, "answer"
         if tool == "ask":
@@ -1366,7 +1382,7 @@ def _respond_raw(text: str, actor: str, *, fork: str) -> tuple[str, str]:
         return "Round: " + _status_line(), "round"
     if intent == "status":
         return _status_line(), "status"
-    return _status_line() + " " + HELP_TEXT, "status"
+    return "Super could not get a model reply. " + _status_line(), "status"
 
 
 def _intent_of(text: str, low: str) -> str:

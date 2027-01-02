@@ -1,14 +1,14 @@
 """Unit and real-HTTP API tests for Native `Super` Executive Supervisor Agent v1 (board/super_agent.py)."""
 import json
 import os
-import time
-from unittest.mock import patch
 import pathlib
 import sqlite3
 import sys
 import tempfile
 import threading
+import time
 import unittest
+from unittest.mock import patch
 
 TMP = pathlib.Path(tempfile.mkdtemp(prefix="board-super-agent-"))
 os.environ["BOARD_DATA"] = str(TMP)
@@ -37,6 +37,11 @@ class TestSuperAgent(unittest.TestCase):
             store.state["quota"] = {}
             store.procs.clear()
         threads.ensure_orch()
+        # The SQLite fixture persists between cases. A display ID keeps its original UUID.
+        persisted = store.board_store().read_state() or {}
+        saved = (persisted.get("threads") or {}).get("ORCH") or {}
+        if saved.get("uuid"):
+            store.state["threads"]["ORCH"]["uuid"] = saved["uuid"]
         multi_orch.ensure_base()
         repo = store.board_store()
         assert isinstance(repo, db.SqliteBoardStore)
@@ -79,6 +84,14 @@ class TestSuperAgent(unittest.TestCase):
             self.assertNotEqual(permissions.route(t, req)[0], "allow")
             super_agent.post_chat("delegate starts in example/project")
             self.assertEqual(permissions.route(t, req)[0], "allow")
+            store.state["threads"]["T01"].update(t, run="running", runId="r1", status="need")
+            card = {**req, "state": "waiting", "id": "p1", "run": "r1", "proof_sha256": "a" * 64}
+            store.state["permissions"].append(card)
+            result = super_agent.tick()
+            self.assertEqual(card["state"], "allowed")
+            self.assertEqual(result["summary"]["permissions"]["waiting_count"], 0)
+            self.assertFalse(any(i["kind"] == "escalation" for i in result["emitted"]))
+            self.assertEqual(super_agent.tick()["emitted"], [])
             super_agent.set_mode("shadow")
             self.assertNotEqual(permissions.route(t, req)[0], "allow")
 
@@ -104,11 +117,39 @@ print(json.dumps({'event': 'result', 'result': {'response': json.dumps(reply)}})
             snapshot = super_agent.aggregate_state()
             for _ in range(2):
                 store.state["superAgent"]["controlAt"] = 0
-                self.assertTrue(super_agent._control_lock.acquire(False))
                 super_agent._control_round(snapshot)
             self.assertEqual(log.read_text(), "xx")
         for raw in ('{"tool":"shell"}', '{"tool":"ask","category":"tests","text":"Run?"}', 'bad'):
             self.assertEqual(super_engine.parse_reply(raw, chat=True), ("", ""))
+
+    def test_recover_orphaned_queue_without_interrupting_a_running_orchestrator(self):
+        from board import super_engine
+        super_agent.set_mode("active")
+        lead = {"id": "lead", "state": "failed", "thread": "ORCH"}
+        follower = {"id": "next", "state": "merged", "mergedInto": "lead", "thread": "ORCH"}
+        store.state["messages"].extend([lead, follower])
+        store.state["threads"]["ORCH"]["run"] = "running"
+        super_engine.sweep("refill")
+        self.assertEqual(follower["state"], "queued")
+        self.assertNotIn("mergedInto", follower)
+        self.assertEqual(store.state["threads"]["ORCH"]["run"], "running")
+
+    def test_delta_requires_a_verified_merge_and_ignores_mirror_age(self):
+        from board import super_engine
+        super_agent.set_mode("active")
+        pr = {"repo": "example/project", "number": 7, "state": "MERGED"}
+        store.state["threads"]["T01"]["pr"] = pr
+        super_agent.tick()
+        pr["verified"] = True
+        changes = super_agent.tick()["emitted"]
+        self.assertEqual(changes[0]["message"], "Merged: example/project#7")
+        self.assertEqual(super_agent.tick()["emitted"], [])
+        snapshot = super_agent.aggregate_state()
+        node = {"board": "peer", "healthy": True, "mirror_age_s": 1}
+        snapshot["fleet"]["federated_nodes"] = [node]
+        before = super_engine.compact(snapshot)
+        node["mirror_age_s"] = 30
+        self.assertEqual(before, super_engine.compact(snapshot))
 
     def test_feed_ledger_counts_only_new_owner_interruptions(self):
         from board import stats

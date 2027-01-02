@@ -35,9 +35,14 @@ class SupervisorEngine:
     def think(self, snapshot: dict[str, Any], *, message: str = "", history: list[Any] | None = None,
               memory: dict[str, Any] | None = None) -> tuple[str, str]:
         try:
-            name = config.per_kind("engines", "super", "") or agents.own_engine("super")
-            driver = engines.get(name)
-            if driver.missing() or (continuity.enabled() and continuity.is_out(name)):
+            preferred = config.per_kind("engines", "super", "") or agents.own_engine("super")
+            for name in dict.fromkeys([preferred, *agents._continuity_own_order("super")]):
+                if name not in engines.names(work=True, own_runs=True, include_synthetic=agents.fixture_enabled()):
+                    continue
+                driver = engines.get(name)
+                if not driver.missing() and not (continuity.enabled() and continuity.is_out(name)):
+                    break
+            else:
                 return "", ""
             marker = fence.new_marker()
             tools = ("answer, delegate (original request to ORCH), steer (original correction to ORCH), "
@@ -118,3 +123,67 @@ def sweep(priority: str) -> dict[str, list[str]]:
             store.log_decision({"thread": "BOARD", "decision": "super-tool-error", "source": "super",
                                 "tool": key, "reason": type(exc).__name__})
     return receipts
+
+
+def settle_waiting() -> list[dict[str, Any]]:
+    """Resume a live bridge after delegation changes. Never grant a standing permission."""
+    from . import permissions, policy
+
+    settled = []
+    with store.lock:
+        for card in store.state.get("permissions") or []:
+            if card.get("state") != "waiting" or card.get("tool") != "Bash" or not card.get("proof_sha256"):
+                continue
+            tid = card.get("thread")
+            t = store.state["threads"].get(tid)
+            pol = card.get("policy") or {}
+            if (not t or t.get("run") != "running" or not card.get("run") or card["run"] != t.get("runId")
+                    or t.get("hold") or card.get("taintDowngraded") or pol.get("taintDowngraded")
+                    or any(policy.tier(c) == policy.U for c in pol.get("classes", []))):
+                continue
+            inp = card.get("input")
+            if not isinstance(inp, dict) or not assumption(t, inp.get("command", "")):
+                continue
+            action, detail = permissions.route(t, card)
+            why = str(detail.get("why", ""))
+            if action != "allow" or not why.startswith("Assumption:"):
+                continue
+            card.update(state="allowed", auto=True, by="super")
+            permissions.orchestrator_answered(card, True)
+            permissions.engine_step_ran(card)
+            settled.append({"action": "settle_permission", "target": card["id"], "thread": tid,
+                            "reason": why, "executed": True, "at": store.now()})
+    for item in settled:
+        store.log_decision({"thread": item["thread"], "decision": "card-answered", "source": "super",
+                            "verdict": "allow", "reason": item["reason"]})
+    return settled
+
+
+def compact(snapshot: dict[str, Any]) -> dict[str, Any]:
+    """Mirror clocks advance even on an idle fleet. Compare operational facts only."""
+    fleet = snapshot["fleet"]
+    nodes = [{"board": n["board"], "healthy": n["healthy"], "working": n.get("working"),
+              "slots": (n.get("quota") or {}).get("capacity_available")}
+             for n in fleet.get("federated_nodes", [])]
+    return {**{k: snapshot[k] for k in ("threads", "cards", "permissions", "orchestrators", "quota")},
+            "stalled": snapshot["stalled"], "merged": snapshot["merged"][-12:],
+            "fleet": {"unhealthy": fleet["unhealthy"], "nodes": nodes}}
+
+
+def delta(snapshot: dict[str, Any], previous: dict[str, Any], executed: list[dict[str, Any]],
+          alerts: int) -> tuple[dict[str, Any], list[str]]:
+    facts = {"Working": snapshot["threads"]["working"], "Marked done": snapshot["threads"]["done"],
+             "Waiting": snapshot["threads"]["need"], "Capacity": snapshot["quota"]["worst_level"],
+             "Unhealthy boards": len(snapshot["fleet"]["unhealthy"])}
+    changes = [f"{key}: {value}" for key, value in facts.items() if previous.get(key) != value]
+    for label, key in (("Merged", "merged"), ("Stuck", "stalled")):
+        values = snapshot[key]
+        fresh = sorted(set(values) - set(previous.get(label, []))) if previous else []
+        if fresh:
+            changes.append(f"{label}: " + ", ".join(fresh[:6]))
+        facts[label] = values
+    if executed:
+        changes.append(f"Settled: {len(executed)}")
+    if alerts:
+        changes.append(f"Needs you: {alerts} new")
+    return facts, changes
