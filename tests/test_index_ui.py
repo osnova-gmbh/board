@@ -2045,7 +2045,7 @@ class Dashboard(unittest.TestCase):
         self.assertIn("9 opened", row)
         self.assertIn("3 quality · 1 &lt;sec&gt; · 2 found must-fix", row)
         whys = h[h.index('class="st-whys"'):]
-        for label in ("decision engine asked", "orchestrator asked", "permission card", "failed run", "accept as done"):
+        for label in ("Permission cards", "Thread questions", "Super questions", "Other owner actions"):
             self.assertIn(label, whys)
 
     def test_the_stats_leave_room_for_the_comparison(self):

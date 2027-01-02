@@ -594,3 +594,25 @@ def test_dispatched_runners_complete_and_take_live_controls(fleet, peer_ports, t
     assert _wait(lambda: row(a, finished).get("status") == "done")
     mirrored = row(a, finished)["pr"]
     assert (mirrored["repo"], mirrored["number"], mirrored["url"]) == (pr["repo"], pr["number"], pr["url"])
+
+
+@pytest.mark.parametrize("fleet", [[NODE, "node-b"]], indirect=True)
+def test_dispatch_respects_engine_readiness_without_rerouting_retries(fleet):
+    post, _ = fleet
+    _switch(post, "master")
+    assert _wait(lambda: _fleet_view(post)["summary"]["boards_healthy"] == 3)
+    runtime = federation.active_runtime()
+    assert runtime is not None
+    failed = {"generated_at": datetime.now(UTC).isoformat(), "cloud_claude": {"healthy": False}}
+    runtime.quota.ingest_peer_digest(NODE, failed)
+    path = "/api/federation/dispatch"
+    task = {"request_id": "ready", "text": "inspect build", "engine": "claude"}
+    code, placed = post(path, task)
+    assert code == 202 and placed["board"] == "node-b"
+    runtime.quota.ingest_peer_digest("node-b", failed)
+    code, retry = post(path, task)
+    assert code == 202 and retry["delivery_id"] == placed["delivery_id"]
+    assert post(path, {"request_id": "default", "text": "inspect build"})[0] == 409
+    peer = f"/api/federation/peers/{NODE}/threads"
+    assert post(peer, dict(task, request_id="pinned"))[0] == 409
+    assert post(peer, dict(task, request_id="other", engine="codex"))[0] == 202

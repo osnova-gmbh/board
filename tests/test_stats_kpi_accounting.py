@@ -304,7 +304,7 @@ def test_review_attribution_and_periods_deduplication():
 def test_live_emitters_owner_kpis_and_http_stats_endpoint():
     """End-to-end live HTTP test of /api/stats and /api/stats/tokens covering:
     - All 4 engines (Codex, Claude, Antigravity, Pi)
-    - Decisions per thread (active work only) AND Decisions per day (total incl. ORCH/stale)
+    - Decisions per thread (all sources) AND Decisions per day (total incl. ORCH/stale)
     - Power of the Swarm (weighted merged PRs + non-PR completed threads, zero double-count)
     - Live firstPassGreenRate (first failure stays 0 even after green rerun)
     - Live costPerCleanMergedPR (mature 7d cohort + hybrid subscription coverage + 24h shifted mature cohort)
@@ -391,8 +391,8 @@ def test_live_emitters_owner_kpis_and_http_stats_endpoint():
 
             metrics = body["scorecard"]["current"]["metrics"]
             # Decisions reaching the owner: only the two unanswered ask-user escalations (T1, ORCH); the two
-            # completions are automated and never counted. Per thread: 1 on work / 3 active work threads.
-            assert abs(metrics["decisionsPerThread"]["value"] - 1 / 3) < 1e-9
+            # completions are automated and never counted. Per thread: 2 total / 3 active work threads.
+            assert abs(metrics["decisionsPerThread"]["value"] - 2 / 3) < 1e-9
             assert metrics["decisionsPerThread"]["decisionsScope"] == {"work": 1, "orch": 1, "stale": 0}
             # Decisions per day: 2 open escalations / 7 days
             assert round(metrics["decisionsPerDay"]["value"], 2) == round(2 / 7, 2)
