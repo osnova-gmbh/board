@@ -13,7 +13,6 @@ import tempfile
 import threading
 from typing import Any
 
-from .plugins.builtin import fleet_plugin
 from . import agents, agy_vm_limit, compaction, config, diskjobs, engines, policy, pr_sweep, reset_schedule, runs, selfupdate, store, trunk_webhooks
 
 def _choices() -> list[str]:
@@ -93,6 +92,8 @@ def _housekeeping_entries() -> list[dict[str, Any]]:
 
 
 def catalog() -> list[dict[str, Any]]:
+    from .plugins.builtin import fleet_plugin
+
     out = [
         _s("agents", "Runs", "Primary engine", "choice", engines.CODEX, options=_choices()),
         _s("default_where", "Runs", "Work threads location", "choice", "cloud", options=["cloud", "local"]),
@@ -322,6 +323,8 @@ def describe() -> dict[str, Any]:
         elif s["key"] == "self_update.mode":
             v = selfupdate.mode()
         elif s["key"] == "federation.mode":
+            from .plugins.builtin import fleet_plugin
+
             v = fleet_plugin.federation_mode_of(raw.get("federation"))
         elif s["key"] == "continuity.order.work" and not own:
             v = [primary, *[e for e in _choices() if e != primary]]
@@ -547,6 +550,8 @@ def save(key: Any, value: Any = None, reset: bool = False) -> str:
             _sync_continuity_order(raw, str(s["default"] if reset else value))
         _write(raw)
     if s["key"] == "federation.mode":
+        from .plugins.builtin import fleet_plugin
+
         fleet_plugin.restart_federation()            # the switch takes effect now, not at the next start
     return ""
 
