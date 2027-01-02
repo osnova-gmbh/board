@@ -94,7 +94,7 @@ def page_run(body):
       return {style:{setProperty:noop}, dataset:{}, children:[], value:"", innerHTML:"",
         classList:{toggle:noop,add:noop,remove:noop,contains:()=>false},
         listeners:{}, addEventListener(name,fn){this.listeners[name]=fn},
-        setAttribute:noop, removeAttribute:noop, appendChild:noop,
+        setAttribute:noop, removeAttribute:noop, appendChild:noop, append:noop,
         closest:()=>element(), remove:noop, focus:noop, getBoundingClientRect:()=>({width:100,height:30}),
         querySelectorAll:()=>[], querySelector:id=>children[id]??=element()};
     }
