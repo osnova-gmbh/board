@@ -1283,6 +1283,11 @@ body:not([data-main-view="plugins"]) .canvas-app{display:none!important}
 #filter-bar[hidden]{display:none}
 @media (max-width:1280px){.finder-search{height:36px;padding:0 8px}.finder-search input{width:96px;font-size:12px}.finder-tags{min-height:36px;padding:0 9px;font-size:12px}}
 
+/* the plugins item is a 36x36 .key on every screen; it rests borderless and transparent like its siblings (no box, no line) */
+.bridge-btn.key{width:36px;height:36px;border:0;border-radius:7px;background:none}
+.bridge-btn.key[aria-pressed="true"],html.dark .bridge-btn.key{background:none;border-color:transparent}
+@media (hover:hover){.bridge-btn.key:hover:not(:disabled){background:var(--btn-hover)}}
+
 /* phone: the bridge is a sticky seam strip between the chat and the workspace, icons always shown (no hover on touch) */
 @media (max-width:820px){
   /* what scrolls into view (a focused row, a clicked button) stops below the sticky strip, never under it */

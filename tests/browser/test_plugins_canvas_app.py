@@ -48,9 +48,10 @@ def test_plugins_canvas_app_desktop_and_mobile(tmp_path):
             page.goto("/#ORCH")
             btn = page.locator("#view-plugins")
             expect(btn).to_have_attribute("aria-label", "plugins")
-            sib = page.locator("#view-boards").bounding_box()
             me = btn.bounding_box()
-            assert abs(me["width"] - sib["width"]) < 0.5 and abs(me["height"] - sib["height"]) < 0.5, (me, sib)
+            assert abs(me["width"] - 36) < 0.5 and abs(me["height"] - 36) < 0.5, me      # a 36x36 .key
+            assert "key" in btn.get_attribute("class").split()
+            assert btn.evaluate("e=>getComputedStyle(e).borderTopWidth") == "0px"     # no box or line of its own
             assert page.locator("#view-plugins .bridge-dot").count() == 1
             btn.click()
             app = page.locator("#plugins-view")
@@ -115,6 +116,7 @@ def test_plugins_canvas_app_desktop_and_mobile(tmp_path):
             expect(mob.locator('#plugins-view .cv-row[data-plugin-id="my-plugin"]')).to_be_visible(timeout=15000)
             capture(mob, shots, "plugins-app-mobile.png", "plugins mobile")
             assert _overflow(mob) == 0
+            assert mob.locator("#view-plugins").evaluate("e=>e.classList.contains('key')")
             size = mob.locator("#view-plugins").bounding_box()
             assert abs(size["width"] - 36) < 0.5 and abs(size["height"] - 36) < 0.5, size
         finally:
