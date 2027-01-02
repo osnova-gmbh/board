@@ -15,8 +15,8 @@ import time
 import uuid
 from typing import Any
 
-from . import batches, capabilities, config, conv_links, events, store, textrules
-from . import tags as tagrules
+from .... import batches, capabilities, config, conv_links, events, store, textrules
+from .... import tags as tagrules
 
 BASE_ID = "base"
 BASE_THREAD = "ORCH"

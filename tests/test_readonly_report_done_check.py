@@ -39,7 +39,7 @@ CODE_CHANGE = ("Changed board/decisions.py to accept the report.\n`git status --
 class ReadOnlyReportDoneCheck(StateCase):
     def setUp(self):
         super().setUp()
-        self.decisions_mod = importlib.import_module("board.decisions")
+        self.decisions_mod = importlib.import_module("board.plugins.core.orchestration.decisions")
         self.start_server()
 
     def thread(self, answer, task=None):

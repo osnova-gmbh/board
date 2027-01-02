@@ -32,7 +32,7 @@ from collections import Counter, defaultdict
 from collections.abc import Callable, Iterable
 from typing import Any, Protocol
 
-from . import config, fence, measurements, scorecard, stats, store, textrules, usage
+from . import config, fence, measurements, store, textrules, usage
 from .db import SqliteBoardStore
 
 Row = dict[str, Any]
@@ -311,10 +311,6 @@ def _quality(folder: pathlib.Path) -> list[Row]:
     return measurements.unique(rows)
 
 
-def _ro_db(folder: pathlib.Path) -> Any | None:
-    return SqliteBoardStore.open_read_only(folder / "board.db")
-
-
 def _state_json(folder: pathlib.Path) -> Row:
     try:
         data = json.loads((folder / "state.json").read_text(encoding="utf-8"))
@@ -345,26 +341,18 @@ class Traces:
 
     def _permissions(self) -> list[Row]:
         bodies: list[Row] = []
-        con = _ro_db(self.folder)
-        if con is not None:
-            try:
-                cols = SqliteBoardStore.table_columns(con, "threads")
-                join = "t.display_id" if "display_id" in cols else "t.id"
-                for body, code in con.execute(
-                        f"SELECT p.body_json, {join} FROM permissions p LEFT JOIN threads t ON t.id = p.thread_id"):  # noqa: S608
-                    try:
-                        b = json.loads(body)
-                    except ValueError:
-                        continue
-                    if isinstance(b, dict):
-                        if code and not str(b.get("thread") or "").startswith("T"):
-                            b["thread"] = code
-                        bodies.append(b)
-            except SqliteBoardStore.telemetry_errors:
-                bodies = []
-            finally:
-                con.close()
-        if not bodies and con is None:
+        rows = SqliteBoardStore.read_only_permission_bodies(self.folder / "board.db")
+        if rows is not None:
+            for body, code in rows:
+                try:
+                    b = json.loads(body)
+                except ValueError:
+                    continue
+                if isinstance(b, dict):
+                    if code and not str(b.get("thread") or "").startswith("T"):
+                        b["thread"] = code
+                    bodies.append(b)
+        else:
             self.source = "state.json"
             bodies = [p for p in self._state_cached().get("permissions") or [] if isinstance(p, dict)]
         out = []
@@ -379,23 +367,11 @@ class Traces:
         want = [t for t in {str(t) for t in tids} if t and t not in self._meta]
         if want:
             found: dict[str, Row] = {}
-            con = _ro_db(self.folder)
-            if con is not None:
+            for code, body in SqliteBoardStore.iter_thread_bodies_readonly(self.folder / "board.db", want):
                 try:
-                    cols = SqliteBoardStore.table_columns(con, "threads")
-                    key = "display_id" if "display_id" in cols else "id"
-                    for i in range(0, len(want), 500):
-                        chunk = want[i:i + 500]
-                        marks = ",".join("?" * len(chunk))
-                        for code, body in con.execute(f"SELECT {key}, body_json FROM threads WHERE {key} IN ({marks})", chunk):  # noqa: S608
-                            try:
-                                found[str(code)] = json.loads(body)
-                            except ValueError:
-                                continue
-                except SqliteBoardStore.telemetry_errors:
-                    pass
-                finally:
-                    con.close()
+                    found[str(code)] = json.loads(body)
+                except ValueError:
+                    continue
             missing = [t for t in want if t not in found]
             if missing:
                 threads = self._state_cached().get("threads") or {}
@@ -435,6 +411,7 @@ def _is_work(tid: str, kind: Any) -> bool:
 def _owner_facing(decisions: list[Row]) -> list[Row]:
     """The decision lines that reached the owner (board/stats.py): ask, pause, a park on the owner, a completion; the
     same outcome decided again on the same run counts once."""
+    from . import stats
     told: dict[str, tuple[str, str]] = {}
     out = []
     for d in decisions:
@@ -503,6 +480,7 @@ def _step_head(p: Row) -> str:
 
 def span_counts(tr: Traces, lo: float, hi: float) -> Row:
     """The raw counts of [lo, hi) that every KPI is a ratio of (the federation's unit: counts add up across boards)."""
+    from . import scorecard, stats
     runs = [r for r in tr.runs if lo <= r["at"] < hi]
     decisions = [d for d in tr.decisions if lo <= d["_at"] < hi]
     perms = [p for p in tr.permissions if lo <= p["_at"] < hi]
@@ -779,6 +757,7 @@ def kpi_deltas(cur: Row, prior: Row) -> Row:
 def _per_thread(tr: Traces, lo: float, hi: float) -> dict[str, Row]:
     """Each thread's own trace of [lo, hi): decisions and why, cards and their rules, spend, turns, tokens, rework,
     failed runs, red checks."""
+    from . import stats
     th: dict[str, Row] = defaultdict(lambda: {"decisions": 0, "by_reason": Counter(), "reasons": Counter(), "rules": Counter(),
                                              "spend_usd": 0.0, "turns": 0, "tokens": 0, "cache_write_tokens": 0, "runs": 0,
                                              "rework": 0, "must_fix": 0, "failed_runs": Counter(), "red_checks": [],
@@ -892,6 +871,7 @@ def _drivers(cur: dict[str, Row], prior: dict[str, Row], tr: Traces) -> Row:
 
 
 def _automation_shift(tr: Traces, cur_span: tuple[float, float], prior_span: tuple[float, float], cur_c: Row, prior_c: Row) -> Row:
+    from . import scorecard
     def kinds(lo: float, hi: float) -> Counter:
         c: Counter = Counter()
         for d in tr.decisions:
@@ -1224,7 +1204,7 @@ def trigger_post_release_eval(data_dir: Any = None, *, repo_dir: Any = None, mod
         tmp.replace(path)
         report["path"] = str(path)
     if notify_super:
-        from . import supervisor
+        from .plugins.core.orchestration import supervisor
         p = report["periods"]["current"]
         report["super_new"] = supervisor.record_metrics_feedback(
             report["id"], f"Release metrics {_iso(p['from'])[:10]}..{_iso(p['to'])[:10]}", _summary(report),

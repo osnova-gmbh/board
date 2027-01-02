@@ -19,8 +19,8 @@ sys.path.insert(0, str(HERE))
 for _name in [n for n in sys.modules if n == "board" or n.startswith("board.")]:
     del sys.modules[_name]
 
-from board import (config, db, decisions, ghcalls, multi_orch, result_cards, rounds, runs, store, supervisor,
-                   threads, watchdog, web)
+from board import config, db, ghcalls, result_cards, runs, store, threads, watchdog, web
+from board.plugins.core.orchestration import decisions, multi_orch, rounds, supervisor
 
 assert config.DATA == TMP, "tests must never touch the real data folder"
 

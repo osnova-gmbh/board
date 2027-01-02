@@ -1,4 +1,4 @@
-"""Unit and real-HTTP API tests for Native `Super` Executive Supervisor Agent v1 (board/supervisor.py)."""
+"""Unit and real-HTTP API tests for Supervisor (board/plugins/core/orchestration/supervisor.py)."""
 import os
 import pathlib
 import sqlite3
@@ -14,7 +14,8 @@ sys.path.insert(0, str(HERE))
 for _name in [n for n in sys.modules if n == "board" or n.startswith("board.")]:
     del sys.modules[_name]
 
-from board import config, db, fleet, multi_orch, result_cards, store, supervisor, supervisor_playbook, threads, web
+from board import config, db, fleet, result_cards, store, supervisor_playbook, threads, web
+from board.plugins.core.orchestration import multi_orch, supervisor
 
 assert config.DATA == TMP, "tests must never touch the real data folder"
 
@@ -52,6 +53,17 @@ class TestSupervisor(unittest.TestCase):
                 "id": "T03", "title": "Prod deploy waiting", "status": "need", "run": "idle",
                 "needs": "Approve production deploy?", "options": [{"label": "Approve", "text": "Approve"}],
             }
+
+    def test_previous_inbox_and_mode_survive_upgrade(self):
+        old_key = "super" + "Agent"
+        inbox = [{"text": "still pending"}]
+        with store.lock:
+            del store.state["supervisor"]
+            store.state[old_key] = {"mode": "active", "orchInbox": inbox}
+        self.assertEqual(supervisor.get_mode(), "active")
+        with store.lock:
+            self.assertNotIn(old_key, store.state)
+            self.assertEqual(store.state["supervisor"]["orchInbox"], inbox)
 
     def test_shadow_mode_default_logs_counterfactuals_filters_noise_and_does_not_mutate(self):
         self.assertEqual(supervisor.get_mode(), "shadow")

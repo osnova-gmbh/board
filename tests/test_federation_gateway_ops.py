@@ -27,7 +27,8 @@ sys.path.insert(0, str(ROOT))
 for _mod in [k for k in sys.modules if k == "board" or k.startswith("board.")]:
     del sys.modules[_mod]
 
-from board import config, federation, federation_http, store, supervisor, threadcontrol
+from board import config, federation, federation_http, store, threadcontrol
+from board.plugins.core.orchestration import supervisor
 from board.db import SqliteBoardStore, canonical
 from board.federation_crypto import FederationKeyStore, generate_keypair, sign_envelope
 from board.federation_transport import (

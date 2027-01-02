@@ -2,7 +2,7 @@
 
 Real processes throughout: server.py, python -I -m board.daemons.watchdog and a detached agent script that pauses
 after its fifth JSONL line until a resume file appears. Nothing is mocked. board-watchdog is the one Board OS daemon:
-when its run rows change, board-server wakes the AI Supervisor (board/supervisor.py).
+when its run rows change, board-server wakes the AI Supervisor (board/plugins/core/orchestration/supervisor.py).
 """
 from collections.abc import Callable, Iterator
 import contextlib
@@ -324,7 +324,8 @@ def test_board_watchdog_graceful_drain_releases_lease_without_killing_agent(stan
 
 WAKE_CHECK = """
 import json, pathlib, sys, time
-from board import app, store, supervisor
+from board import app, store
+from board.plugins.core.orchestration import supervisor
 from board.daemons import leases
 assert store.state["threads"]["T1"]["run"] == "running"      # at start the board saw board-watchdog's live run
 pathlib.Path(sys.argv[1]).touch()                             # the agent goes on and finishes under board-watchdog

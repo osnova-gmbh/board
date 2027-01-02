@@ -21,7 +21,8 @@ sys.path.insert(0, str(HERE))
 for _name in [n for n in sys.modules if n == "board" or n.startswith("board.")]:
     del sys.modules[_name]
 
-from board import agents, app, config, db, federation_http, metrics_feedback as mf, runs, selfupdate, store, supervisor, web
+from board import agents, app, config, db, federation_http, metrics_feedback as mf, runs, selfupdate, store, web
+from board.plugins.core.orchestration import supervisor
 from board.federation_crypto import FederationKeyStore, generate_keypair
 from board.federation_transport import DirectHttpsTransport, PeerTarget
 

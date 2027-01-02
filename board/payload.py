@@ -174,7 +174,8 @@ def _effective_dict(e: stops.Effective) -> dict[str, Any]:
 def page_state(state: dict[str, Any], *, lazy: bool = False, tabs: set[str] | None = None,
                only_tid: str | None = None, use_db: bool = False) -> dict[str, Any]:
     """The page's state (see the module's note). Call with store.lock held."""
-    from . import decisions, status
+    from . import status
+    from .plugins.core.orchestration import decisions
     raw = state.get("threads")
     raw_threads = {k: t for k, t in raw.items() if isinstance(t, dict)} if isinstance(raw, dict) else {}
     messages = state.get("messages")

@@ -7,6 +7,8 @@ Run:  uv run pytest tests/test_plugin_event_bus.py -q -s
 from __future__ import annotations
 
 import asyncio
+import contextlib
+import io
 import statistics
 import threading
 import time
@@ -72,9 +74,12 @@ class TypedTopicsAndRouting(BusCase):
 
     def test_one_subscriber_sees_events_in_publish_order(self) -> None:
         seen: list[int] = []
-        self.bus.subscribe("seq", lambda e: seen.append(e.payload))
+        # Test ordering independently of worker scheduling and the default drop-oldest policy.
+        self.bus.subscribe("seq", lambda e: seen.append(e.payload), max_queue=5000)
         for i in range(5000):
             self.bus.publish("seq", i)
+            if i % 500 == 499:
+                self.assertTrue(self.bus.flush())     # the subscriber queue is bounded (drop-oldest, 1024): stay under it on a loaded host
         self.assertTrue(self.bus.flush())
         self.assertEqual(seen, list(range(5000)))
 
@@ -156,6 +161,47 @@ class BoundedQueuesAndBackpressure(BusCase):
 
 
 class IsolationAndAsync(BusCase):
+    def test_hung_subscribers_cannot_starve_the_others(self) -> None:
+        bus = EventBus(workers=2, stall_s=0.1, spare_idle_s=0.2, max_workers=4, name="stall-bus")
+        gate = threading.Event()
+        self.addCleanup(bus.close, 2.0)
+        self.addCleanup(gate.set)
+        got = threading.Event()
+        bus.subscribe("hang.a", lambda e: gate.wait(), name="hang-a")
+        bus.subscribe("hang.b", lambda e: gate.wait(), name="hang-b")
+        bus.subscribe("healthy", lambda e: got.set(), name="healthy")
+        bus.publish("hang.a")
+        bus.publish("hang.b")
+        time.sleep(0.05)                               # both base workers are now inside the hung callbacks
+        bus.publish("healthy")
+        self.assertTrue(got.wait(3.0), "a healthy subscriber waited behind two hung plugin callbacks")
+        stats = bus.stats()
+        self.assertEqual(stats["stalledWorkers"], 2)
+        self.assertGreaterEqual(stats["sparesStarted"], 1)
+        self.assertLessEqual(stats["workers"], 4)
+        gate.set()
+        self.assertTrue(bus.flush(2.0))
+        deadline = time.monotonic() + 3.0              # idle spares retire back to the base pool
+        while bus.stats()["workers"] > 2 and time.monotonic() < deadline:
+            time.sleep(0.05)
+        self.assertEqual(bus.stats()["workers"], 2)
+        self.assertEqual(bus.stats()["stalledWorkers"], 0)
+
+    def test_spare_workers_stay_within_the_cap(self) -> None:
+        bus = EventBus(workers=1, stall_s=0.05, max_workers=3, name="cap-bus")
+        gate = threading.Event()
+        self.addCleanup(bus.close, 2.0)
+        self.addCleanup(gate.set)
+        for i in range(6):
+            bus.subscribe(f"hang.{i}", lambda e: gate.wait(), name=f"hang-{i}")
+            bus.publish(f"hang.{i}")
+        time.sleep(1.0)
+        self.assertEqual(bus.stats()["workers"], 3)
+        self.assertEqual(bus.stats()["stalledWorkers"], 3)
+        gate.set()
+        self.assertTrue(bus.flush(3.0))
+        self.assertEqual(sum(s["delivered"] for s in bus.stats()["subscriptions"]), 6)
+
     def test_a_failing_subscriber_never_reaches_the_publisher_or_the_others(self) -> None:
         good: list[int] = []
 
@@ -170,7 +216,42 @@ class IsolationAndAsync(BusCase):
         self.assertEqual(good, list(range(50)))
         subs = {s["name"]: s for s in self.bus.stats()["subscriptions"]}
         self.assertEqual(subs["bad"]["errors"], 50)
-        self.assertIn("plugin bug", subs["bad"]["lastError"])
+        self.assertEqual(subs["bad"]["lastError"], "RuntimeError")
+
+    def test_worker_and_loop_survive_callback_exit_and_unprintable_errors(self) -> None:
+        class BrokenError(Exception):
+            def __str__(self) -> str:
+                raise RuntimeError("formatting failed")
+
+        def callback(event: Event[int]) -> None:
+            if event.payload == 0:
+                raise BrokenError()
+            if event.payload == 1:
+                raise SystemExit("private value")
+            if event.payload == 2:
+                raise asyncio.CancelledError()
+
+        class AsyncCallback:
+            async def __call__(self, event: Event[int]) -> None:
+                await asyncio.sleep(0)
+                callback(event)
+
+        bus = EventBus(workers=1)
+        self.addCleanup(bus.close, 1)
+        seen: list[int] = []
+        sync = bus.subscribe("e", callback)
+        async_sub = bus.subscribe("e", AsyncCallback())
+        bus.subscribe("e", lambda e: seen.append(e.payload))
+        with contextlib.redirect_stderr(io.StringIO()) as log:
+            for i in range(4):
+                bus.publish("e", i)
+            self.assertTrue(bus.flush(2))
+        self.assertEqual(seen, list(range(4)))
+        for sub in (sync, async_sub):
+            self.assertEqual((sub.errors, sub.delivered), (3, 1))
+            self.assertEqual(sub.last_error, "CancelledError")
+        self.assertEqual(log.getvalue().count("BrokenError"), 2)
+        self.assertNotIn("private value", log.getvalue())
 
     def test_a_slow_subscriber_does_not_slow_the_publisher_or_a_fast_subscriber(self) -> None:
         entered, release, drained = threading.Event(), threading.Event(), threading.Event()

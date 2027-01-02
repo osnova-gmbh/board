@@ -7,16 +7,16 @@ import threading
 import time
 import uuid
 from typing import Any, cast
-from . import fence
-from . import (brakes, buttons, config, decider, events, grants, limits, orders, permissions, policy, probes, prompts, reviewgate, reviews, status,
-               stops, store, taint, textrules, threads, useronly)
-from . import holds, pr_replacements, startwhen
-from . import assessments, classifier, followups
-from . import waits as thread_waits
-from . import decision_models
-from .decision_models import (DecisionModelProvider as DecisionModelProvider, DecisionRequest as DecisionRequest,
+from .... import fence
+from .... import brakes, buttons, config, events, grants, limits, orders, permissions, policy, probes, prompts, status, stops, store, taint, textrules, threads, useronly
+from . import engine as decision_engine, reviewgate, reviews
+from .... import holds, pr_replacements, startwhen
+from .... import assessments, classifier, followups
+from .... import waits as thread_waits
+from .... import decision_models
+from ....decision_models import (DecisionModelProvider as DecisionModelProvider, DecisionRequest as DecisionRequest,
                               DecisionResult as DecisionResult)
-from .shapes import Thread, Message, Summary, Decision, Option
+from ....shapes import Thread, Message, Summary, Decision, Option
 
 # ---- The decision engine ----------------------------------------------------------------------------------------
 # Every time a thread's run ends (not ORCH, not stopped or failed, nothing queued), decide_next makes exactly one
@@ -254,7 +254,7 @@ def engine_prompt(tid: str, t: Thread, msg: Message, summ: Summary, msgs: list[M
         *from_others_lines(tid, msgs, time.time(), mk),
         *open_items_lines(tid, msgs),
         *fence.lines("Git, read by the board (branch and last commits; no command of yours is needed for these)",
-                     [(decider.git_facts(t["cwd"]) if t.get("cwd") else "") or "not a repository, or unreadable"], mk),
+                     [(decision_engine.git_facts(t["cwd"]) if t.get("cwd") else "") or "not a repository, or unreadable"], mk),
         "Earlier decisions for this thread" + ("" if useronly.legacy() else
             " (some may come from before the policy above, or from a stricter one: a step the board held back then, or "
             "a question it put to the user then, about something the policy now gives to you or to the agent is yours "
@@ -609,7 +609,7 @@ def _refresh_turn_card(tid: str, msg: Message, summ: Summary | None = None, *, d
         )
         msg_snap: dict[str, Any] = dict(live_msg)
     summ_snap: dict[str, Any] | None = dict(summ) if isinstance(summ, dict) else None
-    from . import result_cards
+    from .... import result_cards
     result_cards.record_turn_card(tid, t_snap, msg_snap, summ_snap)
 
 
@@ -685,7 +685,7 @@ def decide_next(tid: str, msg: Message, summ: Summary, *, expected_revision: int
             return rest_here(tid, t, msg, "brake", hit[1], brakes.free_at(hit[1], decs, time.time()), revision)
         # Resolve report subjects before the pure text predicates and engine
         # prompt run. Later summary callbacks may read this evidence under lock.
-        from . import pr_scope
+        from .... import pr_scope
         scope = pr_scope.of(tid, t, str(msg.get("answer") or ""))
         with store.lock:
             if current_turn(tid, t, msg, revision):
@@ -749,7 +749,7 @@ def decide_next(tid: str, msg: Message, summ: Summary, *, expected_revision: int
         else:
             wait_for_note(msg)
             prompt = engine_prompt(tid, t, msg, summ, msgs, decs)
-            d, info, failed, tries = decider.ask_engine(tid, msg, prompt, t["cwd"], req_at)
+            d, info, failed, tries = decision_engine.ask_engine(tid, msg, prompt, t["cwd"], req_at)
             if failed and failed != "superseded":
                 return engine_gave_up(tid, t, msg, failed, info, tries, revision)
             if not failed and no_reason(d):
@@ -760,7 +760,7 @@ def decide_next(tid: str, msg: Message, summ: Summary, *, expected_revision: int
                 store.log_decision({"thread": tid, "decision": "reason-returned", "reason": NO_REASON, "source": "rule",
                                     "proposed": brakes.norm_kind(d.get("decision")), "reply": info.get("reply", ""),
                                     **brakes.cost_fields(info), "usage": info.get("usage"), "engine_secs": info.get("secs"), "inputs": {"run": msg.get("id")}})
-                d2, info2, failed2, tries2 = decider.ask_engine(tid, msg, prompt + "\n\n" + returned_note(d, NO_REASON),
+                d2, info2, failed2, tries2 = decision_engine.ask_engine(tid, msg, prompt + "\n\n" + returned_note(d, NO_REASON),
                                                                 t["cwd"], req_at)
                 if failed2 and failed2 != "superseded":
                     return engine_gave_up(tid, t, msg, failed2, info2, tries2, revision)      # the engine is out: said as that
@@ -792,7 +792,7 @@ def decide_next(tid: str, msg: Message, summ: Summary, *, expected_revision: int
                                     "reply": info.get("reply", ""),      # what the engine wrote, to look a misread up later
                                     "usage": info.get("usage"),
                                     "engine_secs": info.get("secs"), "inputs": {"run": msg.get("id")}})
-                d2, info2, failed2, _ = decider.ask_engine(tid, msg, prompt + "\n\n" + returned_note(d, back), t["cwd"], req_at)
+                d2, info2, failed2, _ = decision_engine.ask_engine(tid, msg, prompt + "\n\n" + returned_note(d, back), t["cwd"], req_at)
                 with store.lock:
                     bad2 = failed2 or no_reason(d2)      # a second reply without its reason counts like no reply
                     still = bad2 or ask_not_users(t, d2, again=True) or park_no_ground(tid, t, d2, msgs)
@@ -1650,7 +1650,7 @@ def changed_no_files(tid: str, t: Thread, answer: str = "") -> bool:
     """The thread's measured work holds no file, no non-doc path and no red CI. Not under the lock: it runs git and gh."""
     if not t.get("cwd"):
         return False                      # nothing can be measured: the generic proof rule applies
-    from . import pr_scope
+    from .... import pr_scope
     scope = pr_scope.of(tid, t, answer)
     bound = t.get("pr")
     if isinstance(bound, dict) and bound.get("verified") is True:
@@ -1783,7 +1783,7 @@ def unmerged_or_red_pr(tid: str, t: Thread, answer: str, note: str = "", *, pr_m
             verified_refs.append(bound_ref)
     if merged_ref:
         verified_refs.append(merged_ref)
-    from . import pr_scope
+    from .... import pr_scope
     promotion_repos = pr_scope.promotion_repositories(tid)
     if promotion_repos:
         repo = next(iter(promotion_repos)) if len(promotion_repos) == 1 else ""
@@ -1856,7 +1856,7 @@ def auto_accept_guard_violation(tid: str, t: Thread, answer: str, note: str = ""
     """Check all hard guards outside store.lock; return ('', '') when safe to accept."""
     merged_ref = (pr_merged_ref or _verified_merged_pr_ref(t)).strip().lower()
     with store.lock:
-        from . import delivery
+        from .... import delivery
         if delivery.pending(tid):
             return "user_pending", "user message pending"
         open_p = active_probes_of(tid, t)
@@ -1867,7 +1867,7 @@ def auto_accept_guard_violation(tid: str, t: Thread, answer: str, note: str = ""
         return "left", f"LEFT is non-empty: {textrules.short(left, 200)}"
     assessment = assessments.delivered(tid, answer, note)
     report = assessments.report_only(t)
-    from . import pr_scope
+    from .... import pr_scope
     scope = pr_scope.of(tid, t, f"{answer}\n{note}")
     measured_operations = False
     local_operations = False
@@ -1947,14 +1947,14 @@ def apply_decision(tid: str, t: Thread, msg: Message, summ: Summary, d: Decision
         # Called under store.lock, including at the queue append after slow gate/PR checks.
         return (store.state["threads"].get(tid) is t and revision == t.get("decisionRevision", 0)
                 and t.get("status") != "done" and not holds.hold_of(t)
-                and not decider.superseded_by_user(tid, msg, req_at))
+                and not decision_engine.superseded_by_user(tid, msg, req_at))
 
     def superseded() -> str:
         store.log_decision({"thread": tid, "decision": "superseded", "reason": "the user or another run acted first",
                             "proposed": brakes.norm_kind(d.get("decision")), "source": source, **brakes.cost_fields(info)})
         return "superseded"
 
-    from . import delivery
+    from .... import delivery
     with store.lock:
         if brakes.norm_kind(d.get("decision")) == "complete" and delivery.pending(tid):
             t.update(complete=False, claimsDone=False)
@@ -2109,7 +2109,7 @@ def apply_decision(tid: str, t: Thread, msg: Message, summ: Summary, d: Decision
     answer, note = msg.get("answer") or "", textrules.note_of(msg)
     if kind == "complete":
         answer, note = own_report(tid, msg)
-        from . import pr_scope
+        from .... import pr_scope
         pr_scope.of(tid, t, answer + "\n" + note)
     auto_delay = auto_accept_delay_seconds() if t.get("kind") not in ("probe", "review") else None
     unfinished = assessments.not_finished(tid, answer, note) if kind == "complete" else ""
@@ -2929,7 +2929,7 @@ def auto_accept_due(now_s: float | None = None) -> list[str]:
                     or tid in store.procs or cur.get("run") == "running"
                     or status.waiting_review(cur) or active_probes_of(tid, cur)):
                 continue
-            from . import delivery
+            from .... import delivery
             if delivery.pending(tid):
                 continue
             closed_at = store.now()
@@ -2992,7 +2992,7 @@ def mark_complete_if_ready(
                 or status.waiting_review(t) or active_probes_of(tid, t)
                 or t.get("waitingWinVerify") or status.asks_user(tid, t)):
             return {"changed": False, "complete": False, "auto_accepted": False}
-        from . import delivery
+        from .... import delivery
         if delivery.pending(tid):
             return {"changed": False, "complete": False, "auto_accepted": False}
         if any(
@@ -3150,7 +3150,7 @@ def mark_complete_if_ready(
                         and str(cur.get("updated") or "") == expected_updated
                         and tid not in store.procs and cur.get("run") != "running"
                         and not status.waiting_review(cur) and not active_probes_of(tid, cur)):
-                    from . import delivery
+                    from .... import delivery
                     if not delivery.pending(tid):
                         closed_at = store.now()
                         status.close_lifecycle(cur)
@@ -3250,7 +3250,7 @@ def _busy_for_reconcile() -> set[str]:
 
 def reconcile_untouchable(tid: str, t: Any, busy: set[str]) -> str:
     """Why the periodic pass leaves this thread alone ('' when it may look at it). Under the lock."""
-    from . import runs
+    from .... import runs
     if tid == "ORCH" or not isinstance(t, dict):
         return "orchestrator"
     if t.get("status") == "done":
@@ -3369,7 +3369,7 @@ def _probe_candidates(now: float, busy: set[str], budget: int) -> list[tuple[str
 
 def _probe_prs(cands: list[tuple[str, str, int, str]], now: float) -> list[dict[str, Any]]:
     """Ask GitHub for each pull request (outside the lock), then bind what came back (under it)."""
-    from . import ghcalls
+    from .... import ghcalls
     answers = []
     for tid, repo, number, updated in cands:
         data = ghcalls.json_call(RECONCILE_ACTOR, ["pr", "view", str(number), "-R", repo, "--json",
@@ -3405,7 +3405,7 @@ def _still_planned(act: dict[str, Any]) -> Thread | None:
 
 def settle_turn_cards(tid: str, note: str) -> int:
     """Settle the thread's open turn-result cards after the board closed it. Outside the lock."""
-    from . import result_cards
+    from .... import result_cards
     settled = 0
     try:
         cards = result_cards.list_cards(thread_id=tid, status="open", limit=50)
@@ -3423,7 +3423,8 @@ def settle_turn_cards(tid: str, note: str) -> int:
 
 
 def _close_finished(act: dict[str, Any]) -> bool:
-    from . import cycle, rounds
+    from .... import cycle
+    from . import rounds
     tid = act["thread"]
     with store.lock:
         t = _still_planned(act)

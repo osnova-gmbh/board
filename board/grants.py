@@ -555,7 +555,7 @@ def drop_always(thread: Thread | None, what: str) -> bool:
             gone = True
         store.state["alwaysAllowed"] = allowed
         return gone
-    from . import decisions                          # a recorded approval of that kind stops standing too
+    from .plugins.core.orchestration import decisions                          # a recorded approval of that kind stops standing too
     decisions.records_end(thread, what)
     u = (thread.get("goAheads") or {}).get("user") or {}
     if isinstance(u.get(what), dict) and u[what].get("always"):
@@ -785,7 +785,7 @@ def missing(t: Thread | None, text: str, declared: tuple[str, ...] | list[str] =
 
 def closed(t: Thread) -> None:
     """The thread was closed (moved to done): every go-ahead ends with it. Under the lock."""
-    from . import decisions                          # and its recorded decisions stop standing
+    from .plugins.core.orchestration import decisions                          # and its recorded decisions stop standing
     decisions.records_end(t)
     t.pop("goAheads", None)
     t.pop("askedClasses", None)
@@ -807,7 +807,7 @@ def describe(t: Thread | None, onward: bool = False) -> list[dict[str, Any]]:
         if by == "user" and g is None and isinstance(ap.get(c), dict):
             g, by = ap[c], str(ap[c].get("by") or "user")     # an approver's yes: shown as theirs, never the user's
         out.append({"class": c, "title": policy.BY_ID[c].title, "by": by, "why": (g or {}).get("why", "") if g else ""})
-    from . import decisions                          # the thread's recorded approvals that stand until it closes
+    from .plugins.core.orchestration import decisions                          # the thread's recorded approvals that stand until it closes
     have = {g["class"] for g in out}
     return out + [g for g in decisions.standing_go_aheads(t) if g["class"] not in have]
 

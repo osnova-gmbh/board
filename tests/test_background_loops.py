@@ -16,7 +16,7 @@ HERE = pathlib.Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(HERE))
 for _name in [n for n in sys.modules if n == "board" or n.startswith("board.")]:
     del sys.modules[_name]
-from board import app, fsguard, orch
+from board import app, fsguard, orch, permissions
 
 
 class OneLoop(unittest.TestCase):
@@ -46,6 +46,17 @@ class OneLoop(unittest.TestCase):
             if t.name == "board-loops-test-one":
                 t.join(5)
         self.assertTrue(app.start_loop("board-loops-test-one", lambda: None))     # a finished loop may start again
+
+
+class OnePermissionWatcher(unittest.TestCase):
+    def test_repeated_startup_keeps_one_permission_poller(self):
+        first = app.start_loop("permission-watch", permissions.watch_permissions)
+        again = [app.start_loop("permission-watch", permissions.watch_permissions) for _ in range(5)]
+        self.assertFalse(any(again))
+        self.assertEqual(len([t for t in threading.enumerate() if t.name == "permission-watch"]), 1)
+        self.assertIn("start_loop(\"permission-watch\", permissions.watch_permissions)",
+                      (HERE / "board" / "app.py").read_text(encoding="utf-8"))
+        self.assertTrue(first or any(t.name == "permission-watch" for t in threading.enumerate()))
 
 
 class OneWatch(unittest.TestCase):
@@ -90,7 +101,10 @@ class CleanupStaysOut(unittest.TestCase):
         f = d / "sub" / "x.txt"
         f.write_text("x")
         f.chmod(0o400)
-        (d / "link").symlink_to(d / "sub")
+        try:
+            (d / "link").symlink_to(d / "sub", target_is_directory=True)
+        except (OSError, NotImplementedError):
+            self.skipTest("this host may not create symlinks")
         self.assertTrue(fsguard.is_link(d / "link"))
         self.assertFalse(fsguard.is_link(d / "sub"))
         fsguard.rmtree(d)

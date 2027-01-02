@@ -49,12 +49,55 @@ class StartupImportsNothing(unittest.TestCase):
 
     def test_importing_the_board_app_imports_no_plugin_host_and_no_plugin(self) -> None:
         mods = _fresh_python(
-            "import json, sys, board.app; print(json.dumps(list(sys.modules)))", self.data)
-        targets = {"board.plugins.builtin." + target.split(":")[0] for _, target in BUILTIN_SPECS.values()}
-        self.assertFalse(set(mods) & (targets | {"board.plugins.host", "board.plugins.registry", "board.plugins.cogit"}))
+            "import json, sys, server; print(json.dumps(list(sys.modules)))", self.data)
+        targets = {"board.plugins." + target.split(":")[0] for _, target in BUILTIN_SPECS.values()}
+        targets.update({"board.plugins.host", "board.plugins.registry", "board.plugins.cogit"})
+        self.assertEqual(sorted(set(mods) & targets), [])
+        self.assertEqual([m for m in mods if m.startswith("board.plugins.builtin.")], [])
+
+    def test_default_registration_and_rejected_settings_keep_all_targets_cold(self) -> None:
+        result = _fresh_python("""
+import json, sys, server
+from board import plugins
+from board.plugins.builtin.manifests import BUILTIN_SPECS
+ids = plugins.ensure_builtins_registered()
+for pid in BUILTIN_SPECS:
+    assert pid in ids
+    assert plugins.REGISTRY.registered_manifest(pid) is BUILTIN_SPECS[pid][0]
+    try:
+        plugins.configure_plugin(pid, {"enabled": False})
+    except ValueError:
+        pass
+    else:
+        raise AssertionError(pid)
+targets = {"board.plugins." + target.split(":")[0] for _, target in BUILTIN_SPECS.values()}
+print(json.dumps({"imports": sorted(targets.intersection(sys.modules)),
+                  "loaded": [pid for pid in BUILTIN_SPECS if plugins.REGISTRY.is_loaded(pid)]}))
+""", self.data)
+        self.assertEqual(result, {"imports": [], "loaded": []})
+
+    def test_viewing_storage_does_not_load_stats_or_reports(self) -> None:
+        res = _fresh_python(
+            "import json, sys\n"
+            "from board import plugins\n"
+            "ids = plugins.ensure_builtins_registered()\n"
+            "before = [m for m in sys.modules if m.startswith('board.plugins.builtin.') and m.endswith(('manager', 'report', 'stats', 'stats_plugin'))]\n"
+            "enabled = {i: plugins.REGISTRY.is_enabled(i) for i in ids}\n"
+            "loaded_before = {i: plugins.REGISTRY.is_loaded(i) for i in ids}\n"
+            "plugins.view(plugin_id='storage-manager')\n"
+            "after = sorted(m for m in sys.modules if m.startswith('board.plugins.builtin.') and m.endswith(('manager', 'report', 'stats', 'stats_plugin')))\n"
+            "print(json.dumps({'ids': ids, 'before': before, 'after': after, 'enabled': enabled,"
+            " 'loaded_before': loaded_before, 'loaded_after': {i: plugins.REGISTRY.is_loaded(i) for i in ids}}))",
+            self.data)
+        self.assertEqual(res["ids"], ["agent_runtime", "experiments", "fleet", "history", "morning-pr-report", "orchestration", "stats", "storage-manager"])
+        self.assertEqual(res["before"], [])
+        self.assertEqual(res["loaded_before"], {"agent_runtime": False, "experiments": False, "fleet": False, "history": False, "morning-pr-report": False, "orchestration": False, "stats": False, "storage-manager": False})
+        self.assertEqual(res["enabled"], {"agent_runtime": True, "experiments": False, "fleet": True, "history": True, "morning-pr-report": True, "orchestration": True, "stats": True, "storage-manager": False})
+        self.assertEqual(res["after"], ["board.plugins.builtin.storage_manager"])    # only the one viewed
+        self.assertEqual(res["loaded_after"], {"agent_runtime": False, "experiments": False, "fleet": False, "history": False, "morning-pr-report": False, "orchestration": False, "stats": False, "storage-manager": True})
 
     def test_registration_and_first_use_of_every_builtin(self) -> None:
-        self.assertTrue({"agent_runtime", "fleet", "history", "morning-pr-report", "storage-manager"} <= BUILTIN_SPECS.keys())
+        self.assertTrue({"agent_runtime", "fleet", "history", "morning-pr-report", "orchestration", "stats", "storage-manager"} <= BUILTIN_SPECS.keys())
         for pid, (manifest, target) in BUILTIN_SPECS.items():
             with self.subTest(plugin=pid):
                 res = _fresh_python(f"""
@@ -64,7 +107,7 @@ from board.plugins.builtin.manifests import BUILTIN_SPECS
 reg = plugins.PluginRegistry()
 ids = plugins.ensure_builtins_registered(reg)
 enabled = {{i: reg.is_enabled(i) for i in ids}}
-modules = {{"board.plugins.builtin." + t.split(":")[0] for _, t in BUILTIN_SPECS.values()}}
+modules = {{"board.plugins." + t.split(":")[0] for _, t in BUILTIN_SPECS.values()}}
 before = sorted(modules.intersection(sys.modules))
 cold = [i for i in ids if reg.is_loaded(i)]
 plugin = reg.get({pid!r})
@@ -77,11 +120,11 @@ print(json.dumps(dict(enabled=enabled, before=before, cold=cold, identity=plugin
                 self.assertEqual(res["cold"], [])
                 self.assertTrue(res["identity"])
                 self.assertEqual(res["loaded"], [pid])
-                self.assertEqual(res["module"], "board.plugins.builtin." + target.split(":")[0])
+                self.assertEqual(res["module"], "board.plugins." + target.split(":")[0])
                 self.assertEqual(res["manifest"], manifest.id)
 
     def test_start_enabled_loads_only_enabled_plugins(self) -> None:
-        settings = {i: {"enabled": i == "storage-manager"} for i in BUILTIN_SPECS}
+        settings = {i: {"enabled": i in {"stats", "storage-manager"}} for i in BUILTIN_SPECS}
         (self.data / "board-settings.json").write_text(json.dumps({"plugins": settings}), encoding="utf-8")
         res = _fresh_python(
             "import json, sys, os\n"
@@ -93,8 +136,8 @@ print(json.dumps(dict(enabled=enabled, before=before, cold=cold, identity=plugin
             "reg.stop_all()\n"
             "print(json.dumps({'started': started, 'loaded': {i: reg.is_loaded(i) for i in reg.list_ids()}}))",
             self.data)
-        self.assertEqual(res["started"], ["storage-manager"])
-        self.assertEqual(res["loaded"], {i: i == "storage-manager" for i in BUILTIN_SPECS})
+        self.assertEqual(res["started"], ["orchestration", "stats", "storage-manager"])
+        self.assertEqual(res["loaded"], {i: i in {"orchestration", "stats", "storage-manager"} for i in BUILTIN_SPECS})
 
     def test_startup_import_time_receipt(self) -> None:
         """BENCH: ``-X importtime`` cumulative microseconds of the plugin package, median of 5 fresh interpreters."""
@@ -105,10 +148,12 @@ print(json.dumps(dict(enabled=enabled, before=before, cold=cold, identity=plugin
                                      env={**os.environ, "PYTHONPATH": str(HERE), "BOARD_DATA": str(self.data),
                                           "BOARD_DOTENV": "0"},
                                      capture_output=True, text=True, timeout=120)
+                out.check_returncode()
                 for line in out.stderr.splitlines():
                     parts = [p.strip() for p in line.split("|")]
                     if len(parts) == 3 and parts[2] == name:
                         samples.append(int(parts[1]))
+            self.assertEqual(len(samples), 5, name)
             samples.sort()
             return samples[len(samples) // 2]
 
@@ -175,6 +220,7 @@ class LazyStandIn(unittest.TestCase):
         for t in threads:
             t.join()
         self.assertEqual(_Counting.calls, 1)
+        self.assertEqual(len(got), 32)
         self.assertEqual(len({id(p) for p in got}), 1)
         self.assertIn("counted", registry.load_stats())
 
@@ -189,22 +235,31 @@ class LazyStandIn(unittest.TestCase):
         lazy.stop(host.PluginContext("counted", data_root=self.data))    # never loaded: nothing to import
 
     def test_a_broken_target_fails_once_shows_on_the_card_and_can_be_reset(self) -> None:
-        lazy = LazyPlugin(self.manifest(), "board.plugins.builtin.does_not_exist:Nope")
+        attempts = 0
+
+        def factory() -> host.BasePlugin:
+            nonlocal attempts
+            attempts += 1
+            if attempts == 1:
+                raise SystemExit("private configuration")
+            return make_counted()
+
+        lazy = LazyPlugin(self.manifest(), factory)
         reg = host.PluginRegistry(data_root=self.data)
         reg.register(lazy)
-        with self.assertRaises(PluginLoadError):
+        with self.assertRaises(PluginLoadError) as first:
             lazy.load()
-        with mock.patch("importlib.import_module", side_effect=AssertionError("must not retry")):
-            with self.assertRaises(PluginLoadError):
-                lazy.load()
+        self.assertNotIn("private configuration", str(first.exception))
         item = reg.describe_one("counted")
         self.assertEqual(item["status"]["ok"], False)
         self.assertIn("failed to load", item["status"]["error"])
         self.assertFalse(item["loaded"])
         self.assertIs(reg.get("counted"), lazy)        # still registered, still inspectable
+        self.assertNotIn("private configuration", json.dumps(item))
+        self.assertEqual(attempts, 1)
         lazy.reset()
-        with self.assertRaises(PluginLoadError):
-            lazy.load()
+        self.assertIs(reg.get("counted"), lazy.load())
+        self.assertEqual(attempts, 2)
 
     def test_target_declaring_another_id_is_refused(self) -> None:
         lazy = LazyPlugin(self.manifest("other"), make_counted)
@@ -246,6 +301,8 @@ class SysModulesSwap(unittest.TestCase):
             "code, body = routes.ROUTER.dispatch(routes.ROUTER.match('GET', '/api/plugins'), routes.RouteRequest('GET', '/api/plugins'))\n"
             "print(json.dumps({'names': names, 'code': code, 'ids': [p['id'] for p in body['plugins']]}))",
             data)
+        self.assertIn("stats", res["names"])
+        self.assertIn("stats", res["ids"])
         self.assertEqual(res["names"], sorted(["api", "board", *BUILTIN_SPECS]))
         self.assertEqual((res["code"], res["ids"]), (200, sorted(BUILTIN_SPECS)))
 

@@ -35,7 +35,6 @@ from . import (
     stats,
     status,
     store,
-    supervisor,
     threadcontrol,
     threads,
     usage,
@@ -679,6 +678,7 @@ class RemoteFederationHandler(BaseHTTPRequestHandler):
         return 200, {"board_id": self.server.board_id, "ok": True, "thread_id": tid, "force": force_raw, **res}
 
     def _gateway_super_feed(self, envelope: dict[str, Any]) -> tuple[int, dict[str, Any]]:
+        from .plugins.core.orchestration import supervisor
         try:
             limit = _int_param(envelope.get("limit"), default=20, lo=1, hi=200, clamp=True)
         except ValueError:

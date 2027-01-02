@@ -237,7 +237,8 @@ class TestResultCards(unittest.TestCase):
         self.assertEqual(code_missing, 404)
 
     def test_deciding_placeholder_records_turn_result_and_supersedes_without_false_escalations(self):
-        from board import status, supervisor
+        from board import status
+        from board.plugins.core.orchestration import supervisor
 
         with store.lock:
             store.state["threads"]["T03"] = {
@@ -288,7 +289,8 @@ class TestResultCards(unittest.TestCase):
             self.assertNotIn(placeholder, c_tr.summary)
 
     def test_decision_refresh_upgrades_ask_user_and_keeps_complete_with_accept(self):
-        from board import decisions, status, supervisor, textrules
+        from board import status, textrules
+        from board.plugins.core.orchestration import decisions, supervisor
 
         # 1. Complete decision: initial deciding card is turn_result; after apply_decision("complete"),
         #    it remains turn_result and gains the "accept" action (and Super Tier 0 auto-closes once done).
