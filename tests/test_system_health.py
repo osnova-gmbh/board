@@ -69,7 +69,7 @@ def test_linux_thermal_memory_swap_and_disk(tmp_path, monkeypatch):
     meminfo = tmp_path / "meminfo"
     meminfo.write_text("MemTotal: 8388608 kB\nMemFree: 1 kB\nMemAvailable: 2097152 kB\nSwapTotal: 4194304 kB\nSwapFree: 3145728 kB\n")
     monkeypatch.setattr(health.shutil, "which", lambda _: None)
-    monkeypatch.setattr(health.os, "getloadavg", lambda: (8.0, 4.0, 2.0))
+    monkeypatch.setattr(health.os, "getloadavg", lambda: (8.0, 4.0, 2.0), raising=False)   # absent on Windows
     monkeypatch.setattr(health.os, "cpu_count", lambda: 4)
     result = health.sample(platform="linux", thermal_root=tmp_path, meminfo=meminfo, disk_path=tmp_path)
     assert result["cpu_temp_c"] == 71

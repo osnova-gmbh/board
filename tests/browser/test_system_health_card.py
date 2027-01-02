@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import os
 import sys
+import time
 from pathlib import Path
 
 from playwright.sync_api import expect, sync_playwright
@@ -42,8 +43,13 @@ def test_system_health_card_shows_the_cooldown_at_desktop_and_phone_width(tmp_pa
                 row = page.locator('[data-plugin-id="system-health"]')
                 expect(row).to_be_visible(timeout=20000)
                 expect(row.locator("[data-plugin-toggle]")).to_be_checked()
-                report = page.request.get("/api/health/system").json()
+                deadline = time.monotonic() + 30       # a slow first sample finishes in the background
+                while not (report := page.request.get("/api/health/system").json()).get("sampled_at"):
+                    assert time.monotonic() < deadline, report
+                    time.sleep(0.2)
                 assert report["running"] and not report["stale"], report
+                page.locator("#plugins-reload").click()           # the row then shows that first reading
+                expect(page.locator("#plugins-status")).to_contain_text("Reloaded plugins")
                 line = row.locator(".plugin-card-line")
                 if report["ram_free_mb"] is not None:
                     assert report["admission"]["state"] == "pause", report

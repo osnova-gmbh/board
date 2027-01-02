@@ -23,10 +23,18 @@ class SystemHealthHTTP(BoardCase):
         self.addCleanup(plugins.stop_all)
         self.api("plugins/toggle", {"id": "system-health", "enabled": True})
 
+    def first_reading(self):
+        # A slow first sample (PowerShell on a busy PC) finishes in the background after the plugin starts
+        deadline = time.monotonic() + 30
+        while not (report := self.api("health/system")).get("sampled_at"):
+            self.assertLess(time.monotonic(), deadline, report)
+            time.sleep(0.2)
+        return report
+
     def test_hardware_report_and_settings_reload(self):
         self.start_server()
         self.enable_health()
-        first = self.api("health/system")
+        first = self.first_reading()
         self.assertGreater(first["disk_free_mb"], 0)
         self.assertGreaterEqual(first["cpu_count"], 1)
         self.assertFalse(first["stale"])

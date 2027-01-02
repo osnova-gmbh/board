@@ -150,7 +150,7 @@ class SystemHealthPlugin(BasePlugin):
         used, total = gpu.get("vram_used_mb"), gpu.get("vram_total_mb")
         vram = f"VRAM {used:.0f} of {total:.0f} MB" if isinstance(used, (int, float)) and isinstance(total, (int, float)) \
             else "VRAM unavailable"
-        return f"GPU {gpu.get('index')}: " + ", ".join(parts + [vram])
+        return f"GPU {gpu.get('index')}: " + ", ".join([*parts, vram])
 
     def card(self, ctx: PluginContext) -> dict[str, Any]:
         report = self.status(ctx)

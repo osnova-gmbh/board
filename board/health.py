@@ -155,11 +155,13 @@ def _linux(result: dict[str, Any], thermal_root: Path, meminfo: Path) -> None:
         result.update(swap_total_mb=swap.get("SwapTotal"), swap_free_mb=swap.get("SwapFree"))
     except OSError:
         pass
+    loadavg = getattr(os, "getloadavg", None)      # Unix only
     try:
-        result["load_average"] = list(os.getloadavg())
-        result["load_per_cpu"] = result["load_average"][0] / result["cpu_count"]
-        result["load_source"] = "load_average_1m"
-    except (OSError, AttributeError):
+        if loadavg is not None:
+            result["load_average"] = list(loadavg())
+            result["load_per_cpu"] = result["load_average"][0] / result["cpu_count"]
+            result["load_source"] = "load_average_1m"
+    except OSError:
         pass
 
 
@@ -264,9 +266,10 @@ def assess(reading: dict[str, Any], settings: Any = None, previous: dict[str, An
     """Cooldown state of one reading. previous: the last assessment; a sensor it paused stays paused until that same
     sensor reads below its warning temperature (below pause when warning is off), or its pause threshold is set to 0."""
     limits = thresholds(settings)
-    previous = previous if isinstance(previous, dict) else {}
-    latched = {key for key in previous.get("paused_sensors") or [] if isinstance(key, str)}
-    labels = previous.get("sensor_labels") if isinstance(previous.get("sensor_labels"), dict) else {}
+    last: dict[str, Any] = previous if isinstance(previous, dict) else {}
+    latched = {key for key in last.get("paused_sensors") or [] if isinstance(key, str)}
+    raw_labels = last.get("sensor_labels")
+    labels: dict[str, Any] = raw_labels if isinstance(raw_labels, dict) else {}
     sensors = _sensors(reading)
     present = {key for key, *_ in sensors}
     # A card that paused and then vanished from nvidia-smi (driver reset, fell off the bus) still counts as hot.
