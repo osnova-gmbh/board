@@ -159,13 +159,14 @@ class SystemHealthPlugin(BasePlugin):
         values = {"CPU temperature (C)": report.get("cpu_temp_c"), "Free RAM (MB)": report.get("ram_free_mb"),
                   "Free swap (MB)": report.get("swap_free_mb"), "Free disk (MB)": report.get("disk_free_mb"),
                   "Load per CPU": report.get("load_per_cpu")}
-        details = [f"{name}: {value:.1f}" if isinstance(value, (int, float)) else f"{name}: unavailable"
-                   for name, value in values.items()]
-        details += [self._gpu_line(gpu) for gpu in report.get("gpus") or [] if isinstance(gpu, dict)]
-        if report.get("sample_error"):
-            details.append("Last sample failed: " + report["sample_error"])
-        if report["persist_error"]:
-            details.append("Saving plugin data failed: " + report["persist_error"])
+        lines = [f"{name}: {value:.1f}" if isinstance(value, (int, float)) else f"{name}: unavailable"
+                 for name, value in values.items()]
+        # The plugin list shows the first three lines: errors, then the temperatures, then the rest
+        details = [prefix + report[key] for key, prefix in (("sample_error", "Last sample failed: "),
+                                                             ("persist_error", "Saving plugin data failed: "))
+                   if report.get(key)]
+        details += lines[:1] + [self._gpu_line(gpu) for gpu in report.get("gpus") or [] if isinstance(gpu, dict)]
+        details += lines[1:]
         status = {"pause": "critical", "limit": "warn"}.get(state, "warn" if report["persist_error"] else "ok")
         headline = self._headline(report) + ("; plugin data not saved" if state == "ok" and report["persist_error"] else "")
         return {"pluginId": self.manifest.id, "title": self.manifest.name,
