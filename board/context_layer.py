@@ -5,7 +5,7 @@ The board never puts the index into a prompt. Every thread's prompt gets one lin
 the read-only route GET /api/context/index (?section=<heading or slug>), and the agent looks there on demand. The
 repository ships only the generic template context-index.example.md; the user's own index lives in the data folder,
 which stays out of Git. Where it is: BOARD_CONTEXT_INDEX, else the "context_index" setting, else
-<data>/context/index.md."""
+<context>/index.md (config.CONTEXT_DIR: <root>/context in the AppData layout, <BOARD_DATA>/context otherwise)."""
 from __future__ import annotations
 
 import os
@@ -25,11 +25,11 @@ _HEADING = re.compile(r"^##\s+(.+?)\s*#*\s*$")
 
 
 def default_path() -> pathlib.Path:
-    return config.DATA / "context" / "index.md"
+    return config.CONTEXT_DIR / "index.md"
 
 
 def index_path() -> pathlib.Path:
-    """Where the index is: BOARD_CONTEXT_INDEX, else the "context_index" setting, else <data>/context/index.md."""
+    """Where the index is: BOARD_CONTEXT_INDEX, else the "context_index" setting, else <context>/index.md."""
     raw = os.environ.get("BOARD_CONTEXT_INDEX") or config.setting("context_index", "")
     if isinstance(raw, str) and raw.strip():
         return pathlib.Path(os.path.expanduser(raw.strip()))
@@ -53,7 +53,7 @@ def ensure_template(path: pathlib.Path | None = None) -> pathlib.Path:
 
 
 def safe_path() -> tuple[pathlib.Path | None, str]:
-    """The index file to read, or why not. The default index must stay inside <data>/context (no symlink out of it);
+    """The index file to read, or why not. The default index must stay inside the context folder (no symlink out of it);
     an index the user named must be a local .md file (never a network path)."""
     path = index_path()
     if config.is_unc(str(path)):
@@ -65,7 +65,7 @@ def safe_path() -> tuple[pathlib.Path | None, str]:
     if config.is_unc(str(real)):
         return None, "the context index can't be a network path"
     if path == default_path():
-        root = (config.DATA / "context").resolve()
+        root = config.CONTEXT_DIR.resolve()
         if root not in real.parents:
             return None, "the context index points outside the board's context folder"
     if real.suffix.lower() not in (".md", ".markdown", ".txt"):

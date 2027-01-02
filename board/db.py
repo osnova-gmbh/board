@@ -747,6 +747,23 @@ class SqliteBoardStore:
                         raise
 
     @staticmethod
+    def copy_database(src: Path, dst: Path) -> None:
+        """A consistent copy of one SQLite file (committed rows still in its WAL included) through SQLite's backup
+        API, checked with integrity_check; the source is opened read-only. OSError when it can't be read or the copy
+        is bad (board/appdata.py moves a legacy data folder with it)."""
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        try:
+            with closing(sqlite3.connect(f"file:{src.as_posix()}?mode=ro", uri=True)) as source, \
+                    closing(sqlite3.connect(str(dst))) as target:
+                source.backup(target)
+                ok = target.execute("PRAGMA integrity_check").fetchone()
+        except sqlite3.Error as ex:
+            raise OSError(f"{src.name} can't be copied: {ex}") from ex
+        if not ok or ok[0] != "ok":
+            raise OSError(f"the copy of {src.name} failed SQLite's integrity check")
+
+
+    @staticmethod
     def _backup(path: Path) -> None:
         # Called with the writer reservation held. A second connection sees the
         # last committed snapshot, including pages still in the WAL.

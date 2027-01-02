@@ -14,7 +14,16 @@ HERE = pathlib.Path(__file__).resolve().parent
 if str(HERE) not in sys.path:                    # `python -I` doesn't put this folder on sys.path
     sys.path.insert(0, str(HERE))
 
-from board import app  # noqa: E402
+if __name__ == "__main__":
+    # First run: config (after reading the checkout's .env) copies a legacy data/ into the per-user AppData folder
+    # (board/appdata.py) before any module reads config.DATA.
+    from board import appdata
+    appdata.PREPARE = True
+
+from board import app, config  # noqa: E402
 
 if __name__ == "__main__":
+    import os
+    if config.LAYOUT.hybrid:      # hooks, the bridge, restarts and scripts the board starts find the same folders
+        os.environ.setdefault("BOARD_DATA", str(config.DATA))
     app.main()

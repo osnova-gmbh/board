@@ -134,6 +134,9 @@ afterwards), installs `board.service` and `board-relay`, and starts the board. I
 reboot the server at 04:00 when one needs it. It installs no tool for the VPS provider: the machine never holds the
 provider's token. Running it again with a new reviewed commit updates everything.
 
+The units set `BOARD_DATA=~board/board-data` explicitly, so the server keeps the flat data layout and never copies
+anything into the per-user AppData folder that a desktop checkout uses ([appdata-layout.md](appdata-layout.md)).
+
 ## Sign-ins (the owner, over SSH)
 
 The server runs agents unattended: sign it in with accounts that hold only what it needs, never the owner's own.

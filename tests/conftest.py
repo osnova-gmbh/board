@@ -86,6 +86,9 @@ _NONE = pathlib.Path(_SETTINGS_TEMP.name)   # empty: the files there don't exist
 _SYSTEM_TEMP = pathlib.Path(tempfile.gettempdir()).resolve()
 os.environ["BOARD_SETTINGS"] = str(_NONE / "board-settings.json")
 os.environ["BOARD_AUTHORITY"] = str(_NONE / "authority.md")
+# A board started without BOARD_DATA uses the per-user AppData folder (board/appdata.py): in the tests, a throwaway one,
+# never the live board's ~/.board or %APPDATA%\board.
+os.environ["BOARD_APPDATA"] = str(_NONE / "appdata")
 
 import sys
 import threading
