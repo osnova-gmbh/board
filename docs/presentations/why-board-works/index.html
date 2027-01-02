@@ -64,7 +64,7 @@ const slides = [
  ['Federation / Virtualization','The laptop directs the fleet',
   'A Master Board can show work across VPS nodes while cloud VMs run agents. A durable queue carries updates between boards. Hundreds to 1,000 concurrent agents is a sizing target that needs a load test.',
   ['Master Board','VPS A','VPS B','VPS C'],
-  'board/federation.py and board/fleet_lifecycle.py. Federation is opt-in. Hetzner and Azure are example deployment choices. The fleet view alone gives no concurrency benchmark.'],
+  'board/federation.py and board/fleet_lifecycle.py. Federation is opt-in. The deployment provider is configurable. The fleet view alone gives no concurrency benchmark.'],
  ['North star / Owner attention','Count the interruptions',
   'Track owner decisions per thread alongside totals per day and hour. If 20 threads need 10 owner calls, that’s 0.5 each. At 60 threads the same rate means 30 calls. Would the owner still have time?',
   ['10 calls','20 threads','0.5 per thread'],
