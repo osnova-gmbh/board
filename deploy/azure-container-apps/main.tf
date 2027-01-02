@@ -222,9 +222,16 @@ resource "azurerm_container_app" "board" {
         args = [<<-SH
           containerboot &
           pid=$!
-          trap 'kill "$pid"' TERM INT
-          until tailscale serve --bg http://127.0.0.1:7820; do
+          trap 'kill "$pid" 2>/dev/null || true' EXIT
+          trap 'exit 1' TERM INT
+          attempts=0
+          until timeout 5 tailscale --socket="$TS_SOCKET" serve --yes --bg http://127.0.0.1:7820; do
             kill -0 "$pid" || exit 1
+            attempts=$((attempts + 1))
+            if [ "$attempts" -ge 30 ]; then
+              echo "Serve failed after 30 attempts" >&2
+              exit 1
+            fi
             sleep 2
           done
           wait "$pid"
@@ -236,6 +243,10 @@ resource "azurerm_container_app" "board" {
         env {
           name        = "TS_AUTHKEY"
           secret_name = "ts-authkey"
+        }
+        env {
+          name  = "TS_SOCKET"
+          value = "/tmp/tailscaled.sock"
         }
         env {
           name  = "TS_HOSTNAME"

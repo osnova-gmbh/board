@@ -56,7 +56,6 @@ variable "health_path" {
 variable "key_vault_name" {
   description = "Existing Key Vault the managed identity may read secrets from."
   type        = string
-  default     = ""
 
   validation {
     condition     = can(regex("^[a-zA-Z][a-zA-Z0-9-]{1,22}[a-zA-Z0-9]$", var.key_vault_name)) && !strcontains(var.key_vault_name, "--")

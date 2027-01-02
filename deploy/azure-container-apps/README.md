@@ -11,7 +11,8 @@ the state private (use an encrypted remote backend for anything shared).
 Use OpenTofu 1.10 or later. Set `ARM_SUBSCRIPTION_ID` and `BOARD_KEY_VAULT` for both modes.
 For the default private mode, also supply `BOARD_TS_SECRET_ID` (a versionless secret URL in that vault),
 `BOARD_TAILNET_HOST` (the node’s full DNS name) and `BOARD_TAILNET_USERS` (allowed logins).
-Use an available node name. The sidecar requests its first DNS label and retries Serve while joining.
+Use an available node name. The sidecar requests its first DNS label and uses the same socket for containerboot and Serve.
+If Serve fails 30 times, the sidecar exits so the platform can restart it. Each attempt has a five-second timeout.
 Protect saved plans like state, including the scripts’ `board.tfplan`.
 
 ```sh

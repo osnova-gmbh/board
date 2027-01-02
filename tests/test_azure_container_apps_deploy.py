@@ -7,6 +7,7 @@ import subprocess
 import sys
 import tempfile
 import time
+from types import SimpleNamespace
 import urllib.error
 import urllib.request
 from pathlib import Path
@@ -108,7 +109,8 @@ def test_no_hardcoded_location():
 
 def test_shell_script_is_valid_and_strict():
     sh = PKG / "deploy.sh"
-    assert sh.stat().st_mode & 0o111
+    if os.name == "posix":
+        assert sh.stat().st_mode & 0o111
     text = sh.read_text(encoding="utf-8")
     assert "set -euo pipefail" in text
     assert text.index("init") < text.index("plan") < text.index("apply")
@@ -138,6 +140,7 @@ def test_powershell_script_names_the_same_inputs():
 def test_tofu_fmt_and_validate_when_the_cli_is_present():
     tofu = shutil.which("tofu")
     if not tofu:
+        assert not os.environ.get("BOARD_TOFU_PLUGIN_DIR"), "provider mirror configured without OpenTofu"
         pytest.skip("no tofu CLI")
     fmt = subprocess.run([tofu, "fmt", "-recursive", "-check", "-diff", str(PKG)], capture_output=True, text=True, timeout=60)
     assert fmt.returncode == 0, fmt.stdout
@@ -153,7 +156,12 @@ def test_tofu_fmt_and_validate_when_the_cli_is_present():
         assert done.returncode == 0, done.stdout + done.stderr
         shutil.copytree(PKG / "tests", Path(tmp) / "tests")    # both ingress modes, planned against a mocked provider
         done = subprocess.run([tofu, "test", "-no-color"], cwd=tmp, capture_output=True, text=True, timeout=300)
-        assert done.returncode == 0 and "0 failed" in done.stdout, done.stdout + done.stderr
+        summary = re.search(r"Success! ([1-9][0-9]*) passed, 0 failed\.", done.stdout)
+        assert done.returncode == 0 and summary, done.stdout + done.stderr
+        planned = sum(len(re.findall(r'^run "', f.read_text(encoding="utf-8"), re.M)) for f in (PKG / "tests").glob("*.tftest.hcl"))
+        assert int(summary[1]) == planned
+        if receipt := os.environ.get("BOARD_TOFU_RECEIPT"):
+            Path(receipt).write_text(f"OpenTofu fmt and validate passed. Mock-provider plans: {summary[0]}\n", encoding="utf-8")
 
 
 def _free_port():
@@ -245,3 +253,98 @@ def test_managed_vault_refuses_other_vaults_and_never_uses_controller_login(monk
     monkeypatch.setenv("BOARD_MANAGED_VAULT", "")
     with pytest.raises(SecretResolutionError, match="outside the managed vault"):
         SecretResolver().resolve("akv://deployment/sample")
+
+
+def test_deploy_requires_vault_before_running_tofu():
+    shell = shutil.which("bash")
+    if not shell:
+        pytest.skip("no bash")
+    done = subprocess.run([shell, str(PKG / "deploy.sh")], env={"BOARD_IMAGE": "example/board:test", "PATH": "/usr/bin:/bin"},
+                          capture_output=True, text=True, timeout=10)
+    assert done.returncode != 0 and "BOARD_KEY_VAULT" in done.stderr
+
+
+def test_powershell_requires_vault_before_running_tofu():
+    shell = shutil.which("pwsh") or shutil.which("powershell")
+    if not shell:
+        pytest.skip("PowerShell unavailable")
+    env = {**os.environ, "BOARD_IMAGE": "example/board:test"}
+    env.pop("BOARD_KEY_VAULT", None)
+    done = subprocess.run([shell, "-NoProfile", "-NonInteractive", "-File", str(PKG / "deploy.ps1")],
+                          env=env, capture_output=True, text=True, timeout=20)
+    assert done.returncode != 0 and "BOARD_KEY_VAULT" in done.stderr
+
+
+def test_managed_vault_sdk_contract_and_error_redaction(monkeypatch):
+    from board import fleet_secrets
+    from board.keyhole import SecretResolver
+    from board.managed_vault import ManagedVault
+
+    # Exercise the optional SDK boundary without a tenant, token, or outbound request.
+    events = []
+
+    class Credential:
+        def __init__(self, *, client_id):
+            events.append(client_id)
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            events.append("credential closed")
+
+    class Client:
+        def __init__(self, *, vault_url, credential, **kwargs):
+            events.append((vault_url, isinstance(credential, Credential)))
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            events.append("client closed")
+
+        def get_secret(self, name):
+            events.append(name)
+            if name == "unavailable":
+                raise RuntimeError("private response body")
+            return SimpleNamespace(value="synthetic result")
+
+    monkeypatch.setitem(sys.modules, "azure.identity", SimpleNamespace(ManagedIdentityCredential=Credential))
+    monkeypatch.setitem(sys.modules, "azure.keyvault.secrets", SimpleNamespace(SecretClient=Client))
+    for k, v in {"BOARD_MANAGED_VAULT": "sample", "AZURE_CLIENT_ID": "assigned-id",
+                 "IDENTITY_ENDPOINT": "http://localhost", "IDENTITY_HEADER": "unused"}.items():
+        monkeypatch.setenv(k, v)
+    secret = SecretResolver().resolve("akv://Sample/reference")
+    assert isinstance(secret, fleet_secrets.Secret) and secret.reveal() == "synthetic result"
+    assert "synthetic result" not in repr(secret)
+    assert events == ["assigned-id", ("https://sample.vault.azure.net", True), "reference", "client closed", "credential closed"]
+    with pytest.raises(fleet_secrets.FleetSecretsError) as error:
+        ManagedVault("sample").get("unavailable")
+    assert str(error.value) == "managed vault lookup failed (RuntimeError)"
+    assert error.value.__suppress_context__
+    assert events[-3:] == ["unavailable", "client closed", "credential closed"]
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="Linux sidecar process")
+@pytest.mark.parametrize(("ready_after", "expected", "attempts"), [(2, 0, 3), (99, 1, 30)])
+def test_serve_uses_daemon_socket_and_bounds_startup(tmp_path, ready_after, expected, attempts):
+    block = _container("tailscale")
+    script = block.split("<<-SH", 1)[1].split("\n        SH", 1)[0]
+    socket_path = re.search(r'name\s+= "TS_SOCKET"\s+value = "([^"]+)"', block)[1]
+    # Run the actual shell entrypoint with local commands that model a daemon joining late or never.
+    for name, body in {
+        "containerboot": 'while [ ! -f ready ]; do /bin/sleep 0.02; done',
+        "sleep": "exit 0",
+        "tailscale": """echo "$*" >> calls
+            [ "$(wc -l < calls)" -gt "$READY_AFTER" ] || exit 1
+            touch ready""",
+    }.items():
+        path = tmp_path / name
+        path.write_text("#!/bin/sh\n" + body + "\n", encoding="utf-8")
+        path.chmod(0o700)
+    env = {"PATH": f"{tmp_path}:/usr/bin:/bin", "TS_SOCKET": socket_path, "READY_AFTER": str(ready_after)}
+    result = subprocess.run(["/bin/sh", "-c", script], cwd=tmp_path, env=env, timeout=15)
+    assert result.returncode == expected
+    assert (tmp_path / "calls").read_text().splitlines() == [
+        "--socket=/tmp/tailscaled.sock serve --yes --bg http://127.0.0.1:7820"
+    ] * attempts
