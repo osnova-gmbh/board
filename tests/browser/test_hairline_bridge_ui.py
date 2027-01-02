@@ -1,6 +1,6 @@
 """Real-server Playwright checks of the hairline bridge: the 40px middle bar between the panel and the workspace.
 
-- the bar holds four icon buttons, top to bottom: boards, threads, stats, and settings anchored at the bottom; the top
+- the bar holds five icon buttons, top to bottom: boards, threads, stats, plugins, and settings anchored at the bottom; the top
   bar has no stats or gear button of its own any more
 - at rest every icon is invisible (opacity 0); hover, tab focus, up/down and the shortcuts 1 / 2 / 3 / "," reveal them
   with dark-ink pill tooltips
@@ -30,7 +30,7 @@ sys.path.insert(0, str(ROOT / "tests" / "fixtures"))
 from board.db import SqliteBoardStore
 from test_ui_e2e import OUT, server
 
-ICONS = ("#view-boards", "#view-threads", "#dash-open", "#menu-btn")
+ICONS = ("#view-boards", "#view-threads", "#dash-open", "#view-plugins", "#menu-btn")
 
 
 def _stamp(secs: float) -> str:
@@ -112,7 +112,7 @@ def test_hairline_bridge_desktop(tmp_path):
             # four buttons in order, settings at the bottom; none of them left in the top bar
             bridge = page.locator("#bridge")
             order = bridge.locator(".bridge-btn").evaluate_all("els=>els.map(e=>e.getAttribute('aria-label'))")
-            assert order == ["boards", "threads", "stats", "board settings"], order
+            assert order == ["boards", "threads", "stats", "plugins", "board settings"], order
             assert page.locator(".toolbar #dash-open, .toolbar #menu-btn").count() == 0
             assert "fractal" not in page.locator("body").inner_text().lower()
             bb = bridge.bounding_box()
@@ -157,7 +157,10 @@ def test_hairline_bridge_desktop(tmp_path):
             page.keyboard.press("ArrowDown")
             assert page.evaluate("document.activeElement.id") == "dash-open"
             page.keyboard.press("ArrowDown")
+            assert page.evaluate("document.activeElement.id") == "view-plugins"
+            page.keyboard.press("ArrowDown")
             assert page.evaluate("document.activeElement.id") == "menu-btn"
+            page.keyboard.press("ArrowUp")
             page.keyboard.press("ArrowUp")
             assert page.evaluate("document.activeElement.id") == "dash-open"
             page.evaluate("document.activeElement.blur()")

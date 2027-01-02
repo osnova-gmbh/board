@@ -833,6 +833,7 @@ class PluginRegistry:
             **plugin.manifest.to_dict(),
             "enabled": enabled,
             **snap,
+            "settings": {k: v for k, v in ctx.settings().items() if k != "enabled"},
             "status": st,
             "card": card,
         }
@@ -1554,6 +1555,83 @@ def install_plugin(
         "path": str(dest),
         "plugin": info,
     }
+
+
+def uninstall_plugin(plugin_id: str, *, registry: PluginRegistry | None = None) -> dict[str, Any]:
+    """Remove a drop-in plugin installed under ``<DATA>/plugins/<id>/``: stop and unload it, delete its folder
+    (its ``data.json`` included) and forget its settings. Built-in plugins cannot be uninstalled."""
+    if not isinstance(plugin_id, str) or not valid_plugin_id(plugin_id):
+        raise ValueError(f"invalid plugin id: {plugin_id!r}")
+    _base, target_reg, _is_temp = _resolve_target_registry(None, registry)
+    if _is_builtin_id(plugin_id, target_reg):
+        raise ValueError(f"cannot uninstall built-in plugin: {plugin_id}")
+    dest = plugins_dir(target_reg._data_root or config.DATA) / plugin_id
+    if _is_link(dest):
+        raise ValueError(f"plugin folder is a symbolic link: {dest}")
+    with _INSTALL_LOCK:
+        known = target_reg.get(plugin_id) is not None
+        if not known and not dest.is_dir():
+            raise KeyError(plugin_id)
+        if not (dest / PLUGIN_MANIFEST_FILENAME).is_file():
+            raise ValueError(f"{plugin_id} is not an installed drop-in plugin (nothing to remove from disk)")
+        target_reg.unregister(plugin_id)
+        _drop_plugin_modules(plugin_id)
+        shutil.rmtree(dest)
+    with _SETTINGS_WRITE_LOCK:
+        raw, err = _read_settings_for_write()
+        cfg = raw.get("plugins") if not err else None
+        if isinstance(cfg, dict) and plugin_id in cfg:
+            del cfg[plugin_id]
+            try:
+                _atomic_write_json(config.SETTINGS_FILE, raw)
+            except OSError:
+                pass
+    target_reg._ctx(plugin_id).log_decision("plugin-uninstall", f"uninstalled plugin {plugin_id}", plugin=plugin_id)
+    return {"id": plugin_id, "removed": True}
+
+
+def configure_plugin(plugin_id: str, values: Any) -> dict[str, Any]:
+    """Save scalar settings for one plugin under ``plugins.<id>`` in ``board-settings.json`` (never ``enabled``).
+    When the manifest declares ``settingsSchema.properties``, only those keys are accepted."""
+    ensure_builtins_registered()
+    plugin = REGISTRY.get(plugin_id)
+    if plugin is None:
+        raise KeyError(plugin_id)
+    if not isinstance(values, Mapping) or not values:
+        raise ValueError("settings must be a non-empty JSON object")
+    schema = plugin.manifest.settings_schema
+    props = schema.get("properties") if isinstance(schema, dict) else None
+    clean: dict[str, Any] = {}
+    for key, val in values.items():
+        if not isinstance(key, str) or not key or key == "enabled" or len(key) > 80:
+            raise ValueError(f"setting name not allowed: {key!r}")
+        if isinstance(props, dict) and key not in props:
+            raise ValueError(f"{plugin_id} has no setting {key!r}")
+        if not (val is None or isinstance(val, (str, int, float, bool))) or (isinstance(val, str) and len(val) > 2000):
+            raise ValueError(f"setting {key!r} must be a short string, number, boolean or null")
+        clean[key] = val
+    with _SETTINGS_WRITE_LOCK:
+        raw, err = _read_settings_for_write()
+        if err:
+            raise RuntimeError(err)
+        cfg = raw.get("plugins")
+        if not isinstance(cfg, dict):
+            cfg = raw["plugins"] = {}
+        entry = cfg.get(plugin_id)
+        if not isinstance(entry, dict):
+            entry = cfg[plugin_id] = {}
+        for key, val in clean.items():
+            if val is None:
+                entry.pop(key, None)
+            else:
+                entry[key] = val
+        try:
+            _atomic_write_json(config.SETTINGS_FILE, raw)
+        except OSError as exc:
+            raise RuntimeError(f"could not save {config.SETTINGS_FILE.name}: {exc}") from exc
+    REGISTRY._ctx(plugin_id).log_decision("plugin-config", f"plugin {plugin_id} settings saved: {', '.join(sorted(clean))}",
+                                          plugin=plugin_id)
+    return REGISTRY.describe_one(plugin_id)
 
 
 TEMPLATE_ASSET_DIR = "plugins/template"

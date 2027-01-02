@@ -1282,9 +1282,10 @@
     document.body.dataset.mainView=mainView;
     document.querySelectorAll("#bridge [data-view-go]").forEach(b=>b.setAttribute("aria-pressed",String(b.dataset.viewGo===mainView)));
     if(mainView==="boards") renderBoards();
+    if(mainView==="plugins") cvPluginsOpen();
   }
   function setMainView(v){
-    if(!["boards","threads","stats"].includes(v)) v="threads";
+    if(!["boards","threads","stats","plugins"].includes(v)) v="threads";
     mainView=v;
     try{ localStorage.setItem(MAIN_VIEW_KEY,v==="stats"?"threads":v); }catch(_){}   // the stats keep their own memory (dashKeep)
     if(typeof dashShow==="function"&&(v==="stats")!==!!dashOn){ dashShow(v==="stats"); return; }   // dashShow syncs the view
@@ -1314,6 +1315,95 @@
     const row=$("boards-row"); if(!row||mainView!=="boards") return;
     const html=list.map(boardCard).join("");
     if(row._h!==html){ row.innerHTML=html; row._h=html; }
+  }
+  // ---- canvas apps: the shared skeleton (a head with a tab row and actions, a body) a first-class workspace app is built
+  // on. The plugins app is the first: installed / available / health over the /api/plugins/* routes
+  function canvasApp(box,{tabs,tab,acts="",body}){
+    box.innerHTML=`<div class="canvas-head"><div class="canvas-tabs" role="tablist" aria-label="${esc(box.getAttribute("aria-label")||"app")}">`
+      +tabs.map(([k,label,n])=>`<button type="button" class="tab" role="tab" data-cv-tab="${esc(k)}" aria-selected="${k===tab}">${esc(label)}${n!=null?` <span class="cv-id">${esc(n)}</span>`:""}</button>`).join("")
+      +`</div><div class="canvas-acts">${acts}</div></div><div class="canvas-body" role="tabpanel">${body}</div>`;
+  }
+  const cvp={tab:"installed",data:null,busy:false,err:"",status:"",open:{},confirm:"",draft:"",loaded:false};
+  const cvpInstalled=p=>p.enabled||p.source!=="builtin";
+  function cvpRow(p,kind){
+    const st=p.status||{}, bad=st.ok===false||!!p.lastError, ext=p.source!=="builtin", id=esc(p.id), open=!!cvp.open[p.id];
+    const acts=[`<button type="button" class="button" data-cvp-details="${id}" aria-expanded="${open}">${open?"hide":"details"}</button>`];
+    if(kind==="installed"||kind==="available") acts.push(`<button type="button" class="button${p.enabled?"":" primary"}" data-cvp-toggle="${id}" data-enable="${!p.enabled}"${cvp.busy?" disabled":""}>${p.enabled?"disable":"enable"}</button>`);
+    if(kind==="installed"&&ext) acts.push(cvp.confirm===p.id
+      ?`<button type="button" class="button" data-cvp-uninstall="${id}" data-sure="1"${cvp.busy?" disabled":""}>confirm uninstall</button><button type="button" class="button" data-cvp-cancel>cancel</button>`
+      :`<button type="button" class="button" data-cvp-uninstall="${id}"${cvp.busy?" disabled":""}>uninstall</button>`);
+    let more="";
+    if(open){
+      const props=p.settingsSchema&&typeof p.settingsSchema.properties==="object"?p.settingsSchema.properties:null;
+      const dl=[["version",p.version],["source",p.source],["tier",p.tier||"optional"],["capabilities",(p.capabilities||[]).join(", ")],["permissions",(p.permissions||[]).join(", ")],["tick every",p.tickIntervalS+" s"],["ticks",p.tickCount],["last error",p.lastError]].filter(([,v])=>v!==undefined&&v!==null&&v!=="");
+      more=`<dl class="cv-dl">${dl.map(([k,v])=>`<dt>${esc(k)}</dt><dd>${esc(v)}</dd>`).join("")}</dl>`;
+      if(props&&Object.keys(props).length) more+=`<form class="cv-form" data-cvp-config="${id}">`+Object.entries(props).map(([k,def])=>{
+        const cur=(p.settings&&p.settings[k]!==undefined)?p.settings[k]:(def&&def.default!==undefined?def.default:"");
+        return `<label>${esc(k)}<input name="${esc(k)}" autocomplete="off" value="${esc(cur)}"></label>`;}).join("")+`<button type="submit" class="button primary"${cvp.busy?" disabled":""}>save settings</button></form>`;
+    }
+    return `<article class="cv-row" data-plugin-id="${id}"><div class="cv-row-h"><div class="cv-title"><strong>${esc(p.name||p.id)}</strong><span class="cv-id">${id}${p.version?" · v"+esc(p.version):""}</span><span class="panel-drawer-pill">${esc(p.source||"builtin")}</span><span class="panel-drawer-pill${bad?" warn":p.running?" active":""}">${bad?"error":p.running?"running":p.enabled?"enabled":"stopped"}</span></div><div class="cv-acts">${acts.join("")}</div></div>`
+      +(p.description?`<p class="cv-desc">${esc(p.description)}</p>`:"")+more+`</article>`;
+  }
+  function cvpRender(){
+    const box=$("plugins-view"); if(!box) return;
+    const d=cvp.data, list=Array.isArray(d?.plugins)?d.plugins:[];
+    const inst=list.filter(cvpInstalled), avail=list.filter(p=>!cvpInstalled(p));
+    const tabs=[["installed","installed",inst.length],["available","available",avail.length],["health","health",list.filter(p=>p.status?.ok===false||p.lastError).length||null]];
+    let body=cvp.err?`<p class="canvas-err" role="alert">${esc(cvp.err)}</p>`:"";
+    body+=`<p class="canvas-note" id="cvp-status" role="status">${esc(cvp.status||(cvp.busy?"Loading plugins…":""))}</p>`;
+    if(cvp.tab==="installed") body+=inst.length?inst.map(p=>cvpRow(p,"installed")).join(""):`<p class="canvas-note">${cvp.loaded?"Nothing is installed or enabled yet. Enable one from the available tab.":""}</p>`;
+    else if(cvp.tab==="available"){
+      body+=avail.length?avail.map(p=>cvpRow(p,"available")).join(""):`<p class="canvas-note">${cvp.loaded?"Every known plugin is already enabled.":""}</p>`;
+      body+=`<form class="cv-row" id="cvp-install-form"><strong>install a plugin</strong><p class="cv-desc">A local folder or .zip with a plugin.json. It starts disabled.</p><div class="cv-install"><input id="cvp-install-spec" name="spec" autocomplete="off" spellcheck="false" aria-label="plugin folder or zip path" placeholder="path/to/plugin or plugin.zip" value="${esc(cvp.draft)}"><button type="submit" class="button primary" id="cvp-install-btn"${cvp.busy?" disabled":""}>install</button></div></form>`;
+    }else{
+      const s=d?.summary||{total:0,enabled:0,running:0}, bad=list.filter(p=>p.status?.ok===false||p.lastError);
+      const num=(k,v)=>`<div class="cv-row"><span class="cv-id">${k}</span><strong>${esc(v)}</strong></div>`;
+      body+=`<div class="cv-nums">${num("plugins",s.total)}${num("enabled",s.enabled)}${num("running",s.running)}${num("errors",bad.length)}</div>`
+        +list.map(p=>{const st=p.status||{}, e=p.lastError||st.error||"";
+          return `<article class="cv-row" data-plugin-id="${esc(p.id)}"><div class="cv-row-h"><div class="cv-title"><strong>${esc(p.name||p.id)}</strong><span class="panel-drawer-pill${e||st.ok===false?" warn":p.running?" active":""}">${e||st.ok===false?"error":p.running?"healthy":p.enabled?"enabled, not running":"off"}</span></div><span class="cv-id">${p.tickCount||0} ticks${p.lastTickAt?" · last "+esc(new Date(p.lastTickAt*1000).toLocaleTimeString()):""}</span></div>${e?`<p class="canvas-err">${esc(e)}</p>`:""}</article>`;}).join("");
+    }
+    canvasApp(box,{tabs,tab:cvp.tab,acts:`<button type="button" class="button" id="cvp-reload"${cvp.busy?" disabled":""}>reload</button>`,body});
+  }
+  async function cvpLoad(status){
+    cvp.busy=true; cvp.err=""; if(status!==undefined) cvp.status=status; cvpRender();
+    try{
+      const r=await fetchWithin("/api/plugins",{cache:"no-store"},15000), j=await r.json().catch(()=>({}));
+      if(!r.ok) throw new Error(j.error||("HTTP "+r.status));
+      cvp.data=j;
+    }catch(e){ cvp.err="Could not load plugins: "+(e.message||String(e)); }
+    cvp.busy=false; cvp.loaded=true; cvpRender();
+  }
+  function cvPluginsOpen(){ if(!cvp.loaded&&!cvp.busy) cvpLoad(); else cvpRender(); }
+  async function cvpDo(path,body,ok){
+    cvp.busy=true; cvp.err=""; cvp.confirm=""; cvpRender();
+    try{ const j=await post(path,body,SLOW_WAIT); cvp.busy=false; await cvpLoad(typeof ok==="function"?ok(j):ok); return true; }
+    catch(e){ cvp.busy=false; cvp.err=(e.message||String(e)); cvp.status=""; cvpRender(); return false; }
+  }
+  { const box=$("plugins-view");
+    if(box){
+      box.addEventListener("click",e=>{
+        const t=e.target.closest("[data-cv-tab]"); if(t){ cvp.tab=t.dataset.cvTab; cvp.status=""; cvpRender(); return; }
+        if(e.target.closest("#cvp-reload")){ cvpDo("/api/plugins/reload",{},j=>`Reloaded plugins (${(j.added||[]).length} added, ${(j.removed||[]).length} removed).`); return; }
+        const d=e.target.closest("[data-cvp-details]"); if(d){ const id=d.dataset.cvpDetails; cvp.open[id]=!cvp.open[id]; cvpRender(); return; }
+        const tg=e.target.closest("[data-cvp-toggle]"); if(tg){ const id=tg.dataset.cvpToggle, en=tg.dataset.enable==="true"; cvpDo("/api/plugins/toggle",{id,enabled:en},`${id} ${en?"enabled":"disabled"}.`); return; }
+        if(e.target.closest("[data-cvp-cancel]")){ cvp.confirm=""; cvpRender(); return; }
+        const un=e.target.closest("[data-cvp-uninstall]"); if(un){ const id=un.dataset.cvpUninstall;
+          if(!un.dataset.sure){ cvp.confirm=id; cvpRender(); return; }
+          cvpDo("/api/plugins/uninstall",{id},`Uninstalled ${id}.`); }
+      });
+      box.addEventListener("submit",async e=>{
+        e.preventDefault();
+        const cf=e.target.closest("[data-cvp-config]");
+        if(cf){ const id=cf.dataset.cvpConfig, settings={};
+          new FormData(cf).forEach((v,k)=>{ settings[k]=String(v)===""?null:(/^-?\d+(\.\d+)?$/.test(String(v))?Number(v):(v==="true"?true:(v==="false"?false:String(v)))); });
+          await cvpDo("/api/plugins/config",{id,settings},`Saved settings for ${id}.`); return; }
+        if(e.target.id==="cvp-install-form"){
+          const spec=($("cvp-install-spec").value||"").trim(); cvp.draft=spec;
+          if(!spec){ cvp.err="Enter a plugin folder or .zip path first."; cvpRender(); return; }
+          if(await cvpDo("/api/plugins/install",{source:spec},j=>`Installed ${j.id}. It starts disabled.`)) cvp.draft="";
+        }
+      });
+    }
   }
   // ---- fleet canvas (owner-approved Option A+B hybrid): the left panel stays the fixed Supervisor anchor; right of it the
   // canvas shows the list (the table, unchanged), fractal tiles (A: root 4x on the left, 2x active/alert, 1x quiet leaves to
@@ -3857,12 +3947,12 @@ ${note}${d.scorecard?"</details>":""}
         e.preventDefault(); btns[(i+(e.key==="ArrowDown"?1:btns.length-1))%btns.length].focus(); return; }
       if(e.repeat||isTypingTarget(e.target)||isTypingTarget(document.activeElement)) return;
       if(ctx||document.querySelector("dialog[open]")) return;
-      const go={"1":"boards","2":"threads","3":"stats"}[e.key];
+      const go={"1":"boards","2":"threads","3":"stats","4":"plugins"}[e.key];
       if(go){ e.preventDefault(); setMainView(go); peek(); return; }
       if(e.key===","){ const mb=$("menu-btn"); if(!mb) return; e.preventDefault(); mb.click(); mb.focus(); }
     });
     let saved=""; try{ saved=localStorage.getItem(MAIN_VIEW_KEY)||""; }catch(_){}
-    if(saved==="boards"&&!dashOn) setMainView("boards"); else syncView();
+    if((saved==="boards"||saved==="plugins")&&!dashOn) setMainView(saved); else syncView();
   }
   // the new-board form: a setup thread creates the board (standalone, or a peer of this board's fleet) and asks for anything
   // it needs, such as keys, in its own chat
