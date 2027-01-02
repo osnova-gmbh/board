@@ -196,7 +196,7 @@ def check_schedule(schedule: Any) -> dict[str, Any]:
     if bool(daily) == bool(cron):
         raise RouteError("a schedule has exactly one of daily or cron")
     if daily:
-        if not isinstance(daily, str) or not DAILY.match(daily):
+        if not isinstance(daily, str) or not DAILY.fullmatch(daily):
             raise RouteError("daily is a time HH:MM (24h)")
         return {"daily": daily, "tz": tz}
     if not isinstance(cron, str):
@@ -389,7 +389,7 @@ def check_deep_link(link: Any) -> str:
     link is taken as the stats plugin's own ("#app/stats/x" is "#plugin/stats/x"); any other app link is kept as it is."""
     if isinstance(link, str) and link.startswith(LEGACY_STATS_LINK):
         link = "#plugin/stats/" + link[len(LEGACY_STATS_LINK):]
-    if not isinstance(link, str) or not DEEP_LINK.match(link):
+    if not isinstance(link, str) or not DEEP_LINK.fullmatch(link):
         raise RouteError("deep_link is #plugin/<plugin>/<tab> or #app/<app>/<tab> (lowercase letters, digits and dashes)")
     return link
 
@@ -397,7 +397,7 @@ def check_deep_link(link: Any) -> str:
 def create_route(body: dict[str, Any]) -> dict[str, Any]:
     """A new route from POST /api/routes: id, title, schedule, handler (a registered one), deep_link, enabled."""
     pid = str(body.get("id") or "").strip().lower()
-    if not ROUTE_KEY.match(pid):
+    if not ROUTE_KEY.fullmatch(pid):
         raise RouteError("id is lowercase letters, digits and dashes (at most 40)")
     handler = str(body.get("handler") or MORNING)
     if handler not in HANDLERS:
@@ -556,6 +556,9 @@ def run_route(pid: str, trigger: str = "manual", *, now_s: float | None = None, 
             raise KeyError(pid)
         if slot and (p.get("lastSlot") == slot or (pid, slot) in _running):
             return {"skipped": True, "slot": slot}
+        if not slot and any(key == pid for key, _ in _running):
+            # a second "run now" while one is still running would post the same report twice to the thread
+            raise RouteError("this route is already running: wait for the run to finish")
         _running.add((pid, slot))
     t0 = time.monotonic()
     try:
