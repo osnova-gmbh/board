@@ -1888,8 +1888,9 @@
   let pluginsState={loaded:false,busy:false,data:null,err:"",status:"",installStatus:"",installBusy:false};
   function renderPlugins(){
     const box=$("settings-plugins"); if(!box) return;
-    const prevSpec=$("plugin-install-spec")?$("plugin-install-spec").value:pluginsState.installDraft||"";
+    const prevInp=$("plugin-install-spec"), prevSpec=prevInp?prevInp.value:pluginsState.installDraft||"";
     pluginsState.installDraft=prevSpec;
+    const typing=!!prevInp&&document.activeElement===prevInp, caret=typing?[prevInp.selectionStart,prevInp.selectionEnd]:null;
     const d=pluginsState.data, list=Array.isArray(d?.plugins)?d.plugins:[], sum=d?.summary||{total:list.length,enabled:list.filter(p=>p.enabled).length,running:list.filter(p=>p.running).length};
     const rows=list.length?list.map(p=>{
       const card=p.card&&typeof p.card==="object"?p.card:null;
@@ -1913,6 +1914,11 @@
       button.onclick=()=>configurePlugin(button,list.find(p=>p.id===row.dataset.pluginId));
     }
     const form=$("plugin-install-form");
+    const inpNow=$("plugin-install-spec");
+    if(inpNow){
+      inpNow.oninput=()=>{ pluginsState.installDraft=inpNow.value; };
+      if(typing){ inpNow.focus(); try{ inpNow.setSelectionRange(caret[0],caret[1]); }catch(_){} }  // a refresh must not eat keystrokes
+    }
     if(form) form.onsubmit=async e=>{
       e.preventDefault();
       const inp=$("plugin-install-spec"), spec=(inp?.value||"").trim();

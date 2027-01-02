@@ -563,9 +563,15 @@ def test_rolling_endpoints_and_xss_scheme_rejection(tmp_path):
         expect(ho).to_contain_text("next: codex")
 
         # Open Plugins tab & submit install form against live POST /api/plugins/install (missing source -> 400).
+        # The list answers late, so its re-render lands while the user is typing: no keystroke may be lost.
+        page.evaluate("""() => { const real = window.fetch; window.fetch = (u, o) => String(u).endsWith("/api/plugins")
+            ? new Promise(r => setTimeout(r, 600)).then(() => real(u, o)) : real(u, o); }""")
         page.locator('#who [data-settings-tab="plugins"]').click()
         expect(page.locator("#plugin-install-form")).to_be_visible()
-        page.locator("#plugin-install-spec").fill("example-plugin")
+        page.locator("#plugin-install-spec").click()
+        page.keyboard.type("example-plugin", delay=90)
+        expect(page.locator("#settings-plugins")).not_to_contain_text("Loading plugins")
+        expect(page.locator("#plugin-install-spec")).to_have_value("example-plugin")
         page.locator("#plugin-install-btn").click()
         expect(page.locator("#plugin-install-status")).to_contain_text("plugin source not found")
 
