@@ -138,15 +138,22 @@ def decisions_per_hour() -> int:
     return max(0, int(policy.limit("decisions_per_hour")))
 
 
+INDEX_SKEW_S = 3600        # how far out of stamp order an appended entry may be and still be found in the hour
+
+
 def hour_decisions(decs: list[dict[str, Any]], now_s: float) -> list[dict[str, Any]]:
     """The engine decisions the per-hour brake counts (the board's own rests and brakes are not among them), over the
     whole rolling hour. decs come from the thread's index, which keeps only its last store.INDEX_KEEP entries: when
     all of those are inside the hour, older entries of the same hour were cut off, so the hour is read again from the
-    log itself (a run of the board's own rests must not push counted decisions out of the count)."""
+    log itself (a run of the board's own rests must not push counted decisions out of the count). The index is in
+    append order, which is not always stamp order (a backdated entry comes after newer ones), so "all inside the hour"
+    is judged on the oldest stamp it holds, and a full index that reaches back less than INDEX_SKEW_S past the hour is
+    read again too: an entry cut off before it may still carry a stamp inside the hour."""
     cut = now_s - 3600
-    if (len(decs) >= store.INDEX_KEEP and store.ts(decs[0].get("at")) >= cut
-            and isinstance(decs[0].get("thread"), str)):
-        decs = store.decisions_since(decs[0]["thread"], cut)
+    tid = next((d["thread"] for d in decs if isinstance(d.get("thread"), str)), None)
+    if (len(decs) >= store.INDEX_KEEP and tid is not None
+            and min(store.ts(d.get("at")) for d in decs) >= cut - INDEX_SKEW_S):
+        decs = store.decisions_since(tid, cut)
     return [d for d in decs if d.get("decision") in COUNTED and not d.get("brake") and store.ts(d.get("at")) >= cut]
 
 
