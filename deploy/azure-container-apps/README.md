@@ -59,3 +59,8 @@ replica would refuse to start. Revisions are single-active.
 
 `uv run pytest tests/test_azure_container_apps_deploy.py` checks the HCL structure, `tofu fmt` and (when the provider can be installed) `tofu validate`, the scripts' syntax and that
 no secret, subscription or personal identifier is in the package. It does not contact Azure.
+
+## Not yet run
+
+`tofu plan` and `tofu apply` have not been run against a live subscription (they need Azure credentials and a board
+image); only `tofu fmt` and `tofu validate` have. `deploy.ps1` has not been run on Windows.
