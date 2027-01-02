@@ -1,0 +1,19 @@
+# Supervisor and ORB
+
+[Compare the sketches](comparison.svg) · [Download and open the offline prototype](index.html)
+
+| Layout | Desktop sketch | Phone sketch | Desktop capture | Phone capture |
+| --- | --- | --- | --- | --- |
+| A · Reading column | [1440](A-1440.svg) | [390](A-390.svg) | [1440](A-1440.png) | [390](A-390.png) |
+| B · Margin notes | [1440](B-1440.svg) | [390](B-390.svg) | [1440](B-1440.png) | [390](B-390.png) |
+| C · Latest exchange | [1440](C-1440.svg) | [390](C-390.svg) | [1440](C-1440.png) | [390](C-390.png) |
+
+A keeps the whole exchange in a centered column. Shaded owner messages make turns easy to distinguish but use more vertical space on phones.
+
+B puts speakers and times in a separate margin for quick scanning. On phones the labels move above each message and a vertical rule marks each turn.
+
+C keeps the latest question and answer near the composer. Earlier messages take one extra tap to read on either device.
+
+The Bridge opens a sample canvas alongside Super on desktop and replaces the conversation on phones. Return restores focus mode. Screen shows the latest card. Delete clears the simulated exchange after confirmation. Try the green ORB to submit a message or the sample prompt, then the red square to stop.
+
+Owner selection and revisions pending.
