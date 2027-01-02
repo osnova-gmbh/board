@@ -211,6 +211,10 @@ def check_conversation(chat: dict[str, Any], sent: list[str]) -> dict[str, Any]:
         if roles[i] != "user" or roles[i + 1] != "super":
             problems.append(f"turn {i}: roles {roles[i]}/{roles[i + 1]} break user/super alternation")
             break
+    if len(roles) % 2:                                   # the pairing below would silently drop the last turn
+        last = msgs[-1]
+        problems.append(f"turn {len(roles) - 1}: " + (f"user message {last.get('id')} is unanswered"
+                                                        if roles[-1] == "user" else f"orphan reply {last.get('id')}"))
     for user, reply in zip(msgs[::2], msgs[1::2], strict=False):
         if (reply.get("meta") or {}).get("reply_to") != user.get("id"):
             problems.append(f"reply {reply.get('id')} does not answer {user.get('id')}")
