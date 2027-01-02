@@ -1,7 +1,7 @@
 """Health endpoint for the Container Apps probes: GET /healthz answers 200 only while the board answers /api/health.
 
-The board listens on 127.0.0.1 only, so the platform's probes cannot call it; this runs in a second container of the
-same replica (same network) and asks the board on its behalf. Standard library only; one thread per request.
+In tailscale mode the board listens on 127.0.0.1 only, so the platform's probes cannot call it; this runs in a second
+container of the same replica (same network) and asks the board on its behalf. Standard library only; one thread per request.
 Environment: HEALTH_PORT (default 8081), BOARD_HEALTH_URL (default http://127.0.0.1:7820/api/health).
 """
 import http.client
@@ -10,7 +10,8 @@ import urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 TARGET = urllib.parse.urlsplit(os.environ.get("BOARD_HEALTH_URL", "http://127.0.0.1:7820/api/health"))
-HOST = "127.0.0.1:7820"     # the one Host header the board accepts from a local caller
+# The board accepts a local caller only with its own loopback name and port as Host, so it follows BOARD_HEALTH_URL.
+HOST = TARGET.netloc or "127.0.0.1:7820"
 
 
 def board_is_up() -> bool:

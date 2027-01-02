@@ -1,5 +1,4 @@
 """The Azure Container Apps OpenTofu package: HCL structure, scripts and the absence of secrets, without an Azure account."""
-import http.server
 import os
 import re
 import shutil
@@ -7,7 +6,6 @@ import socket
 import subprocess
 import sys
 import tempfile
-import threading
 import time
 import urllib.error
 import urllib.request
@@ -15,24 +13,21 @@ from pathlib import Path
 
 import pytest
 
+from board import config
+
 ROOT = Path(__file__).resolve().parents[1]
 PKG = ROOT / "deploy/azure-container-apps"
 TF = {p.name: p.read_text(encoding="utf-8") for p in PKG.glob("*.tf")}
 ALL = "\n".join(TF.values())
-FILES = [p for p in PKG.iterdir() if p.is_file()]
+FILES = [ROOT / name for name in subprocess.check_output(
+    ["git", *config.GIT_SAFE, "ls-files", "--", "deploy/azure-container-apps"], cwd=ROOT, text=True,
+).splitlines()]
 
 
 def test_the_package_is_opentofu_only():
     assert set(TF) == {"main.tf", "variables.tf", "outputs.tf", "versions.tf"}
-    assert not list(PKG.glob("*.bicep*")) and "bicep" not in ALL.lower()
+    assert not any(".bicep" in p.name.lower() for p in FILES) and "bicep" not in ALL.lower()
     assert 'source  = "hashicorp/azurerm"' in TF["versions.tf"]
-
-
-def test_hcl_braces_brackets_and_quotes_balance():
-    for name, text in TF.items():
-        code = re.sub(r"#.*", "", re.sub(r'"(?:[^"\\]|\\.)*"', '""', text))
-        for a, b in ("{}", "[]", "()"):
-            assert code.count(a) == code.count(b), (name, a, b)
 
 
 def test_variables_example_and_scripts_agree():
@@ -48,20 +43,40 @@ def test_variables_example_and_scripts_agree():
     assert "default" not in image, "the image has no default: the caller names it"
 
 
+def _container(name):
+    """The text of one container block of main.tf (from its opening line up to the next container block)."""
+    blocks = re.split(r'\n    (?:container \{|dynamic "container" \{)', TF["main.tf"])
+    found = [b for b in blocks if re.search(rf'^\s+name\s+= "{name}"$', b, re.M)]
+    assert len(found) == 1, name
+    return found[0]
+
+
 def test_ingress_modes_and_probes():
     assert 'contains(["external", "tailscale"], var.ingress_mode)' in ALL
     assert "allow_insecure_connections = false" in ALL
+    board, health = _container("board"), _container("health")
     for kind in ("startup_probe", "readiness_probe", "liveness_probe"):
-        assert f"{kind} {{" in ALL
-    assert ALL.count("path                    = var.health_path") == 3
-    assert ALL.count("port                    = 8081") == 3
+        assert f"{kind} {{" in board, kind            # a failing liveness probe restarts the board, not the health sidecar
+        assert f"{kind} {{" not in health, kind
+    assert board.count("path                    = var.health_path") == 3
+    assert board.count("port                    = 8081") == 3
     assert 'default     = "/healthz"' in ALL
-    assert 'file("${path.module}/healthz.py")' in ALL
+    assert 'file("${path.module}/healthz.py")' in health
     assert "min_replicas = 1" in ALL and "max_replicas = 1" in ALL
 
 
+def test_no_relay_forwards_outside_traffic_to_the_loopback_listener():
+    assert "socat" not in ALL and "relay" not in ALL and "8080" not in ALL
+    assert "target_port                = 7820" in ALL
+    assert 'bind_host = local.tailscale ? "127.0.0.1" : "0.0.0.0"' in ALL
+    board = _container("board")
+    assert re.search(r'name\s+= "BOARD_BIND_HOST"\s+value = local\.bind_host', board)
+    assert re.search(r'name\s+= "BOARD_MOBILE_BEARER_TOKEN"\s+secret_name = "mobile-bearer"', board)
+
+
+
 def test_data_volume_is_an_azure_files_share_at_data():
-    assert 'storage_type = "AzureFile"' in ALL
+    assert 'storage_type  = "AzureFile"' in ALL
     assert 'path = "/data"' in ALL
     assert re.search(r'name\s+= "BOARD_DATA"\s+value = "/data"', ALL)
     assert 'access_mode                  = "ReadWrite"' in ALL
@@ -124,16 +139,21 @@ def test_tofu_fmt_and_validate_when_the_cli_is_present():
     tofu = shutil.which("tofu")
     if not tofu:
         pytest.skip("no tofu CLI")
-    fmt = subprocess.run([tofu, "fmt", "-check", "-diff", str(PKG)], capture_output=True, text=True, timeout=60)
+    fmt = subprocess.run([tofu, "fmt", "-recursive", "-check", "-diff", str(PKG)], capture_output=True, text=True, timeout=60)
     assert fmt.returncode == 0, fmt.stdout
     with tempfile.TemporaryDirectory() as tmp:
         for name in (*TF, "healthz.py"):
             shutil.copy(PKG / name, tmp)
-        init = subprocess.run([tofu, "init", "-backend=false", "-input=false"], cwd=tmp, capture_output=True, text=True, timeout=300)
-        if init.returncode != 0:
-            pytest.skip("the azurerm provider cannot be installed here")
+        # BOARD_TOFU_PLUGIN_DIR: a local provider mirror, for a network that cannot reach the registry
+        plugins = ["-plugin-dir=" + os.environ["BOARD_TOFU_PLUGIN_DIR"]] if os.environ.get("BOARD_TOFU_PLUGIN_DIR") else []
+        init = subprocess.run([tofu, "init", "-backend=false", "-input=false", *plugins], cwd=tmp, capture_output=True,
+                              text=True, timeout=300)
+        assert init.returncode == 0, init.stdout + init.stderr
         done = subprocess.run([tofu, "validate"], cwd=tmp, capture_output=True, text=True, timeout=120)
         assert done.returncode == 0, done.stdout + done.stderr
+        shutil.copytree(PKG / "tests", Path(tmp) / "tests")    # both ingress modes, planned against a mocked provider
+        done = subprocess.run([tofu, "test", "-no-color"], cwd=tmp, capture_output=True, text=True, timeout=300)
+        assert done.returncode == 0 and "0 failed" in done.stdout, done.stdout + done.stderr
 
 
 def _free_port():
@@ -142,44 +162,71 @@ def _free_port():
         return sock.getsockname()[1]
 
 
-class _FakeBoard(http.server.BaseHTTPRequestHandler):
-    def do_GET(self):
-        ok = self.path == "/api/health" and self.headers.get("Host") == "127.0.0.1:7820"
-        self.send_response(200 if ok else 403)
-        self.send_header("Content-Length", "2")
-        self.end_headers()
-        self.wfile.write(b"{}")
-
-    def log_message(self, *args):
-        pass
+OPEN = urllib.request.build_opener(urllib.request.ProxyHandler({})).open      # local sockets: never through a proxy
 
 
-def _get(port, path):
+def _get(port, path, host="127.0.0.1"):
     try:
-        with urllib.request.urlopen(f"http://127.0.0.1:{port}{path}", timeout=5) as answer:
+        with OPEN(f"http://{host}:{port}{path}", timeout=5) as answer:
             return answer.status
     except urllib.error.HTTPError as exc:
         return exc.code
 
 
-def test_healthz_follows_the_board_and_fails_when_it_is_unavailable():
-    board_port, health_port = _free_port(), _free_port()
-    board = http.server.ThreadingHTTPServer(("127.0.0.1", board_port), _FakeBoard)
-    threading.Thread(target=board.serve_forever, daemon=True).start()
-    env = {**os.environ, "HEALTH_PORT": str(health_port), "BOARD_HEALTH_URL": f"http://127.0.0.1:{board_port}/api/health"}
-    proc = subprocess.Popen([sys.executable, "-I", str(PKG / "healthz.py")], env=env)
-    try:
-        for _ in range(100):
-            try:
-                socket.create_connection(("127.0.0.1", health_port), timeout=0.2).close()
-                break
-            except OSError:
-                time.sleep(0.1)
-        assert _get(health_port, "/healthz") == 200
-        assert _get(health_port, "/other") == 404
-        board.shutdown()
-        board.server_close()
-        assert _get(health_port, "/healthz") == 503      # the board is gone: the probes fail
-    finally:
+def _wait_for(port, proc=None, timeout=90):
+    deadline = time.time() + timeout
+    while time.time() < deadline:
+        try:
+            socket.create_connection(("127.0.0.1", port), timeout=0.2).close()
+            return
+        except OSError:
+            if proc is not None and proc.poll() is not None:
+                pytest.fail("the process exited at start")
+            time.sleep(0.2)
+    pytest.fail(f"nothing answered on port {port}")
+
+
+def _start_board(bind_host, **extra):
+    """The real server process with the environment the image and main.tf give it (data folder, bind host, port)."""
+    data = tempfile.mkdtemp(prefix="board-aca-")
+    port = _free_port()
+    env = {k: v for k, v in os.environ.items() if not k.startswith("BOARD_")}
+    env.update(BOARD_PORT=str(port), BOARD_BIND_HOST=bind_host, BOARD_DATA_DIR=data, BOARD_NO_BROWSER="1",
+               BOARD_SELF_UPDATE="0", BOARD_DOTENV="0", BOARD_CLEANUP="0", **extra)
+    proc = subprocess.Popen([sys.executable, "-I", "server.py"], cwd=ROOT, env=env, stdin=subprocess.DEVNULL,
+                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    _wait_for(port, proc)
+    for _ in range(150):                                 # listening is not serving yet: wait for the real answer
+        if _get(port, "/healthz") == 200:
+            break
+        time.sleep(0.2)
+    return proc, port, data
+
+
+def _stop(proc, data):
+    if proc.poll() is None:
         proc.terminate()
-        proc.wait(timeout=10)
+        try:
+            proc.wait(timeout=30)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+            proc.wait(timeout=10)
+    shutil.rmtree(data, ignore_errors=True)
+
+
+def test_healthz_follows_the_real_board_on_any_port_and_fails_when_it_stops():
+    proc, board_port, data = _start_board("127.0.0.1")          # tailscale mode: loopback only
+    health_port = _free_port()
+    env = {**os.environ, "HEALTH_PORT": str(health_port), "BOARD_HEALTH_URL": f"http://127.0.0.1:{board_port}/api/health"}
+    health = subprocess.Popen([sys.executable, "-I", str(PKG / "healthz.py")], env=env)
+    try:
+        _wait_for(health_port, health)
+        assert _get(health_port, "/healthz") == 200      # the Host header follows BOARD_HEALTH_URL, so the board answers
+        assert _get(health_port, "/healthz?probe=1") == 200
+        assert _get(health_port, "/other") == 404
+        _stop(proc, data)
+        assert _get(health_port, "/healthz") == 503      # the board is gone: the probes fail and liveness restarts it
+    finally:
+        _stop(proc, data)
+        health.terminate()
+        health.wait(timeout=10)
