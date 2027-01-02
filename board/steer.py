@@ -23,7 +23,7 @@ import pathlib
 import re
 from typing import Any
 
-from . import agents, engines, fence, orders, store
+from . import agents, engines, federation_model, fence, orders, store
 
 
 def engine_of(t) -> str:
@@ -32,6 +32,8 @@ def engine_of(t) -> str:
 
 def can_steer(tid, t, m=None) -> bool:
     """A run is going, not already stopping, started by a runner for this thread's engine, and the message is not a review."""
+    if federation_model.required(t, m or {}) and not getattr(store.procs.get(tid), "federated_run", False):
+        return False
     return (tid in store.procs and not t.get("stopping") and bool(t.get("runner")) and bool(t.get("steerDir"))
             and t.get("runnerEngine", engines.CODEX) == engine_of(t) and not (m or {}).get("review")
             and not (m or {}).get("compact"))          # a "/compact" item is never text for the agent

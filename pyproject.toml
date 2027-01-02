@@ -13,6 +13,11 @@ license = "MIT"
 [project.scripts]
 board = "board.cli:main"
 
+[project.optional-dependencies]
+federation-model = [
+    "llama-cpp-python>=0.3.38",
+]
+
 [tool.hatch.metadata]
 # agent-engines is installed from its tagged release on GitHub (a direct reference)
 allow-direct-references = true

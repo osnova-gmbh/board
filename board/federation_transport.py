@@ -353,7 +353,7 @@ class DirectHttpsTransport:
             body,
         )
         status, data = _http_json(url, method, path, body, {HEADER: sig}, target)
-        if status == 200 or "board_hpke_v1" in data:
+        if 200 <= status < 300 or "board_hpke_v1" in data:
             try:
                 data = hpke.unseal(reply, data, "direct:" + sig)
             except ValueError as exc:
@@ -517,6 +517,8 @@ class CogitGatewayTransport:
             target.gateway_url, "POST", route + "/message:send", canonical(request).encode(), headers, target,
         )
         if status != 200:
+            if 200 <= status < 300:
+                raise TransportError("expected encrypted gateway task", retryable=False)
             return status, data
         task = data.get("task")
         for attempt in range(self._poll_attempts + 1):
@@ -542,6 +544,8 @@ class CogitGatewayTransport:
                 target.gateway_url, "GET", route + "/tasks/" + quote(idempotency_key, safe=":"), b"", headers, target,
             )
             if status != 200:
+                if 200 <= status < 300:
+                    raise TransportError("expected encrypted gateway task", retryable=False)
                 return status, task
         raise TransportError("gateway delivery pending")
 

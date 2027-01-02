@@ -378,7 +378,7 @@ def test_federation_run_returns_immediately_without_blocking_on_slow_start_run(n
 
 
 @pytest.mark.parametrize("node", ["master"], indirect=True)
-def test_signed_controls_steer_and_kill_a_live_cloud_runner(node, tmp_path):
+def test_signed_controls_cannot_steer_an_unverified_runner_but_can_stop_it(node, tmp_path):
     worker, _ = node
     tid = "remote-live"
     assert _send(worker, tid, "thread.dispatch", {"text": "first", "engine": "codex"}, 0, "start")["outcome"] == "acked"
@@ -394,9 +394,8 @@ def test_signed_controls_steer_and_kill_a_live_cloud_runner(node, tmp_path):
             store.save_and_push()
             assert _send(worker, tid, "thread.steer", {"text": "check the result"}, None, "follow")["outcome"] == "acked"
             files = list(inbox.glob("*.json"))
-            assert len(files) == 1
-            text = json.loads(files[0].read_text(encoding="utf-8"))["text"]
-            assert "no user consent" in text and "check the result" in text
+            assert files == []
+            assert store.state["messages"][-1]["state"] == "queued"
             assert runner.poll() is None
             assert _send(worker, tid, "thread.cancel", {}, None, "cancel")["outcome"] == "acked"
             assert runner.wait(timeout=5) != 0
@@ -413,3 +412,56 @@ def test_manager_cannot_dispatch_or_cancel(node):
     assert _send(worker, "T1", "thread.dispatch", {"text": "first"}, 0, "deny")["outcome"] == "rejected"
     assert _send(worker, "T1", "thread.cancel", {}, None, "stop")["outcome"] == "rejected"
     assert not store.state["threads"]
+
+
+def test_publisher_attestation_binds_variant_and_exact_model_bytes(tmp_path):
+    import base64
+    import hashlib
+
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+
+    from board import federation_model as model
+
+    # Synthetic bytes exercise the signed metadata and staging path only, never inference.
+    artifact = tmp_path / "model.gguf"
+    artifact.write_bytes(b"fixture bytes")
+    digest = hashlib.sha256(artifact.read_bytes()).hexdigest()
+    signer = Ed25519PrivateKey.generate()
+    (tmp_path / "publisher.b64").write_bytes(base64.b64encode(signer.public_key().public_bytes_raw()))
+
+    def publish(name, publisher):
+        raw = json.dumps({"model": name, "format": "gguf", "sha256": digest}).encode()
+        (tmp_path / "manifest.json").write_bytes(raw)
+        (tmp_path / "manifest.sig").write_bytes(publisher.sign(raw))
+
+    publish("qwen4", signer)
+    with pytest.raises(ValueError, match="manifest"):
+        model.attest(tmp_path)
+    publish(model.MODEL, Ed25519PrivateKey.generate())
+    with pytest.raises(ValueError, match="manifest"):
+        model.attest(tmp_path)
+    publish("qwen4-abliterated", signer)
+    verified = model.attest(tmp_path)
+    assert verified == digest
+    model.snapshot(tmp_path, tmp_path / "copy", verified)
+    assert (tmp_path / "copy").read_bytes() == artifact.read_bytes()
+    artifact.write_bytes(b"other bytes")
+    with pytest.raises(ValueError, match="digest"):
+        model.snapshot(tmp_path, tmp_path / "other", verified)
+
+
+@pytest.mark.parametrize("node", ["master"], indirect=True)
+def test_missing_model_blocks_real_dispatch_and_provider_failover(node, tmp_path):
+    from board import continuity
+
+    worker, started = node
+    tid = "model-required"
+    assert _send(worker, tid, "thread.dispatch", {"text": "task", "engine": "codex"}, 0, "job")["outcome"] == "acked"
+    t, msg = store.state["threads"][tid], store.state["messages"][0]
+    t.update(cwd=str(tmp_path), driver="board")
+    _real_start(tid, msg)
+    assert msg["state"] == "failed" and "verified abliterated Qwen4" in msg["answer"]
+    assert tid not in store.procs and not started
+    with store.lock:
+        assert not continuity.failover(tid, t, msg, {"engine": "codex", "kind": "model"})
+    assert t["engine"] == "codex" and msg["state"] == "failed"

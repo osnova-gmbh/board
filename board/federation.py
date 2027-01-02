@@ -531,8 +531,8 @@ class OutboxWorker:
                 self.repository.complete_outbox(delivery_id, "rejected", receipt, increment_attempt=True, now=now_iso)
                 return {"delivery_id": delivery_id, "target_board": target_board, "outcome": "rejected", "receipt": receipt}
 
-            if head["request_id"].startswith("fleet:") and not _signed_direct(peer):
-                receipt = {"error": "signed direct peer required"}
+            if head["request_id"].startswith("fleet:") and not _signed_peer(peer):
+                receipt = {"error": "signed encrypted peer required"}
                 self.repository.complete_outbox(delivery_id, "rejected", receipt, increment_attempt=True, now=now_iso)
                 return {"delivery_id": delivery_id, "target_board": target_board, "outcome": "rejected", "receipt": receipt}
             if peer.lease and peer.candidate:
@@ -1518,11 +1518,13 @@ def place_on_node(node: str, title: str, text: str, *, engine: str = "") -> dict
             "mirrored": mirrored}
 
 
-def _signed_direct(peer: PeerTarget) -> bool:
-    if peer.carrier != "direct" or not (peer.key_id and peer.private_key_b64 and peer.peer_public_key_b64):
+def _signed_peer(peer: PeerTarget) -> bool:
+    if peer.carrier not in ("direct", "cogit_gateway") or not (
+        peer.key_id and peer.private_key_b64 and peer.peer_public_key_b64 and peer.hpke_public_key
+    ):
         return False
     try:
-        url = urlsplit(peer.url)
+        url = urlsplit(peer.gateway_url if peer.carrier == "cogit_gateway" else peer.url)
         host = url.hostname or ""
         if url.scheme not in ("http", "https") or url.username is not None:
             return False
@@ -1550,7 +1552,7 @@ def queue_remote(op: str, request_id: str, node: str, tid: str, payload: dict[st
     elif not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.:-]{0,63}", tid) or tid == "ORCH":
         raise ValueError("invalid remote thread")
     with _dispatch_lock:
-        peers = {k: v for k, v in rt.cfg.peers.items() if _signed_direct(v)}
+        peers = {k: v for k, v in rt.cfg.peers.items() if _signed_peer(v)}
         previous = rt.repository.federation_target(rid)
         needs_claude = op == "thread.dispatch" and _needs_claude({**payload, "cloud": True})
         if node in ("", "auto") and op == "thread.dispatch":
@@ -1568,7 +1570,7 @@ def queue_remote(op: str, request_id: str, node: str, tid: str, payload: dict[st
         elif needs_claude and not previous and _probe_failed(rt.quota.fleet_quota_digests().get(node, {})):
             raise PlacementError("Cloud Claude unavailable: check fleet health and refresh OAuth or update the CLI")
         if node not in peers:
-            raise PlacementError("a configured signed direct tailnet peer is required")
+            raise PlacementError("a configured signed encrypted tailnet peer is required")
         try:
             item = rt.outbox.enqueue(node, tid, op, payload, request_id=rid,
                                      expected_rev=0 if op == "thread.dispatch" else None)

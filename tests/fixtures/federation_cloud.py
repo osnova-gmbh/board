@@ -11,7 +11,7 @@ import time
 
 def serve():
     sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
-    from board import app, config
+    from board import app, config, federation_model
     from board.engines import cloud
     from board.engines.base import RunPlan
 
@@ -24,6 +24,8 @@ def serve():
                            runner_engine=ctx.thread["engine"], steer_dir=str(folder / "steer"))
 
     cloud.ENGINE = FixtureCloud()
+    # This process tests the queue and steering protocol with a bounded non-model worker.
+    federation_model.plan_run = cloud.ENGINE.plan_run
     app.main()
 
 

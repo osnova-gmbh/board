@@ -1749,7 +1749,8 @@ def test_go_gateway_sqlite_replay_and_signatures(tmp_path):
         subprocess.run([fixture, "keys", "-private", key, "-jwks", jwks], check=True, timeout=10)
         claims = {"sub": "master", "iss": "interop", "aud": "gateway", "exp": "+300", "iat": "-1"}
         token = subprocess.check_output([fixture, "sign", "-key", key, "-claims", json.dumps(claims)], text=True, timeout=10).strip()
-        ops = ["board.command.thread.create", "board.command.thread.send", "board.changes.pull", "board.thread.messages", "board.quota.digest"]
+        ops = ["board.command.thread.create", "board.command.thread.send", "board.changes.pull",
+               "board.thread.messages", "board.quota.digest", "board.command.thread.dispatch"]
         identity = {"issuer": "interop", "subject": "master"}
         principal = {"tenantId": "board", "principalId": "master"}
         recipient = "board:vps"
@@ -1806,6 +1807,10 @@ def test_go_gateway_sqlite_replay_and_signatures(tmp_path):
             transport.pull_changes(replace(peer, peer_public_key_b64=public), 0)
 
         server.post_commit_hook = None  # The lost-ack exercise is complete.
+        worker.enqueue("vps", "T2", "thread.dispatch", {"text": "hybrid dispatch"}, expected_rev=0,
+                       request_id="fleet:hybrid")
+        assert [r["outcome"] for r in worker.drain_target("vps")] == ["acked"]
+        assert [m["text"] for m in db.read_thread_messages("T2")] == ["hybrid dispatch"]
         # Exercise the actual gateway wire format with a fresh message and independent recipient keys.
         other_secret, other_pin = hpke.generate_keys()
         for mid, op in [("sealed", ops[1]), ("swap", ops[2]), ("tamper", ops[1]), ("plaintext", ops[1]), ("wrong-peer", ops[1])]:
@@ -2278,6 +2283,20 @@ def test_candidate_mirrors_and_pending_dispatch_across_takeover(tmp_path):
         assert [r["outcome"] for r in pending.drain_target("node")] == ["acked"]
         assert pending.drain_target("node") == []
         check_mirrors("promoted")
+        # A change in lease ownership must not authorize provider fallback on the peer.
+        from board import continuity, federation_model
+        for worker, candidate_key, index in ((pending, second[0], 2), (active, first[0], 3)):
+            if index == 3:
+                now[0] += 6
+                assert leader.current(candidate_key) == (candidate_key, index)
+            tid = f"T-work-{index}"
+            worker.enqueue("node", tid, "thread.dispatch", {"text": "job", "engine": "codex"}, expected_rev=0)
+            assert [r["outcome"] for r in worker.drain_target("node")] == ["acked"]
+            thread = node.get_thread(tid)[0]
+            message = node.read_thread_messages(tid)[0]
+            assert federation_model.required(thread, message)
+            assert not continuity.failover(tid, thread, message, {"kind": "model", "engine": "codex"})
+            assert thread["engine"] == "codex" and not thread.get("failovers")
     finally:
         listener.shutdown()
         listener.server_close()

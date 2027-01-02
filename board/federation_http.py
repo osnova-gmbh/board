@@ -98,6 +98,7 @@ VALID_TABS = frozenset({"need", "working", "waiting", "paused", "done", "all"})
 VALID_STATS_PERIODS = frozenset({"day", "week", "month"})
 GATEWAY_OPERATIONS = (
     "board.command.thread.create",
+    "board.command.thread.dispatch",
     "board.command.thread.update",
     "board.command.thread.status",
     "board.command.thread.send",

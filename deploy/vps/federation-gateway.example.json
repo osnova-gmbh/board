@@ -53,6 +53,7 @@
   },
   "gateway_operations": [
     "board.command.thread.create",
+    "board.command.thread.dispatch",
     "board.command.thread.update",
     "board.command.thread.status",
     "board.command.thread.send",
