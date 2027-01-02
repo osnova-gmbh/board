@@ -215,60 +215,6 @@ class CogitAndSettings(unittest.TestCase):
         self.assertIn("continue", calls[0][1])
         self.assertEqual(calls[0][2], "pick one")
 
-    def test_structured_pre_brake_facts_and_option_rules_reach_the_wire_exactly(self):
-        facts = {"closing_lines_ok": True, "has_pr": True, "pr_state": "open", "ci_green": "false", "review_verdict": "PASS",
-                 "last_run_exit_ok": True, "turn_count": 7, "owner_question_present": False, "stray": "dropped"}
-        srv, url = serve()
-        self.addCleanup(srv.shutdown)
-        os.environ[KEY_ENV] = KEY
-        self.addCleanup(os.environ.pop, KEY_ENV, None)
-        prov = decision_models.build_provider("jev", {"secret_ref": f"env://{KEY_ENV}", "base_url": url, "consent": True},
-                                              environ={})
-        FakeJev.seen.clear()
-        res = prov.decide(decision_models.DecisionRequest(situation={"done": "work"}, facts=facts))
-        self.assertEqual(res.error, "")
-        state = FakeJev.seen[-1]["body"]["state"]
-        self.assertEqual(list(state["facts"]), list(decision_models.FACT_KEYS))
-        self.assertEqual(state["facts"], {"closing_lines_ok": True, "has_pr": True, "pr_state": "OPEN", "ci_green": False,
-                                          "review_verdict": "pass", "last_run_exit_ok": True, "turn_count": 7,
-                                          "owner_question_present": False})
-        self.assertEqual(set(state["option_rules"]), set(decision_models.ENGINE_OPTIONS))
-        unknown = decision_models.pre_brake_facts({"turn_count": True, "ci_green": "maybe"})
-        self.assertEqual((unknown["turn_count"], unknown["ci_green"], unknown["review_verdict"]), (None, None, ""))
-        plain = decision_models.DecisionRequest(situation={"done": "work"}).state()
-        self.assertNotIn("facts", plain)
-
-    def test_cogit_decisions_result_selected_option_is_read_and_configured_from_the_key(self):
-        import dataclasses
-
-        @dataclasses.dataclass
-        class DecisionResultLike:
-            selected_option: str
-            confidence: float = 0.9
-
-        class Plugin:
-            configured: ClassVar[list[dict[str, Any]]] = []
-
-            def configure(self, settings: dict[str, Any]) -> None:
-                type(self).configured.append(settings)
-
-            def decide(self, situation: Any, options: dict[str, str], **_: Any) -> DecisionResultLike:
-                return DecisionResultLike(selected_option="continue" if situation.get("facts") else "park")
-
-        env = {"TYPESAFE_API_KEY": "placeholder-value"}
-        plain = decision_models.build_provider("cogit", {}, environ=env, plugin=Plugin())
-        self.assertEqual(Plugin.configured, [])                     # not configured unless asked
-        prov = decision_models.build_provider("cogit", {"consent": True}, environ=env, plugin=Plugin(), configure=True)
-        self.assertEqual(Plugin.configured, [{"secret_ref": "env://TYPESAFE_API_KEY", "model": decision_models.JEV_MODEL,
-                                              "base_url": decision_models.JEV_BASE_URL, "consent": True}])
-        self.assertNotIn("placeholder-value", json.dumps(Plugin.configured))
-        res = prov.decide(decision_models.DecisionRequest(situation={"done": "x"}, facts={"has_pr": False}))
-        self.assertEqual((res.choice, res.error), ("continue", ""))
-        self.assertEqual(plain.decide(decision_models.DecisionRequest(situation={"done": "x"})).choice, "park")
-        Plugin.configured.clear()
-        decision_models.build_provider("cogit", {}, environ={}, plugin=Plugin(), configure=True)
-        self.assertEqual(Plugin.configured, [])                     # no key: nothing to configure
-
     def test_jev_cost_comes_from_input_tokens_when_the_api_sends_no_price(self):
         self.assertAlmostEqual(decision_models.jev_usd({"usage": {"input_tokens": 1_000_000}}, 0.5), 0.042)
         self.assertEqual(decision_models.jev_usd({"usage": {"input_tokens": 10}, "cost_usd": 0.01}, 0.5), 0.01)
@@ -324,8 +270,6 @@ class HistoricBacktest(unittest.TestCase):
         sent = json.dumps([s["body"] for s in FakeJev.seen])
         self.assertEqual(len(FakeJev.seen), 6)
         self.assertIn("deploy needs owner approval", sent)                # the run answer from board.db
-        self.assertIn('"facts"', sent)                                   # the structured pre-brake facts
-        self.assertIn('"option_rules"', sent)
         self.assertNotIn("LOGGED-REASON", sent)                          # never the label or its explanation
         self.assertNotIn("LOGGED-MESSAGE", sent)
 

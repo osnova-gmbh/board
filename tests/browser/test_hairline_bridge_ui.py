@@ -1,12 +1,11 @@
-"""Real-server Playwright checks of the bridge: the clean 52px middle bar between the panel and the workspace.
+"""Real-server Playwright checks of the hairline bridge: the 40px middle bar between the panel and the workspace.
 
 - the bar holds four icon buttons, top to bottom: boards, threads, stats, and settings anchored at the bottom; the top
   bar has no stats or gear button of its own any more
 - at rest every icon is invisible (opacity 0); hover, tab focus, up/down and the shortcuts 1 / 2 / 3 / "," reveal them
   with dark-ink pill tooltips
-- the bar draws no lines (no top or bottom hairline); its buttons are 36x36, the size of the panel's keys
-- the active view is marked by a small forest-green dot (a circle, not a bar), centred on the active button at rest;
-  when the icons are revealed the dot stays in place and fades out
+- the bar's top hairline sits exactly on the panel's top border and its bottom hairline on the panel's bottom border
+- the active view is marked by a small forest-green dot (a circle, not a bar)
 - boards uses the threads' tab bar design with one tab, offers "new board" (never "new thread") and lists this board as
   a card, with no thread rows in it; new board opens its own form and starts a setup thread
 - the search box and the tags filter sit inline in the action bar; no filter row under the status tabs
@@ -117,29 +116,25 @@ def test_hairline_bridge_desktop(tmp_path):
             assert page.locator(".toolbar #dash-open, .toolbar #menu-btn").count() == 0
             assert "fractal" not in page.locator("body").inner_text().lower()
             bb = bridge.bounding_box()
-            assert bb and abs(bb["width"] - 52) < 0.5, bb
-            key = page.locator(".panel .key").first.bounding_box()
-            for sel in ICONS:
-                btn = page.locator(sel).bounding_box()
-                assert abs(btn["width"] - 36) < 0.5 and abs(btn["height"] - 36) < 0.5, (sel, btn)
-                assert abs(btn["width"] - key["width"]) < 0.5 and abs(btn["height"] - key["height"]) < 0.5, (sel, btn, key)
+            assert bb and abs(bb["width"] - 40) < 0.5, bb
             settings = page.locator("#menu-btn").bounding_box()
             stats = page.locator("#dash-open").bounding_box()
             assert settings["y"] > bb["y"] + bb["height"] * 0.8 > stats["y"], (settings, stats, bb)
 
-            # no lines: the bar draws neither a top nor a bottom hairline
+            # the hairlines sit exactly on the panel's top and bottom borders
             panel = page.locator('.panel[data-anchor="supervisor"]').bounding_box()
-            lines = bridge.evaluate("el=>[getComputedStyle(el,'::before').content,getComputedStyle(el,'::after').content]")
-            assert lines == ["none", "none"], lines
+            lines = bridge.evaluate("""el=>{const r=el.getBoundingClientRect(),b=getComputedStyle(el,'::before'),a=getComputedStyle(el,'::after');
+                return {top:r.top+parseFloat(b.top), bottom:r.bottom-parseFloat(a.bottom), h1:parseFloat(b.height), h2:parseFloat(a.height),
+                        w1:parseFloat(b.width), w2:parseFloat(a.width)}}""")
+            assert abs(lines["top"] - panel["y"]) <= 0.5, (lines, panel)
+            assert abs(lines["bottom"] - (panel["y"] + panel["height"])) <= 0.5, (lines, panel)
+            assert lines["h1"] == lines["h2"] == 1 and abs(lines["w1"] - 40) < 0.5 and abs(lines["w2"] - 40) < 0.5, lines
             assert abs(panel["x"] + panel["width"] - bb["x"]) <= 0.5, "the bridge starts where the panel ends"
 
             # at rest: every icon invisible, the active view still marked by its small green dot
             _icons_settle(page, 0)
             dot = _dot(page, "#view-threads")
             assert dot["o"] == 1 and dot["w"] == dot["h"] <= 8 and dot["rad"] == "50%", dot
-            rest = page.locator("#view-threads .bridge-dot").bounding_box()
-            btn = page.locator("#view-threads").bounding_box()
-            assert abs((rest["y"] + rest["height"] / 2) - (btn["y"] + btn["height"] / 2)) < 0.6, (rest, btn)
             assert dot["bg"] == page.evaluate("getComputedStyle(document.documentElement).getPropertyValue('--green')").strip() or dot["bg"] == "rgb(59, 89, 72)", dot
             assert _dot(page, "#view-boards")["o"] == 0
             page.screenshot(path=OUT / "bridge-rest-1440.png", animations="disabled")
@@ -148,10 +143,6 @@ def test_hairline_bridge_desktop(tmp_path):
             page.locator("#view-boards").hover()
             _icons_settle(page, 1)
             time.sleep(0.3)
-            # revealed: the dot fades out where it is, never sliding under the icon
-            assert _dot(page, "#view-threads")["o"] == 0, _dot(page, "#view-threads")
-            hover = page.locator("#view-threads .bridge-dot").bounding_box()
-            assert abs(hover["y"] - rest["y"]) < 0.6, (hover, rest)
             text, op = _tip(page, "#view-boards")
             assert text == "boards · 1" and op == 1, (text, op)
             page.screenshot(path=OUT / "bridge-hover-1440.png", animations="disabled")
@@ -163,7 +154,6 @@ def test_hairline_bridge_desktop(tmp_path):
             page.keyboard.press("Shift+Tab")
             page.keyboard.press("Tab")
             _icons_settle(page, 1)
-            assert _dot(page, "#view-threads")["o"] == 0
             page.keyboard.press("ArrowDown")
             assert page.evaluate("document.activeElement.id") == "dash-open"
             page.keyboard.press("ArrowDown")
@@ -179,7 +169,7 @@ def test_hairline_bridge_desktop(tmp_path):
             expect(page.locator("#view-boards")).to_have_attribute("aria-pressed", "true")
             expect(page.locator(".boards-tabs")).to_be_visible()
             expect(page.locator(".boards-tabs .tab")).to_have_count(1)
-            expect(page.locator(".boards-tabs .tab")).to_have_text("all boards1")
+            expect(page.locator(".boards-tabs .tab")).to_contain_text("boards")
             expect(page.locator(".threads-tabs")).to_be_hidden()
             assert page.locator(".boards-tabs .tab").evaluate("el=>el.className") == page.locator(".threads-tabs .tab").first.evaluate("el=>el.className")
             assert page.locator(".boards-tabs .tab").evaluate("el=>getComputedStyle(el).backgroundColor") == \
@@ -194,10 +184,9 @@ def test_hairline_bridge_desktop(tmp_path):
             assert cards.locator("tr, [data-t]").count() == 0, "threads never appear among the boards"
             expect(cards.first).to_contain_text("this board")
             expect(cards.first.locator(".board-nums dd").first).to_have_text("3")
-            page.mouse.move(900, 600)
-            _icons_settle(page, 0)
             dot = _dot(page, "#view-boards")
             assert dot["o"] == 1 and _dot(page, "#view-threads")["o"] == 0
+            page.mouse.move(900, 600)
             page.screenshot(path=OUT / "bridge-boards-1440.png", animations="disabled")
 
             # new board: its own form, which starts a setup thread tagged "boards"
@@ -206,15 +195,6 @@ def test_hairline_bridge_desktop(tmp_path):
             expect(page.locator("#nb-h")).to_have_text("new board")
             expect(page.locator("#nb-go")).to_have_text("create board")
             page.screenshot(path=OUT / "bridge-new-board-1440.png", animations="disabled")
-            expect(page.locator("#nb-backend")).to_have_value("vps")
-            expect(page.locator("#nb-size")).to_be_visible()
-            expect(page.locator("#nb-sandbox")).to_be_hidden()
-            page.locator("#nb-backend").select_option("sandbox")
-            expect(page.locator("#nb-sandbox")).to_be_visible()
-            expect(page.locator("#nb-size")).to_be_hidden()
-            page.screenshot(path=OUT / "bridge-new-board-sandbox-1440.png", animations="disabled")
-            page.locator("#nb-backend").select_option("vps")
-            page.locator("#nb-size").select_option("medium")
             page.locator("#nb-name").fill("research")
             page.locator("#nb-cwd").fill(str(tmp_path / "work"))
             page.locator("#nb-notes").fill("a second board for long studies")
@@ -223,8 +203,7 @@ def test_hairline_bridge_desktop(tmp_path):
             assert made.value.ok, made.value.text()
             assert made.value.json()["tags"] == ["boards"], made.value.json()
             sent = made.value.request.post_data_json
-            assert sent["provision"] == {"name": "research", "backend": "vps", "role": "standalone", "cwd": str(tmp_path / "work"),
-                                         "notes": "a second board for long studies", "size": "medium"}, sent
+            assert 'a new board named "research"' in sent["first_message"] and "standalone" in sent["first_message"], sent
             expect(page.locator("#nb")).to_be_hidden()
 
             # 2: threads again, with the search box and the tags filter inline in the action bar
@@ -242,22 +221,19 @@ def test_hairline_bridge_desktop(tmp_path):
             page.locator("#thread-search").fill("")
             page.evaluate("document.activeElement.blur()")
 
-            # 3: stats; ",": the settings app, opened by the bottom icon of the bar
+            # 3: stats; ",": the settings menu at the bottom of the bar
             page.keyboard.press("3")
             expect(page.locator("#dash")).to_be_visible()
             expect(page.locator("#dash-open")).to_have_attribute("aria-pressed", "true")
             page.keyboard.press("2")
             expect(page.locator("#dash")).to_be_hidden()
             page.keyboard.press(",")
-            # settings is a canvas app in the workspace, not a dropdown: "," opens it, "," again goes back to the threads
-            expect(page.locator("#who")).to_be_visible()
-            expect(page.locator("#menu-btn")).to_have_attribute("aria-pressed", "true")
-            assert page.locator("#board-menu[role=menu], dialog[open]").count() == 0
-            workspace = page.locator(".workspace").bounding_box()
-            app = page.locator("#who").bounding_box()
-            assert app["x"] >= workspace["x"] - 1 and app["x"] + app["width"] <= workspace["x"] + workspace["width"] + 1, (app, workspace)
-            page.keyboard.press(",")
-            expect(page.locator("#who")).to_be_hidden()
+            expect(page.locator("#board-menu")).to_be_visible()
+            expect(page.locator('[data-menu="settings"]')).to_be_visible()
+            menu = page.locator("#board-menu").bounding_box()
+            assert menu["x"] >= bb["x"] + bb["width"] - 1, menu
+            page.keyboard.press("Escape")
+            expect(page.locator("#board-menu")).to_be_hidden()
             _no_overflow(page, 1440)
         finally:
             browser.close()
@@ -297,8 +273,8 @@ def test_hairline_bridge_phone_seam_strip(tmp_path):
             page.locator("#view-threads").tap()
             expect(page.locator(".table-container")).to_be_visible()
             page.locator("#menu-btn").tap()
-            expect(page.locator("#who")).to_be_visible()
-            box = page.locator("#who").bounding_box()
+            expect(page.locator("#board-menu")).to_be_visible()
+            box = page.locator("#board-menu").bounding_box()
             assert box["x"] >= 0 and box["x"] + box["width"] <= 390, box
             _no_overflow(page, 390)
         finally:

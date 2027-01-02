@@ -6,7 +6,7 @@ against a hypothesis) and the comparison metrics computed from them. Everything 
 
 It is deliberately standalone: it does not import ``board.experiments`` (whose package pulls in the DAG and federation
 adapters), ``board.fleet`` or any dispatch code, and it never starts a process, thread or network call. The host
-registers it through ``plugins.LazyBuiltinPlugin``, so this module is not imported until the plugin starts or runs an
+registers it through a lazy ``board.plugins.registry.LazyPlugin`` stand-in, so this module is not imported until the plugin starts or runs an
 action. Reads and writes of ``data.json`` are serialised by one lock held only around local disk I/O.
 """
 from __future__ import annotations
@@ -19,7 +19,8 @@ import time
 from collections.abc import Mapping, Sequence
 from typing import Any
 
-from ..plugins import EXPERIMENTS_MANIFEST, BasePlugin, PluginContext
+from ..host import BasePlugin, PluginContext
+from . import manifests
 
 MAX_HYPOTHESES = 200
 MAX_SETUPS = 200
@@ -104,7 +105,10 @@ def compare(trajectories: Sequence[Mapping[str, Any]], baseline: str = "") -> di
 class ExperimentsPlugin(BasePlugin):
     """Hypotheses, model/task setups, trajectories and comparison metrics, kept in the plugin's own data file."""
 
-    manifest = EXPERIMENTS_MANIFEST
+    manifest = manifests.EXPERIMENTS
+
+    def describe(self) -> dict[str, Any]:
+        return dict(manifests.EXPERIMENTS_SPEC)
 
     def status(self, ctx: PluginContext) -> dict[str, Any]:
         with _LOCK:

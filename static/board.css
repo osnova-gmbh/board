@@ -114,9 +114,15 @@ button:disabled{opacity:.45;cursor:default}
 .tabs{display:flex;flex:1 1 auto;min-width:0;align-items:end;gap:clamp(6px,1vw,12px);overflow-x:auto;padding-bottom:3px}
 .tabs>button{flex:none}
 .toolbar-actions{display:flex;align-items:center;gap:6px;flex:none;align-self:center}
-.upd-note{font:400 11px var(--mono);color:var(--muted);cursor:default}
-#board-menu .menu-note,#board-menu .menu-ver{margin-top:8px;font:400 11px var(--mono);color:var(--muted)}
-#board-menu .menu-note[hidden],#board-menu .menu-ver[hidden]{display:none}
+.board-menu{margin-left:0;align-self:center;position:relative}
+.board-menu>button{min-height:40px;min-width:40px;border:1px solid var(--btn-line);border-radius:6px;background:var(--btn);color:var(--ink);font-size:18px;cursor:pointer}
+.board-menu>button:hover{background:var(--btn-hover)}
+.board-menu [role=menu]{position:absolute;right:0;top:calc(100% + 4px);z-index:20;min-width:224px;background:var(--paper);border:1px solid var(--line);border-radius:6px;box-shadow:0 6px 18px rgba(0,0,0,.12);padding:4px}
+.board-menu [role=menuitem]{display:block;width:100%;text-align:left;padding:10px 12px;border:0;background:none;color:var(--ink);font:inherit;font-size:14px;white-space:nowrap;border-radius:4px;cursor:pointer}
+.board-menu [role=menuitem]:hover,.board-menu [role=menuitem]:focus{background:var(--wash)}
+.board-menu .menu-ver{padding:6px 12px 4px;font:400 11px var(--mono);color:var(--muted);border-top:1px solid var(--line);margin-top:4px}
+.board-menu .upd-note{font:400 11px var(--mono);color:var(--muted);margin-right:8px;cursor:default}
+.board-menu .menu-note{padding:6px 12px 8px;font:400 11px var(--mono);color:var(--muted)}
 .tab{min-height:44px;padding:12px 6px 14px;color:var(--muted);font-size:13px;position:relative;white-space:nowrap}
 .tab[aria-selected="true"]{color:var(--paper);background:var(--green);font-weight:600;font-size:17px;padding:10px 22px 12px;border-radius:6px 9px 2px 3px/9px 5px 2px 2px}
 .tab[aria-selected="true"]::after{content:"";position:absolute;height:3px;background:var(--orange);left:0;right:0;bottom:-3px;border-radius:1px}
@@ -172,7 +178,7 @@ td:nth-child(4) .number{white-space:normal}
 .empty strong{display:block;font-size:19px;color:#616b57;font-weight:500;margin-bottom:10px}
 .empty p{margin:0 auto;font-size:12px;line-height:1.8;max-width:350px}
 .table-footer{display:flex;justify-content:space-between;gap:15px;padding:16px 0;font:400 10px var(--mono);color:var(--muted);flex-wrap:wrap}
-@media (max-width:1120px){.frame{grid-template-columns:284px minmax(0,1fr);gap:14px}.panel{padding:21px 18px 9px}.tabs{gap:8px 5px}.tab{padding:10px 3px 12px;font-size:12px}.tab[aria-selected="true"]{font-size:14px;padding:8px 10px 10px}.view-switch,.new-thread{min-height:36px;padding:0 8px;font-size:12px}}
+@media (max-width:1120px){.frame{grid-template-columns:284px minmax(0,1fr);gap:14px}.panel{padding:21px 18px 9px}.tabs{gap:8px 5px}.tab{padding:10px 3px 12px;font-size:12px}.tab[aria-selected="true"]{font-size:14px;padding:8px 10px 10px}.view-switch,.new-thread{min-height:36px;padding:0 8px;font-size:12px}.board-menu>button{min-height:36px;min-width:36px;font-size:16px}}
 .row-next-mobile{display:none}
 @media (max-width:820px){
   .row-next-mobile{display:block;margin-top:4px;font-size:12px;overflow-wrap:anywhere}
@@ -353,6 +359,9 @@ tr:has(.pill.probe) .row-name{padding-left:14px}
 .again{align-self:center;font:400 11px var(--sans);line-height:1.35;color:var(--muted);text-decoration:underline;padding:3px 2px}
 .again:hover:not(:disabled){color:var(--ink)}
 /* "who decides" (settings menu): the user's policy in a dialog with the left panel's look; the page's own colours and fonts */
+dialog.who{position:fixed;inset:0;margin:auto;width:min(780px,calc(100vw - 24px));max-width:none;max-height:calc(100dvh - 24px);padding:18px 20px 12px;background:var(--paper);color:var(--ink);overflow:hidden;box-shadow:0 6px 18px rgba(0,0,0,.12)}
+dialog.who[open]{display:flex;flex-direction:column}
+dialog.who::backdrop{background:#292d2766}
 .who-head{display:flex;align-items:center;justify-content:space-between;gap:12px}
 .who-head strong{font:700 20px/1.2 var(--brandf);letter-spacing:-.5px}
 .who-head .qb{width:28px;height:28px;font-size:14px}
@@ -425,7 +434,10 @@ tr:has(.pill.probe) .row-name{padding-left:14px}
 .view-switch:hover{background:var(--btn-hover)}
 .tabs .view-switch{margin-left:auto}
 /* while the stats show, no tab looks chosen: the stats take the table's place, and its button says "table" to go back */
+body.in-dash .tab[aria-selected="true"]{color:var(--muted);background:none;font-weight:400;font-size:13px;padding:12px 6px 14px}
+body.in-dash .tab[aria-selected="true"]::after{display:none}
 .dash .st-how{margin:-4px 0 10px}
+.tabs .view-switch+.board-menu{margin-left:8px}
 /* the cards take the chat's place in the panel; the text box under it stays and writes to the card's thread. the dock's
    open-question line points into the chat, which is gone, so it goes */
 body.in-screens .conversation,body.in-screens .dock{display:none}
@@ -613,23 +625,13 @@ tr.snoozed td:has(.snooze-menu){opacity:1;position:relative;z-index:30}
 .grants{font-size:.85em;opacity:.7}
 
 /* Option A settings sheet: reuses toolbar .tabs/.tab component and Board CSS theme variables. */
-/* the settings Canvas App: the shared canvas tab skeleton (head with tabs, scrolling body, foot) inside the workspace */
-.canvas-app{display:flex;flex-direction:column;min-width:0;max-width:100%;border-top:1px solid var(--rule);background:var(--table);padding:14px 16px 12px;color:var(--ink)}
-.canvas-app[hidden]{display:none}
-.canvas-app-head{display:flex;flex-wrap:wrap;align-items:baseline;gap:4px 18px}
-.canvas-app-title{margin:0;font:700 20px/1.2 var(--brandf);letter-spacing:-.5px}
-.canvas-app-body{min-width:0}
-.canvas-panel[hidden]{display:none}
-.canvas-app-foot{position:sticky;bottom:0;z-index:5;background:var(--table)}
-body[data-main-view="settings"] :is(.threads-tabs,.boards-tabs,#finder,#new-thread,#new-board,#accept-done,#stop-confirm,#tab-note,#waiting-bar,.toolbar-actions .morning-report-btn,.table-container,.table-footer,#fleet-canvas,#boards-view,#dash){display:none!important}
-body[data-main-view="settings"] .toolbar{display:none}
-.fed-list{list-style:none;margin:0;padding:0}.fed-node{padding:6px 0;border-bottom:1px solid var(--row)}
-.settings-tabs {flex:1 1 auto; min-width:0; border-bottom:0; margin:0; padding-bottom:0;}
-.canvas-app .settings-tabs .tab {font-family:var(--sans); font-size:14px; padding:10px 16px 12px;}
-.canvas-app .settings-tabs .tab[aria-selected="true"] {font-size:14px; font-weight:600; padding:10px 16px 12px;}
-.settings-content {flex:1 1 auto; min-width:0; padding:0 4px; border-top:1px solid var(--rule);}
-.canvas-app .who-body {overflow:visible;}
-.canvas-app h1, .canvas-app h2, .canvas-app h3, .settings-card h3 {font-family:var(--sans); font-weight:600;}
+#who {top:5dvh; bottom:auto; left:0; right:0; margin:0 auto; width:min(900px, calc(100vw - 32px)); max-height:90dvh; padding:24px; background:var(--paper); color:var(--ink);}
+.settings-tabs {flex:none; border-bottom:1px solid var(--rule); margin:14px 0 12px; padding-bottom:3px;}
+#who .settings-tabs .tab {font-family:var(--sans); font-size:14px; padding:10px 16px 12px;}
+#who .settings-tabs .tab[aria-selected="true"] {font-size:14px; font-weight:600; padding:10px 16px 12px;}
+.settings-content {flex:1 1 auto; overflow-y:auto; overflow-x:hidden; scrollbar-gutter:stable; min-height:0; padding:0 4px;}
+#who .who-body {overflow:visible;}
+#who h1, #who h2, #who h3, .settings-card h3 {font-family:var(--sans); font-weight:600;}
 .settings-actions {display:flex; flex-wrap:wrap; gap:8px; margin-top:14px; align-items:center;}
 .settings-field {display:grid; grid-template-columns:1fr 1.1fr; gap:16px; align-items:center; padding:12px 0; border-bottom:1px solid var(--row);}
 .settings-field input,.settings-field select,.settings-field textarea,#settings-paths input {box-sizing:border-box; width:100%; min-width:0; padding:9px; border:1px solid var(--btn-line); border-radius:4px; background:var(--field); color:var(--ink); font:inherit;}
@@ -683,7 +685,7 @@ body[data-main-view="settings"] .toolbar{display:none}
 .settings-inline input {flex:1;width:auto;min-width:0;padding:8px 9px;border:1px solid var(--btn-line);border-radius:4px;background:var(--paper);color:var(--ink);font:inherit;text-transform:none;}
 .settings-inline .button {flex:none;white-space:nowrap;}
 #settings-paths label {display:block;margin:20px 0 8px;}
-@media(max-width:600px) {.canvas-app {padding:12px 10px;} .canvas-app .settings-tabs {flex-wrap:wrap; gap:2px 6px;} .canvas-app .settings-tabs .tab, .canvas-app .settings-tabs .tab[aria-selected="true"] {padding:6px 8px 8px; font-size:13px;} .settings-field {grid-template-columns:1fr;gap:6px;} .decisions-presets {grid-template-columns:1fr;} .settings-footer {font-size:12px;} .settings-card {padding:14px;} .settings-inline {flex-wrap:wrap;} }
+@media(max-width:600px) {#who {top:3dvh; width:calc(100vw - 16px); padding:16px; max-height:94dvh;} #who .settings-tabs {flex-wrap:wrap; gap:2px 6px;} #who .settings-tabs .tab, #who .settings-tabs .tab[aria-selected="true"] {padding:6px 8px 8px; font-size:13px;} .settings-field {grid-template-columns:1fr;gap:6px;} .decisions-presets {grid-template-columns:1fr;} .settings-footer {font-size:12px;} .settings-card {padding:14px;} .settings-inline {flex-wrap:wrap;} }
 /* Only the toolbar's contextual bulk action is orange (Academy terracotta). It has exactly the size, shape and hover of
    its siblings (stats, new thread): no lift, no shadow. Hidden cleanly on Done / All. Every per-row, chat and Screens
    accept stays the standard green primary button; .accept-button there is only a marker. */
@@ -721,13 +723,15 @@ body[data-main-view="settings"] .toolbar{display:none}
 @media (max-width:820px){
   .toolbar{display:grid;grid-template-columns:minmax(0,1fr) auto;row-gap:6px;column-gap:6px;align-items:center}
   .toolbar>.tabs{grid-column:1;grid-row:1;padding-block:2px 5px;gap:4px}
+  .toolbar>.board-menu{grid-column:2;grid-row:1}
   .toolbar>.toolbar-actions{grid-column:1 / -1;grid-row:2;width:100%;gap:6px;margin-bottom:2px}
   .toolbar-actions #new-thread{order:1;min-height:36px;padding:0 10px;font-size:12px}
   .toolbar-actions #finder{order:2}
   .toolbar-actions #accept-done.accept-button{order:3;margin-left:auto;min-height:36px;padding:0 12px;font-size:12px}
   .toolbar-actions #stop-confirm{order:3;margin-left:auto;min-height:36px}
   .toolbar-actions:has(#stop-confirm:not([hidden])) #new-thread,
-  .toolbar-actions:has(#stop-confirm:not([hidden])) #finder{display:none}
+  .toolbar-actions:has(#stop-confirm:not([hidden])) #finder,
+  .toolbar-actions:has(#stop-confirm:not([hidden])) .morning-report-btn{display:none}
   .toolbar-actions #stop-confirm:not([hidden]){width:100%;justify-content:space-between;margin-left:0}
   td:nth-child(5) .number{white-space:normal;overflow-wrap:anywhere;font-size:10px}
 }
@@ -876,6 +880,16 @@ dialog.fv::backdrop{background:#292d2766}
 
 
 /* Academy-style compact theme control beside Settings. Sibling rules supply height and hover. */
+.board-menu{display:flex;align-items:center;gap:6px;flex:none}
+#theme-toggle{display:inline-grid;place-items:center;padding:0;color:var(--muted)}
+/* the same size, radius and (transparent) rest and hover fills as the bridge's settings icon, so the two read as one family */
+.board-menu>#theme-toggle{width:30px;height:30px;min-width:0;min-height:0;border:0;border-radius:7px;background:none}
+@media (hover:hover){.board-menu>#theme-toggle:hover{background:var(--btn-hover)}}
+@media (max-width:820px){.board-menu>#theme-toggle{width:36px;height:36px}}
+#theme-toggle:hover{color:var(--ink)}
+#theme-toggle svg{width:16px;height:16px;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}
+#theme-toggle .theme-sun,html.dark #theme-toggle .theme-moon{display:none}
+html.dark #theme-toggle .theme-sun{display:block}
 
 /* Evening editorial palette. Keep every original light declaration above unchanged. */
 html.dark{
@@ -923,6 +937,7 @@ html.dark .done-ico.is-snoozed{background:var(--warn-bg)}
 html.dark .snooze-menu{border-color:var(--btn-line)}
 html.dark .snooze-menu button:hover,html.dark .snooze-menu button:focus-visible{background:var(--btn-hover)}
 html.dark tr.pinned td:first-child{box-shadow:inset 3px 0 0 var(--btn-line)}
+html.dark dialog.who::backdrop{background:#0009}
 html.dark .cmp input[type=date]{background:var(--field);color:var(--ink);border:1px solid var(--btn-line)}
 /* Dark ink on Academy terracotta is over 7:1; white ink on this orange would fail. */
 html.dark #accept-done.accept-button,html.dark .confirm-stop{color:var(--table)}
@@ -1104,6 +1119,7 @@ html.dark{--fc-paper:#181a18;--fc-surface:#faf9f50d;--fc-ink:#faf9f5;--fc-line:#
 @media (max-width:820px){
   .toolbar>.tabs{flex-wrap:wrap;overflow:visible;row-gap:2px}
   .toolbar>.tabs .tab{flex:none;white-space:nowrap}
+  .toolbar>.board-menu{flex:none;align-self:start}
 }
 
 /* project tags: pills on the rows; the tags filter popover in the action bar; the panel's inline editor */ button.row-where{appearance:none;background:none;border:0;border-bottom:1px dotted var(--line);border-radius:0;padding:0;cursor:pointer;max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
@@ -1122,15 +1138,9 @@ button.pill.tag-pill:hover{color:var(--green);border-color:var(--green)}
 .tag-input{font:400 11px var(--mono);padding:2px 7px;min-width:0;width:150px;max-width:100%;border:1px solid var(--line);border-radius:5px;background:var(--field);color:var(--ink)}
 
 /* morning report: the daily PR management card (static/board.js, "morning report") */
-/* stats own tabs: the same .tabs skeleton as the thread tabs, which the stats replace while they show */
-.stats-tabs{display:none}
-body.in-dash .stats-tabs{display:flex}
-body.in-dash .threads-tabs{display:none}
-#dash[data-tab="overview"] [data-stab]:not([data-stab="overview"]),#dash[data-tab="performance"] [data-stab]:not([data-stab="performance"]),#dash[data-tab="quality"] [data-stab]:not([data-stab="quality"]),#dash[data-tab="latency"] [data-stab]:not([data-stab="latency"]){display:none}
-#dash[data-tab="morning"] #dash-body{display:none}
-.dash-morning[hidden]{display:none}
-.mr-head{display:flex;align-items:center;justify-content:space-between;gap:12px}
-.mr-head .who-sum{margin:0;min-width:0}
+body.in-dash .toolbar-actions .morning-report-btn{display:none}
+.toolbar-actions .morning-report-btn{flex:none;white-space:nowrap}
+dialog.mr{width:min(880px,calc(100vw - 24px))}
 .mr-head-acts{display:flex;align-items:center;gap:8px}
 .mr .mr-refresh{padding:4px 10px}
 .mr-kpis{display:grid;grid-template-columns:repeat(auto-fit,minmax(104px,1fr));gap:8px;margin:0 0 10px}
@@ -1142,8 +1152,7 @@ body.in-dash .threads-tabs{display:none}
 .mr-delta i{font-style:normal;font-weight:400;opacity:.75}
 .mr-delta.v-better{color:var(--green)}
 .mr-delta.v-worse{color:var(--orange-dark)}
-.mr-tags{display:flex;flex-wrap:wrap;align-items:center;gap:6px 8px;margin:6px 0;min-width:0}
-.mr-tags[hidden]{display:none}
+.mr-tags{margin:6px 0;max-height:none;overflow:visible;flex-wrap:wrap;height:auto}
 .mr-hint{font:400 10px var(--mono);color:var(--muted);text-transform:none;margin-left:6px}
 .mr-feats,.mr-incs,.mr-boards,.mr-refs{list-style:none;margin:0;padding:0}
 .mr-feat-btn,.mr-board-btn{display:flex;align-items:baseline;gap:8px;width:100%;min-width:0;padding:7px 4px;border:0;border-bottom:1px solid var(--line);border-radius:0;background:none;color:inherit;font:inherit;text-align:left;text-transform:none;cursor:pointer}
@@ -1170,7 +1179,7 @@ body.in-dash .threads-tabs{display:none}
 .mr-models{display:flex;flex-wrap:wrap;align-items:center;gap:4px 6px;margin:0 0 8px}
 .mr-sub{font:400 10px var(--mono);color:var(--muted);margin-right:4px}
 .mr-model{font-size:10px;text-transform:none}
-.mr-body{min-width:0;border-top:1px solid var(--rule)}
+.mr-body{padding-right:6px}
 .mr-sec .who-h .n{font:400 10px var(--mono);opacity:.7;margin-left:4px}
 .mr-list{list-style:none;margin:0;padding:0}
 .mr-item{padding:8px 0;border-bottom:1px solid var(--line);min-width:0}
@@ -1190,6 +1199,7 @@ a.mr-ref:hover{text-decoration:underline}
 .mr-state{font:400 10px var(--mono);color:var(--green)}
 .mr-state.err{color:var(--warn-ink)}
 @media (max-width:600px){
+  dialog.mr{padding:14px 12px 10px}
   .mr-kpis{grid-template-columns:repeat(2,minmax(0,1fr));gap:6px}
   .mr-board-btn{flex-wrap:wrap}
   .mr-board-s{flex:1 0 100%;padding-left:13px}
@@ -1202,21 +1212,22 @@ a.mr-ref:hover{text-decoration:underline}
    bottom hairlines sit exactly on the panel's top and bottom borders; its four icons (boards, threads, stats, settings)
    rest invisible and appear on hover or keyboard focus with dark-ink pill tooltips; the active view keeps a small green
    dot, the same dot as the board's live light and send orb */
-.frame{grid-template-columns:342px 52px minmax(0,1fr);column-gap:0}
-/* a chat opened from the right side takes a column of its own next to the bridge; the workspace moves right */
-.frame.rchat-open{grid-template-columns:342px 52px minmax(300px,360px) minmax(0,1fr)}
+.frame{grid-template-columns:342px 40px minmax(0,1fr);column-gap:0}
 .bridge{position:sticky;top:23px;height:calc(100dvh - 46px);z-index:30;display:flex;flex-direction:column;justify-content:space-between;align-items:center;padding:14px 0 16px;min-width:0}
+.bridge::before,.bridge::after{content:"";position:absolute;left:0;right:0;height:1px;background:var(--mark);opacity:.6;pointer-events:none}
+.bridge::before{top:0}
+.bridge::after{bottom:0}
 .bridge-views,.bridge-settings{display:flex;flex-direction:column;align-items:center;gap:12px;position:relative}
-.bridge-btn{position:relative;display:grid;place-items:center;width:36px;height:36px;padding:0;border-radius:7px;color:var(--ink);background:none}
+.bridge-btn{position:relative;display:grid;place-items:center;width:30px;height:30px;padding:0;border-radius:7px;color:var(--ink);background:none}
 .bridge-btn svg{width:17px;height:17px;fill:none;stroke:currentColor;stroke-width:1.7;stroke-linecap:round;stroke-linejoin:round;opacity:0;transition:opacity .18s ease}
 @media (hover:hover){.bridge-btn:hover{background:var(--btn-hover)}}
 .bridge-btn:focus-visible{outline:2px solid #91ad89;outline-offset:1px}
 .bridge:hover .bridge-btn svg,.bridge:has(:focus-visible) .bridge-btn svg,.bridge:has([aria-expanded="true"]) .bridge-btn svg,.bridge.bridge-peek .bridge-btn svg{opacity:1}
 /* the active view: a small forest-green dot beside the icon, shown at rest as well (it is not an icon) */
-.bridge-dot{position:absolute;left:50%;top:50%;width:6px;height:6px;margin:-3px 0 0 -3px;border-radius:50%;background:var(--green);box-shadow:0 0 0 3px #3b594822;opacity:0;transition:opacity .18s ease;pointer-events:none}
+.bridge-dot{position:absolute;left:50%;top:50%;width:6px;height:6px;margin:-3px 0 0 -3px;border-radius:50%;background:var(--green);box-shadow:0 0 0 3px #3b594822;opacity:0;transition:opacity .18s ease,top .18s ease;pointer-events:none}
+/* revealed, the dot slides from the icon's place on the bar's axis to just under the active icon */
+.bridge:hover .bridge-dot,.bridge:has(:focus-visible) .bridge-dot,.bridge:has([aria-expanded="true"]) .bridge-dot,.bridge.bridge-peek .bridge-dot{top:calc(100% + 3px)}
 .bridge-btn[aria-pressed="true"] .bridge-dot,.bridge-btn[aria-expanded="true"] .bridge-dot{opacity:1}
-/* revealed, the icons speak for themselves: the dot stays in its place and fades out */
-@media (min-width:821px){.bridge:hover .bridge-btn .bridge-dot,.bridge:has(:focus-visible) .bridge-btn .bridge-dot,.bridge:has([aria-expanded="true"]) .bridge-btn .bridge-dot,.bridge.bridge-peek .bridge-btn .bridge-dot{opacity:0}}
 .bridge-btn[aria-pressed="true"]{color:var(--green)}
 /* the dark-ink pill tooltip, to the right of the icon, over the workspace */
 .bridge-btn::after{content:attr(data-tip);position:absolute;left:calc(100% + 9px);top:50%;transform:translate(-3px,-50%);padding:4px 10px;border-radius:999px;background:#292d27;color:#fbfaf5;font:500 11px/1.3 var(--mono);letter-spacing:.2px;white-space:nowrap;border:1px solid #d9d2bb;box-shadow:0 0 0 1px #fbfaf5cc,0 4px 12px #1b1e1a55;opacity:0;pointer-events:none;transition:opacity .14s ease,transform .14s ease;z-index:45}
@@ -1224,11 +1235,19 @@ html.dark .bridge-btn::after{background:#f3f2ec;color:#0d0f0d;border-color:#8a82
 .bridge-btn:hover::after,.bridge-btn:focus-visible::after,.bridge.bridge-peek .bridge-btn[aria-pressed="true"]::after{opacity:1;transform:translate(0,-50%)}
 .bridge-btn[aria-expanded="true"]::after{opacity:0}
 /* settings opens its menu to the right of the bar's bottom */
+.bridge-settings #board-menu{position:absolute;left:calc(100% + 8px);bottom:0;z-index:46;min-width:224px;background:var(--paper);border:1px solid var(--line);border-radius:6px;box-shadow:0 6px 18px rgba(0,0,0,.12);padding:4px}
+.bridge-settings #board-menu[hidden]{display:none}
+.bridge-settings [role=menuitem]{display:block;width:100%;text-align:left;padding:10px 12px;border:0;background:none;color:var(--ink);font:inherit;font-size:14px;white-space:nowrap;border-radius:4px;cursor:pointer}
+.bridge-settings [role=menuitem]:hover,.bridge-settings [role=menuitem]:focus{background:var(--wash)}
+.bridge-settings [role=menuitem][hidden]{display:none}
+.bridge-settings .menu-ver{padding:6px 12px 4px;font:400 11px var(--mono);color:var(--muted);border-top:1px solid var(--line);margin-top:4px}
+.bridge-settings .menu-note{padding:6px 12px 8px;font:400 11px var(--mono);color:var(--muted)}
+.bridge-settings .menu-note[hidden],.bridge-settings .menu-ver[hidden]{display:none}
 .workspace{padding-left:0;min-width:0}
 @media (max-width:1120px){.frame{grid-template-columns:284px 40px minmax(0,1fr);column-gap:0}}
 
 /* views: boards shows the boards row in place of the list; threads is the list; stats replaces the list (body.in-dash) */
-body[data-main-view="boards"] :is(.threads-tabs,#finder,#new-thread,#accept-done,#stop-confirm,#tab-note,#waiting-bar,.table-container,.table-footer,#fleet-canvas){display:none!important}
+body[data-main-view="boards"] :is(.threads-tabs,#finder,#new-thread,#accept-done,#stop-confirm,#tab-note,#waiting-bar,.toolbar-actions .morning-report-btn,.table-container,.table-footer,#fleet-canvas){display:none!important}
 body:not([data-main-view="boards"]) :is(.boards-tabs,#boards-view,#new-board){display:none!important}
 .boards-view{border-top:1px solid var(--rule);padding:18px 0 40px;min-width:0}
 .boards-row{display:flex;flex-wrap:wrap;align-items:stretch;gap:14px;min-width:0}
@@ -1272,36 +1291,10 @@ body:not([data-main-view="boards"]) :is(.boards-tabs,#boards-view,#new-board){di
   .bridge-btn svg{opacity:1}
   .bridge-dot,.bridge:hover .bridge-dot{top:auto;bottom:-1px;margin:0 0 0 -3px;width:5px;height:5px;box-shadow:none}
   .bridge-btn::after{display:none}
+  .bridge-settings #board-menu{left:auto;right:0;bottom:auto;top:calc(100% + 6px)}
   .toolbar-actions #finder{flex:1 1 auto;min-width:0}
   .finder-search{flex:1 1 auto;min-width:0;height:36px}
   .finder-search input{width:100%}
   .finder-tags{min-height:36px;padding:0 9px;font-size:12px}
   .board-card{flex:1 1 100%;max-width:none}
 }
-
-/* the left panel: always the conversation with Super */
-.super-pane{flex:1;min-height:0;display:flex;flex-direction:column}
-.super-pane[hidden]{display:none}
-.super-bar{margin:-8px 0 8px}
-.super-bar .panel-thread{color:var(--green-dark)}
-/* the right canvas: the chats opened from the list (threads, ORCH), in tabs, next to the bridge */
-.rchat{background:var(--paper);display:flex;flex-direction:column;padding:16px 20px 10px;height:calc(100dvh - 46px);position:sticky;top:23px;min-width:0;margin-right:22px}
-.rchat[hidden]{display:none}
-.rchat-head{flex:none;display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:14px;min-width:0}
-.rchat-tabs{display:flex;gap:4px;min-width:0;overflow-x:auto;scrollbar-width:none}
-.rchat-tab{flex:none;display:inline-flex;align-items:center;border:1px solid var(--line);border-radius:999px;background:var(--field)}
-.rchat-tab.on{border-color:var(--green);background:var(--wash)}
-.rchat-tab button{border:0;background:none;color:var(--ink);font:500 11px var(--mono);padding:4px 4px 4px 10px;cursor:pointer;text-transform:none}
-.rchat-tab button.rchat-x{padding:4px 9px 4px 4px;color:var(--muted)}
-.rchat-tab button.rchat-x:hover{color:var(--ink)}
-.rchat-keys{flex:none;display:flex;gap:6px}
-.rchat-keys .key{width:36px;height:36px}
-.rchat-close svg{stroke:var(--ink)}
-@media (max-width:820px){
-  .frame.rchat-open{grid-template-columns:none}
-  .rchat{position:static;height:calc(100dvh - 56px - var(--foot-h,150px));min-height:220px;margin-right:0;padding:14px 14px 8px}
-}
-/* new board: the sandbox's preview settings sit in one row under "runs on" */
-.nb-sandbox{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px}
-.nb-sandbox[hidden],#nb-size-l[hidden]{display:none}
-@media (max-width:520px){.nb-sandbox{grid-template-columns:1fr}}

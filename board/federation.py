@@ -12,7 +12,6 @@ from __future__ import annotations
 from concurrent.futures import Future, ThreadPoolExecutor
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
-import ipaddress
 import json
 import os
 import pathlib
@@ -20,14 +19,13 @@ import re
 import threading
 import time
 from typing import Any
-from urllib.parse import urlsplit
 import uuid
 
-from . import config, drivers, federation_guard, store, tailnet
-from .db import IdempotencyConflict, SqliteBoardStore, parse_strict_utc, utc_stamp
+from . import config, drivers, federation_guard, store
+from .db import SqliteBoardStore, parse_strict_utc, utc_stamp
 from .federation_crypto import BOARD_ID_RE, DEFAULT_ROLE, FederationKeyStore
 from .federation_transport import CompositeTransport, PeerTarget, RemoteTransport, TransportError
-from .plugins_builtin.fleet_plugin import FEDERATION_MODES, federation_mode_of
+from .plugins.builtin.fleet_plugin import FEDERATION_MODES, federation_mode_of
 
 BOARD_SUMMARY_THREAD = "__BOARD__"
 MAX_SYNC_PAGES = 50
@@ -427,7 +425,7 @@ class OutboxWorker:
         now: datetime | None = None,
     ) -> dict[str, Any]:
         """Select a healthy VPS peer using fleet quota digests and enqueue the command (or raise DispatchThrottledError)."""
-        decision = quota_manager.select_dispatch_target(self.peers, cloud_claude=_needs_claude(payload), mirror=mirror, exclude=exclude, now=now)
+        decision = quota_manager.select_dispatch_target(self.peers, mirror=mirror, exclude=exclude, now=now)
         chosen = decision.get("board_id")
         if decision.get("throttled") or not isinstance(chosen, str) or not chosen:
             raise DispatchThrottledError(decision)
@@ -492,10 +490,6 @@ class OutboxWorker:
                 self.repository.complete_outbox(delivery_id, "rejected", receipt, increment_attempt=True, now=now_iso)
                 return {"delivery_id": delivery_id, "target_board": target_board, "outcome": "rejected", "receipt": receipt}
 
-            if head["request_id"].startswith("fleet:") and not _signed_direct(peer):
-                receipt = {"error": "signed direct peer required"}
-                self.repository.complete_outbox(delivery_id, "rejected", receipt, increment_attempt=True, now=now_iso)
-                return {"delivery_id": delivery_id, "target_board": target_board, "outcome": "rejected", "receipt": receipt}
             result = self.transport.deliver(peer, head)
             if result.status in ("acked", "conflict", "expired", "rejected"):
                 self.repository.complete_outbox(delivery_id, result.status, result.receipt, increment_attempt=True, now=now_iso)
@@ -792,15 +786,6 @@ class FleetMirror:
 
 # ---- Opt-In 1-Minute Fleet Quota Digests & Dispatch Throttling / Rebalancing --------------------------------------
 
-def _needs_claude(payload: dict[str, Any]) -> bool:
-    return bool(payload.get("cloud")) and (payload.get("cloudProvider") or payload.get("engine") or "claude") == "claude"
-
-
-def _probe_failed(digest: dict[str, Any]) -> bool:
-    probe = digest.get("cloud_claude")
-    return isinstance(probe, dict) and probe.get("healthy") is False
-
-
 class QuotaDigestManager:
     """Opt-in 1-minute spend/quota roll-up digests for fleet-wide throttling and dispatch rebalancing."""
 
@@ -933,8 +918,6 @@ class QuotaDigestManager:
             spend_1m_override=spend_1m_override,
             spend_1h_override=spend_1h_override,
         )
-        from . import cloudhelper
-        digest["cloud_claude"] = cloudhelper.health()
         self.repository.put_fed_kv("@fed:quota_local", digest)
         seq = self.repository.emit_change(
             BOARD_SUMMARY_THREAD,
@@ -967,7 +950,6 @@ class QuotaDigestManager:
         self,
         peers: dict[str, PeerTarget],
         *,
-        cloud_claude: bool = False,
         mirror: FleetMirror | None = None,
         exclude: set[str] | tuple[str, ...] = (),
         now: datetime | None = None,
@@ -994,10 +976,6 @@ class QuotaDigestManager:
                 eval_entry = {"board_id": bid, "eligible": True, "throttle_state": "green", "quota_pressure": 0.0, "active_runs": 0}
                 evaluations.append(eval_entry)
                 scored.append((0, 0.0, 0, bid, eval_entry))
-                continue
-
-            if cloud_claude and _probe_failed(digest):
-                evaluations.append({"board_id": bid, "eligible": False, "reason": "cloud_claude_unavailable"})
                 continue
 
             gen_dt = _parse_utc(str(digest.get("generated_at") or ""))
@@ -1066,15 +1044,6 @@ def reconcile_live_mutation(mutation: dict[str, Any]) -> None:
     tid = str(mutation.get("thread_id") or "")
     if not tid:
         return
-    if mutation.get("op") == "thread.cancel":
-        from . import threadcontrol
-        with store.lock:
-            current = store.state["threads"].get(tid) or {}
-            if not current.get("cloud") or current.get("createdByFederation") != mutation["principal"]:
-                raise PlacementError("thread is no longer controlled by this peer")
-        threadcontrol.stop_one(tid, "cancelled by placing board", mutation["principal"], force=True)
-        store.save_and_push()
-        return
     fresh: dict[str, Any] | None = None
     with store.lock:
         threads_map = store.state.setdefault("threads", {})
@@ -1082,8 +1051,7 @@ def reconcile_live_mutation(mutation: dict[str, Any]) -> None:
         if mutation.get("deleted"):
             threads_map.pop(tid, None)
         elif isinstance(mutation.get("thread"), dict):
-            if mutation.get("op") != "thread.steer" or tid not in threads_map:
-                threads_map[tid] = dict(mutation["thread"])
+            threads_map[tid] = dict(mutation["thread"])
         raw_msg = mutation.get("message")
         if isinstance(raw_msg, dict) and raw_msg.get("id"):
             mid = str(raw_msg["id"])
@@ -1097,15 +1065,7 @@ def reconcile_live_mutation(mutation: dict[str, Any]) -> None:
         if fresh.get("federationHeld"):
             federation_guard.log_held(tid, fresh)
         else:
-            if not federation_guard.hold(tid, fresh) and mutation.get("op") == "thread.steer":
-                from . import steer
-                with store.lock:
-                    current = threads_map.get(tid) or {}
-                    if current.get("cloud") and fresh.get("state") == "queued":
-                        try:
-                            steer.send_now(tid, current, fresh)
-                        except OSError:
-                            fresh["state"] = "queued"
+            federation_guard.hold(tid, fresh)
     store.save_and_push()
 
 
@@ -1415,9 +1375,6 @@ def fleet_view(*, now: datetime | None = None) -> dict[str, Any]:
         if node is None or r["thread_id"].upper() == "ORCH":
             continue                                  # a board no longer configured, or a node's own orchestrator
         rows.append({"board": r["board_id"], "thread": r["thread_id"], "title": r["title"], "status": r["status"],
-                     "run": r["summary"].get("run", "idle"), "pr": r["summary"].get("pr"),
-                     "queued": bool(r["summary"].get("queued")),
-                     "stopped": bool(r["summary"].get("stopped")), "rev": r["rev"],
                      "needs": r["needs"], "waiting_cards": r["waiting_cards"], "updated_at": r["updated_at"],
                      "mirrored_at": node["mirrored_at"], "mirror_age_s": node["mirror_age_s"]})
     allnodes = [me, *nodes.values()]
@@ -1433,7 +1390,7 @@ def fleet_view(*, now: datetime | None = None) -> dict[str, Any]:
 
 
 def retire_placed(node: str, thread_id: str, why: str = "", *, attempt: int = 1) -> str:
-    """Take back a thread this master placed on a node (a caller rolling back a placement): a thread.delete
+    """Take back a thread this master placed on a node (board/dag_dispatch.py rolls back a DAG): a thread.delete
     through the outbox, tried at once. Returns the delivery's outcome: "acked" (gone on that board), "pending" or
     "retry" (not reached yet: the outbox keeps trying), or the node's refusal. attempt numbers the request, so a
     refused try can be made again later. Raises PlacementError when this board is not a master or the node is
@@ -1459,7 +1416,7 @@ def place_on_node(node: str, title: str, text: str, *, engine: str = "", thread_
     The thread runs in that board's cloud (thread.create carries cloud: true), and the node's own guard still holds
     any local run for its owner's click. Delivery is tried at once; a node that can't be reached gets the commands
     from the outbox loop later. Raises PlacementError when this board is not a master or the node is unknown.
-    thread_id: a caller's stable id: a retried placement is the same outbox request (its
+    thread_id: a caller's stable id (board/dag_dispatch.py): a retried placement is the same outbox request (its
     request_id repeats), so the node gets one thread, not two."""
     rt = active_runtime()
     if rt is None or not rt.cfg.runs_master:
@@ -1476,8 +1433,6 @@ def place_on_node(node: str, title: str, text: str, *, engine: str = "", thread_
     payload: dict[str, Any] = {"title": " ".join(str(title or "").split())[:200], "cloud": True}
     if engine:
         payload["engine"] = engine
-    if _needs_claude(payload) and _probe_failed(rt.quota.fleet_quota_digests().get(node, {})):
-        raise PlacementError("Cloud Claude unavailable: check fleet health and refresh OAuth or update the CLI")
     made = rt.outbox.enqueue(node, tid, "thread.create", payload, expected_rev=0, request_id=f"place-{tid}")
     sent = rt.outbox.enqueue(node, tid, "thread.send", {"text": text}, expected_rev=1, request_id=f"place-{tid}-first")
     rt.outbox.drain_target(node)
@@ -1486,60 +1441,3 @@ def place_on_node(node: str, title: str, text: str, *, engine: str = "", thread_
     mirrored = bool(rt.mirror.sync_peer(node).get("ok")) if outcomes == ["acked", "acked"] else False
     return {"thread": tid, "board": node, "delivered": outcomes == ["acked", "acked"], "outcomes": outcomes,
             "mirrored": mirrored}
-
-
-def _signed_direct(peer: PeerTarget) -> bool:
-    if peer.carrier != "direct" or not (peer.key_id and peer.private_key_b64 and peer.peer_public_key_b64):
-        return False
-    try:
-        url = urlsplit(peer.url)
-        host = url.hostname or ""
-        if url.scheme not in ("http", "https") or url.username is not None:
-            return False
-        if host.endswith(".ts.net") or host == "localhost":
-            return True
-        ip = ipaddress.ip_address(host)
-        return ip.is_loopback or ip in tailnet.TAILNET_V4 or ip in tailnet.TAILNET_V6
-    except ValueError:
-        return False
-
-
-_dispatch_lock = threading.Lock()
-
-
-def queue_remote(op: str, request_id: str, node: str, tid: str, payload: dict[str, Any]) -> dict[str, Any]:
-    """Only local database work here. The runtime delivers in peer order and polls changes independently."""
-    rt = active_runtime()
-    if not rt or not rt.cfg.runs_master:
-        raise PlacementError("master mode required")
-    if not re.fullmatch(r"[A-Za-z0-9_.:-]{1,96}", request_id):
-        raise ValueError("a stable request_id is required")
-    rid = "fleet:" + request_id
-    if op == "thread.dispatch":
-        tid = rt.cfg.board_id[:24] + "-" + uuid.uuid5(uuid.NAMESPACE_URL, rt.cfg.board_id + "/" + rid).hex
-    elif not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.:-]{0,63}", tid) or tid == "ORCH":
-        raise ValueError("invalid remote thread")
-    with _dispatch_lock:
-        peers = {k: v for k, v in rt.cfg.peers.items() if _signed_direct(v)}
-        previous = rt.repository.federation_target(rid)
-        if node in ("", "auto") and op == "thread.dispatch":
-            node = previous
-            if not node:
-                load = rt.repository.federation_load()
-                eligible = {k: v for k, v in peers.items() if load.get(k, 0) < v.max_inflight_threads
-                            and rt.mirror.peer_health(k).get("last_ok_at")}
-                decision = rt.quota.select_dispatch_target(eligible, mirror=rt.mirror)
-                candidates = [c for c in decision["candidates"] if c["eligible"]]
-                if not candidates:
-                    raise PlacementError("no healthy peer with capacity")
-                node = min(candidates, key=lambda c: (c["throttle_state"] != "green", c["quota_pressure"],
-                           max(c["active_runs"], load.get(c["board_id"], 0)), c["board_id"]))["board_id"]
-        if node not in peers:
-            raise PlacementError("a configured signed direct tailnet peer is required")
-        try:
-            item = rt.outbox.enqueue(node, tid, op, payload, request_id=rid,
-                                     expected_rev=0 if op == "thread.dispatch" else None)
-        except IdempotencyConflict as exc:
-            raise PlacementError("request_id already used for a different command") from exc
-    return {"board": node, "thread": tid, "request_id": request_id, "outcome": item["outcome"],
-            "delivery_id": item["delivery_id"]}

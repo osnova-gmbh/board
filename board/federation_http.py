@@ -114,9 +114,6 @@ GATEWAY_OPERATIONS = (
 OP_ROLES: dict[str, frozenset[str]] = {
     "command.noop": CONTROL_ROLES,
     "thread.create": CONTROL_ROLES,
-    "thread.dispatch": frozenset({"master", "owner"}),
-    "thread.steer": frozenset({"master", "owner"}),
-    "thread.cancel": frozenset({"master", "owner"}),
     "thread.update": CONTROL_ROLES,
     "thread.status": CONTROL_ROLES,
     "thread.send": CONTROL_ROLES,
@@ -180,7 +177,6 @@ class RemoteFederationServer(ThreadingHTTPServer):
         self.replay_cache = ReplayCache()
         self.started_at = time.time() if enforce_start_time else None
         self.mutation_hook = mutation_hook
-        self.cancel_lock = threading.Lock()
         self.thread_defaults = thread_defaults
         self.post_commit_hook = post_commit_hook
         super().__init__(server_address, RemoteFederationHandler)
@@ -346,19 +342,6 @@ class RemoteFederationHandler(BaseHTTPRequestHandler):
         if key.role not in allowed_for_op:
             return 403, {"error": f"role {key.role!r} is not permitted for operation {op!r}"}, False
 
-        if op == "thread.cancel":
-            if self.server.mutation_hook is None:
-                return 503, {"error": "live control unavailable"}, False
-            if not self.server.cancel_lock.acquire(blocking=False):
-                return 503, {"error": "stop in progress"}, False
-            try:
-                return self._apply_command(key, cmd, op, thread_id, request_id)
-            finally:
-                self.server.cancel_lock.release()
-        return self._apply_command(key, cmd, op, thread_id, request_id)
-
-    def _apply_command(self, key: Any, cmd: dict[str, Any], op: str, thread_id: str,
-                       request_id: str) -> tuple[int, dict[str, Any], bool]:
         expected_rev_raw = cmd.get("expected_rev")
         expected_rev: int | None
         if expected_rev_raw is None:
@@ -398,7 +381,7 @@ class RemoteFederationHandler(BaseHTTPRequestHandler):
                 expected_rev=expected_rev,
                 expires_at=expires_at,
                 create_defaults=(self.server.thread_defaults()
-                                 if op in ("thread.create", "thread.dispatch") and self.server.thread_defaults is not None else None),
+                                 if op == "thread.create" and self.server.thread_defaults is not None else None),
             )
         except db.RevisionConflict as exc:
             return 409, {
@@ -429,11 +412,7 @@ class RemoteFederationHandler(BaseHTTPRequestHandler):
         if not replayed and mutation is not None and self.server.mutation_hook is not None:
             try:
                 self.server.mutation_hook(mutation)
-                if op == "thread.cancel":
-                    self.server.repository.settle_remote_cancel(thread_id, key.principal.id, request_id)
             except Exception as exc:
-                if op == "thread.cancel":
-                    return 503, {"error": "stop not confirmed"}, False
                 print(f"federation live state reconciliation: {type(exc).__name__}: {exc}", flush=True)
 
         return 200, {**receipt, "replayed": replayed}, replayed

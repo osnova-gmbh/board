@@ -329,7 +329,8 @@ class Hooks(unittest.TestCase):
         self.assertEqual(r.out[0], 200)
         self.assertEqual(r.out[1]["totals"]["runs"], 1)
         # Errors assembling a response must still redact private paths.
-        with mock.patch.object(web.scorecard, "report", side_effect=OSError("C:/secret/path")):
+        from board import scorecard
+        with mock.patch.object(scorecard, "report", side_effect=OSError("C:/secret/path")):
             r.do_GET()
         self.assertEqual(r.out, (500, {"error": "couldn't count the runs: OSError"}))
 

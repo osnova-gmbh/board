@@ -19,45 +19,17 @@
 </head><body>
 
 <div class="frame">
-  <aside class="panel marked" data-anchor="supervisor" aria-label="conversation with Super">
-    <div class="brand"><strong>board</strong><span class="conn"><span class="live" id="live" title="board connection"><i></i></span><span id="data-t"></span><span id="relay-t"></span></span><button class="key" id="panel-view" data-view="screens" aria-pressed="false" aria-label="screens" title="screens"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="6" y="3.5" width="12" height="17" rx="1.6"/><path d="M8.5 7.2h7"/><circle class="key-dot" cx="12" cy="16.8" r="1.4"/></svg></button></div>
-    <!-- the leftmost panel always talks to Super (GET/POST /api/super/chat); other chats open in the right canvas -->
-    <section class="super-pane" id="super-pane" aria-label="conversation with Super">
-      <div class="panel-meta super-bar"><span class="panel-thread" id="super-label">Super</span><div class="panel-meta-acts"><button type="button" class="act panel-chip" id="supermode-pill" aria-pressed="false" title="Super supervisor mode: click to toggle shadow or active" hidden>super: shadow</button><button type="button" class="act panel-chip" id="orchdrawer-key" aria-expanded="false" aria-controls="panel-orch-drawer" title="Scoped orchestrators and Super feed">orchestrators</button><button type="button" class="act panel-chip" id="orch-chat" data-rchat-open="ORCH" title="open ORCH's conversation in the right canvas">ORCH chat</button></div></div>
-      <div class="panel-drawer" id="panel-orch-drawer" hidden aria-label="Scoped orchestrators and Super feed"></div>
-      <div class="conversation super-conv" id="super-conv" role="log" tabindex="0"></div>
-      <div class="composer super-composer" id="super-composer">
-        <label for="super-msg" class="mono" style="position:absolute;left:-9999px">message to Super</label>
-        <textarea id="super-msg" placeholder="write to Super" autocomplete="off"></textarea>
-        <button class="orb" id="super-orb" aria-label="send to Super" data-state="idle"><span class="orb-dot"></span></button>
-      </div>
-    </section>
+  <aside class="panel marked" data-anchor="supervisor" aria-label="conversation with the selected thread">
+    <div class="brand"><strong>board</strong><span class="conn"><span class="live" id="live" title="board connection"><i></i></span><span id="data-t"></span><span id="relay-t"></span></span><button class="key" id="panel-view" data-view="screens" aria-pressed="false" aria-label="screens" title="screens"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="6" y="3.5" width="12" height="17" rx="1.6"/><path d="M8.5 7.2h7"/><circle class="key-dot" cx="12" cy="16.8" r="1.4"/></svg></button><button class="key" id="cleankey" aria-label="clean this thread's history" title="clean history: archive this thread's messages and start a fresh conversation" disabled><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13M10 11v6M14 11v6"/></svg></button><button class="key" id="compactkey" aria-label="compact the conversation" title="compact: shorten the agent's conversation so it uses less memory and fewer tokens (hard for the orchestrator, gentle for threads). While it works, the compact waits in the queue; you can also send /compact (with your own instructions after it) as a message" disabled><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 9h5V4M20 9h-5V4M4 15h5v5M20 15h-5v5"/></svg></button><button class="key" id="runkey" data-mode="play" aria-label="run" title="run" disabled><svg viewBox="0 0 24 24" aria-hidden="true"><path id="runkey-icon" d="M7 5l12 7-12 7z"/></svg></button></div>
+    <div class="panel-meta" id="panel-meta" hidden><span class="panel-thread" id="panel-thread"></span><div class="panel-meta-acts"><button type="button" class="act panel-chip" id="superchannel-pill" aria-pressed="false" title="talk to Super (your primary channel) or to ORCH" hidden>channel: orch</button><button type="button" class="act panel-chip" id="supermode-pill" aria-pressed="false" title="Super supervisor mode: click to toggle shadow or active" hidden>super: shadow</button><button type="button" class="act panel-chip" id="orchdrawer-key" aria-expanded="false" aria-controls="panel-orch-drawer" title="Scoped orchestrators and Super feed" hidden>orchestrators</button></div></div>
+    <div class="panel-tags" id="panel-tags" role="group" aria-label="project tags of this thread" hidden></div>
+    <div class="panel-drawer" id="panel-orch-drawer" hidden aria-label="Scoped orchestrators and Super feed"></div>
+    <p class="panel-sub" id="p-sub">click a row in the list. your messages go to that thread's agent word for word.</p>
+    <div class="conversation" id="conv" role="log" tabindex="0"></div>
     <!-- screens: the panel as small cards, one at a time, in place of the chat (static/board.js, "screens") -->
     <section class="screens" id="screens" hidden aria-label="the panel as cards, one at a time">
       <div class="scr-feed" id="scr-feed" tabindex="0" aria-label="cards: swipe sideways or use the arrow keys; enter picks the marked button"></div>
     </section>
-  </aside>
-
-  <!-- the hairline bridge: the middle bar between the panel and the workspace (static/board.js, "hairline bridge").
-       its icons rest invisible and appear on hover or keyboard focus; the active view keeps a small green dot -->
-  <nav class="bridge" id="bridge" aria-label="views">
-    <div class="bridge-views" role="toolbar" aria-orientation="vertical" aria-label="views">
-      <button type="button" class="bridge-btn" id="view-boards" data-view-go="boards" aria-pressed="false" aria-label="boards" data-tip="boards · 1" aria-keyshortcuts="1"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3.5" y="4.5" width="7" height="6.5" rx="1.4"/><rect x="13.5" y="4.5" width="7" height="6.5" rx="1.4"/><rect x="3.5" y="13" width="7" height="6.5" rx="1.4"/><rect x="13.5" y="13" width="7" height="6.5" rx="1.4"/></svg><i class="bridge-dot" aria-hidden="true"></i></button>
-      <button type="button" class="bridge-btn" id="view-threads" data-view-go="threads" aria-pressed="true" aria-label="threads" data-tip="threads · 2" aria-keyshortcuts="2"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8.5 6.5h12M8.5 12h12M8.5 17.5h12"/><circle cx="4.5" cy="6.5" r="1.1"/><circle cx="4.5" cy="12" r="1.1"/><circle cx="4.5" cy="17.5" r="1.1"/></svg><i class="bridge-dot" aria-hidden="true"></i></button>
-      <button type="button" class="bridge-btn dash-open" id="dash-open" data-view-go="stats" aria-pressed="false" aria-label="stats" data-tip="stats · 3" aria-keyshortcuts="3"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 20h16M6.5 20v-6M11 20V9M15.5 20v-8.5M20 20V5"/></svg><i class="bridge-dot" aria-hidden="true"></i></button>
-    </div>
-    <div class="bridge-settings">
-      <button type="button" class="bridge-btn" id="menu-btn" data-view-go="settings" aria-pressed="false" aria-label="board settings" data-tip="settings · ," aria-keyshortcuts=","><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M12 2.8v2.6M12 18.6v2.6M2.8 12h2.6M18.6 12h2.6M5.5 5.5l1.8 1.8M16.7 16.7l1.8 1.8M5.5 18.5l1.8-1.8M16.7 7.3l1.8-1.8"/></svg><i class="bridge-dot" aria-hidden="true"></i></button>
-    </div>
-  </nav>
-
-  <!-- the right canvas: thread and orchestrator chats open here, next to the bridge; the left panel stays on Super -->
-  <section class="rchat" id="rchat" hidden aria-label="conversation with the selected thread">
-    <div class="rchat-head"><div class="rchat-tabs" id="rchat-tabs" role="tablist" aria-label="open chats"></div><div class="rchat-keys"><button class="key" id="cleankey" aria-label="clean this thread's history" title="clean history: archive this thread's messages and start a fresh conversation" disabled><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13M10 11v6M14 11v6"/></svg></button><button class="key" id="compactkey" aria-label="compact the conversation" title="compact: shorten the agent's conversation so it uses less memory and fewer tokens (hard for the orchestrator, gentle for threads). While it works, the compact waits in the queue; you can also send /compact (with your own instructions after it) as a message" disabled><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 9h5V4M20 9h-5V4M4 15h5v5M20 15h-5v5"/></svg></button><button class="key" id="runkey" data-mode="play" aria-label="run" title="run" disabled><svg viewBox="0 0 24 24" aria-hidden="true"><path id="runkey-icon" d="M7 5l12 7-12 7z"/></svg></button><button class="key rchat-close" id="rchat-close" aria-label="close this chat" title="close the chat pane"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg></button></div></div>
-    <div class="panel-meta" id="panel-meta" hidden><span class="panel-thread" id="panel-thread"></span></div>
-    <div class="panel-tags" id="panel-tags" role="group" aria-label="project tags of this thread" hidden></div>
-    <p class="panel-sub" id="p-sub">click a row in the list. your messages go to that thread's agent word for word.</p>
-    <div class="conversation" id="conv" role="log" tabindex="0"></div>
     <div class="panel-foot" id="panel-foot">
     <div class="dock" id="dock" hidden aria-label="questions waiting for you"></div>
     <div class="att-tray" id="att-tray" hidden></div>
@@ -70,13 +42,34 @@
       <button class="orb" id="orb" aria-label="send" data-state="idle" disabled><span class="orb-dot" id="orb-dot"></span></button>
     </div>
     </div>
-  </section>
+  </aside>
+
+  <!-- the hairline bridge: the middle bar between the panel and the workspace (static/board.js, "hairline bridge").
+       its icons rest invisible and appear on hover or keyboard focus; the active view keeps a small green dot -->
+  <nav class="bridge" id="bridge" aria-label="views">
+    <div class="bridge-views" role="toolbar" aria-orientation="vertical" aria-label="views">
+      <button type="button" class="bridge-btn" id="view-boards" data-view-go="boards" aria-pressed="false" aria-label="boards" data-tip="boards · 1" aria-keyshortcuts="1"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3.5" y="4.5" width="7" height="6.5" rx="1.4"/><rect x="13.5" y="4.5" width="7" height="6.5" rx="1.4"/><rect x="3.5" y="13" width="7" height="6.5" rx="1.4"/><rect x="13.5" y="13" width="7" height="6.5" rx="1.4"/></svg><i class="bridge-dot" aria-hidden="true"></i></button>
+      <button type="button" class="bridge-btn" id="view-threads" data-view-go="threads" aria-pressed="true" aria-label="threads" data-tip="threads · 2" aria-keyshortcuts="2"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8.5 6.5h12M8.5 12h12M8.5 17.5h12"/><circle cx="4.5" cy="6.5" r="1.1"/><circle cx="4.5" cy="12" r="1.1"/><circle cx="4.5" cy="17.5" r="1.1"/></svg><i class="bridge-dot" aria-hidden="true"></i></button>
+      <button type="button" class="bridge-btn dash-open" id="dash-open" data-view-go="stats" aria-pressed="false" aria-label="stats" data-tip="stats · 3" aria-keyshortcuts="3"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 20h16M6.5 20v-6M11 20V9M15.5 20v-8.5M20 20V5"/></svg><i class="bridge-dot" aria-hidden="true"></i></button>
+    </div>
+    <div class="bridge-settings">
+      <button type="button" class="bridge-btn" id="menu-btn" aria-haspopup="menu" aria-expanded="false" aria-label="board settings" data-tip="settings · ," aria-keyshortcuts=","><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M12 2.8v2.6M12 18.6v2.6M2.8 12h2.6M18.6 12h2.6M5.5 5.5l1.8 1.8M16.7 16.7l1.8 1.8M5.5 18.5l1.8-1.8M16.7 7.3l1.8-1.8"/></svg><i class="bridge-dot" aria-hidden="true"></i></button>
+      <div role="menu" id="board-menu" hidden>
+        <button role="menuitem" data-menu="settings" aria-haspopup="dialog">Settings</button>
+        <button role="menuitem" data-menu="restart" title="Restart the local Board server process on the current code without pulling">restart board (same code)</button>
+        <button role="menuitem" data-menu="update" id="menu-update" hidden title="Fetch origin/main, run canary health check, fast-forward, and restart if needed">update &amp; restart (pull main)</button>
+        <button role="menuitem" data-menu="stop-all">stop all agents</button>
+        <div class="menu-note" id="menu-note" hidden></div>
+        <div class="menu-ver" id="menu-ver" hidden></div>
+      </div>
+    </div>
+  </nav>
 
   <main class="workspace">
     <div class="notice" id="notice" hidden></div>
     <div class="toolbar">
       <div class="tabs boards-tabs" role="tablist" aria-label="boards">
-        <button class="tab" role="tab" data-bf="all" aria-selected="true">all boards<span class="n" id="n-boards">1</span></button>
+        <button class="tab" role="tab" data-bf="all" aria-selected="true">boards<span class="n" id="n-boards">1</span></button>
       </div>
       <div class="tabs threads-tabs" role="tablist" aria-label="filter threads">
         <button class="tab" role="tab" data-f="need" aria-selected="true">needs you<span class="n" id="n-need">0</span></button>
@@ -85,13 +78,6 @@
         <button class="tab" role="tab" data-f="waiting" aria-selected="false">waiting<span class="n" id="n-waiting">0</span></button>
         <button class="tab" role="tab" data-f="done" aria-selected="false">done<span class="n" id="n-done">0</span></button>
         <button class="tab" role="tab" data-f="all" aria-selected="false">all<span class="n" id="n-all">0</span></button>
-      </div>
-      <div class="tabs stats-tabs" role="tablist" aria-label="stats">
-        <button class="tab" role="tab" id="stab-overview" data-stab-go="overview" aria-selected="true">overview</button>
-        <button class="tab" role="tab" id="stab-performance" data-stab-go="performance" aria-selected="false">performance</button>
-        <button class="tab" role="tab" id="stab-quality" data-stab-go="quality" aria-selected="false">quality</button>
-        <button class="tab" role="tab" id="stab-latency" data-stab-go="latency" aria-selected="false">latency</button>
-        <button class="tab" role="tab" id="stab-morning" data-stab-go="morning" aria-selected="false">morning report</button>
       </div>
       <div class="toolbar-actions" id="toolbar-actions">
         <span class="confirm-inline" id="stop-confirm" hidden><span id="stop-confirm-msg"></span><button type="button" class="confirm-stop" id="stop-confirm-go">confirm stop</button><button type="button" class="confirm-cancel" id="stop-confirm-no">cancel</button></span>
@@ -102,7 +88,15 @@
           <div class="filter-bar" id="filter-bar" role="group" aria-label="filter threads by project tag or repository" hidden></div>
         </div>
         <button type="button" class="new-thread" id="new-thread" aria-haspopup="dialog" title="start a thread yourself: write what it should do">new thread</button>
+        <button type="button" class="view-switch morning-report-btn" id="morning-report-btn" aria-haspopup="dialog" aria-controls="morning-report-view" title="morning report: what merged, what needs a decision, what went stale">morning report</button>
         <button type="button" class="new-thread new-board" id="new-board" aria-haspopup="dialog" title="create a new board">new board</button>
+      </div>
+      <div class="board-menu">
+        <span class="upd-note" id="upd-note" hidden></span>
+        <button id="theme-toggle" type="button" aria-label="Switch to dark version" title="Switch to dark version">
+          <svg class="theme-moon" viewBox="0 0 24 24" aria-hidden="true"><path d="M20.985 12.486a9 9 0 1 1-9.473-9.472c.405-.022.617.44.402.784a6.25 6.25 0 0 0 8.268 8.268c.344-.215.806-.004.803.42"/></svg>
+          <svg class="theme-sun" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M2 12h2m16 0h2M4.93 4.93l1.42 1.42m11.3 11.3 1.42 1.42M4.93 19.07l1.42-1.42m11.3-11.3 1.42-1.42"/></svg>
+        </button>
       </div>
     </div>
     <p class="tab-note" id="tab-note" hidden></p>
@@ -113,71 +107,9 @@
     <!-- fleet canvas: Option A tiles and collapsible orchestrator columns (static/board.js, "fleet canvas") -->
     <section class="fleet-canvas" id="fleet-canvas" hidden aria-label="fleet canvas"></section>
     <!-- stats: threads per day, their size, the decisions that reached the user, in place of the table (static/board.js, "stats") -->
-    <section class="dash" id="dash" data-tab="overview" hidden aria-label="stats"><div class="dash-body" id="dash-body" aria-live="polite" role="tabpanel"></div>
-      <!-- the morning report tab: the two-layer executive report in place (static/board.js, "morning report") -->
-      <div class="dash-morning mr" id="dash-morning" role="tabpanel" aria-labelledby="stab-morning" hidden>
-        <div class="mr-head"><p class="who-sum" id="mr-sum">loading the report…</p><button type="button" class="button mr-refresh" id="mr-refresh" title="make a fresh report now">refresh</button></div>
-        <div class="mr-kpis" id="mr-kpis" role="group" aria-label="fleet summary numbers against the previous period"></div>
-        <div class="mr-body" id="mr-body" aria-live="polite">
-          <section class="mr-sec" data-mr-sec="features"><h3 class="who-h">what shipped <span class="n" id="mr-feats-n">0</span></h3><ul class="mr-feats" id="mr-feats"></ul></section>
-          <section class="mr-sec" data-mr-sec="incidents"><h3 class="who-h">bugs and incidents</h3><ul class="mr-incs" id="mr-inc"></ul></section>
-          <div class="mr-tags" id="mr-tags" role="group" aria-label="filter the report by project tag" hidden></div>
-          <section class="mr-sec" data-mr-sec="boards"><h3 class="who-h">boards <span class="mr-hint">click a board for its threads, models, cost and open decisions</span></h3><ul class="mr-boards" id="mr-boards"></ul></section>
-          <p class="who-note" id="mr-pr-line"></p>
-        </div>
-        <div class="who-foot" id="mr-foot"></div>
-      </div></section>
+    <section class="dash" id="dash" hidden aria-label="stats"><div class="dash-body" id="dash-body" aria-live="polite"></div></section>
     <!-- boards: this board and its federated boards, left to right (static/board.js, "boards view") -->
     <section class="boards-view" id="boards-view" aria-label="boards"><div class="boards-row" id="boards-row"></div></section>
-<!-- settings: a Canvas App in the workspace (static/board.js, "settings app"): the shared canvas tab skeleton -->
-    <section class="canvas-app settings-app who" id="who" hidden aria-labelledby="who-h" data-app="settings">
-      <header class="canvas-app-head"><h2 id="who-h" class="canvas-app-title">settings</h2>
-        <div class="tabs canvas-tabs settings-tabs" role="tablist" aria-label="settings">
-          <button class="tab" role="tab" id="tab-general" aria-controls="settings-general" aria-selected="true" data-settings-tab="general">general</button>
-          <button class="tab" role="tab" id="tab-engines" aria-controls="settings-engines" aria-selected="false" data-settings-tab="engines">engines</button>
-          <button class="tab" role="tab" id="tab-federation" aria-controls="settings-federation" aria-selected="false" data-settings-tab="federation">federation</button>
-          <button class="tab" role="tab" id="tab-plugins" aria-controls="settings-plugins" aria-selected="false" data-settings-tab="plugins">plugins</button>
-          <button class="tab" role="tab" id="tab-appearance" aria-controls="settings-appearance" aria-selected="false" data-settings-tab="appearance">appearance</button>
-        </div>
-      </header>
-      <div class="canvas-app-body settings-content">
-        <section id="settings-general" class="canvas-panel" role="tabpanel" aria-labelledby="tab-general">
-          <article class="settings-card" id="board-menu"><h3>Board</h3>
-            <div class="settings-actions">
-              <button type="button" class="button" data-menu="restart" title="Restart the local Board server process on the current code without pulling">restart board (same code)</button>
-              <button type="button" class="button" data-menu="update" id="menu-update" hidden title="Fetch origin/main, run canary health check, fast-forward, and restart if needed">update &amp; restart (pull main)</button>
-              <span class="upd-note" id="upd-note" hidden></span>
-            </div>
-            <div class="menu-note" id="menu-note" hidden></div>
-            <div class="menu-ver" id="menu-ver" hidden></div>
-          </article>
-          <div id="settings-runs"></div>
-          <h3 class="who-h">Decisions</h3>
-          <div id="settings-decisions">
-      <h3 class="who-h">Quick mode (policy + auto-accept + delays)</h3>
-      <p class="who-note">Sets who decides steps, guarded auto-accept, and notification delays together. Edit any setting below to customize.</p>
-      <div id="decisions-presets" class="decisions-presets" role="group" aria-label="Decision presets"></div>
-      <div id="settings-events"></div>
-      <p class="who-sum" id="who-sum"></p>
-  <div class="who-body" id="who-body"></div>
-  <div class="who-foot" id="who-foot" role="status"></div>
-          </div>
-        </section>
-        <section id="settings-engines" class="canvas-panel" role="tabpanel" aria-labelledby="tab-engines" hidden>
-          <div id="settings-reviews"></div>
-          <div id="settings-limits"></div>
-        </section>
-        <section id="settings-federation" class="canvas-panel" role="tabpanel" aria-labelledby="tab-federation" hidden></section>
-        <section id="settings-plugins" class="canvas-panel" role="tabpanel" aria-labelledby="tab-plugins" hidden></section>
-        <section id="settings-appearance" class="canvas-panel" role="tabpanel" aria-labelledby="tab-appearance" hidden>
-          <article class="settings-card"><h3>Theme</h3>
-            <div class="settings-field"><label for="theme-toggle">Dark mode</label><input id="theme-toggle" type="checkbox" role="switch" aria-label="Dark mode"></div>
-            <p class="who-note">Saved in this browser. The board also honors <code>?theme=dark</code> or <code>?theme=light</code> on the page address.</p>
-          </article>
-        </section>
-      </div>
-      <footer class="canvas-app-foot settings-footer"><span id="settings-status" role="status">Changes apply to the next run.</span><button class="button" id="settings-save">Save settings</button></footer>
-    </section>
     <div class="table-container">
       <table>
         <thead><tr><th>thread</th><th><span class="goal-heading">goal · where it stands<button id="group-batches" type="button" aria-pressed="false" aria-label="Group multi-thread batches" title="Group multi-thread batches"><svg viewBox="0 0 20 20" aria-hidden="true"><rect x="3" y="3" width="14" height="14" rx="2"/><path d="M6 7h8M6 10h8M6 13h8"/></svg></button></span></th><th>next</th><th>action</th><th>updated</th></tr></thead>
@@ -192,6 +124,46 @@
 <!-- Option B: the right-side inspection drawer; the Supervisor panel on the left never moves -->
 <aside class="fc-inspect" id="fc-inspect" hidden aria-label="inspection"></aside>
 
+<dialog class="who marked" id="who" aria-labelledby="who-h">
+  <div class="who-head"><strong id="who-h">Settings</strong><button class="qb" id="who-x" aria-label="close" title="close">✕</button></div>
+  <div class="tabs settings-tabs" role="tablist" aria-label="Settings">
+    <button class="tab" role="tab" id="tab-runs" aria-controls="settings-runs" aria-selected="true" data-settings-tab="Runs">Runs</button>
+    <button class="tab" role="tab" id="tab-reviews" aria-controls="settings-reviews" aria-selected="false" data-settings-tab="Reviews">Reviews</button>
+    <button class="tab" role="tab" id="tab-limits" aria-controls="settings-limits" aria-selected="false" data-settings-tab="Limits &amp; Safety">Limits &amp; Safety</button>
+    <button class="tab" role="tab" id="tab-decisions" aria-controls="settings-decisions" aria-selected="false" data-settings-tab="Decisions">Decisions</button>
+    <button class="tab" role="tab" id="tab-plugins" aria-controls="settings-plugins" aria-selected="false" data-settings-tab="Plugins">Plugins</button>
+  </div>
+  <div class="settings-content">
+    <section id="settings-runs" role="tabpanel" aria-labelledby="tab-runs"></section>
+    <section id="settings-reviews" role="tabpanel" aria-labelledby="tab-reviews" hidden></section>
+    <section id="settings-limits" role="tabpanel" aria-labelledby="tab-limits" hidden></section>
+    <section id="settings-decisions" role="tabpanel" aria-labelledby="tab-decisions" hidden>
+      <h3 class="who-h">Quick mode (policy + auto-accept + delays)</h3>
+      <p class="who-note">Sets who decides steps, guarded auto-accept, and notification delays together. Edit any setting below to customize.</p>
+      <div id="decisions-presets" class="decisions-presets" role="group" aria-label="Decision presets"></div>
+      <div id="settings-events"></div>
+      <p class="who-sum" id="who-sum"></p>
+  <div class="who-body" id="who-body"></div>
+  <div class="who-foot" id="who-foot" role="status"></div>
+    </section>
+    <section id="settings-plugins" role="tabpanel" aria-labelledby="tab-plugins" hidden></section>
+  </div>
+  <div class="settings-footer"><span id="settings-status" role="status">Changes apply to the next run.</span><button class="button" id="settings-save">Save settings</button></div>
+</dialog>
+
+<dialog class="who marked mr" id="morning-report-view" aria-labelledby="mr-h">
+  <div class="who-head"><strong id="mr-h">morning report</strong><span class="mr-head-acts"><button type="button" class="button mr-refresh" id="mr-refresh" title="make a fresh report now">refresh</button><button type="button" class="qb" id="mr-close" aria-label="close" title="close">×</button></span></div>
+  <p class="who-sum" id="mr-sum">loading the report…</p>
+  <div class="mr-kpis" id="mr-kpis" role="group" aria-label="fleet summary numbers against the previous period"></div>
+  <div class="who-body mr-body" id="mr-body" aria-live="polite">
+    <section class="mr-sec" data-mr-sec="features"><h3 class="who-h">what shipped <span class="n" id="mr-feats-n">0</span></h3><ul class="mr-feats" id="mr-feats"></ul></section>
+    <section class="mr-sec" data-mr-sec="incidents"><h3 class="who-h">bugs and incidents</h3><ul class="mr-incs" id="mr-inc"></ul></section>
+    <div class="filter-bar mr-tags" id="mr-tags" role="group" aria-label="filter the report by project tag" hidden></div>
+    <section class="mr-sec" data-mr-sec="boards"><h3 class="who-h">boards <span class="mr-hint">click a board for its threads, models, cost and open decisions</span></h3><ul class="mr-boards" id="mr-boards"></ul></section>
+    <p class="who-note" id="mr-pr-line"></p>
+  </div>
+  <div class="who-foot" id="mr-foot"></div>
+</dialog>
 <dialog class="who marked nt" id="nt" aria-labelledby="nt-h">
   <div class="who-head"><strong id="nt-h">new thread</strong><button class="qb" id="nt-x" aria-label="close" title="close">✕</button></div>
   <form class="nt-form" id="nt-form">
@@ -211,13 +183,6 @@
     <label>name<input name="name" id="nb-name" required maxlength="40" autocomplete="off" spellcheck="false" placeholder="e.g. research"></label>
     <label>folder<input name="cwd" id="nb-cwd" list="nb-folders" autocomplete="off" spellcheck="false" placeholder="where the new board lives"></label>
     <datalist id="nb-folders"></datalist>
-    <label>runs on<select name="backend" id="nb-backend"><option value="vps">a VPS: a board that stays up</option><option value="sandbox">a sandbox: a burst board (preview)</option></select></label>
-    <label id="nb-size-l">size<select name="size" id="nb-size"><option value="small">small · 2 vCPU, 4 GB</option><option value="medium">medium · 4 vCPU, 8 GB</option><option value="large">large · 8 vCPU, 16 GB</option></select></label>
-    <div class="nb-sandbox" id="nb-sandbox" hidden>
-      <label>vCPU<input type="number" name="vcpu" id="nb-vcpu" min="1" max="4" value="2" inputmode="numeric"></label>
-      <label>memory (GiB)<input type="number" name="memory_gib" id="nb-mem" min="1" max="8" value="4" inputmode="numeric"></label>
-      <label>stops when idle (min)<input type="number" name="idle_stop_minutes" id="nb-idle" min="0" max="240" value="5" inputmode="numeric"></label>
-    </div>
     <label>joins<select name="role" id="nb-role"><option value="standalone">nothing: a standalone board</option><option value="peer">this board's fleet, as a peer</option></select></label>
     <label>notes<textarea name="notes" id="nb-notes" rows="3" placeholder="optional: what it is for"></textarea></label>
     <div class="nt-foot"><span id="nb-foot" role="status">a setup thread creates it and asks you for anything it needs.</span><button type="submit" class="view-switch" id="nb-go">create board</button></div>

@@ -11,7 +11,7 @@ import threading
 import unittest
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
-PLUGIN_SRC = ROOT / "board" / "plugins_builtin" / "experiments_plugin.py"
+PLUGIN_SRC = ROOT / "board" / "plugins" / "builtin" / "experiments.py"
 
 PROBE = r"""
 import json, os, sys
@@ -19,11 +19,12 @@ sys.path.insert(0, sys.argv[1])
 from board import plugins
 reg = plugins.PluginRegistry()
 plugins.ensure_builtins_registered(reg)
-watched = ["board.plugins_builtin.experiments_plugin", "board.experiments", "board.fleet", "board.dag_dispatch"]
+watched = ["board.plugins.builtin.experiments", "board.experiments", "board.fleet", "board.dag_dispatch"]
 out = {"registered": "experiments" in reg.list_ids()}
 out["after_register"] = [m for m in watched if m in sys.modules]
-reg.view()
-reg.describe_one("experiments")
+reg.list_ids()
+reg.is_enabled("experiments")
+out["spec_ops"] = [op["name"] for op in reg._records["experiments"].plugin.describe()["operations"]]
 out["after_view"] = [m for m in watched if m in sys.modules]
 reg.set_enabled("experiments", True)
 reg.run_action("experiments", "hypotheses", {})
@@ -42,7 +43,7 @@ class ExperimentsPluginTests(unittest.TestCase):
         os.environ["BOARD_DOTENV"] = "0"
         sys.path.insert(0, str(ROOT))
         from board import plugins
-        from board.plugins_builtin import experiments_plugin as ep
+        from board.plugins.builtin import experiments as ep
         self.ep = ep
         self.ctx = plugins.PluginContext("experiments", data_root=self.tmp / "ctx")
         self.plugin = ep.ExperimentsPlugin()
@@ -65,9 +66,10 @@ class ExperimentsPluginTests(unittest.TestCase):
         self.assertEqual(proc.returncode, 0, proc.stderr)
         out = json.loads(next(ln for ln in proc.stdout.splitlines() if ln.startswith("PROBE "))[6:])
         self.assertTrue(out["registered"])
+        self.assertIn("compare", out["spec_ops"])
         self.assertEqual(out["after_register"], [], "registering must not import the plugin")
-        self.assertEqual(out["after_view"], [], "listing and describing a disabled plugin must not import it")
-        self.assertEqual(out["after_use"], ["board.plugins_builtin.experiments_plugin"],
+        self.assertEqual(out["after_view"], [], "listing, toggling state and the static CLI spec of a disabled plugin must not import it")
+        self.assertEqual(out["after_use"], ["board.plugins.builtin.experiments"],
                          "first use loads only the plugin: no board.experiments package, fleet or DAG dispatch")
 
     def test_source_has_no_fleet_or_dag_imports(self) -> None:
@@ -77,16 +79,18 @@ class ExperimentsPluginTests(unittest.TestCase):
 
     def test_manifest_is_off_by_default_and_matches_lazy_stub(self) -> None:
         from board import plugins
+        from board.plugins.builtin import manifests
+        from board.plugins.registry import LazyPlugin
         reg = plugins.PluginRegistry(data_root=self.tmp / "reg")
         plugins.ensure_builtins_registered(reg)
-        stub = reg.get("experiments")
-        self.assertIsInstance(stub, plugins.LazyBuiltinPlugin)
-        self.assertFalse(stub.loaded)
+        stub = reg._records["experiments"].plugin
+        self.assertIsInstance(stub, LazyPlugin)
+        self.assertFalse(reg.is_loaded("experiments"))
         self.assertFalse(reg.is_enabled("experiments"))
-        self.assertIs(self.plugin.manifest, plugins.EXPERIMENTS_MANIFEST)
+        self.assertIs(self.plugin.manifest, manifests.EXPERIMENTS)
         with self.assertRaises(RuntimeError):
             reg.run_action("experiments", "hypotheses", {})
-        self.assertFalse(stub.loaded)
+        self.assertFalse(reg.is_loaded("experiments"))
 
     def test_hypotheses_setups_trajectories_roundtrip_on_disk(self) -> None:
         self.seed()

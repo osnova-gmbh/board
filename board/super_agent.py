@@ -148,7 +148,7 @@ def _safe_quota_rollup() -> dict[str, Any]:
 
 def _safe_fleet_rollup() -> dict[str, Any]:
     """Registry machines merged with the live federated nodes (by name), so Super sees every board of a fleet."""
-    from .plugins_builtin import fleet_plugin      # the fleet subsystem loads only when Super asks for it
+    from .plugins.builtin import fleet_plugin      # the fleet subsystem loads only when Super asks for it
     machines: dict[str, str] = {}
     try:
         db_path = config.STATE_FILE.with_name("board.db")
