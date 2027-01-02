@@ -1595,7 +1595,7 @@ def uninstall_plugin(plugin_id: str, *, registry: PluginRegistry | None = None) 
         target_reg.unregister(plugin_id)
         _drop_plugin_modules(plugin_id)
         shutil.rmtree(dest)
-    with _SETTINGS_WRITE_LOCK:
+    with config.SETTINGS_WRITE_LOCK:
         raw, err = _read_settings_for_write()
         cfg = raw.get("plugins") if not err else None
         if isinstance(cfg, dict) and plugin_id in cfg:
@@ -1628,7 +1628,7 @@ def configure_plugin(plugin_id: str, values: Any) -> dict[str, Any]:
         if not (val is None or isinstance(val, (str, int, float, bool))) or (isinstance(val, str) and len(val) > 2000):
             raise ValueError(f"setting {key!r} must be a short string, number, boolean or null")
         clean[key] = val
-    with _SETTINGS_WRITE_LOCK:
+    with config.SETTINGS_WRITE_LOCK:
         raw, err = _read_settings_for_write()
         if err:
             raise RuntimeError(err)
@@ -1818,8 +1818,8 @@ def start_orchestration(target: PluginRegistry) -> None:
     target.get("orchestration")  # resolve the lazy class outside the registry lock
     with target._lock:
         record = target._records["orchestration"]
-        if not target._start_record_locked(record, time.time()):
-            raise RuntimeError(record.last_error)
+    if not target._start_record(record, time.time()):    # plugin code runs without the registry lock
+        raise RuntimeError(record.last_error)
 
 
 def ensure_builtins_registered(registry: PluginRegistry | None = None) -> list[str]:
