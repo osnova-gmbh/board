@@ -567,9 +567,13 @@ def test_rolling_endpoints_and_xss_scheme_rejection(tmp_path):
 
         # Open Plugins tab & submit install form against live POST /api/plugins/install (missing source -> 400).
         page.locator('#who [data-settings-tab="Plugins"]').click()
-        expect(page.locator("#plugin-install-form")).to_be_visible()
+        # The initial loading view already has a form. Wait for the list to replace it.
+        expect(page.locator("#plugins-reload")).to_be_enabled()
         page.locator("#plugin-install-spec").fill("example-plugin")
-        page.locator("#plugin-install-btn").click()
+        with page.expect_response(lambda r: r.url.endswith("/api/plugins/install")) as missing:
+            page.locator("#plugin-install-btn").click()
+        assert missing.value.status == 400
+        expect(page.locator("#plugin-install-spec")).to_have_value("example-plugin")
         expect(page.locator("#plugin-install-status")).to_contain_text("plugin source not found")
 
         # Also verify graceful 404 handling on older servers without /api/plugins/install.
