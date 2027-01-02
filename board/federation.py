@@ -602,7 +602,7 @@ class OutboxWorker:
             if step is None:
                 break
             outcomes.append(step)
-            if step["outcome"] in ("retry", "backoff"):
+            if step["outcome"] in ("retry", "backoff", "standby"):
                 break
         return outcomes
 

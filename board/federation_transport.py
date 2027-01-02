@@ -311,7 +311,9 @@ class DirectHttpsTransport:
         payload: dict[str, Any] | None = None,
     ) -> tuple[int, dict[str, Any]]:
         url = target.url
-        if target.lease:
+        # Both candidates poll mirrors. Only writes need leadership, while routed reads still resolve the owner.
+        needs_leader = bool(target.candidate) and method != "GET"
+        if target.lease and (target.master_urls or needs_leader):
             try:
                 owner, epoch = target.lease.current()
             except sqlite3.Error as exc:
@@ -321,7 +323,7 @@ class DirectHttpsTransport:
                 if not url:
                     raise TransportError("no configured leader")
 
-            if target.candidate:
+            if needs_leader:
                 if (owner, epoch) != (target.candidate, target.epoch):
                     raise TransportError("leadership lost")
                 if payload is not None:

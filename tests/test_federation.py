@@ -2195,6 +2195,54 @@ def test_signed_cancel_retries_until_confirmed_then_replays_receipt(tmp_path):
         listener.server_close()
 
 
+def test_candidate_mirrors_and_pending_dispatch_across_takeover(tmp_path):
+    first, second = (generate_keypair(issuer="master") for _ in range(2))
+    _, signing_key, verification_key = generate_keypair(issuer="node")
+    node, listener, _, url = _start_vps_node(
+        tmp_path, "node", first[0], first[2], node_private_key_b64=signing_key,
+    )
+    now = [100.0]
+
+    def candidate(name, keys):
+        kid, private, public = keys
+        FederationKeyStore(node).register(kid, "master", public, role="master")
+        cfg = federation.load_config({
+            "enabled": True, "role": "hybrid", "board_id": "master",
+            "lease_db": str(tmp_path / "lease.db"), "candidate_id": kid,
+            "peers": {"node": {"url": url, "key_id": kid, "private_key_b64": private,
+                               "peer_public_key_b64": verification_key}},
+        }, allow_inline_secrets=True, credentials_path=tmp_path / "unused.json")
+        cfg.lease.clock = lambda: now[0]
+        repo = SqliteBoardStore(tmp_path / f"{name}.db")
+        return cfg.lease, OutboxWorker(repo, cfg.peers), FleetMirror(repo, cfg.peers)
+
+    try:
+        leader, active, primary = candidate("first", first)
+        successor, pending, replica = candidate("second", second)
+        listener.lease = leader
+        assert leader.current(first[0]) == (first[0], 1)
+        active.enqueue("node", "T-ha", "thread.create", {"title": "initial"}, expected_rev=0)
+        assert [r["outcome"] for r in active.drain_target("node")] == ["acked"]
+        pending.enqueue("node", "T-ha", "thread.update", {"title": "promoted"}, expected_rev=1)
+        assert [r["outcome"] for r in pending.drain_target("node")] == ["standby"]
+
+        def check_mirrors(title):
+            for mirror in (primary, replica):
+                result = mirror.sync_peer("node")
+                assert result["ok"], result
+                assert [row["title"] for row in mirror.repository.list_remote_threads()] == [title]
+
+        check_mirrors("initial")
+        now[0] += 6
+        assert successor.current(second[0]) == (second[0], 2)
+        assert [r["outcome"] for r in pending.drain_target("node")] == ["acked"]
+        assert pending.drain_target("node") == []
+        check_mirrors("promoted")
+    finally:
+        listener.shutdown()
+        listener.server_close()
+
+
 def test_master_lease_takeover_routes_and_fences_signed_commands(tmp_path):
     from board.federation_transport import MasterLease
 
