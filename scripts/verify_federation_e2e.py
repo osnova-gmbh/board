@@ -17,6 +17,7 @@ import uuid
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
+sys.path.insert(0, str(ROOT / "scripts"))
 
 
 def request(conn, path, body=None, token="", expected=200):
@@ -60,7 +61,7 @@ def stop(proc):
 def federation():
     from playwright.sync_api import sync_playwright
     from board.federation_crypto import generate_keypair
-    from scripts.verify_federation_master_dispatch_live import prove
+    from verify_federation_master_dispatch_live import prove
 
     master = "board-1"
     kid, private, public = generate_keypair(issuer=master)
