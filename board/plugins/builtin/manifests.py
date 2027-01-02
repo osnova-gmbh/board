@@ -9,6 +9,12 @@ from __future__ import annotations
 
 from ..host import PluginManifest
 
+AGENT_RUNTIME = PluginManifest(
+    id="agent_runtime", name="Agent runtime", version="1.0.0",
+    description="Local agent drivers and their runtime capabilities",
+    default_enabled=True, capabilities=("agent_runtime",), tier="core", source="builtin",
+)
+
 STORAGE_MANAGER = PluginManifest(
     id="storage-manager",
     name="Storage Manager",
@@ -72,6 +78,7 @@ HISTORY = PluginManifest(
 
 # id -> (manifest, "module:attr" relative to board.plugins.builtin): the registry's lazy import targets.
 BUILTIN_SPECS: dict[str, tuple[PluginManifest, str]] = {
+    AGENT_RUNTIME.id: (AGENT_RUNTIME, "agent_runtime_plugin:AgentRuntimePlugin"),
     STORAGE_MANAGER.id: (STORAGE_MANAGER, "storage_manager:StorageManagerPlugin"),
     MORNING_PR_REPORT.id: (MORNING_PR_REPORT, "morning_report:MorningReportPlugin"),
     FLEET.id: (FLEET, "fleet:FleetPlugin"),
@@ -146,6 +153,14 @@ ORCHESTRATION_SPEC: dict[str, object] = {
     ],
 }
 
+AGENT_RUNTIME_SPEC: dict[str, object] = {
+    "name": AGENT_RUNTIME.id,
+    "summary": AGENT_RUNTIME.description,
+    "operations": [
+        {"name": "status", "summary": "list registered work engines", "readOnly": True, "params": []},
+    ],
+}
+
 HISTORY_SPEC: dict[str, object] = {
     "name": HISTORY.id,
     "summary": HISTORY.description,
@@ -170,6 +185,7 @@ HISTORY_SPEC: dict[str, object] = {
 }
 
 BUILTIN_DESCRIBE: dict[str, dict[str, object]] = {
+    AGENT_RUNTIME.id: AGENT_RUNTIME_SPEC,
     STORAGE_MANAGER.id: STORAGE_MANAGER_SPEC,
     MORNING_PR_REPORT.id: MORNING_PR_REPORT_SPEC,
     FLEET.id: FLEET_SPEC,
