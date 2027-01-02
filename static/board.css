@@ -1154,6 +1154,17 @@ body.in-dash .threads-tabs{display:none}
 .pr-runs th,.pr-runs td{white-space:nowrap;width:1%}
 .pr-runs th:last-child,.pr-runs td:last-child{white-space:normal;width:auto}
 .pr-adapt{margin:8px 0 0;padding-left:18px;font:400 11px var(--mono);color:var(--muted)}
+.pr-route{min-width:0;overflow-wrap:anywhere}
+.pr-head .pr-meta{min-width:0}
+/* narrow screens: each run is a small card (run · at · trigger · status · took · delivery, then its summary across) */
+@media (max-width:820px){
+  .pr-runs,.pr-runs tbody{display:block}
+  .pr-runs thead{display:none}
+  .pr-runs tr{display:flex;flex-wrap:wrap;gap:2px 10px;padding:6px 0;border-top:1px solid var(--line)}
+  .pr-runs th,.pr-runs td{display:block;width:auto;padding:0;border:0}
+  .pr-runs td:last-child{flex-basis:100%;white-space:normal}
+  .pr-head .button{margin-left:0}
+}
 .dash-morning[hidden]{display:none}
 .mr-head{display:flex;align-items:center;justify-content:space-between;gap:12px}
 .mr-head .who-sum{margin:0;min-width:0}
