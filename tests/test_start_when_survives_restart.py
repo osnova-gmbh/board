@@ -5,10 +5,10 @@ passed while the board was down starts its thread, and waits that can't hold yet
 import json
 import os
 import pathlib
+import shutil
 import subprocess
 import sys
 import tempfile
-import textwrap
 import time
 import unittest
 
@@ -50,6 +50,7 @@ def stamp(delta_s=0):
 class WaitingChainsSurviveARestart(unittest.TestCase):
     def setUp(self):
         self.tmp = pathlib.Path(tempfile.mkdtemp(prefix="board-startwhen-restart-"))
+        self.addCleanup(shutil.rmtree, self.tmp, True)
         self.env = {k: v for k, v in os.environ.items() if not k.startswith("BOARD_")}
         self.env.update(BOARD_DATA=str(self.tmp / "data"), BOARD_DOTENV="0", BOARD_POLICY="strict")
 
