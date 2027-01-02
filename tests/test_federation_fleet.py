@@ -361,6 +361,49 @@ def test_role_switch_reloads_directory_and_excludes_self(fleet):
     assert post("/api/threads/place", {"board": NODE, "first_message": "x"})[0] == 409
 
 
+@pytest.mark.parametrize("fleet", [[]], indirect=True)
+def test_promotion_is_local_and_peer_polling_recovers_after_demotion(fleet, tmp_path):
+    """A directory is not a leader lease. A master stops listening until explicitly demoted."""
+    post, _ = fleet
+    path = "/api/federation/role"
+    port = _free_port()
+    other_kid, other_priv, other_pub = generate_keypair(issuer=NODE)
+    kid, private, public = generate_keypair(issuer="main")
+    raw = json.loads(config.SETTINGS_FILE.read_text())
+    raw["federation"].update(remote_port=port, remote_host="127.0.0.1", trusted_keys=[
+        {"key_id": other_kid, "issuer_board": NODE, "public_key_b64": other_pub, "role": "master"},
+    ])
+    raw["federation"]["peers"][NODE] = {
+        "url": f"http://127.0.0.1:{_free_port()}", "key_id": kid, "peer_public_key_b64": other_pub,
+    }
+    config.SETTINGS_FILE.write_text(json.dumps(raw))
+    federation.save_runtime_credentials({
+        "node_private_key_b64": private, "peers": {NODE: {"private_key_b64": private}},
+    })
+    target = federation.PeerTarget(board_id="main", url=f"http://127.0.0.1:{port}", key_id=other_kid,
+                                   private_key_b64=other_priv, peer_public_key_b64=public, require_signed_receipts=True)
+    other = federation.FederationRuntime(
+        federation.FederationConfig(enabled=True, role="master", board_id=NODE, peers={"main": target},
+                                    poll_interval_s=0.3),
+        SqliteBoardStore(tmp_path / "other.db"), reconcile_live_state=False,
+    )
+    other.start()
+    try:
+        assert post(path, {"role": "peer"}) == (200, {"role": "node"})
+        assert _wait(lambda: other.mirror.peer_health("main").get("last_ok_at"))
+        assert other.mirror.peer_health("main")["healthy"]
+        assert post(path, {"role": "master"}) == (200, {"role": "master"})
+        rt = federation.active_runtime()
+        assert rt is not None and rt.cfg.runs_master and other.cfg.runs_master
+        assert not _listening(port)
+        assert _wait(lambda: other.mirror.peer_health("main").get("healthy") is False)
+        assert post(path, {"role": "peer"}) == (200, {"role": "node"})
+        assert _fleet_view(post)["nodes"] == []
+        assert _wait(lambda: other.mirror.peer_health("main")["healthy"])
+    finally:
+        other.stop()
+
+
 def test_role_rejects_bad_port_without_replacing_master(fleet):
     post, _ = fleet
     path = "/api/federation/role"
