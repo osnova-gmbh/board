@@ -24,11 +24,10 @@ from . import adopt, mobile_auth, pagefiles, quiet
 from . import capabilities, local_worktree, session_attach
 from . import cloudend
 from . import federation_guard
+from . import provisioner
 from . import cycle, measurements, threadcontrol
-from . import agents, batches, brief, cleanup, cloud, config, conv_links, decisions, discard, events, followups, grants, holds, intake, multi_orch, openwork, orch, orders, payload, peers, relay, result_cards, runsettings, permissions, policy, probes, reviewgate, rounds, runs, scratch, selfupdate, startwhen, status, steer, store, super_agent, tags, tailnet, taint, textrules, threads, trunk_webhooks, usage, waits
-from . import engines
-from .engines.caps import ANTIGRAVITY, CLAUDE, CODEX, PI
-from .plugins import routes as plugin_routes
+from . import agents, batches, brief, cleanup, cloud, config, conv_links, decision_models, decisions, discard, events, followups, grants, holds, intake, multi_orch, openwork, orch, orders, payload, peers, relay, result_cards, runsettings, permissions, policy, probes, reviewgate, rounds, runs, scratch, selfupdate, startwhen, status, steer, store, super_agent, tags, tailnet, taint, textrules, threads, trunk_webhooks, usage, waits
+from .engines.caps import ANTIGRAVITY, CLAUDE, CODEX, FIXTURE, PI
 
 SENDER_LIMIT = 64
 GLOBAL_LIMIT = 512
@@ -150,7 +149,7 @@ UNNAMED = "-"         # a message to a thread whose sender the board can't name 
 # housekeeping's jobs, their last runs and actions (board/housekeeping.py: names, counts and reasons, no thread text).
 AGENT_READS = {"/api/stats/period", "/api/stats/compare", "/api/stats/baselines", "/api/github", "/api/health",
                "/api/housekeeping", "/api/metrics/feedback/boundaries", "/api/metrics/feedback/report",
-               "/api/metrics/feedback/federated", "/api/dag/status"}
+               "/api/metrics/feedback/federated"}
 # Read-only context the page and the board's own agent runs may read (never a caller the board can't name): the private
 # context index, read on demand (board/context_layer.py), and the capability profile catalog (board/capabilities.py).
 CONTEXT_READS = {"/api/context/index", "/api/capabilities"}
@@ -164,9 +163,10 @@ AGENT_PATHS = {"/api/orch/view", "/api/send", "/api/threads/new", "/api/threads/
                "/api/threads/wait", "/api/threads/cloud", "/api/threads/engine", "/api/threads/batch", "/api/threads/review-limit",
                "/api/threads/discard", "/api/stats/baseline", "/api/threads/follow-ups", "/api/threads/covered", "/api/control",
                "/api/orchestrators/spawn", "/api/threads/profile", "/api/threads/tags", "/api/super/inbox",
-               "/api/metrics/feedback/evaluate", "/api/dag/plan", "/api/dag/dispatch"}
+               "/api/metrics/feedback/evaluate"}
 _THREAD_CARDS_RE = re.compile(r"^/api/threads/([^/]+)/cards$")
 _THREAD_TAGS_RE = re.compile(r"^/api/threads/([^/]+)/tags$")
+_ROUTE_RE = re.compile(r"^/api/routes/([a-z0-9][a-z0-9-]{0,39})(?:/(run|ack|report|runs))?$")
 _CARD_SETTLE_RE = re.compile(r"^/api/cards/([^/]+)/settle$")
 _ORCH_RETIRE_RE = re.compile(r"^/api/orchestrators/([^/]+)/retire$")
 AGENT_ONLY = ("agents use /api/send, /api/threads/new, /api/threads/rename, /api/threads/follow-ups and /api/cards/answer (the orchestrator also "
@@ -189,9 +189,6 @@ RELAY_ACTIONS = frozenset({
     "/api/control",                                    # thread control: start, stop, hold, re-dispatch, report
     "/api/orchestrators/spawn",                        # spawn a scoped batch orchestrator
     "/api/threads/tags",                               # set, add or remove a thread's project tags
-    "/api/dag/plan",                                   # preview a task DAG's waves, models and boards
-    "/api/dag/dispatch",                               # dispatch a task DAG (board/dag_dispatch.py)
-    "/api/dag/status",                                 # read a dispatched DAG's progress
     "/api/super/tick",                                 # run a Super supervisor cycle
     "/api/super/mode",                                 # switch Super supervisor mode (shadow/active)
     "/api/super/inbox",                                # report to Super as an orchestrator (or the board)
@@ -435,6 +432,26 @@ def resume_answers():
 _TAB_WORDS = {"need": "needs you", "working": "working", "paused": "paused", "waiting": "waiting", "done": "done"}
 
 
+AGENT_HEADER = "X-Board-Agent-Token"
+_AGENT_READS: dict[bytes, tuple[str, str, float]] = {}
+
+
+def issue_agent_read_token(tid: str) -> str:
+    """Trusted run setup only. Grants expire after five minutes or on restart."""
+    token = secrets.token_urlsafe(32)
+    with store.lock:
+        thread = store.state["threads"][tid]
+        profile = capabilities.profile_of(thread)
+        if "read:own_thread" not in capabilities.BUILTIN_PROFILES.get(profile, {}).get("agent_reads", ()):
+            raise PermissionError("thread read disabled")
+        now = time.monotonic()
+        for key, grant in list(_AGENT_READS.items()):
+            if grant[2] <= now:
+                del _AGENT_READS[key]
+        _AGENT_READS[hashlib.sha256(token.encode()).digest()] = (tid, profile, now + 300)
+    return token
+
+
 class H(BaseHTTPRequestHandler):
     def log_message(self, *a):
         pass
@@ -471,18 +488,37 @@ class H(BaseHTTPRequestHandler):
                 pass
         return self._json(code, {"error": why})
 
-    def _mounted_route(self, route, path, raw_query, body):
-        """Hand a request to a route mounted on the plugin router (board/plugins/routes.py): the router owns the
-        handler, the server keeps the auth order, the body reading and the answer."""
+    def _plugin_webhook(self, path_only):
+        """POST /api/plugins/webhook/<id>: an outside delivery, authenticated by the plugin's own signature check
+        (Plugin Host v2 webhook_hmac), never by the board's cookie. Credentials in the query string are refused."""
         from urllib.parse import parse_qs
-        req = plugin_routes.RouteRequest(
-            method=self.command, path=path, query=parse_qs(raw_query), body=body if isinstance(body, dict) else {},
-            headers=self.headers, authed=bool(self._authed), raw_query=raw_query, read_raw=self.rfile.read)
+        from . import cogit_plugins, plugins
+        query = self.path.split("?", 1)[1] if "?" in self.path else ""
+        if {k.lower() for k in parse_qs(query, keep_blank_values=True)} & {"token", "secret", "api_key", "apikey"}:
+            return self._refuse(400, "credentials in the query string are refused: sign the body instead")
         try:
-            code, obj = plugin_routes.ROUTER.dispatch(route, req)
-        except plugin_routes.RouteRefused as r:
-            return self._refuse(r.code, r.why)
-        return self._json(code, obj)
+            size = max(0, int(self.headers.get("Content-Length", 0) or 0))
+        except ValueError:
+            return self._refuse(400, "bad request")
+        if size > cogit_plugins.MAX_WEBHOOK_BODY_BYTES:
+            return self._refuse(413, "too large")
+        raw = self.rfile.read(size) if size else b""
+        pid = path_only[len("/api/plugins/webhook/"):]
+        try:
+            res = plugins.dispatch_webhook(pid, dict(self.headers.items()), raw)
+        except KeyError:
+            return self._json(404, {"error": "unknown plugin"})
+        except NotImplementedError as e:          # a RuntimeError subclass: caught first
+            return self._json(400, {"error": str(e)})
+        except RuntimeError as e:
+            return self._json(409, {"error": str(e)})
+        except PermissionError:
+            return self._json(401, {"error": "webhook signature refused"})
+        except ValueError as e:
+            return self._json(400, {"error": str(e)})
+        except Exception as e:
+            return self._json(500, {"error": f"plugin webhook failed: {type(e).__name__}"})
+        return self._json(200, res)
 
     def _json(self, code, obj):
         body = json.dumps(obj, separators=(",", ":")).encode()
@@ -634,6 +670,14 @@ class H(BaseHTTPRequestHandler):
         who = tailnet.device(headers, getattr(self, "client_address", None), int(addr[1])) if isinstance(addr, tuple) else ""
         self._tailnet_seen = (headers, who)
         return who
+
+    def _local_peer(self) -> bool:
+        """True when a process on this machine holds the other end of the connection (so it may be an agent's)."""
+        addr = getattr(getattr(self, "server", None), "server_address", None)
+        client = getattr(self, "client_address", None)
+        if not isinstance(addr, tuple) or not isinstance(client, tuple):
+            return True
+        return peers.owner(int(client[1]), int(addr[1])) is not None
 
     def _host_ok(self) -> bool:
         return self.headers.get("Host") in HOSTS or bool(self._tailnet())
@@ -880,6 +924,8 @@ class H(BaseHTTPRequestHandler):
             caller = self._agent()
         except Exception:
             caller = None
+        if caller is None and remote and not self._local_peer():
+            caller = ""      # a peer on another host (a container's published port): no local process to be an agent run
         if caller != "":
             self._refuse(403, "mobile authority requires a caller outside board agent runs")
             return False
@@ -909,12 +955,63 @@ class H(BaseHTTPRequestHandler):
                             "via": "mobile:" + identity, "message": method})
         return True
 
+    def _routes(self, body: dict[str, Any] | None = None):
+        import sqlite3
+        from . import routes
+        try:
+            return self._json(200, routes.view(body))
+        except KeyError:
+            return self._json(404, {"error": "Route not found"})
+        except ValueError as exc:
+            return self._json(400, {"error": str(exc)})
+        except sqlite3.Error:
+            return self._json(503, {"error": "Routes unavailable. Try again."})
+
+    def _agent_context(self):
+        tokens = self.headers.get_all(AGENT_HEADER, [])
+        if len(tokens) != 1 or not self._host_ok() or mobile_auth.presented(self.headers):
+            return self._json(401, {"error": "invalid agent credentials"})
+        from urllib.parse import parse_qs, urlsplit
+        url = urlsplit(self.path)
+        query = parse_qs(url.query, keep_blank_values=True)
+        result: dict[str, Any]
+        code, result = 401, {"error": "invalid agent credentials"}
+        with store.lock:
+            grant = _AGENT_READS.get(hashlib.sha256(tokens[0].encode()).digest())
+            if grant and grant[2] > time.monotonic():
+                tid, profile, _ = grant
+                thread = store.state["threads"].get(tid)
+                code, result = 403, {"error": "outside agent scope"}
+                if (thread and capabilities.profile_of(thread) == profile
+                        and "read:own_thread" in capabilities.BUILTIN_PROFILES.get(profile, {}).get("agent_reads", ())
+                        and url.path == "/api/agent/context" and query in ({}, {"thread": [tid]})):
+                    messages = [m for m in store.state["messages"] if m.get("thread") == tid]
+                    code = 200
+                    result = {"thread": tid, "profile": profile, "status": thread.get("status", ""),
+                              "route": {k: thread[k] for k in ("engine", "model") if k in thread},
+                              "messages": [{k: m[k] for k in ("id", "text", "answer", "at", "state") if k in m}
+                                           for m in messages[-100:]],
+                              "artifacts": []}
+        if code == 200:
+            cards = result_cards.list_cards(thread_id=tid)
+            result["artifacts"] = [{"card": card["card_id"], "kind": artifact["kind"],
+                                    "label": artifact["label"]}
+                                   for card in cards if card["thread_id"] == tid
+                                   for artifact in card["artifacts"]]
+        store.log_decision({"thread": grant[0] if grant else "BOARD", "decision": "agent-context",
+                            "message": str(code)})
+        return self._json(code, result)
+
     def do_GET(self):
         self._received = time.perf_counter()
         if quiet.RESTARTING.is_set():
             return self._json(503, {"error": "restarting"})
         if store.CANARY and self.path.split("?", 1)[0] not in {"/", "/api/state", "/api/stats", "/api/events", "/api/health", *STATIC}:
             return self._json(403, {"error": "read-only canary"})
+        if AGENT_HEADER in self.headers or self.path.split("?", 1)[0] == "/api/agent/context":
+            return self._agent_context()
+        if self.path.split("?", 1)[0] == "/healthz":     # liveness for container probes: no state, no credentials
+            return self._json(200, {"ok": True})
         remote = not mobile_auth.is_loopback(getattr(self, "client_address", None))
         native = remote or mobile_auth.presented(self.headers)
         if native and not self._mobile_request("GET", remote=remote):
@@ -1086,10 +1183,20 @@ class H(BaseHTTPRequestHandler):
             return self._json(200, capabilities.catalog_view())
         elif self.path in ("/api/run-settings", "/api/settings"):
             self._json(200, runsettings.describe())
+        elif self.path == "/api/federation/health":
+            from . import cloudhelper, federation
+            self._json(200, {"cloud_claude": cloudhelper.health(), "fleet": federation.fleet_view()})
+        elif match := re.fullmatch(r"/api/federation/peers/([^/]+)/threads", url.path):
+            from . import federation
+            view = federation.fleet_view()
+            peer = match[1]
+            if not any(n["board"] == peer and not n["self"] for n in view["nodes"]):
+                return self._json(404, {"error": "unknown peer"})
+            return self._json(200, {"board": peer, "threads": [r for r in view["threads"] if r["board"] == peer]})
         elif self.path == "/api/fleet/threads":
             # a master's nodes and their threads, read-only, from its own mirror (board/federation.py)
-            from .plugins.builtin import fleet_plugin
-            self._json(200, fleet_plugin.federation().fleet_view())
+            from . import federation
+            self._json(200, federation.fleet_view())
         elif self.path == "/api/usage":
             self._json(200, usage.summary_with_compaction())
         elif url.path == "/api/file":
@@ -1169,6 +1276,17 @@ class H(BaseHTTPRequestHandler):
                 return self._json(200, tokenstats.report(filters={d: pq[d] for d in usage.DIMS if d in pq}))
             except Exception as e:
                 return self._json(500, {"error": f"couldn't count the tokens: {type(e).__name__}"})
+        elif url.path == "/api/stats/performance":
+            # the stats page's performance and latency tabs (board/perfstats.py): counts and seconds only
+            from . import perfstats, statscache
+            try:
+                period = (parse_qs(url.query).get("period") or ["week"])[0]
+                facts = statscache.ensure(wait=1.5)
+                if not facts:
+                    return self._json(200, {"building": True, "progress": statscache.progress()})
+                return self._json(200, perfstats.report(facts["runs"], facts["splitLines"], period, facts["at"]))
+            except Exception as e:
+                return self._json(500, {"error": f"couldn't measure the performance: {type(e).__name__}"})
         elif url.path in ("/api/stats", "/api/stats/quality"):
             from . import scorecard, statscache
             # the stats page: runs and threads by dimension (board/usage.py) and the 7-day metrics (board/stats.py),
@@ -1232,12 +1350,16 @@ class H(BaseHTTPRequestHandler):
             # the new-thread form's choice: the board's default engine, which engines this PC can run, and the models
             # Codex offers this account (only those work: any other ends its run at once)
             offered = config.codex_catalog()
-            listed = agents.work_engines()
+            listed = list(agents.ENGINES)
+            if agents.fixture_enabled():
+                listed.append(FIXTURE)
             engine_rows: list[dict[str, Any]] = [{"name": name, "missing": agents.engine_missing(name)} for name in listed]
             for row in engine_rows:
                 if row["name"] == CODEX and offered:
                     row["models"] = offered
-            self._json(200, {"default": agents.threads_engine(), "engines": engine_rows})
+            from . import cloudhelper
+            self._json(200, {"default": agents.threads_engine(), "engines": engine_rows,
+                             "cloud_claude": cloudhelper.health()})
         elif url.path == "/api/quota":
             # each subscription's usage windows and its level (green, yellow, red, out): board/quota.py
             from . import agy_vm_limit, quota
@@ -1286,9 +1408,34 @@ class H(BaseHTTPRequestHandler):
         elif url.path == "/api/session-attach":
             # Attach to a session that runs (or ran) without a window: the page's and mobile's only (never AGENT_READS)
             return self._session_attach_get(url)
-        elif (mounted := plugin_routes.match_lazy("GET", url.path)) is not None:
-            # /api/plugins, /api/plugins/events, ... and plugin-declared /api/plugin/<id>/* (board/plugins/routes.py)
-            return self._mounted_route(mounted, url.path, url.query, None)
+        elif url.path == "/api/plugins/routes":
+            return self._routes()
+        elif url.path == "/api/plugins":
+            from . import plugins
+            pq = parse_qs(url.query)
+            pid = (pq.get("id") or [""])[0].strip() or None
+            try:
+                return self._json(200, plugins.view(plugin_id=pid))
+            except KeyError:
+                return self._json(404, {"error": f"unknown plugin: {pid}"})
+            except Exception as e:
+                return self._json(500, {"error": f"couldn't inspect plugins: {type(e).__name__}"})
+        elif url.path == "/api/plugins/events":
+            from . import plugins
+            pq = parse_qs(url.query)
+            pid = (pq.get("id") or [""])[0].strip() or None
+            try:
+                limit = int((pq.get("limit") or ["50"])[0])
+            except ValueError:
+                return self._json(400, {"error": "limit must be an integer"})
+            try:
+                return self._json(200, {"events": plugins.recent_ingress_events(plugin_id=pid, limit=limit)})
+            except KeyError:
+                return self._json(404, {"error": f"unknown plugin: {pid}"})
+            except Exception as e:
+                return self._json(500, {"error": f"couldn't read plugin events: {type(e).__name__}"})
+        elif url.path == "/api/routes" or _ROUTE_RE.match(url.path):
+            return self._scheduled_routes_get(url.path)
         elif url.path == "/api/state":
             # what the page shows (board/payload.py), not the whole state.json (?lazy=1 omits done and stubs waiting)
             lazy = (parse_qs(url.query).get("lazy") or [""])[0] == "1"
@@ -1367,14 +1514,6 @@ class H(BaseHTTPRequestHandler):
             items = multi_orch.list_orchestrators(include_retired=include_retired)
             active_count = sum(1 for o in items if o.get("status") in ("active", "draining"))
             self._json(200, {"base_id": multi_orch.BASE_ID, "active_count": active_count, "orchestrators": items})
-        elif url.path == "/api/dag/status":
-            # a dispatched DAG's progress (board/dag_dispatch.py): node states and wave counts, no thread text
-            from . import dag_dispatch
-            dag_id = (parse_qs(url.query).get("dag_id") or [""])[0].strip()
-            try:
-                self._json(200, {"ok": True, **dag_dispatch.dag_status(dag_id)})
-            except KeyError as exc:
-                return self._json(404, {"error": str(exc).strip("'\"")})
         elif url.path == "/api/super/feed":
             pq = parse_qs(url.query)
             try:
@@ -1910,17 +2049,46 @@ class H(BaseHTTPRequestHandler):
         threading.Thread(target=_launch, daemon=True, name=f"federation-run-{tid}").start()
         return self._json(200, {"ok": True, "released": len(held)})
 
+    def _federation_command(self, path: str, body: dict[str, Any]) -> None:
+        from . import federation
+        match = re.fullmatch(r"/api/federation/peers/([^/]+)/threads(?:/([^/]+)/(steer|cancel|force-stop))?", path)
+        if not match and path != "/api/federation/dispatch":
+            return self._json(404, {"error": "unknown federation route"})
+        try:
+            node = match[1] if match else _str_field(body, "peer") or _str_field(body, "board")
+            tid = match[2] if match else ""
+            action = match[3] if match else ""
+            op = "thread.dispatch" if not action else "thread.steer" if action == "steer" else "thread.cancel"
+            data = {}
+            if op != "thread.cancel":
+                text = _str_field(body, "text") or _str_field(body, "first_message")
+                if not text.strip():
+                    raise ValueError("message required")
+                data["text"] = text
+                if op == "thread.dispatch":
+                    data["title"] = (_str_field(body, "title") or threads.title_from(text))[:200]
+                    engine = _str_field(body, "engine")
+                    if engine:
+                        if engine not in (CLAUDE, CODEX, ANTIGRAVITY):
+                            raise ValueError("unknown cloud engine")
+                        data["engine"] = engine
+            result = federation.queue_remote(op, _str_field(body, "request_id"), node, tid, data)
+        except ValueError as exc:
+            return self._json(400, {"error": str(exc)})
+        except federation.PlacementError as exc:
+            return self._json(409, {"error": str(exc)})
+        return self._json(202, result)
+
     def _place(self, body):
         """POST /api/threads/place {board, first_message, title?, engine?}: the new-thread form's "runs on" choice of
         one of this master's nodes (board/federation.py). The thread is made on that board, runs in its cloud, and is
         listed here read-only. The page's only: no agent and no relay calls it."""
-        from .plugins.builtin import fleet_plugin
-        federation = fleet_plugin.federation()
+        from . import federation
         first = str(body.get("first_message") or "").strip()
         title = (" ".join(str(body.get("title") or "").split()) or threads.title_from(first)) if first else ""
         engine = str(body.get("engine") or "").strip().lower()
-        if engine and engine not in engines.names(cloud=True):
-            return self._json(400, {"error": "a placed thread runs in the cloud, choose " + ", ".join(engines.names(cloud=True))})
+        if engine and engine not in (CLAUDE, CODEX, ANTIGRAVITY):
+            return self._json(400, {"error": "engine is claude, codex or antigravity: a placed thread runs in the cloud"})
         try:
             placed = federation.place_on_node(str(body.get("board") or ""), title, first, engine=engine)
         except federation.PlacementError as exc:
@@ -2193,6 +2361,81 @@ class H(BaseHTTPRequestHandler):
                 return self._refuse(503, "restarting")
             return self._post()
 
+    def do_PATCH(self):
+        """Only PATCH /api/routes/<key>: the same checks as a POST (host, origin, the page's session)."""
+        self._requested_at = time.time()
+        if store.CANARY:
+            return self._refuse(403, "read-only canary")
+        with quiet.doing("request", self.path):
+            if quiet.RESTARTING.is_set():
+                return self._refuse(503, "restarting")
+            m = _ROUTE_RE.match(self.path.split("?", 1)[0])
+            if not m or m.group(2):
+                return self._refuse(405, "PATCH is only for /api/routes/<key>")
+            return self._post()
+
+    def _scheduled_routes_get(self, path: str):
+        """GET /api/routes (every route), /api/routes/<id> (one, with its latest snapshot) and
+        /api/routes/<id>/report (the latest snapshot alone) and /api/routes/<id>/runs (every run kept, each with
+        its stations, and the route's adaptations and KPIs)."""
+        from . import routes
+        try:
+            return self._scheduled_routes_read(path)
+        except routes.RoutesFileError as e:
+            return self._json(503, {"error": str(e)})
+
+    def _scheduled_routes_read(self, path: str):
+        from . import routes
+        if path == "/api/routes":
+            return self._json(200, {"routes": routes.list_routes()})
+        m = _ROUTE_RE.match(path)
+        if m is None:
+            return self._json(404, {"error": "unknown route"})
+        pid, sub = m.group(1), m.group(2)
+        if sub in ("run", "ack"):
+            return self._json(405, {"error": f"POST /api/routes/{pid}/{sub}"})
+        try:
+            one = routes.get_route(pid)
+        except KeyError:
+            return self._json(404, {"error": f"unknown route: {pid}"})
+        if sub == "runs":
+            return self._json(200, routes.history(pid))
+        snap = routes.snapshot(pid)
+        if sub == "report":
+            return self._json(200, {"route": pid, "title": one["title"], "snapshot": snap})
+        return self._json(200, {"route": one, "snapshot": snap})
+
+    def _scheduled_routes_write(self, path: str, body: dict[str, Any]):
+        """POST /api/routes (create), POST /api/routes/<id>/run (run now), POST /api/routes/<id>/ack (the
+        report was opened: settle the thread), PATCH /api/routes/<id> (title, enabled, schedule, deep_link)."""
+        from . import routes
+        if not self._authed:
+            return self._json(403, {"error": "only the board page may do this"})
+        m = _ROUTE_RE.match(path)
+        try:
+            if path == "/api/routes":
+                if getattr(self, "command", "POST") != "POST":
+                    return self._json(405, {"error": "POST /api/routes"})
+                return self._json(201, {"ok": True, "route": routes.create_route(body)})
+            if m is None:
+                return self._json(404, {"error": "unknown route"})
+            pid, sub = m.group(1), m.group(2)
+            if getattr(self, "command", "POST") == "PATCH":
+                return self._json(200, {"ok": True, "route": routes.update_route(pid, body)})
+            if sub == "run":
+                return self._json(200, {"ok": True, "run": routes.run_route(pid, "manual"), "route": routes.get_route(pid)})
+            if sub == "ack":
+                return self._json(200, routes.ack_route(pid))
+            return self._json(405, {"error": f"PATCH /api/routes/{pid}, or POST /api/routes/{pid}/run"})
+        except KeyError:
+            return self._json(404, {"error": "unknown route"})
+        except FileExistsError as e:
+            return self._json(409, {"error": f"a route {e} already exists"})
+        except routes.RoutesFileError as e:
+            return self._json(503, {"error": str(e)})
+        except routes.RouteError as e:
+            return self._json(400, {"error": str(e)})
+
     def _post(self):
         path_only = self.path.split("?", 1)[0]
         if path_only in ("/webhooks/trunk", "/webhooks/github"):
@@ -2210,12 +2453,13 @@ class H(BaseHTTPRequestHandler):
                 return self._json(*pr_recovery.webhook(raw, self.headers))
             code, resp = trunk_webhooks.handle_http(raw, self.headers)
             return self._json(code, resp)
-        public_route = plugin_routes.ROUTER.match("POST", path_only, stage="public")
-        if public_route is not None:               # /api/plugins/webhook/<id>: the plugin checks its own signature
-            return self._mounted_route(public_route, path_only, self.path.split("?", 1)[1] if "?" in self.path else "", None)
+        if path_only.startswith("/api/plugins/webhook/"):
+            return self._plugin_webhook(path_only)
         # Who may ask is settled BEFORE the body is read: Host, Origin, then the session (callers without it may only
         # use AGENT_PATHS, with a smaller body). A refused request's body is never read; the connection closes.
         remote = not mobile_auth.is_loopback(getattr(self, "client_address", None))
+        if AGENT_HEADER in self.headers:
+            return self._refuse(403, "read only")
         if remote or mobile_auth.presented(self.headers):
             if self.headers.get(relay.HEADER):
                 return self._refuse(403, "send a single credential")
@@ -2275,6 +2519,17 @@ class H(BaseHTTPRequestHandler):
             return self._json(400, {"error": "bad request"})
         if not isinstance(body, dict):
             return self._json(400, {"error": "bad request"})
+        if path_only.startswith("/api/federation/"):
+            if remote or not self._authed or not self._browser():
+                return self._json(403, {"error": "only the board page may dispatch"})
+            if path_only == "/api/federation/role":
+                role = body.get("role")
+                if role not in ("master", "peer", "node"):
+                    return self._json(400, {"error": "expected master, peer or node"})
+                mode = "node" if role == "peer" else role
+                why = runsettings.save("federation.mode", mode)
+                return self._json(400 if why else 200, {"error": why} if why else {"role": mode})
+            return self._federation_command(path_only, body)
         try:
             body = thread_ids.links(body, _aliases())
             thread_id = _str_field(body, "thread")
@@ -2433,13 +2688,108 @@ class H(BaseHTTPRequestHandler):
             except Exception as e:
                 return self._json(500, {"error": f"storage cleanup failed: {type(e).__name__}"})
             return self._json(200, report)
-        mounted = plugin_routes.match_lazy("POST", path_only)
-        if mounted is not None:                     # /api/plugins/toggle|reload|install|action, /api/plugin/<id>/*
-            return self._mounted_route(mounted, path_only, self.path.partition("?")[2], body)
+        if path_only == "/api/routes" or _ROUTE_RE.match(path_only):
+            return self._scheduled_routes_write(path_only, body)
+        if getattr(self, "command", "POST") == "PATCH":
+            return self._json(405, {"error": "PATCH is only for /api/routes/<key>"})
+        if self.path == "/api/plugins/routes":
+            return self._routes(body)
+        if self.path == "/api/plugins/configure":
+            from . import plugins
+            if not self._authed:
+                return self._json(403, {"error": "only the board page may do this"})
+            pid = body.get("id")
+            if not isinstance(pid, str):
+                return self._json(400, {"error": "Expected a plugin id"})
+            try:
+                values = plugins.REGISTRY.configure(pid, body.get("changes"))
+            except KeyError:
+                return self._json(404, {"error": "Unknown plugin"})
+            except (TypeError, ValueError, OverflowError):
+                return self._json(400, {"error": "Check the plugin settings"})
+            except RuntimeError:
+                return self._json(409, {"error": "Could not save plugin settings"})
+            return self._json(200, {"ok": True, "values": values})
+        if self.path == "/api/plugins/toggle":
+            from . import plugins
+            pid = body.get("id")
+            enabled = body.get("enabled")
+            if not isinstance(pid, str) or not pid.strip():
+                return self._json(400, {"error": "id must be a non-empty plugin id"})
+            if not isinstance(enabled, bool):
+                return self._json(400, {"error": "enabled must be a boolean"})
+            try:
+                info = plugins.set_enabled(pid.strip(), enabled)
+            except KeyError:
+                return self._json(404, {"error": f"unknown plugin: {pid.strip()}"})
+            except ValueError as e:
+                return self._json(400, {"error": str(e)})
+            except RuntimeError as e:
+                return self._json(409, {"error": str(e)})
+            except Exception as e:
+                return self._json(500, {"error": f"plugin toggle failed: {type(e).__name__}"})
+            return self._json(200, {"ok": True, "plugin": info})
+        if self.path == "/api/plugins/reload":
+            from . import plugins
+            if not self._authed:
+                return self._json(403, {"error": "only the board page may do this"})
+            try:
+                return self._json(200, {"ok": True, **plugins.reload()})
+            except Exception as e:
+                return self._json(500, {"error": f"plugin reload failed: {type(e).__name__}"})
+        if self.path == "/api/plugins/install":
+            from . import plugins
+            if not self._authed:
+                return self._json(403, {"error": "only the board page may do this"})
+            source = body.get("source") if body.get("source") is not None else body.get("path")
+            force = body.get("force", False)
+            if not isinstance(source, str) or not source.strip() or "\0" in source:
+                return self._json(400, {"error": "source must be a non-empty local directory or .zip path"})
+            if not isinstance(force, bool):
+                return self._json(400, {"error": "force must be a boolean"})
+            try:
+                res = plugins.install_plugin(source.strip(), force=force)
+            except FileExistsError as e:
+                return self._json(409, {"error": str(e)})
+            except (FileNotFoundError, ValueError) as e:
+                return self._json(400, {"error": str(e)})
+            except RuntimeError as e:
+                return self._json(409, {"error": str(e)})
+            except Exception as e:
+                return self._json(500, {"error": f"plugin install failed: {type(e).__name__}"})
+            return self._json(200, {
+                "ok": True,
+                "id": res["id"],
+                "manifest": res["manifest"],
+                "plugin": res["plugin"],
+                "card": res["plugin"].get("card"),
+            })
         if self.path == "/api/session-attach/steer":
             if not self._authed:
                 return self._json(403, {"error": "only the board page may do this"})
             return self._session_attach_steer(body)
+        if self.path == "/api/plugins/action":
+            from . import plugins
+            pid = body.get("id")
+            action = body.get("action")
+            params = body.get("params")
+            if not isinstance(pid, str) or not pid.strip():
+                return self._json(400, {"error": "id must be a non-empty plugin id"})
+            if not isinstance(action, str) or not action.strip():
+                return self._json(400, {"error": "action must be a non-empty string"})
+            if params is not None and not isinstance(params, dict):
+                return self._json(400, {"error": "params must be a JSON object"})
+            try:
+                result = plugins.run_action(pid.strip(), action.strip(), params or {})
+            except KeyError:
+                return self._json(404, {"error": f"unknown plugin: {pid.strip()}"})
+            except ValueError as e:
+                return self._json(400, {"error": str(e)})
+            except RuntimeError as e:
+                return self._json(409, {"error": str(e)})
+            except Exception as e:
+                return self._json(500, {"error": f"plugin action failed: {type(e).__name__}"})
+            return self._json(200, {"ok": True, "pluginId": pid.strip(), "action": action.strip(), "result": result})
         if self.path in ("/api/morning-report/generate", "/api/morning-report/action"):
             return self._morning_report(body)
         if self.path == "/api/decision-preset":
@@ -2581,7 +2931,7 @@ class H(BaseHTTPRequestHandler):
                                                  "ask the user, or the orchestrator, to switch it"})
             tid = str(body.get("thread") or "")
             if not body.get("engine"):
-                return self._json(400, {"error": "engine is needed: " + ", ".join(agents.work_engines())})
+                return self._json(400, {"error": "engine is needed: claude, codex, pi or antigravity"})
             engine, model, why = agents.pick_engine(body.get("engine"), body.get("model"))
             if why:
                 return self._json(400, {"error": why})
@@ -3346,6 +3696,12 @@ class H(BaseHTTPRequestHandler):
             # the board fills in the rest
             if body.get("cloud") and not self._may_orchestrate("create a cloud thread at"):
                 return (403, {"error": "only the orchestrator and the user create cloud threads"})
+            if body.get("provision") is not None:
+                # the page's "new board" form: a checked BoardSpec becomes the setup thread's first message
+                try:
+                    body = {**body, "first_message": provisioner.setup_message(provisioner.parse_spec(body["provision"]))}
+                except provisioner.ProvisionError as e:
+                    return (400, {"error": str(e)})
             if not self._authed:
                 why = brief.check(body)
                 if why:
@@ -3401,7 +3757,7 @@ class H(BaseHTTPRequestHandler):
                 pick = str(body.get("cloud_model") or "") or None
                 if not (isinstance(extra, list) and all(isinstance(x, str) and cloud.github_url(x) for x in extra)):
                     return (400, {"error": "repos is a list of GitHub repositories"})
-                if engine not in engines.names(cloud=True):
+                if engine not in (CLAUDE, CODEX, ANTIGRAVITY):
                     return (400, {"error": cloud.needs_this_pc(cwd, engine, repo_url)})
                 if not (cwd or repo_url or extra):
                     return (400, {"error": "a cloud thread needs a GitHub repository: give repo (or repos), or cloud false "
@@ -3409,7 +3765,7 @@ class H(BaseHTTPRequestHandler):
                 if repo_url:
                     extra = [repo_url, *[x for x in extra if cloud.github_url(x) != repo_url]]
                 if pick and ((engine == CLAUDE and not cloud.spelled(pick)) or
-                             (engine != CLAUDE and not re.fullmatch(r"[A-Za-z0-9._:/-]{1,120}", pick))):
+                             (engine in (CODEX, ANTIGRAVITY) and not re.fullmatch(r"[A-Za-z0-9._:/-]{1,120}", pick))):
                     return (400, {"error": "cloud_model must name a model of the selected engine"})
                 cenv, cskills = body.get("cloud_env"), body.get("skills")
                 # which cloud environment and skills a session gets is the user's or the orchestrator's choice, as
@@ -3509,6 +3865,12 @@ class H(BaseHTTPRequestHandler):
                     verify_dependencies()
                 if dependency_refusal:
                     return (409, self._dispatch_refused("BOARD", dependency_refusal, self._creator()))
+            # scope gate: a brief the decision model judges oversized or multi-deliverable is challenged once; the agent
+            # splits it or resubmits with confirm_bundled. Not the page's own form. Fails open; no lock held (network)
+            if not self._authed and body.get("confirm_bundled") is not True:
+                challenge = decision_models.scope_check(title, first)
+                if challenge:
+                    return (409, {"error": challenge["prompt"], **challenge})
             # the threads the orchestrator makes in one run are one batch: they share its message's id and words (the
             # plan), see each other in their prompts, and the orchestrator hears when all of them have finished
             batch = ""
@@ -4105,19 +4467,6 @@ class H(BaseHTTPRequestHandler):
             except ValueError as exc:
                 return self._json(400, {"error": str(exc)})
             return self._json(200, {"ok": True, "orchestrator": created})
-        if self.path in ("/api/dag/plan", "/api/dag/dispatch"):
-            # a task DAG from the orchestrator, Super or a supervisor (board/dag_dispatch.py): plan previews waves,
-            # models and boards; dispatch makes the threads, later waves waiting through start_when
-            from . import dag_dispatch
-            dry = self.path.endswith("/plan")
-            if not self._may_orchestrate("plan a task DAG at" if dry else "dispatch a task DAG at"):
-                return self._json(403, {"error": "only the orchestrator, a supervisor and the user dispatch DAGs"})
-            spec = body.get("dag") if isinstance(body.get("dag"), dict) else body
-            try:
-                out = dag_dispatch.dispatch_dag(spec, actor=self._creator(), dry_run=dry)
-            except dag_dispatch.DagError as exc:
-                return self._json(exc.status, {"error": str(exc), **exc.extra})
-            return self._json(200, out)
         if (retire_match := _ORCH_RETIRE_RE.match(self.path.split("?", 1)[0])) is not None:
             if not self._may_orchestrate("retire a scoped orchestrator at"):
                 return self._json(403, {"error": "only the orchestrator, a supervisor and the user retire scoped orchestrators"})
@@ -4132,6 +4481,14 @@ class H(BaseHTTPRequestHandler):
             return self._json(200, {"ok": True, "orchestrator": retired})
         if self.path == "/api/super/inbox":
             return self._super_inbox(body)
+        if self.path == "/api/super/full-screen":
+            if not self._page_or_supervisor():
+                return self._json(403, {"error": "board page required"})
+            enabled = body.get("enabled")
+            if not isinstance(enabled, bool):
+                return self._json(400, {"error": "enabled must be a boolean"})
+            super_agent.set_full_screen(enabled)
+            return self._json(200, {"fullScreen": enabled})
         if self.path == "/api/super/chat":
             if not self._page_or_supervisor():
                 return self._json(403, {"error": "only the board page or a signed supervisor writes to Super"})

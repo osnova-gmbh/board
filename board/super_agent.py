@@ -25,7 +25,7 @@ import time
 import uuid
 from typing import Any, Literal
 
-from . import config, holds, multi_orch, quota, result_cards, status, store, super_playbook, textrules
+from . import config, federation, fleet, holds, multi_orch, quota, result_cards, status, store, super_playbook, textrules
 
 MODES = ("shadow", "active")
 SuperMode = Literal["shadow", "active"]
@@ -148,18 +148,17 @@ def _safe_quota_rollup() -> dict[str, Any]:
 
 def _safe_fleet_rollup() -> dict[str, Any]:
     """Registry machines merged with the live federated nodes (by name), so Super sees every board of a fleet."""
-    from .plugins.builtin import fleet_plugin      # the fleet subsystem loads only when Super asks for it
     machines: dict[str, str] = {}
     try:
         db_path = config.STATE_FILE.with_name("board.db")
         if db_path.exists():
-            for m in fleet_plugin.provisioning().Registry(db_path).all():
+            for m in fleet.Registry(db_path).all():
                 machines[str(m.get("name"))] = str(m.get("state") or "")
     except Exception as exc:
         print(f"super fleet registry: {type(exc).__name__}: {exc}", flush=True)
     out: dict[str, Any] = {}
     try:
-        view = fleet_plugin.federation().fleet_view()
+        view = federation.fleet_view()
         if view.get("role") in ("master", "hybrid"):
             for n in view.get("nodes") or []:
                 machines[str(n.get("board"))] = "healthy" if n.get("healthy") else "unhealthy"
@@ -1121,6 +1120,12 @@ def _fork_summary(rec: dict[str, Any]) -> dict[str, Any]:
             "turns": len(rec.get("chat") or [])}
 
 
+def set_full_screen(enabled: bool) -> None:
+    with store.lock:
+        _box_locked()["fullScreen"] = enabled
+    store.save_and_push()
+
+
 def get_chat(*, limit: int = 50, fork: str = "") -> dict[str, Any]:
     """The user's conversation with Super (or one fork of it): direct turns and the critical Tier 2 alerts only;
     orchestrator chatter is a count (noise_filtered), never a message."""
@@ -1133,6 +1138,7 @@ def get_chat(*, limit: int = 50, fork: str = "") -> dict[str, Any]:
         alerts = [copy.deepcopy(i) for i in reversed(box["feed"]) if isinstance(i, dict) and _is_critical_item(i)][:5]
         out: dict[str, Any] = {
             "mode": str(box["mode"]),
+            "fullScreen": box.get("fullScreen", False) is True,
             "fork": fork,
             "messages": messages[-bound:],
             "critical_alerts": alerts,

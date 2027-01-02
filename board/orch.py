@@ -240,18 +240,6 @@ def events_loop() -> None:
 _orch_sync: dict[str, Any] = {"gen": 0}   # newest ORCH re-ask; older ones that finish late are dropped
 WATCHES: list[Any] = []                    # called every round of events_loop
 _watch_lock = threading.Lock()
-
-
-def add_watch(watch: Any) -> bool:
-    """Register a watch once: a second registration of the same callable (a restart of the startup in one process,
-    an import that registered it already) would run its sweep twice a round. True when it was added."""
-    with _watch_lock:
-        if watch in WATCHES:
-            return False
-        WATCHES.append(watch)
-        return True
-
-
 _watch_stats: dict[str, dict[str, Any]] = {}
 
 
@@ -813,4 +801,4 @@ def supervisor_handover_watch() -> dict[str, Any] | None:
     return result
 
 
-add_watch(supervisor_handover_watch)
+WATCHES.append(supervisor_handover_watch)

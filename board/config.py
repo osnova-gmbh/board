@@ -217,7 +217,8 @@ if os.environ.get("BOARD_DOTENV") != "0":
 
 _EXPLICIT_DATA = (os.environ.get("BOARD_DATA") or "").strip()
 DATA = pathlib.Path(_EXPLICIT_DATA) if _EXPLICIT_DATA else _default_data_dir()   # tests point this at a throwaway folder
-_USER_CONFIG_BASE = DATA if IS_PACKAGED_INSTALL else _FOLDER
+# BOARD_DATA_DIR (a container's volume): settings and authority live beside the data, not in the read-only code folder
+_USER_CONFIG_BASE = DATA if IS_PACKAGED_INSTALL or (os.environ.get("BOARD_DATA_DIR") or "").strip() else _FOLDER
 SETTINGS_FILE = pathlib.Path(os.environ.get("BOARD_SETTINGS") or _USER_CONFIG_BASE / "board-settings.json")
 # The user's own files stay out of the repository: the repository ships *.example versions, copied on first start.
 AUTHORITY_FILE = pathlib.Path(os.environ.get("BOARD_AUTHORITY") or _USER_CONFIG_BASE / "authority.md")
@@ -514,6 +515,9 @@ if not _is_readonly_cli():
         d.mkdir(parents=True, exist_ok=True)
 STATE_FILE = DATA / "state.json"
 PORT = int(os.environ.get("BOARD_PORT", "7820"))
+# Interface the page listens on: loopback unless a container (BOARD_BIND_HOST=0.0.0.0) is published on purpose.
+# Non-loopback peers still need the mobile credentials (board/mobile_auth.py), so widening this adds no open door.
+BIND_HOST = (os.environ.get("BOARD_BIND_HOST") or "127.0.0.1").strip()
 
 
 def is_unc(path: object) -> bool:

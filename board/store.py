@@ -20,7 +20,7 @@ import uuid
 from itertools import compress, islice
 from typing import Any
 from . import config, orders, payload as page_payload, peers, quiet, senders
-from .engines import CODEX, engine_of
+from .engines.caps import ANTIGRAVITY, CLAUDE, CODEX, FIXTURE, PI
 from .db import (BoardStore, FinishedMessageConflict, MESSAGE_VIEW_FIELDS, SnapshotRows, SqliteBoardStore,
                  canonical, message_content, message_finished, verify_parity)
 
@@ -339,7 +339,7 @@ for _t in state["threads"].values():      # "paused" no longer exists: idle and 
         _t["status"] = "need"
     # steering left from a run of another engine (a Codex thread that moved to Claude, 4 Dec): off. A runner of the
     # thread's own engine stays: it may still be running, and messages sent to it steer it (board/steer.py)
-    _eng = engine_of(_t)
+    _eng = _t.get("engine") if _t.get("engine") in (CODEX, PI, ANTIGRAVITY, FIXTURE) else CLAUDE
     if _t.get("runnerEngine", CODEX) != _eng:
         _t["runner"] = False
         _t.pop("steerDir", None)

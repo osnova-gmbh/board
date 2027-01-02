@@ -23,9 +23,29 @@ import pathlib
 from collections.abc import Callable
 from typing import Any
 
-from . import config, fsguard
+from . import config
 from .memjobs import Ctx, act, leave, norm, result
 
+
+class _CleanupProxy:
+    """Lazy facade over board.cleanup so read-only dry-runs never import board.store or board.peers."""
+
+    @staticmethod
+    def _is_link(p: pathlib.Path) -> bool:
+        try:
+            return p.is_symlink() or bool(getattr(p, "is_junction", lambda: False)()) or (
+                os.name == "nt" and bool(getattr(os.lstat(p), "st_file_attributes", 0) & 0x400)
+            )
+        except (OSError, AttributeError):
+            return True
+
+    @staticmethod
+    def rmtree(p: pathlib.Path) -> None:
+        from . import cleanup as _cleanup
+        _cleanup.rmtree(p)
+
+
+cleanup = _CleanupProxy()
 
 DAY_S = 86400
 WORKTREE_DAYS = 3.0
@@ -52,7 +72,7 @@ def _real(p: pathlib.Path) -> pathlib.Path | None:
 def _child_of(path: pathlib.Path, root: pathlib.Path) -> bool:
     """A direct child of root that is no link or junction and that still resolves to root/<its name>. Fails closed."""
     try:
-        if fsguard.is_link(path) or fsguard.is_link(root):
+        if cleanup._is_link(path) or cleanup._is_link(root):
             return False
         real, real_root = _real(path), _real(root)
         if real is None or real_root is None:
@@ -86,7 +106,7 @@ def _walk(folder: pathlib.Path) -> tuple[float, int, int, list[pathlib.Path]] | 
                     if e.is_symlink():
                         continue
                     if e.is_dir(follow_symlinks=False):
-                        if fsguard.is_link(pathlib.Path(e.path)):      # a junction / reparse point
+                        if cleanup._is_link(pathlib.Path(e.path)):      # a junction / reparse point
                             continue
                         stack.append((pathlib.Path(e.path), depth + 1))
                     else:
@@ -106,7 +126,7 @@ def _remove(path: pathlib.Path, root: pathlib.Path) -> tuple[bool, int, str]:
     if not _child_of(path, root):
         return False, 0, "a link or outside the board's folder"
     if path.is_dir():
-        fsguard.rmtree(path)
+        cleanup.rmtree(path)
     else:
         path.unlink()
     return (not path.exists()), 0, ""
@@ -195,7 +215,7 @@ def _activity(path: pathlib.Path) -> float:
 def old_work_copies(ctx: Ctx, dry: bool) -> dict[str, Any]:
     res = result("old-work-copies", dry)
     root = ctx.here / ".worktrees"
-    if not root.is_dir() or fsguard.is_link(root):
+    if not root.is_dir() or cleanup._is_link(root):
         res["notes"].append("no .worktrees folder in the board's folder")
         return res
     if ctx.threads is None:
@@ -257,7 +277,7 @@ def _worktree_remove(ctx: Ctx, path: pathlib.Path, size: int, root: pathlib.Path
 def old_scratch(ctx: Ctx, dry: bool) -> dict[str, Any]:
     res = result("old-scratch", dry)
     root = ctx.here / ".scratch"
-    if not root.is_dir() or fsguard.is_link(root):
+    if not root.is_dir() or cleanup._is_link(root):
         res["notes"].append("no .scratch folder in the board's folder")
         return res
     if ctx.threads is None:
@@ -310,7 +330,7 @@ def _remover(path: pathlib.Path, root: pathlib.Path, size: int) -> Callable[[], 
 def _backups(data: pathlib.Path) -> list[pathlib.Path]:
     got: list[pathlib.Path] = []
     folder = data / "backups"
-    if folder.is_dir() and not fsguard.is_link(folder):
+    if folder.is_dir() and not cleanup._is_link(folder):
         got.extend(folder.iterdir())
     try:
         got.extend(p for p in data.iterdir() if any(fnmatch.fnmatch(p.name, pat) for pat in BACKUP_PATTERNS))
@@ -327,7 +347,7 @@ def old_backups(ctx: Ctx, dry: bool) -> dict[str, Any]:
     seen: list[tuple[float, str, pathlib.Path]] = []
     for p in _backups(ctx.data):
         try:
-            if fsguard.is_link(p):                            # a link is no backup: it never takes one of the kept places
+            if cleanup._is_link(p):                            # a link is no backup: it never takes one of the kept places
                 leave(res, {"do": "remove backup", "target": p.relative_to(ctx.data).as_posix()},
                       "a link or outside the board's folder")
                 continue

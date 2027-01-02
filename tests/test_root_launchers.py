@@ -20,7 +20,7 @@ from board import cloudhelper, runs
 from board.engines.caps import CAPS
 
 LAUNCHED = ("antigravity_cloud_runner", "cloud_helper", "cloud_runner", "codex_cloud_runner", "codex_runner",
-            "fatt_runner", "fixture_agent", "steer_runner")
+            "fixture_agent", "steer_runner")
 LINE = ('globals().update(__import__("runpy").run_path(str(__import__("pathlib").Path(__file__).resolve().parent / "board" / '
         '"runners" / "{name}.py"), run_name=__name__))  # moved to board/runners/; this path stays for runs started before the move\n')
 

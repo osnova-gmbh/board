@@ -38,7 +38,7 @@ class StatsPluginLazy(unittest.TestCase):
             from board import plugins
             plugins.ensure_builtins_registered()
             server.app.record_startup_release()
-            modules = ("board.plugins.builtin.stats_plugin", "board.stats", "board.statscache",
+            modules = ("board.plugins_builtin.stats_plugin", "board.stats", "board.statscache",
                        "board.periods", "board.scorecard")
             print(json.dumps([name for name in modules if name in sys.modules]))
         """, self.data))
@@ -54,7 +54,7 @@ class StatsPluginLazy(unittest.TestCase):
             p = reg.get("stats")
             ctx = plugins.PluginContext("stats")
             p.start(ctx); p.tick(ctx, 1.0); p.status(ctx); card = p.card(ctx)
-            heavy = [m for m in ("board.plugins.builtin.stats_plugin", "board.stats", "board.statscache", "board.scorecard", "board.usage") if m in sys.modules]
+            heavy = [m for m in ("board.plugins_builtin.stats_plugin", "board.stats", "board.statscache", "board.scorecard", "board.usage") if m in sys.modules]
             print(json.dumps({"ids": ids, "heavy": heavy, "headline": card["headline"], "tier": p.manifest.tier,
                               "slots": list(p.manifest.ui_slots)}))
         """, self.data))
@@ -101,15 +101,15 @@ class StatsPluginLazy(unittest.TestCase):
         self.assertTrue(got["bad"])
 
     def test_metrics_feedback_loop_not_wired(self) -> None:
-        src = (HERE / "board" / "plugins" / "builtin" / "stats_plugin.py").read_text(encoding="utf-8")
+        src = (HERE / "board" / "plugins_builtin" / "stats_plugin.py").read_text(encoding="utf-8")
         self.assertNotIn("metrics_feedback", src)
-        self.assertNotIn("metrics_feedback", (HERE / "board" / "plugins" / "host.py").read_text(encoding="utf-8"))
+        self.assertNotIn("metrics_feedback", (HERE / "board" / "plugins.py").read_text(encoding="utf-8"))
 
     def test_concurrent_reads_are_safe(self) -> None:
         got = run_py("""
             import sys, threading
             sys.path.insert(0, ".")
-            from board.plugins.builtin.stats_plugin import SERVICE
+            from board.plugins_builtin.stats_plugin import SERVICE
             errs = []
             def go():
                 try:

@@ -86,9 +86,9 @@ class MenuIsProtected(unittest.TestCase):
         self.assertTrue(web.needs_user("/api/redecide", {}))
         self.assertTrue(web.needs_user("/api/redecide", {"threads": ["T12"]}))
 
-    def test_page_has_the_menu(self):
+    def test_page_has_the_board_actions_in_settings(self):
         self.assertIn('data-menu="restart"', PAGE)
-        self.assertIn('data-menu="stop-all"', PAGE)
+        self.assertIn('id="settings-stop-all"', PAGE)
 
     def test_settings_and_path_tests_require_the_signed_in_page(self):
         self.assertTrue(web.needs_user("/api/run-settings", {}))

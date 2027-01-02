@@ -203,7 +203,7 @@ def failed_winverify(tid: str, t: dict[str, Any]) -> str:
 
 def idle_working(tid: str, t: dict[str, Any], now_s: float) -> bool:
     """The row says "working" and nothing is going in it, for IDLE_WORKING_MIN or longer. Under the lock."""
-    if (tid == "ORCH" or t.get("kind") in ("review", "probe") or tid in store.procs or t.get("run") == "running"
+    if (tid == "ORCH" or t.get("kind") in ("review", "probe", *ROUTE_KINDS) or tid in store.procs or t.get("run") == "running"
             or t.get("deciding") or t.get("needAfterSummary") or t.get("waitingProbe") or review_going(t, now_s)
             or winverify_going(t, now_s)
             or t.get("limit") or t.get("handoff") or t.get("waitFor") or holds.hold_of(t) or t.get("startWhen")
@@ -222,11 +222,16 @@ def user_only(t: dict[str, Any]) -> str:
     return ""
 
 
+ROUTE_KINDS = ("route", "process")   # a scheduled route's one thread ("process": its older name), board/routes.py
+
+
 def thread_items(tid: str, t: dict[str, Any], now_s: float, user: list[str] | None = None) -> list[tuple[str, str]] | None:
     """(kind, what is wrong) for one thread; [] when it needs no attention that ORCH can move; None when the round leaves
     it alone (closed, on hold, working, snoozed, a review or probe thread). kind is what the unchanged check compares (no
     minute counts in it). A thread that only the user can move (user_only) is not an item: its id goes to `user`.
     Under the lock."""
+    if t.get("kind") in ROUTE_KINDS:
+        return None            # a route's thread settles only by its own ack (board/routes.py): not ORCH's to move
     if t.get("status") == "working" and idle_working(tid, t, now_s):
         # "working" with nothing going in it: no run, no decision, no summary, probe or open review it waits for (13 Dec:
         # rows said "working" while nothing ran; a review thread that is gone would leave such a row unseen for good)
@@ -454,7 +459,7 @@ def _orphan_untouchable(tid: str, t: Any, now_s: float, busy: set[str]) -> bool:
     from . import runs
     if tid == "ORCH" or not isinstance(t, dict) or not t.get("handoff") or t.get("complete"):
         return True
-    if t.get("status") == "done" or t.get("kind") in ("review", "probe"):
+    if t.get("status") == "done" or t.get("kind") in ("review", "probe", *ROUTE_KINDS):
         return True
     if tid in busy or tid in runs._starting or _going(tid, t) or status.deciding(t):
         return True
