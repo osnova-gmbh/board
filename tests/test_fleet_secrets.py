@@ -229,3 +229,19 @@ def test_another_vault_source_drops_in_without_changing_push(rig, monkeypatch):
     assert result.ok
     assert GITHUB in (rig.machine / "home/board/.config/gh/hosts.yml").read_text()
     assert_no_value("\n".join(said))
+
+
+@pytest.mark.parametrize("diagnostic", ["read failed", "Please run 'az login'"])
+def test_vault_cli_failure_only_reports_local_guidance(diagnostic):
+    script = "import sys; print(sys.argv[1], file=sys.stderr); sys.exit(1)"
+    source = fs.KeyVaultSource("test-vault", az=[sys.executable, "-I", "-c", script, diagnostic + " synthetic-marker"])
+    with pytest.raises(fs.FleetSecretsError) as error:
+        source.get("item")
+    assert "synthetic-marker" not in str(error.value)
+    assert ("az login" if "az login" in diagnostic else "exit 1") in str(error.value)
+
+
+def test_vault_rejects_blank_cli_output():
+    source = fs.KeyVaultSource("test-vault", az=[sys.executable, "-I", "-c", "print('   ')"])
+    with pytest.raises(fs.FleetSecretsError, match="empty"):
+        source.get("item")

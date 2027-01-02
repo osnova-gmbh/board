@@ -233,9 +233,10 @@ def test_cogit_secrets_failure_is_redacted_not_retried_blindly(bao, monkeypatch)
     assert SECRET not in str(e.value) and bao.seen == []
 
 
-def test_reader_exception_is_redacted(bao):
+@pytest.mark.parametrize("error", [RuntimeError, fs.FleetSecretsError, fs.SecretNotFound])
+def test_reader_exception_is_redacted(bao, error):
     def reader(**kw):
-        raise RuntimeError(SECRET)
+        raise error(SECRET)
 
     with pytest.raises(fs.FleetSecretsError) as e:
         OpenBaoVaultSource("kv", addr=bao.addr, token=TOKEN, reader=reader).get("a/b")
