@@ -267,21 +267,24 @@ def _post_webhook(req: RouteRequest) -> RouteResult:
         raise RouteRefused(413, "too large")
     raw = req.read_raw(size) if (size and req.read_raw is not None) else b""
     pid = req.params.get("tail", "")
+    # The caller is unauthenticated: unknown, disabled and webhook-less plugins all answer the same 404 (no way to list
+    # what is installed), and no message from plugin code is sent back to it.
+    headers = {k: v for k, v in req.headers.items() if k.lower() not in _WEBHOOK_DROPPED_HEADERS}
     try:
-        res = _plugins().dispatch_webhook(pid, dict(req.headers.items()), raw)
-    except KeyError:
+        res = _plugins().dispatch_webhook(pid, headers, raw)
+    except (KeyError, RuntimeError):          # unknown, disabled or not running, NotImplementedError (no handler)
         return 404, {"error": "unknown plugin"}
-    except NotImplementedError as e:          # a RuntimeError subclass: caught first
-        return 400, {"error": str(e)}
-    except RuntimeError as e:
-        return 409, {"error": str(e)}
     except PermissionError:
         return 401, {"error": "webhook signature refused"}
-    except ValueError as e:
-        return 400, {"error": str(e)}
+    except ValueError:
+        return 400, {"error": "webhook refused"}
     except Exception as e:
         return 500, {"error": f"plugin webhook failed: {type(e).__name__}"}
     return 200, res
+
+
+# The board's own credentials never reach a plugin's webhook handler.
+_WEBHOOK_DROPPED_HEADERS = frozenset({"cookie", "authorization", "proxy-authorization"})
 
 
 def _get_routes(req: RouteRequest) -> RouteResult:

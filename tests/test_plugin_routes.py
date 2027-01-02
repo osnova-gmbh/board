@@ -101,8 +101,10 @@ class _HookPlugin(host.BasePlugin):
     manifest = host.PluginManifest(id="route-demo", name="Route Demo", version="1.0.0", description="route demo",
                                    webhook_auth="hmac-sha256")
     hits: ClassVar[list[str]] = []
+    header_names: ClassVar[list[set[str]]] = []
 
     def handle_webhook(self, ctx: host.PluginContext, headers: dict, body: bytes) -> dict:
+        self.header_names.append({k.lower() for k in headers})
         sig = {k.lower(): v for k, v in headers.items()}.get("x-signature", "")
         if not hmac.compare_digest(sig, hmac.new(SECRET, body, hashlib.sha256).hexdigest()):
             raise PermissionError("bad signature")
@@ -220,6 +222,25 @@ class LiveServerRoutes(unittest.TestCase):
         self.assertEqual(self.call("POST", "/api/plugins/webhook/ghost", raw=payload, cookie=False),
                          (404, {"error": "unknown plugin"}))
         self.assertEqual(_HookPlugin.hits, ['{"mail": 1}'])
+
+    def test_public_webhook_hides_which_plugins_exist_and_never_forwards_board_credentials(self) -> None:
+        payload = b'{"mail": 2}'
+        sig = hmac.new(SECRET, payload, hashlib.sha256).hexdigest()
+        self.call("POST", "/api/plugins/toggle", {"id": "route-demo", "enabled": False})
+        disabled = self.call("POST", "/api/plugins/webhook/route-demo", raw=payload, cookie=False,
+                             headers={"X-Signature": sig})
+        ghost = self.call("POST", "/api/plugins/webhook/ghost", raw=payload, cookie=False)
+        self.assertEqual(disabled, ghost)
+        self.assertEqual(disabled, (404, {"error": "unknown plugin"}))
+        self.call("POST", "/api/plugins/toggle", {"id": "route-demo", "enabled": True})
+        _HookPlugin.header_names.clear()
+        st, _ = self.call("POST", "/api/plugins/webhook/route-demo", raw=payload, cookie=True,
+                          headers={"X-Signature": sig, "Authorization": "Bearer board-secret"})
+        self.assertEqual(st, 200)
+        self.assertEqual(len(_HookPlugin.header_names), 1)
+        seen = _HookPlugin.header_names[0]
+        self.assertIn("x-signature", seen)
+        self.assertFalse(seen & {"cookie", "authorization"})
 
     def test_plugin_declared_routes_mount_lazily_and_follow_the_enable_state(self) -> None:
         self.assertFalse(plugins.REGISTRY.is_loaded("route-demo"))
