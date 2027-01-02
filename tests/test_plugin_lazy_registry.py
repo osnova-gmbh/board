@@ -49,9 +49,11 @@ class StartupImportsNothing(unittest.TestCase):
 
     def test_importing_the_board_app_imports_no_plugin_host_and_no_plugin(self) -> None:
         mods = _fresh_python(
-            "import json, sys, board.app; print(json.dumps(list(sys.modules)))", self.data)
+            "import json, sys, server; print(json.dumps(list(sys.modules)))", self.data)
         targets = {"board.plugins." + target.split(":")[0] for _, target in BUILTIN_SPECS.values()}
-        self.assertFalse(set(mods) & (targets | {"board.plugins.host", "board.plugins.registry", "board.plugins.cogit"}))
+        targets.update({"board.plugins.host", "board.plugins.registry", "board.plugins.cogit"})
+        self.assertEqual(sorted(set(mods) & targets), [])
+        self.assertEqual([m for m in mods if m.startswith("board.plugins.builtin.")], [])
 
     def test_viewing_storage_does_not_load_stats_or_reports(self) -> None:
         res = _fresh_python(
@@ -125,10 +127,12 @@ print(json.dumps(dict(enabled=enabled, before=before, cold=cold, identity=plugin
                                      env={**os.environ, "PYTHONPATH": str(HERE), "BOARD_DATA": str(self.data),
                                           "BOARD_DOTENV": "0"},
                                      capture_output=True, text=True, timeout=120)
+                out.check_returncode()
                 for line in out.stderr.splitlines():
                     parts = [p.strip() for p in line.split("|")]
                     if len(parts) == 3 and parts[2] == name:
                         samples.append(int(parts[1]))
+            self.assertEqual(len(samples), 5, name)
             samples.sort()
             return samples[len(samples) // 2]
 
@@ -195,6 +199,7 @@ class LazyStandIn(unittest.TestCase):
         for t in threads:
             t.join()
         self.assertEqual(_Counting.calls, 1)
+        self.assertEqual(len(got), 32)
         self.assertEqual(len({id(p) for p in got}), 1)
         self.assertIn("counted", registry.load_stats())
 
@@ -209,37 +214,31 @@ class LazyStandIn(unittest.TestCase):
         lazy.stop(host.PluginContext("counted", data_root=self.data))    # never loaded: nothing to import
 
     def test_a_broken_target_fails_once_shows_on_the_card_and_can_be_reset(self) -> None:
-        lazy = LazyPlugin(self.manifest(), "board.plugins.builtin.does_not_exist:Nope")
+        attempts = 0
+
+        def factory() -> host.BasePlugin:
+            nonlocal attempts
+            attempts += 1
+            if attempts == 1:
+                raise SystemExit("private configuration")
+            return make_counted()
+
+        lazy = LazyPlugin(self.manifest(), factory)
         reg = host.PluginRegistry(data_root=self.data)
         reg.register(lazy)
-        with self.assertRaises(PluginLoadError):
+        with self.assertRaises(PluginLoadError) as first:
             lazy.load()
-        with mock.patch("importlib.import_module", side_effect=AssertionError("must not retry")):
-            with self.assertRaises(PluginLoadError):
-                lazy.load()
+        self.assertNotIn("private configuration", str(first.exception))
         item = reg.describe_one("counted")
         self.assertEqual(item["status"]["ok"], False)
         self.assertIn("failed to load", item["status"]["error"])
         self.assertFalse(item["loaded"])
         self.assertIs(reg.get("counted"), lazy)        # still registered, still inspectable
+        self.assertNotIn("private configuration", json.dumps(item))
+        self.assertEqual(attempts, 1)
         lazy.reset()
-        with self.assertRaises(PluginLoadError):
-            lazy.load()
-
-    def test_a_target_that_calls_sys_exit_is_a_remembered_load_failure(self) -> None:
-        calls = 0
-
-        def quits() -> object:
-            nonlocal calls
-            calls += 1
-            raise SystemExit(2)
-
-        lazy = LazyPlugin(self.manifest(), quits)
-        for _ in range(2):
-            with self.assertRaises(PluginLoadError) as caught:
-                lazy.load()
-            self.assertIn("SystemExit", str(caught.exception))
-        self.assertEqual(calls, 1)                     # remembered, not retried on every use
+        self.assertIs(reg.get("counted"), lazy.load())
+        self.assertEqual(attempts, 2)
 
     def test_target_declaring_another_id_is_refused(self) -> None:
         lazy = LazyPlugin(self.manifest("other"), make_counted)

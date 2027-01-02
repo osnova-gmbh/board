@@ -108,7 +108,8 @@ class DropInPluginsAreLazy(unittest.TestCase):
             self.assertIn("broken", found["added"])            # validated from plugin.json, not imported yet
             broken = reg.describe_one("broken")
             self.assertFalse(broken["status"]["ok"])
-            self.assertIn("boom", broken["status"]["error"])
+            self.assertIn("RuntimeError", broken["status"]["error"])
+            self.assertNotIn("boom", json.dumps(broken))
         finally:
             reg.stop_all()
             config.SETTINGS_FILE, config.DATA = old
@@ -144,7 +145,7 @@ class DropInPluginsAreLazy(unittest.TestCase):
                 reg.set_enabled(pid, True, persist=True)
             for _ in range(2):                          # a SystemExit used to escape tick_due and end the loop
                 out = reg.tick_due(force=True)
-                self.assertIn("SystemExit: 7", out["errors"]["exits-on-import"])
+                self.assertTrue(out["errors"]["exits-on-import"].endswith("failed to load: SystemExit"), out)
                 self.assertIn("SystemExit: 8", out["errors"]["exits-on-start"])
                 self.assertIn("my-plugin", reg.list_ids())
             imports = (self.data / "plugins" / "exits-on-import" / "imports.txt").read_text()

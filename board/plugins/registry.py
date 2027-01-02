@@ -50,11 +50,11 @@ class LazyPlugin:
         if not isinstance(manifest, PluginManifest):
             raise TypeError("manifest must be a PluginManifest")
         self.manifest = manifest               # static: reading it never imports
-        self._target = target if isinstance(target, str) else getattr(target, "__qualname__", repr(target))
+        self._target = target if isinstance(target, str) else getattr(target, "__qualname__", type(target).__name__)
         self._factory: Callable[[], Any] = (lambda: resolve_target(target)) if isinstance(target, str) else target
         self._lock = threading.Lock()
         self._plugin: Any = None
-        self._error: BaseException | None = None
+        self._error: str | None = None
         self._describe = dict(describe) if describe is not None else None
 
     # -- static facts: never import -----------------------------------------------------------------------------------
@@ -94,20 +94,20 @@ class LazyPlugin:
             if self._plugin is not None:
                 return self._plugin
             if self._error is not None:
-                err = self._error
-                raise PluginLoadError(f"plugin {self.manifest.id} failed to load: {type(err).__name__}: {err}") from err
+                raise PluginLoadError(self._error)
             t0 = time.perf_counter()
             try:
                 obj = self._factory()
                 plugin = obj() if isinstance(obj, type) else obj
+                if plugin is None:
+                    raise TypeError("plugin factory returned None")
                 real = getattr(plugin, "manifest", None)
                 if isinstance(real, PluginManifest) and real.id != self.manifest.id:
                     raise ValueError(f"lazy target {self._target} declares id {real.id!r}, expected {self.manifest.id!r}")
-            except BaseException as exc:               # a broken plugin may even SystemExit while importing
-                if isinstance(exc, KeyboardInterrupt):
-                    raise
-                self._error = exc
-                raise PluginLoadError(f"plugin {self.manifest.id} failed to load: {type(exc).__name__}: {exc}") from exc
+            except (Exception, SystemExit) as exc:
+                # The card exposes this message. Keep neither plugin text nor traceback frames in the cache.
+                self._error = f"plugin {self.manifest.id} failed to load: {type(exc).__name__}"
+                raise PluginLoadError(self._error) from None
             if isinstance(real, PluginManifest):
                 self.manifest = real               # the loaded plugin's own (webhook_auth, tier, ui_slots ...)
             took = time.perf_counter() - t0
