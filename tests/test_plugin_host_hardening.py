@@ -108,7 +108,8 @@ class DropInPluginsAreLazy(unittest.TestCase):
             self.assertIn("broken", found["added"])            # validated from plugin.json, not imported yet
             broken = reg.describe_one("broken")
             self.assertFalse(broken["status"]["ok"])
-            self.assertIn("boom", broken["status"]["error"])
+            self.assertIn("RuntimeError", broken["status"]["error"])
+            self.assertNotIn("boom", json.dumps(broken))
         finally:
             reg.stop_all()
             config.SETTINGS_FILE, config.DATA = old
