@@ -255,6 +255,7 @@ class SecretRedactor:
         self._byte_variants: list[bytes] = []
         self._windows: set[str] = set()
         self._byte_windows: set[bytes] = set()
+        self._extra_bytes: set[bytes] = set()
         if secret is not None:
             self.add(secret)
 
@@ -279,7 +280,16 @@ class SecretRedactor:
                 candidates.append("".join(f"\\u{ord(ch):04x}" for ch in raw))
                 candidates.append("".join(f"\\u{ord(ch):04X}" for ch in raw))
             candidates.append(raw[::-1])
+            candidates.append(raw.upper())
+            candidates.append(raw.lower())
             candidates.extend(_base64_variants(raw_bytes))
+            # MIME base64 (a line break every 76 characters) of the secret alone
+            candidates.append(base64.encodebytes(raw_bytes).decode("ascii").rstrip("\n"))
+            candidates.append(base64.encodebytes(raw_bytes).decode("ascii").rstrip("\n").replace("\n", "\r\n"))
+            # an upstream that answers in UTF-16 (a Windows or .NET API echoing the header) spells it in two bytes a
+            # character: matched as bytes, in both byte orders
+            for enc in ("utf-16-le", "utf-16-be"):
+                self._extra_bytes.add(raw.encode(enc))
             try:
                 parsed = json.loads(raw)
             except ValueError:
@@ -292,7 +302,8 @@ class SecretRedactor:
                 atoms = [s for s in leaves if len(s) >= 16]
         merged = {x for x in (*self._variants, *candidates) if x}
         self._variants = sorted(merged, key=len, reverse=True)
-        self._byte_variants = [v.encode("utf-8") for v in self._variants]
+        self._byte_variants = sorted({*(v.encode("utf-8") for v in self._variants), *self._extra_bytes},
+                                     key=len, reverse=True)
         for atom in atoms:
             w = PARTIAL_SECRET_MIN_CHARS
             if len(atom) > w:
