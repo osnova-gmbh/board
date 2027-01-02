@@ -29,6 +29,7 @@ COPY --chown=root:root static ./static
 COPY --chown=root:root plugins ./plugins
 COPY --chown=root:root patches ./patches
 COPY --chown=root:root deploy/vps ./deploy/vps
+COPY --chown=root:root scripts/verify_federation_e2e.py ./scripts/
 # Checkouts can have a restrictive umask. Keep root ownership while allowing the runtime UID to read.
 RUN chmod -R a+rX /app
 ENV PATH=/opt/venv/bin:$PATH \

@@ -53,3 +53,9 @@ uv run python -I scripts/verify_federation_e2e.py inference
 
 Inject AGENT_BOX_API_KEY from the service secret store when required. Run inside the Board network namespace. The default probe URL assumes direct private HTTP on agent-box:8000. Override it for Serve. Configure the actual OpenAI-compatible client with the same base URL, key and model. The probe variables configure only the harness. A successful probe does not select an engine in Board or prove which GPU served the request.
 
+For a containerized VPS, export the three variables in your shell and use the bundled probe in the running Board container.
+
+```sh
+docker compose exec -T -e AGENT_BOX_URL -e AGENT_BOX_MODEL -e AGENT_BOX_API_KEY \
+  board python -I scripts/verify_federation_e2e.py inference
+```

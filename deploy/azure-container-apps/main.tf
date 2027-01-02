@@ -214,12 +214,12 @@ resource "azurerm_container_app" "board" {
           containerboot &
           pid=$!
           trap 'kill "$pid"' TERM INT
-          until tailscale serve --bg http://127.0.0.1:7820; do
+          until tailscale serve --yes --bg http://127.0.0.1:7820; do
             kill -0 "$pid" || exit 1
             sleep 2
           done
           if [ "$SERVE_FEDERATION" = true ]; then
-            tailscale serve --bg --https=8443 http://127.0.0.1:7822 || exit 1
+            tailscale serve --yes --bg --https=8443 http://127.0.0.1:7822 || exit 1
           fi
           wait "$pid"
         SH
