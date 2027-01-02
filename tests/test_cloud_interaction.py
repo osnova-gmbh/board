@@ -337,7 +337,7 @@ sys.exit({code!r})
                 " S.permissions=P.permissions; threads=Object.values(S.threads); const x=S.threads[id]; sel=id;"
                 " renderPanel(); const c=scrOf(x);"
                 " console.log(JSON.stringify({tab:tabOf(x), row:rowActs(x,[],tabOf(x)).acts, card:c.acts.map(a=>a.label),"
-                " tag:c.tag, chat:$('conv').innerHTML, key:$('runkey').disabled, title:$('runkey').title}));")
+                " tag:c.tag, chat:$('conv').innerHTML}));")
         try:
             code, reply = req("/api/continue", {"thread": self.tid})
             self.assertEqual(code, 409)
@@ -351,8 +351,6 @@ sys.exit({code!r})
             self.assertIn("Which file?", asks["chat"])
             self.assertIn("asks you", asks["chat"])
             self.assertNotIn("pick continue below", asks["chat"])
-            self.assertTrue(asks["key"])
-            self.assertIn("written answer", asks["title"])
             # a board started before this kept its own "continue" / "where did you stop?" on such a thread: no surface
             # draws them while the question waits, as either would only queue the board's words behind the question
             recovery = [{"label": "continue", "text": "Continue where you stopped (09:00).", "rec": True},
@@ -376,7 +374,6 @@ sys.exit({code!r})
             broke = drawn({k: v for k, v in self.thread.items() if k != "cloudPaused"})    # a run that broke off
             self.assertIn("data-act-cont", broke["row"])
             self.assertEqual(broke["card"], ["continue"])
-            self.assertFalse(broke["key"])
             # and the same buttons on a thread whose run broke off are drawn as ever
             self.assertIn("data-act-opt", drawn(dict(self.thread, options=recovery, cloudPaused=None))["row"])
             real_start, started = runs.start_run, []

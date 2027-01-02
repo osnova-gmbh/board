@@ -1120,6 +1120,12 @@ def _fork_summary(rec: dict[str, Any]) -> dict[str, Any]:
             "turns": len(rec.get("chat") or [])}
 
 
+def set_full_screen(enabled: bool) -> None:
+    with store.lock:
+        _box_locked()["fullScreen"] = enabled
+    store.save_and_push()
+
+
 def get_chat(*, limit: int = 50, fork: str = "") -> dict[str, Any]:
     """The user's conversation with Super (or one fork of it): direct turns and the critical Tier 2 alerts only;
     orchestrator chatter is a count (noise_filtered), never a message."""
@@ -1132,6 +1138,7 @@ def get_chat(*, limit: int = 50, fork: str = "") -> dict[str, Any]:
         alerts = [copy.deepcopy(i) for i in reversed(box["feed"]) if isinstance(i, dict) and _is_critical_item(i)][:5]
         out: dict[str, Any] = {
             "mode": str(box["mode"]),
+            "fullScreen": box.get("fullScreen", False) is True,
             "fork": fork,
             "messages": messages[-bound:],
             "critical_alerts": alerts,
