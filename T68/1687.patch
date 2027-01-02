@@ -74,10 +74,10 @@ index 7d8e09f1..d13f1c4c 100644
          except Exception:
              raw = {}
 diff --git a/board/app.py b/board/app.py
-index 2cead0e8..5334acfd 100644
+index 2cead0e8..7977caa6 100644
 --- a/board/app.py
 +++ b/board/app.py
-@@ -1,605 +1,4 @@
+@@ -1,605 +1,9 @@
 -"""Starting the board: the clean-ups at start, the background loops, re-attaching running agents, then serving."""
 -import signal
 -import os
@@ -95,15 +95,18 @@ index 2cead0e8..5334acfd 100644
 -from . import retries
 -from . import agents, ciwatch, cleanup, cloudturns, fsguard, holds, intake, config, continuity, grants, limits, pagefiles, payload, permissions, plugins, quiet, relay, runs, selfupdate, startwhen, status, steps, store, summaries, textrules, threads, trunk_webhooks, waits, web
 +"""Moved to board/core/app.py; this name stays the same module (board/core/__init__.py alias)."""
++from typing import TYPE_CHECKING
+ 
 +from .core import alias
  
--
 -class Server(ThreadingHTTPServer):
 -    """The board's HTTP server. On Windows SO_REUSEADDR lets a second program bind a port a board already listens on and
 -    take its connections, so there the port is taken exclusively: a second board on the same port fails to start."""
 -    daemon_threads = True
 -    allow_reuse_address = sys.platform != "win32"
--
++if TYPE_CHECKING:
++    from .core.app import *  # noqa: F403
+ 
 -    def server_bind(self) -> None:
 -        if sys.platform == "win32":
 -            self.socket.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
@@ -755,10 +758,10 @@ index 1b3ceda9..7d951e16 100644
  TTL = 3600
  MARK = "<!-- board-repair-v1 "
 diff --git a/board/cli.py b/board/cli.py
-index 498564ce..d551056a 100644
+index 498564ce..96805acd 100644
 --- a/board/cli.py
 +++ b/board/cli.py
-@@ -1,233 +1,7 @@
+@@ -1,233 +1,12 @@
 -"""Console entry point for the packaged ``board`` CLI (``uv tool install board``)."""
 -from __future__ import annotations
 -
@@ -769,8 +772,9 @@ index 498564ce..d551056a 100644
 -import pathlib
 -import sys
 -from collections.abc import Sequence
--from typing import TYPE_CHECKING
--
++"""Moved to board/core/cli.py; this name stays the same module (board/core/__init__.py alias). ``python -m board.cli`` still works."""
+ from typing import TYPE_CHECKING
+ 
 -if TYPE_CHECKING:
 -    from . import plugins as _plugins_mod
 -
@@ -988,9 +992,10 @@ index 498564ce..d551056a 100644
 -
 -    app.main()
 -    return 0
--
-+"""Moved to board/core/cli.py; this name stays the same module (board/core/__init__.py alias). ``python -m board.cli`` still works."""
 +from .core import alias
+ 
++if TYPE_CHECKING:
++    from .core.cli import *  # noqa: F403
  
  if __name__ == "__main__":
 -    raise SystemExit(main())
@@ -1081,10 +1086,10 @@ index 66b8b721..9960bde9 100644
  MODES = ("off", "boundary", "pre_idle", "both")
  DEFAULT_MODE = "off"
 diff --git a/board/config.py b/board/config.py
-index bdfc95a0..d45bc5b2 100644
+index bdfc95a0..c244ec5e 100644
 --- a/board/config.py
 +++ b/board/config.py
-@@ -1,680 +1,4 @@
+@@ -1,680 +1,9 @@
 -"""Paths, the port and the tunable limits. Other modules read them as config.NAME, so a test patches one place."""
 -import importlib.resources as _ilr
 -import importlib.util as _ilu
@@ -1103,19 +1108,22 @@ index bdfc95a0..d45bc5b2 100644
 -from collections.abc import Mapping
 -from typing import Any
 +"""Moved to board/core/config.py; this name stays the same module (board/core/__init__.py alias)."""
-+from .core import alias
++from typing import TYPE_CHECKING
  
 -from . import hostmem
 -from .engines import git as _engine_git
 -from .engines.caps import ANTIGRAVITY as _ANTIGRAVITY, CLAUDE as _CLAUDE, CODEX as _CODEX, PI as _PI
--
++from .core import alias
+ 
 -# Windows: a process without a console (the board after a menu restart, agents) gives every console program it starts
 -# a window of its own, which flashes up and closes (4 Dec: dozens of them). CREATE_NO_WINDOW gives the process a hidden
 -# console that its own children share, and every program the board starts gets it unless the call chose flags itself.
 -NO_WINDOW = 0x08000000
 -if os.name == "nt" and not getattr(subprocess.Popen, "_board_no_window", False):
 -    _popen_init = subprocess.Popen.__init__
--
++if TYPE_CHECKING:
++    from .core.config import *  # noqa: F403
+ 
 -    def _quiet_init(self, *args, **kw):
 -        if len(args) < 13 and not kw.get("creationflags"):   # creationflags is Popen's 13th positional argument
 -            kw["creationflags"] = NO_WINDOW
@@ -1838,10 +1846,10 @@ index 00000000..3d0c1e1d
 +    return mod
 diff --git a/board/core/app.py b/board/core/app.py
 new file mode 100644
-index 00000000..14e8990d
+index 00000000..63b021d1
 --- /dev/null
 +++ b/board/core/app.py
-@@ -0,0 +1,605 @@
+@@ -0,0 +1,606 @@
 +"""Starting the board: the clean-ups at start, the background loops, re-attaching running agents, then serving."""
 +import signal
 +import os
@@ -1857,7 +1865,8 @@ index 00000000..14e8990d
 +from collections.abc import Callable
 +from typing import IO, Any
 +from .. import retries
-+from .. import agents, ciwatch, cleanup, cloudturns, fsguard, holds, intake, config, continuity, grants, limits, pagefiles, payload, permissions, plugins, quiet, relay, runs, selfupdate, startwhen, status, steps, store, summaries, textrules, threads, trunk_webhooks, waits, web
++from .. import agents, ciwatch, cleanup, cloudturns, fsguard, holds, intake, continuity, grants, limits, pagefiles, permissions, plugins, relay, runs, selfupdate, startwhen, status, steps, store, summaries, textrules, threads, trunk_webhooks, waits
++from . import config, payload, quiet, web
 +
 +
 +class Server(ThreadingHTTPServer):
@@ -2449,10 +2458,10 @@ index 00000000..14e8990d
 +        threading.Thread(target=webbrowser.open, args=(url,), daemon=True).start()
 diff --git a/board/core/cli.py b/board/core/cli.py
 new file mode 100644
-index 00000000..c75880e9
+index 00000000..43a15357
 --- /dev/null
 +++ b/board/core/cli.py
-@@ -0,0 +1,233 @@
+@@ -0,0 +1,234 @@
 +"""Console entry point for the packaged ``board`` CLI (``uv tool install board``)."""
 +from __future__ import annotations
 +
@@ -2544,7 +2553,8 @@ index 00000000..c75880e9
 +
 +
 +def _plugin_registry_for_cli(data_dir: pathlib.Path | None) -> tuple[_plugins_mod.PluginRegistry, pathlib.Path]:
-+    from .. import config, plugins
++    from .. import plugins
++    from . import config
 +
 +    base = config.DATA if data_dir is None else data_dir
 +    reg = plugins.PluginRegistry(data_root=base)
@@ -2638,7 +2648,7 @@ index 00000000..c75880e9
 +
 +def check_assets() -> list[str]:
 +    """Verify all required bundled assets are readable and non-empty. Returns missing/unreadable asset names."""
-+    from .. import config
++    from . import config
 +
 +    missing: list[str] = []
 +    for rel in REQUIRED_ASSETS:
@@ -2678,7 +2688,7 @@ index 00000000..c75880e9
 +            return 1
 +        print(f"board {package_version()}: all {len(REQUIRED_ASSETS)} bundled assets verified")
 +        return 0
-+    from .. import app
++    from . import app
 +
 +    app.main()
 +    return 0
@@ -4246,10 +4256,10 @@ index 00000000..8ac48e19
 +    app.main()
 diff --git a/board/core/web.py b/board/core/web.py
 new file mode 100644
-index 00000000..d475f160
+index 00000000..d746d592
 --- /dev/null
 +++ b/board/core/web.py
-@@ -0,0 +1,4323 @@
+@@ -0,0 +1,4325 @@
 +"""The HTTP side: the board page, the API routes (class H) and server-sent events. Only on 127.0.0.1."""
 +import copy
 +import logging
@@ -4272,12 +4282,14 @@ index 00000000..d475f160
 +from typing import Any
 +from collections.abc import Callable
 +from .. import actor, db, filelinks, resources, thread_ids
-+from .. import adopt, mobile_auth, pagefiles, quiet
++from .. import adopt, mobile_auth, pagefiles
++from . import quiet
 +from .. import capabilities, local_worktree, session_attach
 +from .. import cloudend
 +from .. import federation_guard
 +from .. import cycle, measurements, threadcontrol
-+from .. import agents, batches, brief, cleanup, cloud, config, conv_links, discard, events, followups, grants, holds, intake, openwork, orders, payload, peers, relay, result_cards, runsettings, permissions, policy, probes, runs, scratch, selfupdate, startwhen, status, steer, store, tags, tailnet, taint, textrules, threads, trunk_webhooks, usage, waits
++from .. import agents, batches, brief, cleanup, cloud, conv_links, discard, events, followups, grants, holds, intake, openwork, orders, peers, relay, result_cards, runsettings, permissions, policy, probes, runs, scratch, selfupdate, startwhen, status, steer, store, tags, tailnet, taint, textrules, threads, trunk_webhooks, usage, waits
++from . import config, payload
 +from .. import engines
 +from ..engines.caps import ANTIGRAVITY, CLAUDE, CODEX, PI
 +from ..plugins import routes as plugin_routes
@@ -5563,7 +5575,7 @@ index 00000000..d475f160
 +            lazy = (parse_qs(url.query).get("lazy") or [""])[0] == "1"
 +            from ..daemons.watchdog import split_daemons_enabled
 +            if split_daemons_enabled():               # BOARD_SPLIT_DAEMONS=1: board-watchdog's run rows, fresh
-+                from .. import app
++                from . import app
 +                app.sync_watchdog_runs()
 +            with store.lock:
 +                store.clear_expired_snoozes()
@@ -8954,13 +8966,13 @@ index 2e5200cb..57c475fc 100644
  REPO: pathlib.Path = config.HERE       # tests point this at a throwaway repository
  HEAD_TTL = 1.0                          # seconds a looked-up HEAD id is trusted; the page asks every 4 s
 diff --git a/board/payload.py b/board/payload.py
-index 7a21bd82..b66b492f 100644
+index 7a21bd82..2d6c65da 100644
 --- a/board/payload.py
 +++ b/board/payload.py
-@@ -1,699 +1,4 @@
+@@ -1,699 +1,9 @@
 -"""What the page receives: GET /api/state, and the live updates of GET /api/events. Not the whole state.
 +"""Moved to board/core/payload.py; this name stays the same module (board/core/__init__.py alias)."""
-+from .core import alias
++from typing import TYPE_CHECKING
  
 -state.json keeps every message of every thread (9.7 MB, 1636 messages on 11 Dec), and every change sent all of it to
 -every open page. The page shows per thread what its view shows without asking for more (the user, 11 Dec: "only the
@@ -8973,14 +8985,17 @@ index 7a21bd82..b66b492f 100644
 -Permissions: the waiting and deciding ones, and the "no answer" ones of the messages that are sent (each is said
 -under the message it was tried in); threads[id].autoAllowed counts the steps "always allow" let through.
 -A finished run's live text is left out (the page shows it only while the run goes and its summary is written).
--
++from .core import alias
+ 
 -Live updates send only what changed (Feed): the page gets the whole page state once when it connects
 -({"full": true, ...}), then per change {"threads": {"set": {id: thread}, "del": [ids]}, "messages": {"set": [...],
 -"order": [ids]}, "permissions": {...}, "alwaysAllowed": {...}, "batches": {...}}, each part only when something in it changed; "order"
 -comes when entries came, went or moved. The page applies every update in order (applyPush in static/board.js).
 -"""
 -from __future__ import annotations
--
++if TYPE_CHECKING:
++    from .core.payload import *  # noqa: F403
+ 
 -import json
 -import queue
 -import threading
@@ -9715,18 +9730,19 @@ index cdfb89e8..9532239a 100644
  LEDGER = config.DATA / "quality.jsonl"
  BETTER = {"mutationKillRate": 1, "realTestRatio": 1, "ciRedMinutes": -1, "revertHotfixRate24h": -1,
 diff --git a/board/quiet.py b/board/quiet.py
-index 670ea558..3debcbae 100644
+index 670ea558..ef9dbeec 100644
 --- a/board/quiet.py
 +++ b/board/quiet.py
-@@ -1,133 +1,4 @@
+@@ -1,133 +1,9 @@
 -"""Is the board itself quiet enough to restart? (docs/plans/restarts-never-hurt.md, part b)
 +"""Moved to board/core/quiet.py; this name stays the same module (board/core/__init__.py alias)."""
-+from .core import alias
++from typing import TYPE_CHECKING
  
 -A restart waits only for the board's own short work: a save being written, a decision being made, a permission
 -question being answered right now, a thread start in progress. It never waits for agent runs (they are separate
 -processes and are re-attached) and never for a card that waits for the user (T460).
--
++from .core import alias
+ 
 -Interface (stable: parts a, c, d and e call it):
 -  doing(kind, what)         context manager: marks short board work under way (kind: "save", "start", "answer", "decide")
 -  blockers(auto=False)      what is under way now, as short sentences; [] when quiet. auto=True (a self-update) also
@@ -9734,7 +9750,9 @@ index 670ea558..3debcbae 100644
 -  wait_quiet(limit, auto)   waits up to limit seconds for blockers() to be empty; returns what was still under way
 -  RESTARTING                set once this process has decided to restart: board routes answer 503 "restarting"
 -  STARTED                   set once the new process has re-attached its runs and serves
--
++if TYPE_CHECKING:
++    from .core.quiet import *  # noqa: F403
+ 
 -This module imports nothing of the board at load time (runs.py marks starts): store and runs are
 -looked up only when blockers() reads the state.
 -"""
@@ -9869,6 +9887,20 @@ index b5f28577..6c3d8bb2 100644
  from .engines import quota as reading
  from .shapes import Thread
  
+diff --git a/board/runsettings.py b/board/runsettings.py
+index eb862378..0c457de8 100644
+--- a/board/runsettings.py
++++ b/board/runsettings.py
+@@ -12,7 +12,8 @@ import re
+ import tempfile
+ from typing import Any
+ 
+-from . import agents, agy_vm_limit, compaction, config, diskjobs, engines, policy, pr_sweep, reset_schedule, runs, selfupdate, store, trunk_webhooks
++from . import agents, agy_vm_limit, compaction, diskjobs, engines, policy, pr_sweep, reset_schedule, runs, selfupdate, store, trunk_webhooks
++from .core import config
+ 
+ def _choices() -> list[str]:
+     return list(engines.names(work=True, ordered=True))
 diff --git a/board/scratch.py b/board/scratch.py
 index 047fc7e2..3ee2289b 100644
 --- a/board/scratch.py
@@ -9995,6 +10027,20 @@ index e2a2ff44..d2d4ec27 100644
  
  CATEGORIES: tuple[str, ...] = ("worktrees", "temp_dirs", "artifacts", "tool_caches", "agy_cli_history")
  CACHE_TOOLS: tuple[str, ...] = ("uv", "pnpm", "pytest", "ruff", "mypy")
+diff --git a/board/store.py b/board/store.py
+index b9875c39..9d03792a 100644
+--- a/board/store.py
++++ b/board/store.py
+@@ -19,7 +19,8 @@ import time
+ import uuid
+ from itertools import compress, islice
+ from typing import Any
+-from . import config, orders, payload as page_payload, peers, quiet, senders
++from . import orders, peers, senders
++from .core import config, payload as page_payload, quiet
+ from .engines import CODEX, engine_of
+ from .db import (BoardStore, FinishedMessageConflict, MESSAGE_VIEW_FIELDS, SnapshotRows, SqliteBoardStore,
+                  canonical, message_content, message_finished, verify_parity)
 diff --git a/board/stray_servers.py b/board/stray_servers.py
 index 4645e0b3..a8ec15e8 100644
 --- a/board/stray_servers.py
@@ -10064,10 +10110,10 @@ index f88d21c0..b34b9115 100644
  from .engines import usage as engine_usage
  from .engines.usage import (  # (re-exported: pure parsing & differencing moved to engines/usage.py)
 diff --git a/board/web.py b/board/web.py
-index 8b99844c..2db83373 100644
+index 8b99844c..ffed8980 100644
 --- a/board/web.py
 +++ b/board/web.py
-@@ -1,4323 +1,4 @@
+@@ -1,4323 +1,9 @@
 -"""The HTTP side: the board page, the API routes (class H) and server-sent events. Only on 127.0.0.1."""
 -import copy
 -import logging
@@ -10100,7 +10146,7 @@ index 8b99844c..2db83373 100644
 -from .engines.caps import ANTIGRAVITY, CLAUDE, CODEX, PI
 -from .plugins import routes as plugin_routes
 +"""Moved to board/core/web.py; this name stays the same module (board/core/__init__.py alias)."""
-+from .core import alias
++from typing import TYPE_CHECKING
  
 -SENDER_LIMIT = 64
 -GLOBAL_LIMIT = 512
@@ -10125,8 +10171,11 @@ index 8b99844c..2db83373 100644
 -SESSION_LIFETIME = max(1, int(os.environ.get("BOARD_SESSION_LIFETIME_S") or 7 * 86400))
 -_session_lock = threading.Lock()
 -_session_issued: dict[str, Any] = {}
--
--
++from .core import alias
+ 
++if TYPE_CHECKING:
++    from .core.web import *  # noqa: F403
+ 
 -def _session_file() -> pathlib.Path:
 -    return config.DATA / "runtime" / "cookie-lifetime.json"
 -

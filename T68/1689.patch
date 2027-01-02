@@ -1,13 +1,20 @@
 diff --git a/board/__init__.py b/board/__init__.py
-index a8b18a45..0abe3132 100644
+index a8b18a45..70dafdb2 100644
 --- a/board/__init__.py
 +++ b/board/__init__.py
-@@ -18,3 +18,29 @@ def __getattr__(name: str) -> ModuleType:
+@@ -9,6 +9,8 @@ inside functions, as module.name: so a test patches a name once, in the module t
+ """
+ 
+ from importlib import import_module
++import sys as _sys
++import types as _types
+ from types import ModuleType
+ 
+ 
+@@ -18,3 +20,27 @@ def __getattr__(name: str) -> ModuleType:
          module = {"decider": "engine", "settle": "resolution"}.get(name, name)
          return import_module(f".plugins.core.orchestration.{module}", __name__)
      raise AttributeError(name)
-+import sys as _sys
-+import types as _types
 +
 +
 +class _Board(_types.ModuleType):
