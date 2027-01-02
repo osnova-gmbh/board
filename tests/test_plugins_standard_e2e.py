@@ -22,6 +22,7 @@ import http.client
 import json
 import os
 import pathlib
+import secrets
 import shutil
 import socket
 import stat
@@ -596,6 +597,58 @@ class RealServerStandardPluginE2ETests(unittest.TestCase):
         self._stop_proc(proc)
         out = log_path.read_text(encoding="utf-8", errors="replace") if log_path.is_file() else ""
         raise AssertionError(f"server.py did not become healthy on port {port} ({last_err}):\n{out[-2000:]}")
+
+    def test_real_server_discovers_template_and_runs_scoped_storage_cleanup(self) -> None:
+        plugins.install_plugin(HERE / "plugins" / "template", data_dir=self.data_dir)
+        history = self.work / "history"
+        conversations = history / "conversations"
+        conversations.mkdir(parents=True)
+        old, fresh = conversations / "old.pb", conversations / "fresh.pb"
+        old.write_bytes(b"x" * 2048)
+        fresh.write_bytes(b"keep")
+        past = time.time() - 30 * 86400
+        os.utime(old, (past, past))
+        self.settings_file.write_text(json.dumps({
+            "plugins": {},
+            "storage": {"agy_cli_dir": str(history), "agy_cli_cleanup": True, "agy_cli_min_age_days": 14},
+        }), encoding="utf-8")
+
+        port, session = _free_port(), secrets.token_hex(24)
+        cookie = f"board_session_{port}={session}"
+        self._start_server(port, session)
+        status, overview = _http_json(port, "GET", "/api/plugins", cookie=cookie)
+        self.assertEqual(status, 200, overview)
+        entries = {p["id"]: p for p in overview["plugins"]}
+        for name, source in (("storage-manager", "builtin"), ("my-plugin", "directory")):
+            self.assertEqual(entries[name]["source"], source)
+            self.assertFalse(entries[name]["enabled"])
+            status, body = _http_json(port, "POST", "/api/plugins/toggle",
+                                      {"id": name, "enabled": True}, cookie=cookie)
+            self.assertEqual(status, 200, body)
+            self.assertTrue(body["plugin"]["running"])
+
+        def action(name: str, verb: str, params: dict[str, Any]) -> dict[str, Any]:
+            status, body = _http_json(port, "POST", "/api/plugins/action",
+                                      {"id": name, "action": verb, "params": params}, cookie=cookie)
+            self.assertEqual(status, 200, body)
+            return body["result"]
+
+        self.assertTrue(action("my-plugin", "ping", {})["pong"])
+        scope = {"categories": ["agy_cli_history"]}
+        preview = action("storage-manager", "cleanup", scope)
+        self.assertTrue(preview["dryRun"])
+        self.assertEqual(pathlib.Path(preview["discovered"]["agyCliRoot"]), history.resolve())
+        self.assertEqual(preview["summary"]["wouldFreeBytes"], 2048)
+        self.assertEqual(old.read_bytes(), b"x" * 2048)
+
+        result = action("storage-manager", "cleanup", {**scope, "dry_run": False})
+        self.assertFalse(result["dryRun"])
+        self.assertEqual(result["failed"], [])
+        self.assertEqual([pathlib.Path(item["path"]) for item in result["removed"]], [old.resolve()])
+        self.assertEqual(result["freedBytes"], 2048)
+        self.assertFalse(old.exists())
+        self.assertEqual(fresh.read_bytes(), b"keep")
+        self.assertEqual(action("storage-manager", "inventory", scope)["summary"]["eligibleCount"], 0)
 
     def test_real_server_standard_plugin_install_toggle_action_and_restart_persistence(self) -> None:
         # 1. Build a real 2nd standard-format plugin and install it via CLI `board plugin install` (ZERO .pth hacks!)

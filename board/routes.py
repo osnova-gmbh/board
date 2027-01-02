@@ -115,21 +115,22 @@ def _field(spec: str, lo: int, hi: int) -> frozenset[int]:
     out: set[int] = set()
     for part in spec.split(","):
         step = 1
-        if "/" in part:
+        stepped = "/" in part
+        if stepped:
             part, s = part.split("/", 1)
-            if not s.isdigit() or int(s) < 1:
+            if not s.isdecimal() or int(s) < 1:
                 raise RouteError(f"bad cron step: {s!r}")
             step = int(s)
         if part == "*":
             a, b = lo, hi
         elif "-" in part:
             x, y = part.split("-", 1)
-            if not (x.isdigit() and y.isdigit()):
+            if not (x.isdecimal() and y.isdecimal()):
                 raise RouteError(f"bad cron range: {part!r}")
             a, b = int(x), int(y)
-        elif part.isdigit():
+        elif part.isdecimal():
             a = b = int(part)
-            if step > 1:
+            if stepped:
                 b = hi
         else:
             raise RouteError(f"bad cron field: {part!r}")
@@ -144,16 +145,22 @@ def parse_cron(expr: str) -> tuple[frozenset[int], ...]:
     parts = str(expr or "").split()
     if len(parts) != 5:
         raise RouteError("a cron expression has five fields: minute hour day month weekday")
-    minute, hour, dom, month, dow = (_field(p, lo, hi) for p, (lo, hi) in
-                                     zip(parts, ((0, 59), (0, 23), (1, 31), (1, 12), (0, 7)), strict=True))
+    bounds = ((0, 59), (0, 23), (1, 31), (1, 12), (0, 7))
+    try:
+        minute, hour, dom, month, dow = (_field(p, lo, hi) for p, (lo, hi) in zip(parts, bounds, strict=True))
+    except RouteError:
+        raise
+    except ValueError as exc:
+        raise RouteError("cron number too long") from exc
     return minute, hour, dom, month, frozenset(d % 7 for d in dow)
 
 
 def _cron_next(expr: str, after: datetime.datetime) -> datetime.datetime:
     minute, hour, dom, month, dow = parse_cron(expr)
-    dom_any, dow_any = expr.split()[2] == "*", expr.split()[4] == "*"
+    dom_any, dow_any = expr.split()[2].startswith("*"), expr.split()[4].startswith("*")
     t = after.replace(second=0, microsecond=0) + datetime.timedelta(minutes=1)
-    limit = t + datetime.timedelta(days=366 * 5)
+    limit = t + datetime.timedelta(days=366 * 8)  # leap days can be eight years apart (e.g. 2100 is not a leap year)
+    after_s = after.timestamp()
     while t < limit:
         wd = (t.weekday() + 1) % 7           # cron: Sunday 0
         day_ok = (t.day in dom and wd in dow) if (dom_any or dow_any) else (t.day in dom or wd in dow)
@@ -166,6 +173,13 @@ def _cron_next(expr: str, after: datetime.datetime) -> datetime.datetime:
         if t.minute not in minute:
             t += datetime.timedelta(minutes=1)
             continue
+        if t.tzinfo is None:
+            # Naive arithmetic selects the first occurrence of a repeated minute. Reject
+            # elapsed slots in the second fold and nonexistent times normalized by timestamp().
+            slot = t.timestamp()
+            if slot <= after_s or datetime.datetime.fromtimestamp(slot) != t:
+                t += datetime.timedelta(minutes=1)
+                continue
         return t
     raise RouteError(f"the cron expression {expr!r} never fires")
 
@@ -181,7 +195,7 @@ def check_schedule(schedule: Any) -> dict[str, Any]:
     if bool(daily) == bool(cron):
         raise RouteError("a schedule has exactly one of daily or cron")
     if daily:
-        if not isinstance(daily, str) or not DAILY.match(daily):
+        if not isinstance(daily, str) or not DAILY.fullmatch(daily):
             raise RouteError("daily is a time HH:MM (24h)")
         return {"daily": daily, "tz": tz}
     if not isinstance(cron, str):
@@ -192,19 +206,12 @@ def check_schedule(schedule: Any) -> dict[str, Any]:
 
 
 def next_run(schedule: dict[str, Any], after_s: float) -> float:
-    """The first slot strictly after after_s (epoch seconds). Local time is reckoned on the wall clock of the slot's own
-    date (naive local datetimes: their timestamp() applies that date's offset), so 08:00 stays 08:00 across a daylight
-    saving change; UTC is aware UTC."""
-    if schedule.get("tz") == "local":
-        after = datetime.datetime.fromtimestamp(after_s)              # naive local wall clock
-    else:
-        after = datetime.datetime.fromtimestamp(after_s, datetime.UTC)
+    """First slot strictly after after_s. Skip missing local minutes and run repeated wall minutes only once."""
+    tz = None if schedule.get("tz") == "local" else datetime.UTC
+    after = datetime.datetime.fromtimestamp(after_s, tz)
     if schedule.get("daily"):
-        hh, mm = (int(x) for x in schedule["daily"].split(":"))
-        at = after.replace(hour=hh, minute=mm, second=0, microsecond=0)
-        if at <= after:
-            at = (at + datetime.timedelta(days=1)).replace(hour=hh, minute=mm)
-        return at.timestamp()
+        hh, mm = schedule["daily"].split(":")
+        return _cron_next(f"{mm} {hh} * * *", after).timestamp()
     return _cron_next(schedule["cron"], after).timestamp()
 
 
@@ -374,7 +381,7 @@ def check_deep_link(link: Any) -> str:
     link is taken as the stats plugin's own ("#app/stats/x" is "#plugin/stats/x"); any other app link is kept as it is."""
     if isinstance(link, str) and link.startswith(LEGACY_STATS_LINK):
         link = "#plugin/stats/" + link[len(LEGACY_STATS_LINK):]
-    if not isinstance(link, str) or not DEEP_LINK.match(link):
+    if not isinstance(link, str) or not DEEP_LINK.fullmatch(link):
         raise RouteError("deep_link is #plugin/<plugin>/<tab> or #app/<app>/<tab> (lowercase letters, digits and dashes)")
     return link
 

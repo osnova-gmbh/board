@@ -469,11 +469,22 @@ def _orphan_untouchable(tid: str, t: Any, now_s: float, busy: set[str]) -> bool:
         return True
     if any(t.get(k) for k in ("waitFor", "startWhen", "waitingProbe", "waitingWinVerify")):
         return True
+    if restart_owned(t):
+        return True
     tq = t.get("trunkQueue")
     if isinstance(tq, dict) and str(tq.get("state") or "").lower() in _MOVING_TRUNK:
         return True
     updated = store.ts(t.get("updated"))
     return bool(updated) and now_s - updated < orphan_stale_s()
+
+
+def restart_owned(t: dict[str, Any]) -> bool:
+    """The restart recovery still brings this thread back: its run was cut off by a board restart (cutOff: continued by
+    app.continue_cut_off, a cloud thread reattached to its saved session by its runner) or the cloud observer watches
+    its interrupted cloud turn. A handoff left beside it is not orphaned: after a reboot longer than HANDOFF_STALE_S
+    the scan would otherwise move it to "needs you" as a stale handoff, or start a new message that drops the
+    reattach. Under the lock."""
+    return bool(t.get("cutOff") or t.get("observingCloud") or t.get("cloudObservedPending"))
 
 
 def orphan_stale_s() -> float:
@@ -579,6 +590,8 @@ def reconcile_handoffs(now_s: float, available_cloud: frozenset[str] | None = No
             continue
         if m and m.get("state") in ("queued", "running", "steering", "steered", "pending", "intake"):
             continue
+        if restart_owned(t):
+            continue                                 # the restart recovery brings it back: no round missed it
         # Missing/deleted messages do not prove ORCH had an opportunity to handle it.
         misses = int(entry.get("misses", 0)) if isinstance(entry, dict) else 0
         if m and m.get("state") != "deleted":
