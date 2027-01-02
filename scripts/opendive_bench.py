@@ -10,6 +10,11 @@ from urllib.request import urlopen
 from playwright.sync_api import sync_playwright
 
 
+def desktop_point(x, y, geometry):
+    extra_width, extra_height, left, top = geometry
+    return x + left + extra_width // 2, y + top + extra_height
+
+
 def run(url):
     with sync_playwright() as pw:
         browser = pw.chromium.launch(
@@ -41,8 +46,7 @@ def run(url):
                     x, y = [round(box[k] + box[d] / 2) for k, d in zip("xy", ("width", "height"))]
                     offset = page.evaluate("[outerWidth-innerWidth,outerHeight-innerHeight,screenX,screenY]")
                     if method == "dive":
-                        x += offset[0] // 2 + offset[2]
-                        y += offset[1] + offset[3]
+                        x, y = desktop_point(x, y, offset)
                     decided = time.perf_counter_ns()
                     if method == "pw":
                         page.mouse.click(x, y)
