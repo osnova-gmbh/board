@@ -18,9 +18,10 @@ from http.server import ThreadingHTTPServer
 from typing import Any
 
 TMP = pathlib.Path(tempfile.mkdtemp(prefix="board-routes-"))
-os.environ.setdefault("BOARD_DATA", str(TMP / "data"))
-os.environ.setdefault("BOARD_SETTINGS", str(TMP / "board-settings.json"))
-os.environ.setdefault("BOARD_DOTENV", "0")
+# Mutation workers may supply an outer data folder. Keep snapshots inside this test run.
+os.environ["BOARD_DATA"] = str(TMP / "data")
+os.environ["BOARD_SETTINGS"] = str(TMP / "board-settings.json")
+os.environ["BOARD_DOTENV"] = "0"
 (TMP / "data").mkdir(parents=True, exist_ok=True)
 HERE = pathlib.Path(__file__).resolve().parent.parent
 if str(HERE) not in sys.path:
@@ -89,8 +90,11 @@ class Schedules(unittest.TestCase):
         self.assertEqual(routes.next_run({"cron": "0 0 13 * 1"}, utc(2027, 1, 11)), utc(2027, 1, 13))
 
     def test_bad_schedules_are_refused_with_a_reason(self) -> None:
-        for bad in ({"daily": "08:00\n"}, {"cron": "² * * * *"}, {"cron": "*/² * * * *"},
-                    {"cron": "1-² * * * *"}, {"cron": "9" * 5000 + " * * * *"}, {"daily": "8am"}, {"daily": "24:00"}, {"cron": "0 8 * *"}, {"cron": "61 * * * *"},
+        for field, reason in (("²", "bad cron field"), ("*/²", "bad cron step"), ("1-²", "bad cron range")):
+            with self.subTest(field=field), self.assertRaisesRegex(routes.RouteError, reason):
+                routes.check_schedule({"cron": f"{field} * * * *"})
+        for bad in ({"daily": "08:00\n"}, {"cron": "9" * 5000 + " * * * *"}, {"daily": "8am"},
+                    {"daily": "24:00"}, {"cron": "0 8 * *"}, {"cron": "61 * * * *"},
                     {"daily": "08:00", "cron": "0 8 * * *"}, {}, {"daily": "08:00", "tz": "mars"}, "daily", {"cron": "0 0 31 2 *"}):
             with self.subTest(bad=bad), self.assertRaises(routes.RouteError):
                 sch = routes.check_schedule(bad)
