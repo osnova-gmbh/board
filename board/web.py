@@ -26,7 +26,9 @@ from . import cloudend
 from . import federation_guard
 from . import cycle, measurements, scorecard, statscache, threadcontrol
 from . import agents, batches, brief, cleanup, cloud, config, conv_links, decisions, discard, events, followups, grants, holds, intake, multi_orch, openwork, orch, orders, payload, peers, periods, relay, result_cards, runsettings, permissions, policy, probes, reviewgate, rounds, runs, scratch, selfupdate, startwhen, status, steer, stats, store, super_agent, tags, tailnet, taint, textrules, threads, trunk_webhooks, usage, waits
-from .engines.caps import ANTIGRAVITY, CLAUDE, CODEX, FIXTURE, PI
+from . import engines
+from .engines.caps import ANTIGRAVITY, CLAUDE, CODEX, PI
+from .plugins import routes as plugin_routes
 
 SENDER_LIMIT = 64
 GLOBAL_LIMIT = 512
@@ -487,37 +489,18 @@ class H(BaseHTTPRequestHandler):
                 pass
         return self._json(code, {"error": why})
 
-    def _plugin_webhook(self, path_only):
-        """POST /api/plugins/webhook/<id>: an outside delivery, authenticated by the plugin's own signature check
-        (Plugin Host v2 webhook_hmac), never by the board's cookie. Credentials in the query string are refused."""
+    def _mounted_route(self, route, path, raw_query, body):
+        """Hand a request to a route mounted on the plugin router (board/plugins/routes.py): the router owns the
+        handler, the server keeps the auth order, the body reading and the answer."""
         from urllib.parse import parse_qs
-        from . import cogit_plugins, plugins
-        query = self.path.split("?", 1)[1] if "?" in self.path else ""
-        if {k.lower() for k in parse_qs(query, keep_blank_values=True)} & {"token", "secret", "api_key", "apikey"}:
-            return self._refuse(400, "credentials in the query string are refused: sign the body instead")
+        req = plugin_routes.RouteRequest(
+            method=self.command, path=path, query=parse_qs(raw_query), body=body if isinstance(body, dict) else {},
+            headers=self.headers, authed=bool(self._authed), raw_query=raw_query, read_raw=self.rfile.read)
         try:
-            size = max(0, int(self.headers.get("Content-Length", 0) or 0))
-        except ValueError:
-            return self._refuse(400, "bad request")
-        if size > cogit_plugins.MAX_WEBHOOK_BODY_BYTES:
-            return self._refuse(413, "too large")
-        raw = self.rfile.read(size) if size else b""
-        pid = path_only[len("/api/plugins/webhook/"):]
-        try:
-            res = plugins.dispatch_webhook(pid, dict(self.headers.items()), raw)
-        except KeyError:
-            return self._json(404, {"error": "unknown plugin"})
-        except NotImplementedError as e:          # a RuntimeError subclass: caught first
-            return self._json(400, {"error": str(e)})
-        except RuntimeError as e:
-            return self._json(409, {"error": str(e)})
-        except PermissionError:
-            return self._json(401, {"error": "webhook signature refused"})
-        except ValueError as e:
-            return self._json(400, {"error": str(e)})
-        except Exception as e:
-            return self._json(500, {"error": f"plugin webhook failed: {type(e).__name__}"})
-        return self._json(200, res)
+            code, obj = plugin_routes.ROUTER.dispatch(route, req)
+        except plugin_routes.RouteRefused as r:
+            return self._refuse(r.code, r.why)
+        return self._json(code, obj)
 
     def _json(self, code, obj):
         body = json.dumps(obj, separators=(",", ":")).encode()
@@ -1123,8 +1106,8 @@ class H(BaseHTTPRequestHandler):
             self._json(200, runsettings.describe())
         elif self.path == "/api/fleet/threads":
             # a master's nodes and their threads, read-only, from its own mirror (board/federation.py)
-            from . import federation
-            self._json(200, federation.fleet_view())
+            from .plugins.builtin import fleet_plugin
+            self._json(200, fleet_plugin.federation().fleet_view())
         elif self.path == "/api/usage":
             self._json(200, usage.summary_with_compaction())
         elif url.path == "/api/file":
@@ -1265,9 +1248,7 @@ class H(BaseHTTPRequestHandler):
             # the new-thread form's choice: the board's default engine, which engines this PC can run, and the models
             # Codex offers this account (only those work: any other ends its run at once)
             offered = config.codex_catalog()
-            listed = list(agents.ENGINES)
-            if agents.fixture_enabled():
-                listed.append(FIXTURE)
+            listed = agents.work_engines()
             engine_rows: list[dict[str, Any]] = [{"name": name, "missing": agents.engine_missing(name)} for name in listed]
             for row in engine_rows:
                 if row["name"] == CODEX and offered:
@@ -1321,30 +1302,9 @@ class H(BaseHTTPRequestHandler):
         elif url.path == "/api/session-attach":
             # Attach to a session that runs (or ran) without a window: the page's and mobile's only (never AGENT_READS)
             return self._session_attach_get(url)
-        elif url.path == "/api/plugins":
-            from . import plugins
-            pq = parse_qs(url.query)
-            pid = (pq.get("id") or [""])[0].strip() or None
-            try:
-                return self._json(200, plugins.view(plugin_id=pid))
-            except KeyError:
-                return self._json(404, {"error": f"unknown plugin: {pid}"})
-            except Exception as e:
-                return self._json(500, {"error": f"couldn't inspect plugins: {type(e).__name__}"})
-        elif url.path == "/api/plugins/events":
-            from . import plugins
-            pq = parse_qs(url.query)
-            pid = (pq.get("id") or [""])[0].strip() or None
-            try:
-                limit = int((pq.get("limit") or ["50"])[0])
-            except ValueError:
-                return self._json(400, {"error": "limit must be an integer"})
-            try:
-                return self._json(200, {"events": plugins.recent_ingress_events(plugin_id=pid, limit=limit)})
-            except KeyError:
-                return self._json(404, {"error": f"unknown plugin: {pid}"})
-            except Exception as e:
-                return self._json(500, {"error": f"couldn't read plugin events: {type(e).__name__}"})
+        elif (mounted := plugin_routes.match_lazy("GET", url.path)) is not None:
+            # /api/plugins, /api/plugins/events, ... and plugin-declared /api/plugin/<id>/* (board/plugins/routes.py)
+            return self._mounted_route(mounted, url.path, url.query, None)
         elif url.path == "/api/state":
             # what the page shows (board/payload.py), not the whole state.json (?lazy=1 omits done and stubs waiting)
             lazy = (parse_qs(url.query).get("lazy") or [""])[0] == "1"
@@ -1970,12 +1930,13 @@ class H(BaseHTTPRequestHandler):
         """POST /api/threads/place {board, first_message, title?, engine?}: the new-thread form's "runs on" choice of
         one of this master's nodes (board/federation.py). The thread is made on that board, runs in its cloud, and is
         listed here read-only. The page's only: no agent and no relay calls it."""
-        from . import federation
+        from .plugins.builtin import fleet_plugin
+        federation = fleet_plugin.federation()
         first = str(body.get("first_message") or "").strip()
         title = (" ".join(str(body.get("title") or "").split()) or threads.title_from(first)) if first else ""
         engine = str(body.get("engine") or "").strip().lower()
-        if engine and engine not in (CLAUDE, CODEX, ANTIGRAVITY):
-            return self._json(400, {"error": "engine is claude, codex or antigravity: a placed thread runs in the cloud"})
+        if engine and engine not in engines.names(cloud=True):
+            return self._json(400, {"error": "a placed thread runs in the cloud, choose " + ", ".join(engines.names(cloud=True))})
         try:
             placed = federation.place_on_node(str(body.get("board") or ""), title, first, engine=engine)
         except federation.PlacementError as exc:
@@ -2265,8 +2226,9 @@ class H(BaseHTTPRequestHandler):
                 return self._json(*pr_recovery.webhook(raw, self.headers))
             code, resp = trunk_webhooks.handle_http(raw, self.headers)
             return self._json(code, resp)
-        if path_only.startswith("/api/plugins/webhook/"):
-            return self._plugin_webhook(path_only)
+        public_route = plugin_routes.ROUTER.match("POST", path_only, stage="public")
+        if public_route is not None:               # /api/plugins/webhook/<id>: the plugin checks its own signature
+            return self._mounted_route(public_route, path_only, self.path.split("?", 1)[1] if "?" in self.path else "", None)
         # Who may ask is settled BEFORE the body is read: Host, Origin, then the session (callers without it may only
         # use AGENT_PATHS, with a smaller body). A refused request's body is never read; the connection closes.
         remote = not mobile_auth.is_loopback(getattr(self, "client_address", None))
@@ -2486,86 +2448,13 @@ class H(BaseHTTPRequestHandler):
             except Exception as e:
                 return self._json(500, {"error": f"storage cleanup failed: {type(e).__name__}"})
             return self._json(200, report)
-        if self.path == "/api/plugins/toggle":
-            from . import plugins
-            pid = body.get("id")
-            enabled = body.get("enabled")
-            if not isinstance(pid, str) or not pid.strip():
-                return self._json(400, {"error": "id must be a non-empty plugin id"})
-            if not isinstance(enabled, bool):
-                return self._json(400, {"error": "enabled must be a boolean"})
-            try:
-                info = plugins.set_enabled(pid.strip(), enabled)
-            except KeyError:
-                return self._json(404, {"error": f"unknown plugin: {pid.strip()}"})
-            except ValueError as e:
-                return self._json(400, {"error": str(e)})
-            except RuntimeError as e:
-                return self._json(409, {"error": str(e)})
-            except Exception as e:
-                return self._json(500, {"error": f"plugin toggle failed: {type(e).__name__}"})
-            return self._json(200, {"ok": True, "plugin": info})
-        if self.path == "/api/plugins/reload":
-            from . import plugins
-            if not self._authed:
-                return self._json(403, {"error": "only the board page may do this"})
-            try:
-                return self._json(200, {"ok": True, **plugins.reload()})
-            except Exception as e:
-                return self._json(500, {"error": f"plugin reload failed: {type(e).__name__}"})
-        if self.path == "/api/plugins/install":
-            from . import plugins
-            if not self._authed:
-                return self._json(403, {"error": "only the board page may do this"})
-            source = body.get("source") if body.get("source") is not None else body.get("path")
-            force = body.get("force", False)
-            if not isinstance(source, str) or not source.strip() or "\0" in source:
-                return self._json(400, {"error": "source must be a non-empty local directory or .zip path"})
-            if not isinstance(force, bool):
-                return self._json(400, {"error": "force must be a boolean"})
-            try:
-                res = plugins.install_plugin(source.strip(), force=force)
-            except FileExistsError as e:
-                return self._json(409, {"error": str(e)})
-            except (FileNotFoundError, ValueError) as e:
-                return self._json(400, {"error": str(e)})
-            except RuntimeError as e:
-                return self._json(409, {"error": str(e)})
-            except Exception as e:
-                return self._json(500, {"error": f"plugin install failed: {type(e).__name__}"})
-            return self._json(200, {
-                "ok": True,
-                "id": res["id"],
-                "manifest": res["manifest"],
-                "plugin": res["plugin"],
-                "card": res["plugin"].get("card"),
-            })
+        mounted = plugin_routes.match_lazy("POST", path_only)
+        if mounted is not None:                     # /api/plugins/toggle|reload|install|action, /api/plugin/<id>/*
+            return self._mounted_route(mounted, path_only, self.path.partition("?")[2], body)
         if self.path == "/api/session-attach/steer":
             if not self._authed:
                 return self._json(403, {"error": "only the board page may do this"})
             return self._session_attach_steer(body)
-        if self.path == "/api/plugins/action":
-            from . import plugins
-            pid = body.get("id")
-            action = body.get("action")
-            params = body.get("params")
-            if not isinstance(pid, str) or not pid.strip():
-                return self._json(400, {"error": "id must be a non-empty plugin id"})
-            if not isinstance(action, str) or not action.strip():
-                return self._json(400, {"error": "action must be a non-empty string"})
-            if params is not None and not isinstance(params, dict):
-                return self._json(400, {"error": "params must be a JSON object"})
-            try:
-                result = plugins.run_action(pid.strip(), action.strip(), params or {})
-            except KeyError:
-                return self._json(404, {"error": f"unknown plugin: {pid.strip()}"})
-            except ValueError as e:
-                return self._json(400, {"error": str(e)})
-            except RuntimeError as e:
-                return self._json(409, {"error": str(e)})
-            except Exception as e:
-                return self._json(500, {"error": f"plugin action failed: {type(e).__name__}"})
-            return self._json(200, {"ok": True, "pluginId": pid.strip(), "action": action.strip(), "result": result})
         if self.path in ("/api/morning-report/generate", "/api/morning-report/action"):
             return self._morning_report(body)
         if self.path == "/api/decision-preset":
@@ -2707,7 +2596,7 @@ class H(BaseHTTPRequestHandler):
                                                  "ask the user, or the orchestrator, to switch it"})
             tid = str(body.get("thread") or "")
             if not body.get("engine"):
-                return self._json(400, {"error": "engine is needed: claude, codex, pi or antigravity"})
+                return self._json(400, {"error": "engine is needed: " + ", ".join(agents.work_engines())})
             engine, model, why = agents.pick_engine(body.get("engine"), body.get("model"))
             if why:
                 return self._json(400, {"error": why})
@@ -3527,7 +3416,7 @@ class H(BaseHTTPRequestHandler):
                 pick = str(body.get("cloud_model") or "") or None
                 if not (isinstance(extra, list) and all(isinstance(x, str) and cloud.github_url(x) for x in extra)):
                     return (400, {"error": "repos is a list of GitHub repositories"})
-                if engine not in (CLAUDE, CODEX, ANTIGRAVITY):
+                if engine not in engines.names(cloud=True):
                     return (400, {"error": cloud.needs_this_pc(cwd, engine, repo_url)})
                 if not (cwd or repo_url or extra):
                     return (400, {"error": "a cloud thread needs a GitHub repository: give repo (or repos), or cloud false "
@@ -3535,7 +3424,7 @@ class H(BaseHTTPRequestHandler):
                 if repo_url:
                     extra = [repo_url, *[x for x in extra if cloud.github_url(x) != repo_url]]
                 if pick and ((engine == CLAUDE and not cloud.spelled(pick)) or
-                             (engine in (CODEX, ANTIGRAVITY) and not re.fullmatch(r"[A-Za-z0-9._:/-]{1,120}", pick))):
+                             (engine != CLAUDE and not re.fullmatch(r"[A-Za-z0-9._:/-]{1,120}", pick))):
                     return (400, {"error": "cloud_model must name a model of the selected engine"})
                 cenv, cskills = body.get("cloud_env"), body.get("skills")
                 # which cloud environment and skills a session gets is the user's or the orchestrator's choice, as

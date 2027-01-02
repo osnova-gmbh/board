@@ -90,7 +90,7 @@ class FindingAgy(unittest.TestCase):
                 antigravity.args("T1", thread(), "r1")
 
     def test_it_is_a_fourth_engine_with_its_own_model(self):
-        self.assertEqual(agents.ENGINES, ("claude", "codex", "pi", "antigravity"))
+        self.assertEqual(agents.ENGINES, ("claude", "codex", "pi", "antigravity", "fatt"))
         with mock.patch.object(config, "agy_command", return_value=str(TMP / "agy.exe")):
             self.assertEqual(agents.pick_engine("Antigravity", "gemini-4-hydrogen-high"),
                              ("antigravity", "gemini-4-hydrogen-high", ""))

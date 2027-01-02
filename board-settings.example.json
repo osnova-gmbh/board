@@ -178,5 +178,5 @@
    "alert_cooldown_s": 1800
   }
  },
- "_plugins": "Toggle-on background plugins (board/plugins.py). Plugins stay off until enabled from the board page or here. Per-plugin runtime state is stored under <DATA>/plugins/<id>/data.json."
+ "_plugins": "Toggle-on background plugins (board/plugins/, loaded lazily on first use). Plugins stay off until enabled from the board page or here. Per-plugin runtime state is stored under <DATA>/plugins/<id>/data.json."
 }

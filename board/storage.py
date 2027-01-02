@@ -1966,12 +1966,12 @@ def pressure_watch_tick(
     When pressure reaches ``warn`` or ``critical``, triggers bounded cleanup through ``cleanup.run_once``
     (respecting cooldown and non-blocking lock) and emits a rate-limited ORCH event if pressure persists.
     """
-    from . import cleanup, events
+    from . import cleanup, events, fsguard
 
     ts = time.time() if now is None else now
     pol = storage_policy(policy_override)
     if not force:
-        if cleanup.is_test_data() or os.environ.get("BOARD_CLEANUP") == "0":
+        if fsguard.is_test_data() or os.environ.get("BOARD_CLEANUP") == "0":
             return {"skipped": "disabled"}
         with _watch_lock:
             if ts - float(_watch_state["lastCheck"]) < float(pol["pressure_check_interval_s"]):
