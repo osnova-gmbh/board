@@ -14,11 +14,11 @@ behaviour, not small drifts.
 | 2 | Blocking hot path | `PluginRegistry` ran plugin `start()` / `stop()` and the settings-file write while holding the registry-wide lock. One plugin with a slow `start()` stalled `GET /api/plugins`, other plugins' toggles and ticks. With a 0.6 s `start()`, reads of an unrelated plugin waited 0.51 s. | fixed |
 | 3 | Overlapping ticks | Two threads calling `tick_due` could run the same plugin's `tick()` at once. | fixed |
 | 4 | Toggle consistency | Persisting a toggle and starting/stopping the plugin were not one step per plugin. | fixed (per-plugin transition lock) |
-| 5 | GIL contention | With 11 busy threads (3 readers, 3 action callers, 2 event emitters, a ticker, a flusher) CPU time is 1.28x wall time, so threads time-slice rather than run in parallel. HTTP p50 rises from about 4 ms (idle) to about 136 ms, p99 about 470 ms. No errors, no deadlock. | documented; the load is a spin loop, not a production pattern |
+| 5 | GIL contention | Measured with a controlled workload (`GilContentionTests`): the same route lookup with 0, 2 and 4 pure-Python spinner threads beside the server has p50 3 ms, 1.0 s and 2.2 s. A CPU-bound thread costs a request about 0.5 s because the request thread needs several GIL handoffs and each waits up to the 5 ms switch interval behind every spinner. Host code holds no lock here; the cost is the interpreter's. | documented; plugins must not run CPU-bound Python on request or watch threads |
 | 6 | Event dispatch cost | `events.record_event` is about 14 ms at p50 when run alone. The time is in `store.save_and_push`, which is store cost, not plugin host cost. | documented, out of scope |
 | 7 | WAL | After the stress run `PRAGMA journal_mode` is `wal` and `PRAGMA integrity_check` is `ok`. | none needed |
 
-## The fix (`board/plugins.py`)
+## The fix (`board/plugins/host.py`)
 
 - Each plugin record has its own re-entrant `transition` lock. `start`, `stop`, `set_enabled` (settings write included)
   take that lock, never the registry lock, while plugin code or file I/O runs.
@@ -27,8 +27,17 @@ behaviour, not small drifts.
   lock, then start or stop them outside it.
 - A `ticking` flag makes a second concurrent `tick_due` skip a plugin whose tick is already running.
 - Plugin code that calls back into the registry from `start()` or `stop()` still works (the locks are re-entrant).
+- After a caller waits for a plugin's transition lock, `_start_record` checks again that the record is still the registered one (and, for `start_enabled` and `tick_due`, still enabled). A plugin unregistered, replaced or disabled in the meantime is not started, so nothing runs without an owner to stop it. Covered by `LifecycleRaceTests`.
 
 ## Measured numbers
+
+GIL probe (12 requests per row, `GilContentionTests`):
+
+| Spinner threads | p50 | p95 | p99 |
+|-----------------|-----|-----|-----|
+| 0 | 3.1 ms | 3.3 ms | 3.5 ms |
+| 2 | 1023 ms | 1155 ms | 1229 ms |
+| 4 | 2188 ms | 2763 ms | 2883 ms |
 
 Idle latencies (single client, `LatencyTests`):
 
@@ -42,7 +51,7 @@ Idle latencies (single client, `LatencyTests`):
 Reads while another plugin's `start()` sleeps 0.6 s: p50 3.8 ms, p99 4.3 ms, max 5.5 ms (before the fix: 510 ms).
 Toggling a second plugin during that start: 7 ms.
 
-Stress run (6 s, 11 threads):
+Stress run (6 s, 10 threads: 3 readers, 3 action callers, 2 event emitters, a ticker, a flusher). The CPU-time over wall-time ratio was about 1.3; that ratio alone cannot separate GIL waits from released-GIL work (SQLite, file I/O), which is why finding 5 uses the controlled probe:
 
 | Operation | n | p50 | p95 | p99 |
 |-----------|---|-----|-----|-----|

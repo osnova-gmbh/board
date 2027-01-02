@@ -233,6 +233,46 @@ class NonBlockingLifecycleTests(HostFixture):
         self.assertEqual(probe.starts - probe.stops, 1 if running else 0, "start/stop calls must stay balanced")
 
 
+class LifecycleRaceTests(HostFixture):
+    def _enable_in_settings(self, plugin_id: str) -> None:
+        self.settings_file.write_text(json.dumps({"agents": "claude", "plugins": {plugin_id: {"enabled": True}}}), encoding="utf-8")
+
+    def test_plugin_unregistered_while_start_enabled_waits_is_never_started(self) -> None:
+        probe = Probe("orphan-check")
+        plugins.REGISTRY.register(probe)
+        self._enable_in_settings("orphan-check")
+        rec = plugins.REGISTRY._records["orphan-check"]
+        started: list[list[str]] = []
+        with rec.transition:                      # a transition of this plugin is in flight: the selected start must wait
+            starter = threading.Thread(target=lambda: started.append(plugins.REGISTRY.start_enabled()))
+            starter.start()
+            time.sleep(0.3)                        # start_enabled has selected the record and is blocked on the lock
+            remover = threading.Thread(target=plugins.REGISTRY.unregister, args=("orphan-check",))
+            remover.start()
+            time.sleep(0.3)
+        starter.join(timeout=10)
+        remover.join(timeout=10)
+        self.assertFalse(starter.is_alive() or remover.is_alive(), "start_enabled/unregister deadlocked")
+        self.assertEqual(started, [[]], "an unregistered plugin must not be reported as started")
+        self.assertEqual(probe.starts, 0, "an unregistered plugin must never be started")
+        self.assertEqual(plugins.REGISTRY.list_ids(), [])
+
+    def test_plugin_disabled_while_tick_waits_is_not_started(self) -> None:
+        probe = Probe("disabled-check")
+        plugins.REGISTRY.register(probe)
+        self._enable_in_settings("disabled-check")
+        rec = plugins.REGISTRY._records["disabled-check"]
+        result: list[dict[str, Any]] = []
+        with rec.transition:
+            ticker = threading.Thread(target=lambda: result.append(plugins.REGISTRY.tick_due(force=True)))
+            ticker.start()
+            time.sleep(0.3)
+            self.settings_file.write_text(json.dumps({"agents": "claude", "plugins": {"disabled-check": {"enabled": False}}}), encoding="utf-8")
+        ticker.join(timeout=10)
+        self.assertFalse(ticker.is_alive())
+        self.assertEqual((probe.starts, probe.ticks), (0, 0), "a plugin disabled while waiting must stay stopped")
+
+
 class ConcurrentStressTests(HostFixture):
     def test_http_store_and_event_stress_has_no_deadlock_and_keeps_wal_consistent(self) -> None:
         for i in range(4):
@@ -324,6 +364,39 @@ class ConcurrentStressTests(HostFixture):
         self.assertGreater(len(lat["http_action"]), 20)
         self.assertLess(pct(lat["http_view"], .99), 2.0, "GET /api/plugins p99 under contention")
         self.assertLess(pct(lat["http_action"], .99), 2.0, "POST /api/plugins/action p99 under contention")
+
+
+class GilContentionTests(HostFixture):
+    def test_route_latency_under_increasing_pure_python_load(self) -> None:
+        """Controlled GIL probe: the same request, with 0, 2 and 4 threads spinning pure Python beside the server."""
+        plugins.REGISTRY.register(Probe("gil-probe"))
+        for _ in range(10):
+            self.req("GET", "/api/plugins?id=gil-probe")
+        out: dict[str, Any] = {}
+        for spinners in (0, 2, 4):
+            stop = threading.Event()
+
+            def spin() -> None:
+                n = 0
+                while not stop.is_set():
+                    n += sum(range(200))
+
+            workers = [threading.Thread(target=spin, daemon=True) for _ in range(spinners)]
+            for w in workers:
+                w.start()
+            lat = []
+            for _ in range(12):
+                t0 = time.perf_counter()
+                st, _ = self.req("GET", "/api/plugins?id=gil-probe")
+                lat.append(time.perf_counter() - t0)
+                self.assertEqual(st, 200)
+            stop.set()
+            for w in workers:
+                w.join(timeout=5)
+            out[str(spinners)] = summary(lat)
+        RESULTS["route_latency_vs_spinner_threads"] = out
+        self.assertLess(out["0"]["p99_ms"], 500, "an idle server answers a route lookup quickly")
+        self.assertLess(out["0"]["p50_ms"], out["4"]["p50_ms"], "CPU-bound threads beside the server must show up as added latency")
 
 
 class LatencyTests(HostFixture):

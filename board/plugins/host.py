@@ -569,11 +569,25 @@ class PluginRegistry:
         raw = cfg.get("enabled")
         return raw if isinstance(raw, bool) else default_enabled
 
-    def _start_record(self, rec: _PluginRecord, now: float) -> bool:
-        """Start one plugin under its own lifecycle lock; call without holding the registry lock."""
+    def _start_record(self, rec: _PluginRecord, now: float, *, require_enabled: bool = False) -> bool:
+        """Start one plugin. Call WITHOUT the registry lock: ``start()`` may block on I/O.
+
+        The caller picked ``rec`` before waiting for its lifecycle lock, so the record is checked again once the lock is
+        held: one that was unregistered or replaced meanwhile is never started (it would run with nothing to stop it), and
+        with ``require_enabled`` a plugin disabled meanwhile stays stopped.
+        """
         with rec.lifecycle:
-            if rec.running:
-                return True
+            with self._lock:
+                if rec.running:
+                    return True
+                if self._records.get(rec.plugin.manifest.id) is not rec:
+                    return False
+            if require_enabled:
+                try:
+                    if not self.is_enabled(rec.plugin.manifest.id):
+                        return False
+                except KeyError:
+                    return False
             ctx = self._ctx(rec.plugin.manifest.id)
             try:
                 rec.plugin.start(ctx)
@@ -664,7 +678,8 @@ class PluginRegistry:
                 continue
             with self._lock:
                 rec = self._records.get(pid)
-            if rec is not None and not rec.running and self._start_record(rec, ts):
+                idle = rec is not None and not rec.running
+            if rec is not None and idle and self._start_record(rec, ts, require_enabled=True):
                 started.append(pid)
         return started
 
@@ -714,14 +729,17 @@ class PluginRegistry:
 
             with self._lock:
                 rec = self._records.get(pid)
-            if rec is None:
-                continue
+                if rec is None:
+                    continue
+                idle = not rec.running
             if not enabled:
-                if rec.running:
+                if not idle:
                     self._stop_record(rec, ts)
                 continue
-            if not rec.running and not self._start_record(rec, ts):
-                errors[pid] = rec.last_error
+            if idle and not self._start_record(rec, ts, require_enabled=True):
+                with self._lock:
+                    if rec.last_error:
+                        errors[pid] = rec.last_error
                 continue
             with self._lock:
                 if not force and rec.last_tick_at is not None and ts - rec.last_tick_at < interval:
