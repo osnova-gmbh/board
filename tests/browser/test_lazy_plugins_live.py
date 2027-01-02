@@ -8,6 +8,9 @@ until first use, and plugin-declared routes mount only on the first request to t
 - opening the stats view loads the stats plugin; its actions answer over HTTP, concurrently, and refuse a bad period
 - fleet: ``status``, ``nodes`` and the page's ``/api/fleet/threads`` load nothing; ``restart_federation`` loads
   federation on demand; an unknown action is a 400
+- experiments: disabled and refused (409) by default, enabled from the plugins app, then hypothesis, setups,
+  trajectories, compare and bad input over HTTP, stored in its data.json, loading no fleet code; after a restart of the
+  server it is still enabled and its data still answers
 - a drop-in plugin's declared routes: absent before the first request, 409 while disabled, 200 once enabled, refused
   without the board cookie, 409 again after it is disabled
 """
@@ -166,6 +169,53 @@ def test_fleet_stats_and_plugin_routes_stay_lazy_on_a_live_board(tmp_path):
             # The stats plugin's first use loaded no fleet code.
             assert _plugin(page, "fleet")["status"]["loaded"] == []
 
+            # Experiments: off by default, refused while off, enabled from the plugins app, then its whole
+            # hypothesis -> setups -> trajectories -> compare flow over HTTP, kept on disk, loading no fleet code.
+            exp_file = tmp_path / "plugins" / "experiments" / "data.json"
+            exp = _plugin(page, "experiments")
+            assert exp["enabled"] is False and exp["defaultEnabled"] is False, exp
+            assert not exp_file.exists(), "viewing a disabled plugin writes nothing"
+            assert _post(page, "/api/plugins/action", {"id": "experiments", "action": "hypotheses"})[0] == 409
+            page.locator("#view-plugins").click()
+            app.locator('[data-cv-tab="available"]').click()
+            row = app.locator('.cv-row[data-plugin-id="experiments"]')
+            expect(row).to_be_visible(timeout=15000)
+            with page.expect_response(lambda r: r.url.endswith("/api/plugins/toggle") and r.ok):
+                row.locator("[data-cvp-toggle]").click()
+            expect(page.locator("#cvp-status")).to_contain_text("experiments enabled")
+            assert _plugin(page, "experiments")["enabled"] is True
+
+            def exp_act(action, **params):
+                st, body = _post(page, "/api/plugins/action", {"id": "experiments", "action": action, "params": params})
+                return st, body.get("result", body)
+            assert exp_act("hypothesis_add", id="H1", statement="Model B beats model A", metric="pass_rate")[0] == 200
+            assert exp_act("setup_add", id="ma", kind="model", settings={"model": "a"})[0] == 200
+            assert exp_act("setup_add", id="mb", kind="model", settings={"model": "b"})[0] == 200
+            for passed, arm, cost in [(True, "A", 1.0), (False, "A", 1.0), (True, "B", 2.0), (True, "B", 2.0)]:
+                st, body = exp_act("trajectory_record", hypothesis="H1", arm=arm, model="ma" if arm == "A" else "mb",
+                                   passed=passed, turns=4, latency_s=2, cost_usd=cost, tokens=10, steps=["plan", "edit"])
+                assert st == 200, body
+            st, cmp = exp_act("compare", hypothesis="H1", baseline="A")
+            assert st == 200 and cmp["baseline"] == "A", cmp
+            assert (cmp["arms"]["A"]["pass_rate"], cmp["arms"]["B"]["pass_rate"], cmp["deltas"]["B"]["pass_rate"]) == \
+                (0.5, 1.0, 0.5), cmp
+            assert exp_act("hypothesis_update", id="H1", status="supported", notes="B wins")[0] == 200
+            assert exp_act("hypothesis_add", id="H1", statement="again")[0] == 400           # duplicate id
+            assert exp_act("trajectory_record", hypothesis="H1", arm="A", passed="yes")[0] == 400
+            assert exp_act("trajectory_record", hypothesis="ghost", arm="A", passed=True)[0] == 400
+            assert exp_act("setup_add", id="x", kind="planet")[0] == 400
+            assert exp_act("explode")[0] == 400
+            on_disk = json.loads(exp_file.read_text(encoding="utf-8"))
+            assert on_disk["hypotheses"]["H1"]["status"] == "supported" and len(on_disk["trajectories"]) == 4
+            exp = _plugin(page, "experiments")
+            assert exp["status"]["trajectories"] == 4 and exp["card"]["headline"] == "1 hypotheses · 4 trajectories"
+            assert _plugin(page, "fleet")["status"]["loaded"] == [], "experiments loaded no fleet code"
+            app.locator('[data-cv-tab="installed"]').click()
+            exp_row = app.locator('.cv-row[data-plugin-id="experiments"]')
+            expect(exp_row).to_be_visible(timeout=15000)
+            exp_row.scroll_into_view_if_needed()
+            capture(page, shots, "lazy-plugins-experiments.png", "experiments enabled from the plugins app")
+
             # Fleet: status, nodes and the page's fleet rows read without loading anything while federation is off;
             # restarting federation is a real use and loads it, leaving it off as the settings say.
             st, body = _post(page, "/api/plugins/action", {"id": "fleet", "action": "status"})
@@ -211,5 +261,29 @@ def test_fleet_stats_and_plugin_routes_stay_lazy_on_a_live_board(tmp_path):
             capture(phone, shots, "lazy-plugins-phone.png", "plugins app on a phone")
             assert phone.evaluate("document.documentElement.scrollWidth - document.documentElement.clientWidth") == 0
             assert errors == [], errors
+        finally:
+            browser.close()
+
+
+def test_experiments_state_and_data_survive_a_board_restart(tmp_path):
+    with server(tmp_path, claude=tmp_path / "absent-claude") as (url, _), sync_playwright() as pw:
+        browser = pw.chromium.launch(executable_path=os.getenv("BOARD_CHROMIUM"))
+        try:
+            page = browser.new_page(base_url=url)
+            page.goto("/#ORCH")
+            assert _post(page, "/api/plugins/toggle", {"id": "experiments", "enabled": True})[0] == 200
+            assert _post(page, "/api/plugins/action", {"id": "experiments", "action": "hypothesis_add",
+                                                       "params": {"id": "H9", "statement": "kept"}})[0] == 200
+        finally:
+            browser.close()
+    with server(tmp_path, reset=False, claude=tmp_path / "absent-claude") as (url, _), sync_playwright() as pw:
+        browser = pw.chromium.launch(executable_path=os.getenv("BOARD_CHROMIUM"))
+        try:
+            page = browser.new_page(base_url=url)
+            page.goto("/#ORCH")
+            assert _plugin(page, "experiments")["enabled"] is True
+            st, body = _post(page, "/api/plugins/action", {"id": "experiments", "action": "hypotheses", "params": {}})
+            assert st == 200 and [h["id"] for h in body["result"]["hypotheses"]] == ["H9"], body
+            assert _plugin(page, "fleet")["status"]["loaded"] == []
         finally:
             browser.close()
