@@ -32,7 +32,7 @@ from collections import Counter, defaultdict
 from collections.abc import Callable, Iterable
 from typing import Any, Protocol
 
-from . import config, db as database, fence, measurements, scorecard, stats, store, textrules, usage
+from . import config, fence, measurements, scorecard, stats, store, textrules, usage
 
 Row = dict[str, Any]
 
@@ -339,7 +339,8 @@ class Traces:
         return self._state
 
     def _permissions(self) -> list[Row]:
-        bodies = database.feedback_permissions(self.folder)
+        from .db import SqliteBoardStore
+        bodies = SqliteBoardStore.feedback_permissions(self.folder)
         if bodies is None:
             self.source = "state.json"
             bodies = [p for p in self._state_cached().get("permissions") or [] if isinstance(p, dict)]
@@ -354,7 +355,8 @@ class Traces:
         """title, repo, engine, model, size of these threads (board.db by display code, else state.json)."""
         want = [t for t in {str(t) for t in tids} if t and t not in self._meta]
         if want:
-            found = database.feedback_threads(self.folder, want)
+            from .db import SqliteBoardStore
+            found = SqliteBoardStore.feedback_threads(self.folder, want)
             missing = [t for t in want if t not in found]
             if missing:
                 threads = self._state_cached().get("threads") or {}

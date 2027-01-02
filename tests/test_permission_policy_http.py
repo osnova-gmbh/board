@@ -236,6 +236,10 @@ for line in sys.stdin:
 
     @unittest.skipUnless(BASH and shutil.which('curl'), 'requires Bash and curl')
     def test_orch_bridge_writes_one_new_payload_and_contacts_this_board(self):
+        # The isolated provider PATH can contain git without curl.
+        curl = shutil.which("curl")
+        assert curl
+        self.env = dict(self.env, PATH=self.env["PATH"] + os.pathsep + str(Path(curl).parent))
         bridge = self.bridge('ORCH')
         payload = '{"thread":"T5","text":"please continue"}'
         write = self.guarded(bridge, f"printf '%s' '{payload}' > orch-send-123.json")
@@ -255,7 +259,7 @@ for line in sys.stdin:
         health = self.guarded(bridge, f'curl -s {self.origin}/api/health')
         (self.repo / '.curlrc').write_text('output = diverted\n', encoding='utf-8')
         result = subprocess.check_output([BASH, '-c', health], cwd=self.repo, text=True, timeout=10,
-                                         env=dict(self.env, CURL_HOME=str(self.repo), PATH=os.environ["PATH"]))
+                                         env=dict(self.env, CURL_HOME=str(self.repo)))
         self.assertIsInstance(json.loads(result), dict)
         sender = self.process("""
 import subprocess, sys
