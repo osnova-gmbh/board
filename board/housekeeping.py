@@ -433,8 +433,8 @@ def due(now: float, cfg: dict[str, Any], last: dict[str, float]) -> list[str]:
 
 def loop() -> None:
     """The board's own thread: switched-on memory jobs on their schedules. Never on a test board."""
-    from . import cleanup
-    if cleanup.is_test_data():
+    from . import fsguard
+    if fsguard.is_test_data():
         return
     time.sleep(FIRST_AFTER_S)
     last: dict[str, float] = {}
