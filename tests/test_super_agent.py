@@ -1032,3 +1032,22 @@ class TestSuperPrimaryChannel(unittest.TestCase):
         code, out = _post("/api/super/chat/fork", {"drop": a})
         self.assertEqual(code, 200, out)
         self.assertEqual([f["id"] for f in super_agent.get_chat()["forks"]], [b])
+
+    def test_model_delegation_in_a_fork_stays_a_plan(self):
+        settings = TMP / "fork-settings.json"
+        settings.write_text(json.dumps({"engines": {"super": "fixture-agent"}}))
+        script = TMP / "fork-driver.py"
+        script.write_text("""import json, sys
+assert 'Current owner request: Please take this further' in sys.stdin.read()
+print(json.dumps({'event': 'result', 'result': {'response': json.dumps({'tool': 'delegate'})}}))
+""")
+        _, created = _post("/api/super/chat/fork", {"label": "explore"})
+        fork = created["fork"]["id"]
+        with patch.object(config, "SETTINGS_FILE", settings), patch.dict(
+                os.environ, BOARD_FIXTURE_AGENT="1", BOARD_FIXTURE_AGENT_CMD=str(script),
+                BOARD_FIXTURE_DECIDER_MODE="subprocess"):
+            code, out = _post("/api/super/chat", {"text": "Please take this further", "fork": fork})
+        self.assertEqual(code, 200, out)
+        self.assertEqual(out["intent"], "fork-plan")
+        self.assertIn("(delegate)", out["reply"])
+        self.assertFalse(any(m.get("thread") == "ORCH" for m in store.state["messages"]))
