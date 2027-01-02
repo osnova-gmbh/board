@@ -2305,7 +2305,8 @@ class AdditiveUiSurfacesAndDefectFixes(unittest.TestCase):
             "s = sys.modules.get('board.store'); "          # the package may be there (board.db lives in it) but unloaded
             "assert s is None or 'state' not in vars(s), 'board.store loaded at collection time'"
         )
-        res = subprocess.run([sys.executable, "-c", probe], capture_output=True, text=True, timeout=30)
+        # -I and cwd: this checkout's board, whatever directory or PYTHON* settings earlier tests left in the worker
+        res = subprocess.run([sys.executable, "-I", "-c", probe], capture_output=True, text=True, timeout=30, cwd=ROOT)
         self.assertEqual(res.returncode, 0, res.stderr or res.stdout)
 
 
