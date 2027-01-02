@@ -300,16 +300,30 @@ def gather(state: dict[str, Any] | None = None, runs: dict[str, dict[str, Any]] 
         end = store.ts(p.get("decidedAt")) or store.ts(p.get("endedAt"))
         cards.append({"at": at, "thread": str(p["thread"]), "end": end, "waiting": p.get("state") in ("waiting", "deciding")})
         if not p.get("auto") and store.ts(p.get("decidedAt")):
-            owner_actions.append({"at": store.ts(p["decidedAt"]), "thread": str(p["thread"])})
+            owner_actions.append({"at": store.ts(p["decidedAt"]), "thread": str(p["thread"]), "source": "permission"})
     owner_actions.sort(key=lambda a: a["at"])
-    by_thread: dict[str, list[float]] = {}
-    for a in owner_actions:
-        by_thread.setdefault(a["thread"], []).append(a["at"])
-    for e in escalations:       # an ask the owner answered afterwards is that answer, not a second decision
+    # Match each reply to one question. Permission clicks settle only their own card.
+    pending: dict[str, list[dict[str, Any]]] = {}
+    for e in escalations:
+        tid = e["thread"]
+        e["source"] = "permission" if e["kind"] == "card" else "super" if tid == "ORCH" else "thread"
         if e["kind"] == "ask":
-            e["answered"] = any(t >= e["at"] for t in by_thread.get(e["thread"], ()))
-    events.extend({"at": a["at"], "thread": a["thread"], "why": "owner"} for a in owner_actions)
-    events.extend({"at": e["at"], "thread": e["thread"], "why": "escalation"} for e in escalations if not e["answered"])
+            pending.setdefault(tid, []).append(e)
+    for questions in pending.values():
+        questions.sort(key=lambda question: question["at"], reverse=True)
+    for action in owner_actions:
+        tid = action["thread"]
+        questions = pending.get(tid)
+        source = action.get("source", "owner")
+        if source == "owner" and questions and questions[-1]["at"] <= action["at"]:
+            question = questions.pop()
+            question["answered"] = True
+            continue
+        if source == "owner":
+            events.append({**action, "why": "owner", "source": source})
+    for e in escalations:
+        events.append({"at": e["at"], "thread": e["thread"], "source": e["source"],
+                       "why": "owner" if e["answered"] else "escalation"})
     events.sort(key=lambda e: e["at"])
     return {"runs": run_list, "events": events, "automatedEvents": automated, "escalations": escalations, "prs": list(prs.values()), "canonicalMerges": list(canonical_merges.values()),
             "supervisorMessages": supervisor_msgs, "cards": cards,
@@ -423,6 +437,12 @@ def window(data: dict[str, Any], lo: float, hi: float, flt: dict[str, set[str]])
         "tokensPerThread": round(sum(toks) / len(tok_threads)) if tok_threads else None,
         "complexity": rnd(sum(SIZE_SCORE[s] for s, _ in sizes) / n) if n else None,
         "complexityEstimated": sum(1 for _, est in sizes if est),
+        "decisionsBySource": {
+            source: {"count": count, "perHour": rnd(count / days / 24, 3),
+                     "perDay": rnd(count / days), "perThread": rnd(count / n) if n else None}
+            for source in ("permission", "thread", "super", "owner")
+            for count in [sum(e.get("source", "owner") == source for e in ev)]
+        },
         "decisions": len(ev), "decisionsBy": why,
         "observedOwnerActions": why["owner"], "ownerActions": why["owner"],
         "escalationsToOwner": len(esc), "openEscalations": why["escalation"],
@@ -430,8 +450,8 @@ def window(data: dict[str, Any], lo: float, hi: float, flt: dict[str, set[str]])
         "decisionBasis": "owner actions + open escalations; automated events excluded",
         "decisionsScope": {"work": len(ev_work), "orch": len(ev_orch), "stale": len(ev_stale)},
         "decisionsPerDay": rnd(len(ev) / days), "decisionsPerHour": rnd(len(ev) / days / 24, 3),
-        "decisionsPerThread": rnd(len(ev_work) / n) if n else None,     # as the scorecard: work threads' decisions over work threads
-        "decisionsPerActiveThread": rnd(len(ev_work) / n) if n else None,
+        "decisionsPerThread": rnd(len(ev) / n) if n else None,
+        "decisionsPerActiveThread": rnd(len(ev) / n) if n else None,
         "decisionsPerWorkHour": rnd(len(ev) / hours) if hours > 0.01 else None,
         "powerOfSwarm": rnd(swarm_pts / days) if (n or swarm_pts) else None,
         "swarmPoints": swarm_pts,
