@@ -108,3 +108,68 @@ def test_a_pr_check_time_in_the_future_is_asked_again(tmp_path):
     # asked 10 s ago: not yet; PR_EVERY ago: again; never: now; a year ahead (a clock that ran ahead before the
     # reboot): again now, not in a year
     assert out["askDue"] == [False, True, True, True]
+
+
+CLOUD_CHILD = r"""
+import json, sys
+sys.path.insert(0, sys.argv[1])
+from board import app, cloud, config, engines, runs, store
+from board.engines.base import RunContext
+assert str(config.DATA) == sys.argv[2], "tests must never touch the real data folder"
+sent = []
+runs.start_run = lambda tid, m: sent.append(dict(m))
+t = store.state["threads"]["TC"]
+out = {"reattach": [r[0] for r in store.REATTACH], "rebooted": getattr(store, "REBOOTED_RUNS", None), "cutOff": t.get("cutOff"),
+       "sid": t.get("cloudSid")}
+out["first"] = app.continue_cut_off()
+app._relaunched_at = 0.0                     # no spacing between rounds: only the marker decides a second continue
+out["second"] = app.continue_cut_off()
+out["sent"] = [(m["text"] == app.CONTINUE, m.get("attachSince"), bool(m.get("auto"))) for m in sent]
+if not sent:
+    print("RESULT" + json.dumps(out))
+    raise SystemExit(0)
+msg = sent[0]
+with store.lock:
+    t["cloudModel"] = cloud.model(t)         # the saved session was made with the thread's own model
+    plan_thread = dict(t)
+ctx = RunContext("TC", plan_thread, msg, "r1", msg["text"])
+engines.get(engines.CLOUD).plan_run(ctx)
+cfg = json.loads((ctx.run_dir() / "run.json").read_text(encoding="utf-8"))
+out["session"], out["attach_since"] = cfg.get("session"), cfg.get("attach_since")
+print("RESULT" + json.dumps(out))
+"""
+
+
+def test_a_cloud_run_from_before_a_reboot_reattaches_to_its_session_once(tmp_path):
+    """A cloud thread whose run was going when the machine restarted goes on once: its continuation goes into the same
+    saved session and looks at it from when the cut-off run began, before sending anything."""
+    live = os.getpid()
+    work = tmp_path / "work"
+    work.mkdir()
+    subprocess.run(["git", "init", "-q", str(work)], check=True)
+    subprocess.run(["git", "-C", str(work), "remote", "add", "origin", "https://github.com/example/app.git"], check=True)
+    began = "2026-12-09T13:00:00Z"
+    sid = "session_01RebootTrialAbc"
+    state = {"bootId": "00000000-0000-0000-0000-000000000000",
+             "threads": {"TC": {"id": "TC", "title": "TC", "goal": "g", "cwd": str(work), "driver": "board",
+                                "engine": "claude", "cloud": True, "cloudProvider": "claude", "cloudSid": sid,
+                                "status": "working", "run": "running", "pid": live, "pidStarted": _ticks(live),
+                                "log": str(tmp_path / "TC.jsonl"), "options": []}},
+             "messages": [{"id": "mc", "thread": "TC", "text": "do it", "at": began, "state": "running",
+                           "startedAt": began}],
+             "permissions": []}
+    (tmp_path / "TC.jsonl").write_text("", encoding="utf-8")
+    data = tmp_path / "data"
+    data.mkdir()
+    (data / "state.json").write_text(json.dumps(state), encoding="utf-8")
+    env = {**os.environ, "BOARD_DATA": str(data)}
+    env.pop("BOARD_SPLIT_DAEMONS", None)
+    got = subprocess.run([sys.executable, "-I", "-c", CLOUD_CHILD, str(HERE), str(data)], env=env, cwd=tmp_path,
+                         capture_output=True, text=True, timeout=120)
+    assert got.returncode == 0, got.stderr[-4000:]
+    out = json.loads(next(x for x in got.stdout.splitlines() if x.startswith("RESULT")).removeprefix("RESULT"))
+    assert out["reattach"] == [] and out["rebooted"] == ["TC"], "the reused process id is not watched as the run"
+    assert out["cutOff"] == "mc" and out["sid"] == sid, "the run counts as cut off and its session is kept"
+    assert out["first"] == ["TC"] and out["second"] == [], "continued exactly once"
+    assert out["sent"] == [[True, began, True]], "one board continuation, watching from when the cut-off run began"
+    assert out["session"] == sid and out["attach_since"] == began, "into the same session, looking before sending"
