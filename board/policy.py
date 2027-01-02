@@ -3490,7 +3490,7 @@ def classify_command(command: str, cwd: str = "", pol: dict[str, Any] | None = N
             if words and PY_PROG.match(_prog(words)) and not _python_code(piece):
                 for cls, explicit in _py_net(body, pol):
                     add(cls, explicit, piece)
-    for cls, part in credential_kinds(command):
+    for cls, part in credential_kinds(command, cwd):
         add(cls, True, part)
     for spelled in spelled_commands(command):            # a step spelled out in python -c "...", node -e "..."
         for h in classify_command(spelled, here, pol, depth):
@@ -4298,11 +4298,11 @@ def board_own(command: str) -> list[tuple[str, str]]:
     return out
 
 
-def credential_kinds(command: str) -> list[tuple[str, str]]:
+def credential_kinds(command: str, cwd: str = "") -> list[tuple[str, str]]:
     """(class, the part it was read from) for every part of the command that names a key file; [] when none does.
     A here-document that names one is what its line does with it: written into a file (cat > x.conf <<EOF with an
     IdentityFile line) it is a use, read by a shell it is that shell's commands, anything else is reading it out."""
-    if not names_keys(command or ""):
+    if not names_keys(command or "") or new_fixture_command(command, cwd):
         return []
     out: dict[str, str] = {}
     for shell in ("sh", "ps"):
@@ -4323,10 +4323,10 @@ def credential_kinds(command: str) -> list[tuple[str, str]]:
     return sorted(out.items(), key=lambda kv: ("change-credentials", "create-credentials", "use-credentials").index(kv[0]))
 
 
-def keys_cleared(command: str, granted: dict[str, str] | None = None) -> bool:
+def keys_cleared(command: str, granted: dict[str, str] | None = None, cwd: str = "") -> bool:
     """What the command does with the key files it names is the agent's own or has its go-ahead: then naming them does
     not keep the board from letting the command through."""
-    kinds = [c for c, _part in credential_kinds(command)]
+    kinds = [c for c, _part in credential_kinds(command, cwd)]
     return bool(kinds) and all(tier(c) == T or (granted or {}).get(c) for c in kinds)
 
 
@@ -4418,7 +4418,7 @@ def clean(command: str, hits: list[Hit] | None = None, granted: dict[str, str] |
     agree), so one step on another machine (ssh host 'a && b') is one part. cwd: where the command runs, the thread's
     folder (a script file it runs may do more than the steps found in it; a file written outside the folder or into a
     dotfile, or one fed into a step from outside it, is more than the step: outside_io)."""
-    if names_keys(command or "") and not keys_cleared(command, granted):
+    if names_keys(command or "") and not keys_cleared(command, granted, cwd):
         return False
     if spelled_commands(command or ""):
         return False                                     # inline code may do more than the step it spells out
@@ -4441,7 +4441,7 @@ def more_than_its_step(command: str, granted: dict[str, str] | None = None, cwd:
     the words that the script file it runs, the code it spells or the file it writes does nothing else: someone looks
     at it (the orchestrator's second look, or the user's card for a key file), and the agent is not told to run it by
     itself, which it did already."""
-    if names_keys(command or "") and not keys_cleared(command, granted):
+    if names_keys(command or "") and not keys_cleared(command, granted, cwd):
         return "it names a file that holds keys or sign-ins"
     if spelled_commands(command or ""):
         return "it spells out code, and code may do more than the step found in it"
@@ -5147,6 +5147,35 @@ def _workspace_write(path: str, cwd: str, data_folder: str) -> bool:
         return False
 
 
+TEST_FIXTURE = re.compile(r"tests/(?:[a-zA-Z0-9_-]+/)*[a-zA-Z0-9_-]+[.]key")
+# the one shell step that creates such a fixture: `touch F`, `> F`, `: > F`, `echo words > F` (plain words, one step)
+_FIXTURE_WORD = r"""(?:'[A-Za-z0-9 _.-]*'|"[A-Za-z0-9 _.-]*"|[A-Za-z0-9_.-]+)"""
+FIXTURE_COMMAND = re.compile(r"(?:touch\s+|(?::\s*)?>\s*|(?:echo|printf)(?:\s+" + _FIXTURE_WORD + r")?\s*>\s*)"
+                             r"(?P<path>tests/(?:[a-zA-Z0-9_-]+/)*[a-zA-Z0-9_-]+[.]key)")
+
+
+def _new_test_fixture(cwd: str, relative: str, path: str = "") -> bool:
+    """relative (a path inside cwd) names a synthetic key fixture that does not exist yet: under tests/, in a folder that
+    exists, no symlink on the way, none of the protected folders in its real path. path: how the caller spelled it."""
+    if not cwd or not TEST_FIXTURE.fullmatch(relative):
+        return False
+    fixture = pathlib.Path(cwd) / (path or relative)
+    try:
+        return (fixture.parent.is_dir() and fixture.absolute() == fixture.resolve()
+                and not fixture.is_symlink() and not fixture.exists()
+                and not set(part.lower() for part in fixture.resolve().parts)
+                & (KEY_DIRS | {".claude", ".codex", ".config", ".env"}))
+    except (OSError, RuntimeError):
+        return False
+
+
+def new_fixture_command(command: str, cwd: str) -> bool:
+    """The command is one plain step that creates a new synthetic tests/**/NAME.key under cwd (the thread's folder):
+    it exposes no credential, so naming the key file is no reason for a card."""
+    m = FIXTURE_COMMAND.fullmatch((command or "").strip())
+    return m is not None and _new_test_fixture(cwd, m.group("path"))
+
+
 def file_verdict(tool: str, inp: Any, cwd: str, data_folder: str = "") -> Verdict:
     """Classify a file mutation without interpreting its content as a shell command.
 
@@ -5217,16 +5246,8 @@ def file_verdict(tool: str, inp: Any, cwd: str, data_folder: str = "") -> Verdic
     # A new synthetic fixture cannot expose an existing credential. Keep reads,
     # edits, links and protected parent directories under the ordinary rules.
     if (tool == "Write" and ".." not in path.replace("\\", "/").split("/") and relative_forms[0] == relative_forms[1]
-            and re.fullmatch(r"tests/(?:[a-zA-Z0-9_-]+/)*[a-zA-Z0-9_-]+[.]key", relative_forms[0])):
-        fixture = pathlib.Path(cwd) / path
-        try:
-            if (fixture.parent.is_dir() and fixture.absolute() == fixture.resolve()
-                    and not fixture.is_symlink() and not fixture.exists()
-                    and not set(part.lower() for part in fixture.resolve().parts)
-                    & (KEY_DIRS | {".claude", ".codex", ".config", ".env"})):
-                return Verdict("allow", ["local-work"], "new local test fixture", True)
-        except (OSError, RuntimeError):
-            pass
+            and _new_test_fixture(cwd, relative_forms[0], path)):
+        return Verdict("allow", ["local-work"], "new local test fixture", True)
     if any(_dotfile(f) or file_names_keys(f) for f in relative_forms):
         return Verdict("user", ["flagged-step"], "the file is a protected dotfile or credential file")
     return Verdict("allow", ["local-work"], "work in the thread's own folder", True)
