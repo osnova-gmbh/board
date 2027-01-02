@@ -1,0 +1,741 @@
+diff --git a/board/fleet_secrets.py b/board/fleet_secrets.py
+index 0af3de7c..35680d17 100644
+--- a/board/fleet_secrets.py
++++ b/board/fleet_secrets.py
+@@ -15,19 +15,20 @@ import json
+ import posixpath
+ import re
+ import shlex
+-import shutil
+ import subprocess
+-import sys
+ from collections.abc import Callable, Sequence
+-from typing import Any, Protocol
++from typing import Any
+ 
+ from board import config, engines
++# Preserve the public provisioning API and the identity of shared secret and exception types.
++from .vault import (
++    REDACTED as REDACTED, SECRET_NAME_RE as SECRET_NAME_RE, KeyVaultSource as KeyVaultSource, Runner, Secret, SecretNotFound,
++    VaultError as FleetSecretsError, VaultSource, _run, _text,
++)
+ 
+ # A tailnet host name: DNS labels only. Refusing anything else keeps a host from passing as an ssh option ("-o...")
+ # or from carrying shell text into the remote command.
+ HOST_RE = re.compile(r"^[a-z0-9](?:[a-z0-9-]{0,62})(?:\.[a-z0-9](?:[a-z0-9-]{0,62}))*$")
+-# Key Vault secret names: letters, digits and dashes, 1 to 127.
+-SECRET_NAME_RE = re.compile(r"^[A-Za-z0-9-]{1,127}$")
+ SSH_USER_RE = re.compile(r"^[a-z_][a-z0-9_-]{0,31}$")
+ HOME_RE = re.compile(r"^/[A-Za-z0-9._/-]+$")
+ 
+@@ -35,99 +36,6 @@ DEFAULT_NAMES = {"github": "github-token", engines.CLAUDE: "claude-token-{machin
+ SECRETS_ENV = "/etc/board/secrets.env"
+ DROP_IN = "/etc/systemd/system/board.service.d/fleet-secrets.conf"
+ TIMER = "board-github-token"
+-REDACTED = "<secret>"
+-
+-
+-class FleetSecretsError(Exception):
+-    """A stop with a message for the owner. The message never holds a secret value."""
+-
+-
+-class SecretNotFound(FleetSecretsError):
+-    pass
+-
+-
+-class Secret:
+-    """A value that never shows itself: str(), repr() and f-strings give a placeholder; reveal() gives the value."""
+-    __slots__ = ("_value",)
+-
+-    def __init__(self, value: str) -> None:
+-        self._value = value
+-
+-    def reveal(self) -> str:
+-        return self._value
+-
+-    def __str__(self) -> str:
+-        return REDACTED
+-
+-    __repr__ = __str__
+-
+-    def __format__(self, spec: str) -> str:
+-        return REDACTED
+-
+-
+-class VaultSource(Protocol):
+-    """Where credentials come from. get() raises SecretNotFound for a name the vault doesn't have, and
+-    FleetSecretsError (without the value) for anything else."""
+-    name: str
+-
+-    def get(self, secret_name: str) -> Secret: ...
+-
+-
+-Runner = Callable[..., subprocess.CompletedProcess]
+-
+-
+-def _run(argv: Sequence[str], *, stdin: bytes | None = None, timeout: float = 120) -> subprocess.CompletedProcess:
+-    return subprocess.run(list(argv), input=stdin, capture_output=True, timeout=timeout, check=False)
+-
+-
+-def _resolve_az(az: Sequence[str]) -> list[str]:
+-    """On Windows the bare ``az`` is a ``.cmd`` wrapper that CreateProcess does not find, and ``shutil.which("az")``
+-    can pick the extensionless POSIX script ahead of it (WinError 193). Prefer az.cmd, then az.bat, az.exe, az.
+-    Anything else (empty, other platforms, an explicit path or command) is left as given."""
+-    argv = list(az)
+-    if sys.platform != "win32" or len(argv) != 1 or argv[0].lower() != "az":
+-        return argv
+-    return [shutil.which("az.cmd") or shutil.which("az.bat") or shutil.which("az.exe") or shutil.which("az") or argv[0]]
+-
+-
+-class KeyVaultSource:
+-    """Azure Key Vault through the az CLI, with the sign-in already on the controller (the owner's own or a
+-    controller service principal with `Key Vault Secrets User` on this vault only)."""
+-
+-    def __init__(self, vault: str, *, az: Sequence[str] = ("az",), runner: Runner = _run) -> None:
+-        if not re.fullmatch(r"[A-Za-z0-9-]{3,24}", vault or ""):
+-            raise FleetSecretsError(f"fleet.vault {vault!r} is not a Key Vault name (3 to 24 letters, digits, dashes)")
+-        self.name = f"Key Vault {vault}"
+-        self.vault = vault
+-        self.az = _resolve_az(az)
+-        self.runner = runner
+-
+-    def get(self, secret_name: str) -> Secret:
+-        if not SECRET_NAME_RE.fullmatch(secret_name):
+-            raise FleetSecretsError(f"{secret_name!r} is not a Key Vault secret name")
+-        argv = [*self.az, "keyvault", "secret", "show", "--vault-name", self.vault, "--name", secret_name,
+-                "--query", "value", "--output", "tsv", "--only-show-errors"]
+-        try:
+-            done = self.runner(argv)
+-        except (OSError, subprocess.SubprocessError) as e:
+-            raise FleetSecretsError(f"az could not run ({type(e).__name__}): is the Azure CLI installed?") from None
+-        if done.returncode != 0:
+-            err = _text(done.stderr)
+-            if "SecretNotFound" in err or "was not found" in err:
+-                raise SecretNotFound(f"{secret_name} is not in {self.name}")
+-            # az's error text names the problem (no sign-in, no access), never a secret's value
+-            hint = err.strip().splitlines()[-1][:300] if err.strip() else f"exit {done.returncode}"
+-            raise FleetSecretsError(f"az could not read {secret_name} from {self.name}: {hint}")
+-        value = _text(done.stdout).rstrip("\r\n")
+-        if not value:
+-            raise FleetSecretsError(f"{secret_name} in {self.name} is empty")
+-        return Secret(value)
+-
+-
+-def _text(b: bytes | str | None) -> str:
+-    if b is None:
+-        return ""
+-    return b if isinstance(b, str) else b.decode("utf-8", "replace")
+ 
+ 
+ # ---------------------------------------------------------------- settings
+diff --git a/board/plugins/builtin/fleet.py b/board/plugins/builtin/fleet.py
+index 0335b7c7..ba6053c3 100644
+--- a/board/plugins/builtin/fleet.py
++++ b/board/plugins/builtin/fleet.py
+@@ -40,7 +40,7 @@ class FleetPlugin(BasePlugin):
+             "details": [f"Federation: {'running as ' + fed['role'] if fed['running'] else 'not running'}",
+                         f"Autoscale: {'running' if auto['running'] else 'off'}"],
+             "metrics": {"federationRunning": int(fed["running"]), "autoscaleRunning": int(auto["running"])},
+-            "actions": [{"action": "restart_federation", "label": "Restart federation"}] if st["enabled"] else [],
++            "actions": [{"action": "restart_federation", "label": "Restart federation"}] if RUNTIME.armed and st["enabled"] else [],
+             "updatedAt": None,
+         }
+ 
+@@ -52,6 +52,8 @@ class FleetPlugin(BasePlugin):
+         if action == "status":
+             return runtime_status()
+         if action == "restart_federation":
++            if not RUNTIME.armed:
++                raise RuntimeError("fleet is not armed on this board")
+             RUNTIME.submit(restart_federation)
+             return {**runtime_status(), "queued": "restart_federation"}
+         if action == "nodes":
+diff --git a/board/plugins/builtin/fleet_plugin.py b/board/plugins/builtin/fleet_plugin.py
+index da754022..013e5807 100644
+--- a/board/plugins/builtin/fleet_plugin.py
++++ b/board/plugins/builtin/fleet_plugin.py
+@@ -34,8 +34,8 @@ from ... import config
+ 
+ PLUGIN_ID = "fleet"
+ # The modules behind this boundary, loaded only on first use (named here so a test can check none loads early).
+-FEDERATION_MODULES = ("federation", "federation_crypto", "federation_http", "federation_transport")
+-PROVISIONING_MODULES = ("fleet", "fleet_autoscale", "fleet_lifecycle")
++FEDERATION_MODULES = ("federation", "federation_crypto", "federation_guard", "federation_http", "federation_transport")
++PROVISIONING_MODULES = ("fleet", "fleet_autoscale", "fleet_lifecycle", "fleet_secrets")
+ LAZY_MODULES = FEDERATION_MODULES + PROVISIONING_MODULES
+ 
+ _PKG = __name__.split(".", 1)[0]           # "board"
+@@ -61,6 +61,11 @@ def federation() -> types.ModuleType:
+     return _module("federation")
+ 
+ 
++def federation_guard() -> types.ModuleType:
++    """The local execution guard applies to remote messages even when the plugin is disabled."""
++    return _module("federation_guard")
++
++
+ def provisioning() -> types.ModuleType:
+     """``board.fleet`` (machine registry and provisioner contract), imported on first call."""
+     return _module("fleet")
+diff --git a/board/plugins/cogit.py b/board/plugins/cogit.py
+index 50e8de8b..567e31b1 100644
+--- a/board/plugins/cogit.py
++++ b/board/plugins/cogit.py
+@@ -157,7 +157,7 @@ def _read_regular_json(path: pathlib.Path) -> dict[str, Any]:
+ class BoardCredentialProvider:
+     """Resolves a plugin's ``SecretRef`` through Board's credential mediation.
+ 
+-    ``akv``/``env``/``file`` go through ``board.keyhole.SecretResolver`` (Key Vault via ``board.fleet_secrets``) and
++    ``akv``/``env``/``file`` go through ``board.keyhole.SecretResolver`` (Key Vault via ``board.vault``) and
+     only for references configured in this plugin's settings, so a plugin can't fish for other Board secrets.
+     ``runtime_secret`` and ``keyhole`` read the plugin's own runtime secrets file. Values are returned to the
+     plugin and kept nowhere else.
+diff --git a/board/runs.py b/board/runs.py
+index 40bdb7ec..49c2f2ce 100644
+--- a/board/runs.py
++++ b/board/runs.py
+@@ -18,7 +18,6 @@ from typing import Any
+ from . import retries
+ from . import agents, agy_vm_limit, batches, brakes, buttons, cloud, cloudmerge, compaction, config, continuity, engines, grants, holds, intake, limits, orders, ownbranches, peers, permissions, probes, prompts, status, steer, store, summaries, taint, textrules, usage
+ from . import cloudend, cloudoverflow, local_worktree, quiet, quota, senders, skills_check, winverify
+-from . import federation_guard
+ from . import hostmem
+ from . import classifier        # (apart: the line above is edited by every change)
+ from .engines import events
+@@ -520,6 +519,13 @@ def check_slot_waits() -> list[str]:
+     return released
+ 
+ 
++def _federation_waits(tid, msg):
++    if not msg.get("untrusted_remote"):
++        return False
++    from .plugins.builtin import fleet_plugin
++    return fleet_plugin.federation_guard().waits(tid, msg)
++
++
+ def free_slots() -> list[str]:
+     """Start the threads that wait for a local or cloud slot, longest waiting first, while slots are free. Returns
+     them. A pool that fills on the way (another run took its slot) is skipped from then on: the other pools' waiting
+@@ -548,7 +554,7 @@ def free_slots() -> list[str]:
+             t = store.state["threads"][tid]
+             want = t["slotWait"].get("msg")
+             queued = [m for m in store.state["messages"] if m["thread"] == tid and m["state"] == "queued"
+-                      and not _closed_to(t, m) and not federation_guard.waits(tid, m)]
++                      and not _closed_to(t, m) and not _federation_waits(tid, m)]
+             m = next((m for m in queued if m.get("id") == want), None) or \
+                 next((m for m in queued if m.get("now")), queued[0] if queued else None)
+             if m is None or stop_held(t):
+@@ -605,8 +611,10 @@ def start_run(tid, msg):
+     the orchestrator three times within one second, each resuming the same conversation (and a work thread three times). A
+     start while another start or run of the thread is going is skipped: the message stays queued, and the going
+     run's end (or the queue sweep) starts it. A review is the exception: it runs in a thread of its own."""
+-    if federation_guard.hold(tid, msg):
+-        return                                     # came through federation: it waits for the owner's click
++    if msg.get("untrusted_remote"):
++        from .plugins.builtin import fleet_plugin
++        if fleet_plugin.federation_guard().hold(tid, msg):
++            return                                 # waits for the owner's click
+     me = threading.get_ident()
+     side = bool(msg.get("review")) and (store.state["threads"].get(tid) or {}).get("kind") != "review"
+     with store.lock:
+@@ -811,9 +819,11 @@ def _start_run(tid, msg):
+     # messages typed during its runs go into a folder nothing reads and are all released at once (4 Dec)
+     with store.lock:
+         # Placement can change during preflight. Check the same row we snapshot for launch.
+-        if federation_guard.is_remote(msg) and (store.state["threads"].get(tid) is not t
+-                                                or federation_guard.waits(tid, msg)):
+-            return
++        if msg.get("untrusted_remote"):
++            from .plugins.builtin import fleet_plugin
++            guard = fleet_plugin.federation_guard()
++            if guard.is_remote(msg) and (store.state["threads"].get(tid) is not t or guard.waits(tid, msg)):
++                return
+         t["runner"] = False
+         t.pop("steerDir", None)
+         t.pop("runnerEngine", None)
+@@ -2532,7 +2542,7 @@ def compact_prompt(tid, extra=""):
+ def _next_queued(tid):
+     t = store.state["threads"].get(tid) or {}
+     queued = [m for m in store.state["messages"] if m["thread"] == tid and m["state"] == "queued"
+-              and not _closed_to(t, m) and not federation_guard.waits(tid, m)]
++              and not _closed_to(t, m) and not _federation_waits(tid, m)]
+     if t.get("waitingWinVerify"):
+         queued = [m for m in queued if not m.get("by_orch") or m.get("orch_kind") == "win-verify"]
+     if tid == "ORCH":                    # one lane per thread: what the intake run holds waits for it to end
+@@ -3247,7 +3257,7 @@ def stranded(now_s=None) -> list[tuple[str, dict]]:
+         by_id[m.get("id")] = m
+         st = m.get("state")
+         if st == "queued":
+-            if not federation_guard.waits(m["thread"], m):      # one from another board waits for the owner's click
++            if not _federation_waits(m["thread"], m):      # one from another board waits for the owner's click
+                 queued_by_tid.setdefault(m["thread"], []).append(m)
+         elif st == "merged" and m.get("thread") == "ORCH":
+             orch_merged.append(m)
+diff --git a/board/security/keyhole.py b/board/security/keyhole.py
+index 4469ab9e..7fbd5b76 100644
+--- a/board/security/keyhole.py
++++ b/board/security/keyhole.py
+@@ -3,7 +3,7 @@
+ Workers authenticate to Keyhole with a scoped opaque lease token (never an upstream API key).
+ Keyhole validates the lease against SQLite ``resource_grants`` and ``policy_rules``, enforces
+ strict fail-closed upstream host/method/path allowlists, resolves the real secret from the
+-pluggable ``SecretResolver`` (supporting Azure Key Vault via ``board/fleet_secrets.py``, ``env://``,
++pluggable ``SecretResolver`` (supporting Azure Key Vault via ``board/vault.py``, ``env://``,
+ and ``file://``), injects the real upstream credential header without following redirects,
+ redacts any echoed secret material from responses and error logs, and records an immutable audit
+ event in SQLite ``audit_events`` (plus optional JSONL).
+@@ -35,9 +35,9 @@ from urllib.parse import quote, quote_plus, unquote, urlparse
+ import uuid
+ import zlib
+ 
+-from .. import config, db, fleet_secrets, resources, store
++from .. import config, db, resources, store
++from ..vault import REDACTED, KeyVaultSource, Secret, VaultError, VaultSource
+ 
+-REDACTED = fleet_secrets.REDACTED
+ DEFAULT_CACHE_TTL_S = 300.0
+ DEFAULT_UPSTREAM_TIMEOUT_S = 30.0
+ MAX_REQUEST_BODY_BYTES = 10 * 1024 * 1024
+@@ -144,13 +144,13 @@ class SecretResolutionError(Exception):
+ class SecretRedactor:
+     """Scrubs resolved secret values (and common encodings) from text, bytes, and headers."""
+ 
+-    def __init__(self, secret: fleet_secrets.Secret | None = None) -> None:
++    def __init__(self, secret: Secret | None = None) -> None:
+         self._variants: list[str] = []
+         self._byte_variants: list[bytes] = []
+         if secret is not None:
+             self.add(secret)
+ 
+-    def add(self, secret: fleet_secrets.Secret) -> None:
++    def add(self, secret: Secret) -> None:
+         raw = secret.reveal()
+         candidates: list[str] = [raw]
+         if raw:
+@@ -201,14 +201,14 @@ def _json_strings(obj: Any) -> list[str]:
+     return []
+ 
+ 
+-VaultFactory = Callable[[str], fleet_secrets.VaultSource]
+-SchemeHandler = Callable[[str], fleet_secrets.Secret]
++VaultFactory = Callable[[str], VaultSource]
++SchemeHandler = Callable[[str], Secret]
+ 
+ 
+ class SecretResolver:
+-    """Resolve ``akv://``, ``env://``, and ``file://`` references into ``fleet_secrets.Secret`` objects.
++    """Resolve ``akv://``, ``env://``, and ``file://`` references into ``Secret`` objects.
+ 
+-    ``akv://`` delegates to ``board.fleet_secrets.KeyVaultSource`` (or an injected ``VaultSource``
++    ``akv://`` delegates to ``board.vault.KeyVaultSource`` (or an injected ``VaultSource``
+     factory) with a RAM-only TTL cache (default 300s).
+     """
+ 
+@@ -221,20 +221,20 @@ class SecretResolver:
+         clock: Callable[[], float] = time.monotonic,
+         extra_handlers: Mapping[str, SchemeHandler] | None = None,
+     ) -> None:
+-        self._vault_factory: VaultFactory = vault_factory or (lambda vault: fleet_secrets.KeyVaultSource(vault))
++        self._vault_factory: VaultFactory = vault_factory or KeyVaultSource
+         self._environ = environ
+         self._cache_ttl_s = max(0.0, float(cache_ttl_s))
+         self._clock = clock
+         self._extra_handlers: dict[str, SchemeHandler] = dict(extra_handlers or {})
+         self._lock = threading.Lock()
+-        self._vaults: dict[str, fleet_secrets.VaultSource] = {}
+-        self._cache: dict[str, tuple[float, fleet_secrets.Secret]] = {}
++        self._vaults: dict[str, VaultSource] = {}
++        self._cache: dict[str, tuple[float, Secret]] = {}
+ 
+     def clear_cache(self) -> None:
+         with self._lock:
+             self._cache.clear()
+ 
+-    def resolve(self, secret_ref: str) -> fleet_secrets.Secret:
++    def resolve(self, secret_ref: str) -> Secret:
+         normalized = resources.validate_secret_ref(secret_ref)
+         if not normalized:
+             raise SecretResolutionError("resource has no secret_ref")
+@@ -250,7 +250,7 @@ class SecretResolver:
+             return self._get_file(rest)
+         raise SecretResolutionError(f"no runtime resolver configured for scheme {scheme!r}")
+ 
+-    def _resolve_cached(self, key: str, loader: Callable[[], fleet_secrets.Secret]) -> fleet_secrets.Secret:
++    def _resolve_cached(self, key: str, loader: Callable[[], Secret]) -> Secret:
+         now = self._clock()
+         if self._cache_ttl_s > 0:
+             with self._lock:
+@@ -263,7 +263,7 @@ class SecretResolver:
+                 self._cache[key] = (now + self._cache_ttl_s, secret)
+         return secret
+ 
+-    def _get_akv(self, vault_name: str, secret_name: str) -> fleet_secrets.Secret:
++    def _get_akv(self, vault_name: str, secret_name: str) -> Secret:
+         with self._lock:
+             source = self._vaults.get(vault_name)
+             if source is None:
+@@ -271,21 +271,21 @@ class SecretResolver:
+                 self._vaults[vault_name] = source
+         try:
+             return source.get(secret_name)
+-        except fleet_secrets.FleetSecretsError as exc:
++        except VaultError as exc:
+             raise SecretResolutionError(f"vault resolution failed for akv://{vault_name}/{secret_name}: {exc}") from None
+         except Exception as exc:
+             raise SecretResolutionError(
+                 f"vault resolution failed for akv://{vault_name}/{secret_name} ({type(exc).__name__})"
+             ) from None
+ 
+-    def _get_env(self, var_name: str) -> fleet_secrets.Secret:
++    def _get_env(self, var_name: str) -> Secret:
+         env = os.environ if self._environ is None else self._environ
+         val = env.get(var_name)
+         if val is None or not str(val).strip():
+             raise SecretResolutionError(f"environment secret env://{var_name} is unset or empty")
+-        return fleet_secrets.Secret(str(val).strip())
++        return Secret(str(val).strip())
+ 
+-    def _get_file(self, raw_path: str) -> fleet_secrets.Secret:
++    def _get_file(self, raw_path: str) -> Secret:
+         path = Path(raw_path)
+         for candidate in (path, *path.parents):
+             if candidate.is_symlink():
+@@ -319,7 +319,7 @@ class SecretResolver:
+                     pass
+         if not text:
+             raise SecretResolutionError("file:// secret_ref is empty")
+-        return fleet_secrets.Secret(text)
++        return Secret(text)
+ 
+ 
+ @dataclasses.dataclass(frozen=True)
+@@ -910,7 +910,7 @@ class KeyholeProxy:
+ 
+         redactor = SecretRedactor(secret)
+         # Also scrub the caller's lease token if somehow echoed back.
+-        redactor.add(fleet_secrets.Secret(lease_token))
++        redactor.add(Secret(lease_token))
+ 
+         meta_raw = resource.get("meta")
+         meta: dict[str, Any] = meta_raw if isinstance(meta_raw, dict) else {}
+diff --git a/board/vault.py b/board/vault.py
+new file mode 100644
+index 00000000..0a48464b
+--- /dev/null
++++ b/board/vault.py
+@@ -0,0 +1,105 @@
++"""Secret values and vault access shared by credential consumers without loading provisioning."""
++from __future__ import annotations
++
++from collections.abc import Callable, Sequence
++import re
++import shutil
++import subprocess
++import sys
++from typing import Protocol
++
++# Key Vault secret names: letters, digits and dashes, 1 to 127.
++SECRET_NAME_RE = re.compile(r"^[A-Za-z0-9-]{1,127}$")
++REDACTED = "<secret>"
++
++
++class VaultError(Exception):
++    """A stop with a message for the owner. The message never holds a secret value."""
++
++
++class SecretNotFound(VaultError):
++    pass
++
++
++class Secret:
++    """A value that never shows itself: str(), repr() and f-strings give a placeholder; reveal() gives the value."""
++    __slots__ = ("_value",)
++
++    def __init__(self, value: str) -> None:
++        self._value = value
++
++    def reveal(self) -> str:
++        return self._value
++
++    def __str__(self) -> str:
++        return REDACTED
++
++    __repr__ = __str__
++
++    def __format__(self, spec: str) -> str:
++        return REDACTED
++
++
++class VaultSource(Protocol):
++    """Where credentials come from. get() raises SecretNotFound for a name the vault doesn't have, and
++    VaultError (without the value) for anything else."""
++    name: str
++
++    def get(self, secret_name: str) -> Secret: ...
++
++
++Runner = Callable[..., subprocess.CompletedProcess]
++
++
++def _run(argv: Sequence[str], *, stdin: bytes | None = None, timeout: float = 120) -> subprocess.CompletedProcess:
++    return subprocess.run(list(argv), input=stdin, capture_output=True, timeout=timeout, check=False)
++
++
++def _resolve_az(az: Sequence[str]) -> list[str]:
++    """On Windows the bare ``az`` is a ``.cmd`` wrapper that CreateProcess does not find, and ``shutil.which("az")``
++    can pick the extensionless POSIX script ahead of it (WinError 193). Prefer az.cmd, then az.bat, az.exe, az.
++    Anything else (empty, other platforms, an explicit path or command) is left as given."""
++    argv = list(az)
++    if sys.platform != "win32" or len(argv) != 1 or argv[0].lower() != "az":
++        return argv
++    return [shutil.which("az.cmd") or shutil.which("az.bat") or shutil.which("az.exe") or shutil.which("az") or argv[0]]
++
++
++class KeyVaultSource:
++    """Azure Key Vault through the az CLI, with the sign-in already on the controller (the owner's own or a
++    controller service principal with `Key Vault Secrets User` on this vault only)."""
++
++    def __init__(self, vault: str, *, az: Sequence[str] = ("az",), runner: Runner = _run) -> None:
++        if not re.fullmatch(r"[A-Za-z0-9-]{3,24}", vault or ""):
++            raise VaultError(f"fleet.vault {vault!r} is not a Key Vault name (3 to 24 letters, digits, dashes)")
++        self.name = f"Key Vault {vault}"
++        self.vault = vault
++        self.az = _resolve_az(az)
++        self.runner = runner
++
++    def get(self, secret_name: str) -> Secret:
++        if not SECRET_NAME_RE.fullmatch(secret_name):
++            raise VaultError(f"{secret_name!r} is not a Key Vault secret name")
++        argv = [*self.az, "keyvault", "secret", "show", "--vault-name", self.vault, "--name", secret_name,
++                "--query", "value", "--output", "tsv", "--only-show-errors"]
++        try:
++            done = self.runner(argv)
++        except (OSError, subprocess.SubprocessError) as e:
++            raise VaultError(f"az could not run ({type(e).__name__}): is the Azure CLI installed?") from None
++        if done.returncode != 0:
++            err = _text(done.stderr)
++            if "SecretNotFound" in err or "was not found" in err:
++                raise SecretNotFound(f"{secret_name} is not in {self.name}")
++            # az's error text names the problem (no sign-in, no access), never a secret's value
++            hint = err.strip().splitlines()[-1][:300] if err.strip() else f"exit {done.returncode}"
++            raise VaultError(f"az could not read {secret_name} from {self.name}: {hint}")
++        value = _text(done.stdout).rstrip("\r\n")
++        if not value:
++            raise VaultError(f"{secret_name} in {self.name} is empty")
++        return Secret(value)
++
++
++def _text(b: bytes | str | None) -> str:
++    if b is None:
++        return ""
++    return b if isinstance(b, str) else b.decode("utf-8", "replace")
+diff --git a/board/web.py b/board/web.py
+index 8b99844c..8dcf3513 100644
+--- a/board/web.py
++++ b/board/web.py
+@@ -23,7 +23,6 @@ from . import actor, db, filelinks, resources, thread_ids
+ from . import adopt, mobile_auth, pagefiles, quiet
+ from . import capabilities, local_worktree, session_attach
+ from . import cloudend
+-from . import federation_guard
+ from . import cycle, measurements, threadcontrol
+ from . import agents, batches, brief, cleanup, cloud, config, conv_links, discard, events, followups, grants, holds, intake, openwork, orders, payload, peers, relay, result_cards, runsettings, permissions, policy, probes, runs, scratch, selfupdate, startwhen, status, steer, store, tags, tailnet, taint, textrules, threads, trunk_webhooks, usage, waits
+ from . import engines
+@@ -1915,7 +1914,8 @@ class H(BaseHTTPRequestHandler):
+         """POST /api/threads/federation-run {thread}: the owner's click that lets the messages another board sent to
+         this thread run on this machine (board/federation_guard.py). The page's only: no agent calls it."""
+         tid = str(body.get("thread") or "")
+-        held = federation_guard.release(tid)
++        from .plugins.builtin import fleet_plugin
++        held = fleet_plugin.federation_guard().release(tid)
+         if not held:
+             return self._json(409, {"error": "no message from another board waits in this thread"})
+         store.save_and_push()
+diff --git a/tests/browser/test_additive_ui_surfaces.py b/tests/browser/test_additive_ui_surfaces.py
+index 16026946..3d0f9128 100644
+--- a/tests/browser/test_additive_ui_surfaces.py
++++ b/tests/browser/test_additive_ui_surfaces.py
+@@ -11,6 +11,7 @@ from __future__ import annotations
+ 
+ import json
+ import os
++import subprocess
+ import sys
+ import time
+ from pathlib import Path
+@@ -593,10 +594,13 @@ def test_rolling_endpoints_and_xss_scheme_rejection(tmp_path):
+ @pytest.mark.parametrize("width", [1440, 390])
+ def test_plugin_install_draft_survives_reload_and_clears_on_install(tmp_path, width):
+     """Install from disk through the real page, then check persistence after restart."""
+-    # Import the plugin host only after collection, when board data is isolated.
+-    from board.plugins.builtin.manifests import BUILTIN_SPECS
+-
+     _seed_board(tmp_path)
++    # Importing manifests opens the plugin host's store. Keep it out of the test process and the live board.
++    builtin_ids = json.loads(subprocess.check_output(
++        [sys.executable, "-c", "import json; from board.plugins.builtin.manifests import BUILTIN_SPECS; "
++         "print(json.dumps(sorted(BUILTIN_SPECS)))"],
++        cwd=ROOT, env=dict(os.environ, BOARD_DATA=str(tmp_path / "manifest-data")), timeout=30,
++    ))
+     source = tmp_path / "sample"
+     source.mkdir()
+     manifest = {"id": "sample", "name": "Sample", "version": "1.0.0",
+@@ -622,8 +626,7 @@ def test_plugin_install_draft_survives_reload_and_clears_on_install(tmp_path, wi
+                 page.locator('#who [data-settings-tab="Plugins"]').click()
+             assert response.value.ok
+             rows = response.value.json()["plugins"]
+-            from board.plugins.builtin.manifests import BUILTIN_SPECS      # here: importing it at collection time opens the default store
+-            assert BUILTIN_SPECS.keys() <= {row["id"] for row in rows}
++            assert set(builtin_ids) <= {row["id"] for row in rows}
+             panel = page.locator("#settings-plugins")
+             expect(panel.locator("[data-plugin-id]")).to_have_count(len(rows))
+             for row in rows:
+diff --git a/tests/test_fleet_plugin.py b/tests/test_fleet_plugin.py
+index 8de70a42..441f9f57 100644
+--- a/tests/test_fleet_plugin.py
++++ b/tests/test_fleet_plugin.py
+@@ -85,6 +85,22 @@ def _node_settings(data: Path, settings) -> int:
+     return port
+ 
+ 
++def test_keyhole_resolves_a_secret_without_importing_fleet(tmp_path):
++    script = """
++import os, sys
++from board import keyhole
++resolver = keyhole.SecretResolver()
++assert resolver.resolve('env://TEST_VALUE').reveal() == os.environ['TEST_VALUE']
++loaded = sorted(m for m in sys.modules if m.startswith(('board.fleet', 'board.federation', 'board.plugins.builtin.fleet')))
++assert not loaded, loaded
++"""
++    env = {k: v for k, v in os.environ.items() if not k.startswith("BOARD_")}
++    env.update(BOARD_DATA=str(tmp_path), BOARD_SETTINGS=str(tmp_path / "settings.json"), TEST_VALUE="sample")
++    result = subprocess.run([sys.executable, "-I", "-c", script], cwd=ROOT, env=env, capture_output=True,
++                            text=True, timeout=60)
++    assert result.returncode == 0, result.stderr
++
++
+ def test_the_board_loads_no_fleet_code_until_it_is_used(tmp_path):
+     """Import the app, the page, settings and the plugin host, register and list every built-in plugin, read the fleet
+     card and the settings sheet: none of the fleet modules is loaded."""
+@@ -243,6 +259,20 @@ def test_the_host_toggle_starts_nothing_on_a_board_that_did_not_boot_the_fleet(b
+     assert not _listening(port)
+ 
+ 
++def test_canary_rejects_restart_even_with_a_configured_listener(board, monkeypatch):
++    data, settings = board
++    port = _node_settings(data, settings)
++    monkeypatch.setattr(fleet_plugin.RUNTIME, "armed", False)
++    plugin = fleet_plugin.FleetPlugin()
++    ctx = plugins.PluginContext("fleet", data_root=data)
++    with pytest.raises(RuntimeError, match="not armed"):
++        plugin.handle_action(ctx, "restart_federation", {})
++    _drain()
++    assert not plugin.card(ctx)["actions"]
++    assert not plugin.status(ctx)["federation"]["running"]
++    assert not _listening(port)
++
++
+ def test_plugin_toggle_and_actions_run_off_the_callers_thread(board, monkeypatch):
+     data, settings = board
+     port = _node_settings(data, settings)
+@@ -252,6 +282,7 @@ def test_plugin_toggle_and_actions_run_off_the_callers_thread(board, monkeypatch
+     plugin.start(ctx)
+     _drain()
+     assert plugin.status(ctx)["federation"]["running"]
++    assert [a["action"] for a in plugin.card(ctx)["actions"]] == ["restart_federation"]
+     first = fleet_plugin.federation().active_runtime()
+     assert plugin.handle_action(ctx, "restart_federation", {})["queued"] == "restart_federation"
+     _drain()
+@@ -335,7 +366,10 @@ def _imports(path: Path) -> set[str]:
+ 
+ 
+ def test_fleet_boundary_is_separate_from_experiments_and_keyhole():
+-    fleet_files = [BOARD / f"{m}.py" for m in fleet_plugin.LAZY_MODULES] + [BOARD / "plugins_builtin" / "fleet_plugin.py"]
++    fleet_files = [*BOARD.glob("fleet*.py"), *BOARD.glob("federation*.py")]
++    assert {p.stem for p in fleet_files} == set(fleet_plugin.LAZY_MODULES)
++    fleet_files.extend((BOARD / "plugins" / "builtin").glob("fleet*.py"))
++    fleet_files.append(BOARD / "plugins_builtin" / "fleet_plugin.py")
+     for p in fleet_files:
+         bad = _imports(p) & {"experiments", "keyhole"}
+         assert bad == set(), f"{p.name} imports {bad}"
+diff --git a/tests/test_index_ui.py b/tests/test_index_ui.py
+index 586c4864..8a17217f 100644
+--- a/tests/test_index_ui.py
++++ b/tests/test_index_ui.py
+@@ -2302,7 +2302,8 @@ class AdditiveUiSurfacesAndDefectFixes(unittest.TestCase):
+             f"spec = importlib.util.spec_from_file_location('probe_additive', {str(ROOT / 'tests' / 'browser' / 'test_additive_ui_surfaces.py')!r}); "
+             "mod = importlib.util.module_from_spec(spec); "
+             "spec.loader.exec_module(mod); "
+-            "assert 'board.store' not in sys.modules, 'board.store imported at collection time'"
++            "assert 'board.store' not in sys.modules, 'board.store imported at collection time'; "
++            "assert 'board.plugins.host' not in sys.modules, 'plugin host imported at collection time'"
+         )
+         res = subprocess.run([sys.executable, "-c", probe], capture_output=True, text=True, timeout=30)
+         self.assertEqual(res.returncode, 0, res.stderr or res.stdout)
+diff --git a/tests/test_keyvault_az_resolve.py b/tests/test_keyvault_az_resolve.py
+index d2be55b1..cea01208 100644
+--- a/tests/test_keyvault_az_resolve.py
++++ b/tests/test_keyvault_az_resolve.py
+@@ -1,5 +1,6 @@
+ """KeyVaultSource resolves the bare `az` on Windows (az.cmd first); runs on every platform."""
+ import pathlib
++import shutil
+ import sys
+ 
+ import pytest
+@@ -16,7 +17,7 @@ def _which(found):
+ def test_windows_prefers_az_cmd_over_extensionless(monkeypatch):
+     monkeypatch.setattr(sys, "platform", "win32")
+     found = {"az.cmd": r"C:\cli\wbin\az.cmd", "az": r"C:\cli\wbin\az"}
+-    monkeypatch.setattr(fs.shutil, "which", _which(found))
++    monkeypatch.setattr(shutil, "which", _which(found))
+     assert fs.KeyVaultSource("kv-board-staging").az == [r"C:\cli\wbin\az.cmd"]
+ 
+ 
+@@ -28,7 +29,7 @@ def test_windows_prefers_az_cmd_over_extensionless(monkeypatch):
+ ])
+ def test_windows_falls_back(monkeypatch, found, want):
+     monkeypatch.setattr(sys, "platform", "win32")
+-    monkeypatch.setattr(fs.shutil, "which", _which(found))
++    monkeypatch.setattr(shutil, "which", _which(found))
+     assert fs.KeyVaultSource("kv-test").az == [want]
+ 
+ 
+@@ -37,11 +38,11 @@ def test_windows_falls_back(monkeypatch, found, want):
+ ])
+ def test_custom_az_never_rewritten(monkeypatch, az):
+     monkeypatch.setattr(sys, "platform", "win32")
+-    monkeypatch.setattr(fs.shutil, "which", _which({"az.cmd": "SHOULD-NOT-USE"}))
++    monkeypatch.setattr(shutil, "which", _which({"az.cmd": "SHOULD-NOT-USE"}))
+     assert fs.KeyVaultSource("kv-test", az=az).az == az
+ 
+ 
+ def test_linux_default_stays_bare_az(monkeypatch):
+     monkeypatch.setattr(sys, "platform", "linux")
+-    monkeypatch.setattr(fs.shutil, "which", _which({"az.cmd": "SHOULD-NOT-USE"}))
++    monkeypatch.setattr(shutil, "which", _which({"az.cmd": "SHOULD-NOT-USE"}))
+     assert fs.KeyVaultSource("kv-test").az == ["az"]
+diff --git a/tests/test_layers.py b/tests/test_layers.py
+index f85c069e..f894f811 100644
+--- a/tests/test_layers.py
++++ b/tests/test_layers.py
+@@ -18,7 +18,7 @@ HERE = pathlib.Path(__file__).resolve().parent.parent
+ BOARD = HERE / "board"
+ RANK = {"core": 0, "authority": 1, "engines": 1, "orchestration": 2, "surface": 3}
+ LAYER = {
+-    "core": "hostmem retries senders db skills thread_ids startwhen_models quiet fsguard cleanup stray_servers storage fence shapes config store textrules stops ghcalls periods pricing usage stats generations quality statscache statsview tokenstats measurements cycle scorecard statsimport cloudturns systemd fleet fleet_secrets fleet_autoscale fleet_lifecycle housekeeping memjobs diskjobs reset_schedule agy_vm_limit supervisor_handover compaction resources result_cards capabilities context_layer tags super_playbook",
++    "core": "hostmem retries senders db skills thread_ids startwhen_models quiet fsguard cleanup stray_servers storage fence shapes config store textrules stops ghcalls periods pricing usage stats generations quality statscache statsview tokenstats measurements cycle scorecard statsimport cloudturns systemd vault fleet fleet_secrets fleet_autoscale fleet_lifecycle housekeeping memjobs diskjobs reset_schedule agy_vm_limit supervisor_handover compaction resources result_cards capabilities context_layer tags super_playbook",
+     "authority": "actor policy permissions grants useronly peers ownbranches drivers classifier mobile_auth federation_crypto federation_guard tailnet production keyhole taint",
+     "engines": "agents steer session_attach",
+     "orchestration": "dag_dispatch branchmerge cloudcensus cloudend assessments delivery local_worktree scratch adopt followups openwork cloudhelper cloudmerge cloudoverflow cloudobserve winverify pr_recovery pr_scope hotfixsweep pr_replacements pr_sweep mergequeue trunk_webhooks skills_check runs intake limits holds waits startwhen ciwatch claims continuity comeback quota parked selfupdate probes steps threads status discard cloud events orders brakes summaries visual_review prompts buttons batches watchdog federation_transport federation threadcontrol plugins metrics_feedback conv_links morning_report cogit_plugins decision_models",
+@@ -229,8 +229,8 @@ class Layers(unittest.TestCase):
+ 
+ 
+ SECURITY_MODULES = ("actor", "capabilities", "drivers", "keyhole", "peers", "relay", "tailnet")
+-FLEET_MODULES = ("federation", "federation_crypto", "federation_http", "federation_transport", "fleet", "fleet_autoscale",
+-                 "fleet_lifecycle")
++FLEET_MODULES = ("federation", "federation_crypto", "federation_guard", "federation_http", "federation_transport",
++                 "fleet", "fleet_autoscale", "fleet_lifecycle", "fleet_secrets")
+ PURE_ENGINE_MODULES = ("caps", "cloudreceipts", "codex_paths", "events", "gate", "git", "handover", "host", "limits", "pricing", "quota",
+                        "text", "usage", "wording")
+ 

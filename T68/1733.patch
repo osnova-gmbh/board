@@ -1,0 +1,56 @@
+diff --git a/board/app.py b/board/app.py
+index 2cead0e8..d6b751a0 100644
+--- a/board/app.py
++++ b/board/app.py
+@@ -457,7 +457,7 @@ def main() -> None:
+             permissions.FILE_BRIDGE_RUNS.add(str(_t["runId"]))
+     for answer in pending_summaries:
+         threading.Thread(target=summaries.summarize, args=(answer,), daemon=True).start()
+-    threading.Thread(target=permissions.watch_permissions, daemon=True).start()
++    start_loop("permission-watch", permissions.watch_permissions)
+     steps.resume()                               # steps the orchestrator was deciding when the board stopped
+     orch.add_watch(runs.auto_continue_due)     # the continue a broken-off run was promised, kept in the state: a restart keeps it
+     orch.add_watch(runs.auto_compact_due)      # opt-in pre-idle and settled boundary auto-compaction (default off)
+diff --git a/tests/test_background_loops.py b/tests/test_background_loops.py
+index 7a131eb0..7e6858b7 100644
+--- a/tests/test_background_loops.py
++++ b/tests/test_background_loops.py
+@@ -16,7 +16,7 @@ HERE = pathlib.Path(__file__).resolve().parent.parent
+ sys.path.insert(0, str(HERE))
+ for _name in [n for n in sys.modules if n == "board" or n.startswith("board.")]:
+     del sys.modules[_name]
+-from board import app, fsguard, orch
++from board import app, fsguard, orch, permissions
+ 
+ 
+ class OneLoop(unittest.TestCase):
+@@ -48,6 +48,17 @@ class OneLoop(unittest.TestCase):
+         self.assertTrue(app.start_loop("board-loops-test-one", lambda: None))     # a finished loop may start again
+ 
+ 
++class OnePermissionWatcher(unittest.TestCase):
++    def test_repeated_startup_keeps_one_permission_poller(self):
++        first = app.start_loop("permission-watch", permissions.watch_permissions)
++        again = [app.start_loop("permission-watch", permissions.watch_permissions) for _ in range(5)]
++        self.assertFalse(any(again))
++        self.assertEqual(len([t for t in threading.enumerate() if t.name == "permission-watch"]), 1)
++        self.assertIn("start_loop(\"permission-watch\", permissions.watch_permissions)",
++                      (HERE / "board" / "app.py").read_text(encoding="utf-8"))
++        self.assertTrue(first or any(t.name == "permission-watch" for t in threading.enumerate()))
++
++
+ class OneWatch(unittest.TestCase):
+     def test_concurrent_registrations_add_a_watch_once(self):
+         def watch():
+@@ -90,7 +101,10 @@ class CleanupStaysOut(unittest.TestCase):
+         f = d / "sub" / "x.txt"
+         f.write_text("x")
+         f.chmod(0o400)
+-        (d / "link").symlink_to(d / "sub")
++        try:
++            (d / "link").symlink_to(d / "sub", target_is_directory=True)
++        except (OSError, NotImplementedError):
++            self.skipTest("this host may not create symlinks")
+         self.assertTrue(fsguard.is_link(d / "link"))
+         self.assertFalse(fsguard.is_link(d / "sub"))
+         fsguard.rmtree(d)

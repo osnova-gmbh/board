@@ -1,0 +1,940 @@
+diff --git a/board/app.py b/board/app.py
+index 2cead0e8..eb1df19f 100644
+--- a/board/app.py
++++ b/board/app.py
+@@ -282,6 +282,8 @@ def sync_watchdog_runs() -> bool:
+         changed = split.apply_run_lease_view(view, store.state, store.CUT_OFF_ANSWER).changed
+     if changed:
+         store.save_and_push()
++        from .plugins.core.orchestration import supervisor
++        supervisor.wake()
+     return changed
+ 
+ 
+diff --git a/board/daemons/__init__.py b/board/daemons/__init__.py
+index 56d2bd69..64315199 100644
+--- a/board/daemons/__init__.py
++++ b/board/daemons/__init__.py
+@@ -1 +1 @@
+-"""Multi-process Board daemon modules (board-supervisor and board-watchdog)."""
++"""Board OS daemon modules: board-watchdog (board/daemons/watchdog.py) and its shared leases, outbox and detached helpers."""
+diff --git a/board/daemons/supervisor.py b/board/daemons/supervisor.py
+deleted file mode 100644
+index 71d94d58..00000000
+--- a/board/daemons/supervisor.py
++++ /dev/null
+@@ -1,262 +0,0 @@
+-"""board-supervisor observes by default. Active mode queues fenced intents only."""
+-import argparse
+-from collections import deque
+-from collections.abc import Callable
+-from dataclasses import dataclass, replace
+-import hashlib
+-import json
+-import math
+-import os
+-from pathlib import Path
+-import signal
+-import socket
+-import sys
+-import threading
+-from typing import Literal, get_args
+-
+-from board import peers
+-from board.db import SqliteBoardStore
+-from . import leases
+-from .detached import read_process_start_ns
+-from .leases import ComponentLease, clock_ms
+-from .outbox import enqueue_command
+-
+-Action = Literal["restart_component", "rollback_release", "quarantine_watchdog_shard",
+-                 "reopen_telemetry_reader", "nudge_thread", "escalate_to_owner"]
+-SUPERVISOR_ACTIONS = frozenset(get_args(Action))
+-DB_ERRORS = SqliteBoardStore.telemetry_errors
+-
+-
+-@dataclass(frozen=True)
+-class ProcessProbe:
+-    alive: bool | None
+-    cpu_ticks: int | None
+-    unreadable_reason: str = ""
+-
+-
+-def probe_process(pid: int, proc_start_ns: int) -> ProcessProbe:
+-    if pid <= 0:
+-        return ProcessProbe(None, None, "invalid pid")
+-    try:
+-        if sys.platform.startswith("linux"):
+-            fields = Path(f"/proc/{pid}/stat").read_text(errors="replace").rsplit(")", 1)[1].split()
+-            start = int(fields[19])
+-            if not proc_start_ns:
+-                return ProcessProbe(None, None, "missing start time")
+-            # clock ticks (peers.started) or nanoseconds (detached.read_process_start_ns, board-watchdog's leases)
+-            same = proc_start_ns in (start, start * 1_000_000_000 // os.sysconf("SC_CLK_TCK"))
+-            return ProcessProbe(same, int(fields[11]) + int(fields[12]))
+-        start = peers.started(pid)
+-        if start is not None and proc_start_ns:
+-            return ProcessProbe(proc_start_ns in (start, read_process_start_ns(pid)), None)
+-        if sys.platform == "win32":
+-            from board.store import _alive
+-            return ProcessProbe(_alive(pid), None, "start time unavailable")
+-    except FileNotFoundError:
+-        if Path("/proc/self/stat").is_file():
+-            return ProcessProbe(False, None, "pid gone")
+-    except (OSError, ValueError, IndexError, OverflowError) as exc:
+-        return ProcessProbe(None, None, type(exc).__name__)
+-    return ProcessProbe(None, None, "process identity unavailable")
+-
+-
+-@dataclass(frozen=True)
+-class ComponentAssessment:
+-    component_id: str
+-    role: str
+-    health: str
+-    root_cause_fingerprint: str
+-    should_kill: bool
+-    should_restart: bool
+-    should_escalate: bool
+-    reason: str
+-
+-
+-def _assessment(lease: ComponentLease, health: str, category: str, escalate: bool = False) -> ComponentAssessment:
+-    key = json.dumps([lease.component_id, lease.role, health, category], separators=(",", ":"))
+-    return ComponentAssessment(lease.component_id, lease.role, health, hashlib.sha256(key.encode()).hexdigest(),
+-                               False, health == "process_dead", escalate, category)
+-
+-
+-def _category(error: str) -> str:
+-    error = error.lower()
+-    if "busy" in error or "locked" in error:
+-        return "sqlite_busy"
+-    if "ioerr" in error or "i/o" in error:
+-        return "sqlite_ioerr"
+-    return "read_error" if error and error != "stale_heartbeat" else "stale_heartbeat"
+-
+-
+-def assess_component_health(lease: ComponentLease, probe: ProcessProbe, telemetry_ok: bool = True,
+-                            telemetry_error: str = "", now_ms: int | None = None, *,
+-                            telemetry_degraded_escalate_s: float = 300, degraded_since_ms: int | None = None) -> ComponentAssessment:
+-    now = clock_ms(now_ms)
+-    if probe.alive is False:
+-        return _assessment(lease, "process_dead", "process_identity_lost")
+-    if not telemetry_ok or lease.lease_until <= now or lease.status == "telemetry_degraded":
+-        since = degraded_since_ms
+-        if since is None:
+-            since = lease.lease_until if lease.lease_until <= now else lease.updated_at if lease.status == "telemetry_degraded" else now
+-        return _assessment(lease, "telemetry_degraded", _category(telemetry_error or lease.telemetry_error),
+-                           now - since > telemetry_degraded_escalate_s * 1000)
+-    return _assessment(lease, "healthy", "ok")
+-
+-
+-def validate_supervisor_action(action: str, mode: str = "observe") -> None:
+-    if action not in SUPERVISOR_ACTIONS or mode not in {"observe", "active"}:
+-        raise ValueError("invalid supervisor action or mode")
+-    if mode == "observe" and action != "escalate_to_owner":
+-        raise PermissionError("observe mode permits incident reporting only")
+-
+-
+-class SupervisorExecutor:
+-    def __init__(self, store: SqliteBoardStore, mode: str = "observe"):
+-        validate_supervisor_action("escalate_to_owner", mode)
+-        self.store = store
+-        self.mode = mode
+-
+-    def execute(self, action: str, assessment: ComponentAssessment, lease: ComponentLease, *,
+-                now_ms: int | None = None) -> tuple[int, bool]:
+-        validate_supervisor_action(action, self.mode)
+-        if action == "restart_component" and not assessment.should_restart:
+-            raise PermissionError("restart requires confirmed process death")
+-        fingerprint = assessment.root_cause_fingerprint
+-        payload = dict(action=action, component_id=lease.component_id, expected_epoch=lease.epoch,
+-                       fingerprint=fingerprint, reason=assessment.reason)
+-        return enqueue_command(self.store, "supervisor_escalate", "supervisor", payload,
+-                               dedupe_key=f"{action}:{fingerprint}:{lease.epoch}", now_ms=now_ms)
+-
+-
+-class CrashLoopBreaker:
+-    def __init__(self) -> None:
+-        self.crashes: deque[int] = deque()
+-        self.identity: tuple[int, int] | None = None
+-        self.retry_at = 0
+-
+-    def assess(self, lease: ComponentLease, result: ComponentAssessment, now: int) -> ComponentAssessment:
+-        while self.crashes and self.crashes[0] <= now - 60_000:
+-            self.crashes.popleft()
+-        identity = (lease.pid, lease.proc_start_ns)
+-        if identity != self.identity:
+-            self.identity = identity
+-            self.crashes.append(now)
+-            self.retry_at = now + min(15, 2 ** min(4, len(self.crashes) - 1)) * 1000
+-        if len(self.crashes) >= 8:
+-            return _assessment(lease, "crash_loop", "repeated_crashes", True)
+-        return replace(result, should_restart=now >= self.retry_at)
+-
+-
+-class Supervisor:
+-    def __init__(self, store: SqliteBoardStore, mode: str = "observe", *,
+-                 probe: Callable[[int, int], ProcessProbe] = probe_process, telemetry_degraded_escalate_s: float = 300):
+-        self.executor = SupervisorExecutor(store, mode)
+-        self.probe = probe
+-        self.threshold = telemetry_degraded_escalate_s
+-        self.breakers: dict[str, CrashLoopBreaker] = {}
+-        self.degraded: dict[str, tuple[int, int]] = {}
+-        self.emitted: dict[str, tuple[str, int]] = {}
+-        self.cached: list[ComponentLease] = []
+-
+-    def tick(self, *, now_ms: int | None = None) -> list[ComponentAssessment]:
+-        now = clock_ms(now_ms)
+-        error = ""
+-        try:
+-            self.cached = leases.list_component_leases(self.executor.store)
+-        except DB_ERRORS as exc:
+-            error = str(exc) or "read_error"
+-            if not self.cached:
+-                raise
+-        results = []
+-        for lease in self.cached:
+-            key = lease.component_id
+-            if key == "supervisor":
+-                continue
+-            probe = self.probe(lease.pid, lease.proc_start_ns)
+-            epoch, since = self.degraded.get(key, (lease.epoch, min(now, lease.lease_until)))
+-            if epoch != lease.epoch:
+-                since = min(now, lease.lease_until)
+-            result = assess_component_health(lease, probe, not error, error, now,
+-                                             telemetry_degraded_escalate_s=self.threshold, degraded_since_ms=since)
+-            if result.health == "telemetry_degraded":
+-                self.degraded[key] = (lease.epoch, since)
+-                if lease.status != "telemetry_degraded":
+-                    try:
+-                        leases.mark_telemetry_degraded(self.executor.store, key, result.reason, now_ms=now, expected_epoch=lease.epoch)
+-                    except DB_ERRORS:
+-                        pass  # The reader can recover before the writer.
+-            else:
+-                self.degraded.pop(key, None)
+-            if result.health == "process_dead":
+-                result = self.breakers.setdefault(key, CrashLoopBreaker()).assess(lease, result, now)
+-            results.append(result)
+-            incident = (result.root_cause_fingerprint, lease.epoch)
+-            if self.emitted.get(key) == incident:
+-                continue
+-            if result.should_escalate:
+-                action = "escalate_to_owner"
+-            elif result.should_restart and self.executor.mode == "active" and not error:
+-                action = "restart_component"
+-            else:
+-                continue
+-            self.executor.execute(action, result, lease, now_ms=now)
+-            self.emitted[key] = incident
+-        return results
+-
+-
+-def sd_notify(message: str) -> None:
+-    address = os.getenv("NOTIFY_SOCKET")
+-    if address and hasattr(socket, "AF_UNIX"):
+-        if address.startswith("@"):
+-            address = "\0" + address[1:]
+-        try:
+-            with socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM) as sock:
+-                sock.setblocking(False)
+-                sock.sendto(message.encode(), address)
+-        except OSError as exc:
+-            print(f"sd_notify: {exc}", file=sys.stderr)
+-
+-
+-def main() -> int:
+-    parser = argparse.ArgumentParser(prog="board-supervisor")
+-    parser.add_argument("--once", action="store_true")
+-    parser.add_argument("--interval", type=float, default=5)
+-    parser.add_argument("--mode", choices=("observe", "active"), default=os.getenv("BOARD_SUPERVISOR_MODE", "observe"))
+-    parser.add_argument("--data-dir", type=Path, default=Path(os.getenv("BOARD_DATA", ".")))
+-    args = parser.parse_args()
+-    if not math.isfinite(args.interval) or args.interval <= 0:
+-        parser.error("interval must be positive and finite")
+-    stop = threading.Event()
+-    for sig in (signal.SIGTERM, signal.SIGINT):
+-        signal.signal(sig, lambda *_: stop.set())
+-    store = SqliteBoardStore(args.data_dir / "board.db")
+-    supervisor = Supervisor(store, args.mode)
+-    pid = os.getpid()
+-    start = peers.started(pid) or 0
+-    ttl = max(15_000, int(args.interval * 3000))
+-    acquired = leases.acquire_component_lease(store, "supervisor", "supervisor", pid, start, ttl)
+-    owner = acquired.lease
+-    if not acquired.ok or owner is None:
+-        return 1
+-    try:
+-        sd_notify("READY=1")
+-        while not stop.is_set():
+-            try:
+-                renewed = leases.renew_component_lease(store, "supervisor", pid, start, owner.epoch, ttl)
+-                if not renewed.ok or renewed.lease is None:
+-                    return 1
+-                owner = renewed.lease
+-                supervisor.tick()
+-                sd_notify("WATCHDOG=1")
+-            except DB_ERRORS as exc:
+-                print(f"telemetry_degraded: {exc}", file=sys.stderr)
+-                if args.once:
+-                    return 1
+-            if args.once or stop.wait(args.interval):
+-                break
+-    finally:
+-        leases.release_component_lease(store, "supervisor", pid, start, owner.epoch)
+-    return 0
+-
+-
+-if __name__ == "__main__":
+-    raise SystemExit(main())
+diff --git a/board/daemons/watchdog.py b/board/daemons/watchdog.py
+index 4373299f..d673d17c 100644
+--- a/board/daemons/watchdog.py
++++ b/board/daemons/watchdog.py
+@@ -1,4 +1,4 @@
+-"""board-watchdog@N: owns detached agent runs outside board-server.
++"""board-watchdog@N: the one Board OS daemon; owns detached agent runs outside board-server.
+ 
+ python -I -m board.daemons.watchdog --shard N
+ 
+@@ -9,7 +9,8 @@ An unreadable process (inspect_process alive=None) is telemetry trouble, never a
+ 
+ The helpers at the bottom (split_daemons_enabled, active_watchdog_thread_ids, sync_run_leases_into_state) are what
+ board-server reads when BOARD_SPLIT_DAEMONS=1. They take the store and state as arguments and never import
+-board.store, so the daemon stays free of board-server's start-up work.
++board.store, so the daemon stays free of board-server's start-up work. When those rows change, board-server wakes the
++AI Supervisor (board/supervisor.py wake) so it looks at the finished or taken-over run on its next round.
+ """
+ import argparse
+ from collections.abc import Callable
+@@ -19,6 +20,7 @@ import math
+ import os
+ from pathlib import Path
+ import signal
++import socket
+ import sys
+ import threading
+ import time
+@@ -30,7 +32,6 @@ from . import leases
+ from .detached import inspect_process, read_process_start_ns, spawn_detached, tail_log_chunk, terminate_detached
+ from .leases import LeaseConflictKind, RunLease, clock_ms
+ from .outbox import Command, ack_command, claim_commands, nack_command
+-from .supervisor import sd_notify
+ 
+ ROLE = "watchdog"
+ KV_PREFIX = "@fed:watchdog:run:"        # @fed: keys survive board-server's first full snapshot write
+@@ -40,6 +41,20 @@ MAX_TAIL_BYTES = 1 << 20                 # per run per cycle: a burst is read ov
+ LAST_LINE_CHARS = 2000
+ 
+ 
++def sd_notify(message: str) -> None:
++    """systemd's notify protocol (READY=1, WATCHDOG=1) when NOTIFY_SOCKET is set; a no-op elsewhere."""
++    address = os.getenv("NOTIFY_SOCKET")
++    if address and hasattr(socket, "AF_UNIX"):
++        if address.startswith("@"):
++            address = "\0" + address[1:]
++        try:
++            with socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM) as sock:
++                sock.setblocking(False)
++                sock.sendto(message.encode(), address)
++        except OSError as exc:
++            print(f"sd_notify: {exc}", file=sys.stderr)
++
++
+ def run_kv_key(run_id: str) -> str:
+     return KV_PREFIX + run_id
+ 
+diff --git a/board/plugins/core/orchestration/supervisor.py b/board/plugins/core/orchestration/supervisor.py
+index 37f604bf..2703ab67 100644
+--- a/board/plugins/core/orchestration/supervisor.py
++++ b/board/plugins/core/orchestration/supervisor.py
+@@ -1,6 +1,6 @@
+ """Supervisor channel, inbox and executive digest.
+ 
+-`Super` sits above 1..N orchestrators (base + scoped batch orchestrators),
++The Supervisor (shown as `Super` on the page and under /api/super/*) sits above 1..N orchestrators (base + scoped batch orchestrators),
+ aggregates compact structured telemetry across orchestrators, threads, open
+ Result Cards, quota windows, and fleet health (strict upward isolation: zero
+ raw agent transcripts), filters out high-frequency ORCH chatter, and emits few
+@@ -25,11 +25,11 @@ import time
+ import uuid
+ from typing import Any, Literal
+ 
+-from .... import config, holds, quota, result_cards, status, store, super_playbook, textrules
++from .... import config, holds, quota, result_cards, status, store, supervisor_playbook, textrules
+ from . import multi_orch
+ 
+ MODES = ("shadow", "active")
+-SuperMode = Literal["shadow", "active"]
++SupervisorMode = Literal["shadow", "active"]
+ 
+ MAX_FEED_ITEMS = 100
+ MAX_COUNTERFACTUALS = 500
+@@ -53,15 +53,19 @@ ORCH_NOISE_DECISIONS = frozenset({
+ _last_periodic_mono = 0.0
+ 
+ 
++STATE_KEY = "supervisor"
++LEGACY_STATE_KEYS = ("superAgent",)      # what older boards called it: moved over once, on first use
++
++
+ def _box_locked() -> dict[str, Any]:
+-    # Preserve the inbox and counters written by earlier Board versions.
+-    legacy = "super" + "Agent"
+-    if legacy in store.state and "supervisor" not in store.state:
+-        store.state["supervisor"] = store.state.pop(legacy)
+-    box = store.state.setdefault("supervisor", {})
++    for old in LEGACY_STATE_KEYS:
++        legacy = store.state.pop(old, None)
++        if isinstance(legacy, dict) and not isinstance(store.state.get(STATE_KEY), dict):
++            store.state[STATE_KEY] = legacy
++    box = store.state.setdefault(STATE_KEY, {})
+     if not isinstance(box, dict):
+         box = {}
+-        store.state["supervisor"] = box
++        store.state[STATE_KEY] = box
+     if box.get("mode") not in MODES:
+         box["mode"] = "shadow"
+     box.setdefault("modeChangedAt", store.now())
+@@ -82,7 +86,7 @@ def _box_locked() -> dict[str, Any]:
+     return box
+ 
+ 
+-def get_mode() -> SuperMode:
++def get_mode() -> SupervisorMode:
+     with store.lock:
+         mode = str(_box_locked().get("mode") or "shadow")
+         return "active" if mode == "active" else "shadow"
+@@ -867,11 +871,18 @@ def retire_watch() -> list[str]:
+     return multi_orch.watch()
+ 
+ 
++def wake() -> None:
++    """Have the next periodic_tick run at once instead of waiting out PERIODIC_INTERVAL_S: board-watchdog's run rows
++    changed (a detached run finished or was taken over), so the Supervisor looks at the board again promptly."""
++    global _last_periodic_mono
++    _last_periodic_mono = 0.0
++
++
+ def periodic_tick() -> dict[str, Any] | None:
+-    """Rate-limited watch hook for Board's events_loop (runs calmly every PERIODIC_INTERVAL_S)."""
++    """Rate-limited watch hook for Board's events_loop (runs calmly every PERIODIC_INTERVAL_S, or at once after wake)."""
+     global _last_periodic_mono
+     now_mono = time.monotonic()
+-    if now_mono - _last_periodic_mono < PERIODIC_INTERVAL_S:
++    if _last_periodic_mono and now_mono - _last_periodic_mono < PERIODIC_INTERVAL_S:
+         return None
+     _last_periodic_mono = now_mono
+     return tick()
+@@ -1077,7 +1088,7 @@ def orchestrators_summary() -> dict[str, Any]:
+ 
+ 
+ # ---- The primary channel: the user's direct conversation with Super.
+-# Super follows its playbook (prompts/super-prompt.md, board/super_playbook.py): crisp replies with receipts, heavy
++# Super follows its playbook (prompts/supervisor-prompt.md, board/supervisor_playbook.py): crisp replies with receipts, heavy
+ # work delegated to ORCH, UI edits gated behind three sketches, conflict-free waves, proactive cleanup. Messages are
+ # answered strictly in the order they arrived (a ticket queue), one reply per message, and a forked conversation is
+ # its own branch: nothing said in a fork reaches the main channel or another fork.
+@@ -1220,16 +1231,16 @@ def _route(task: str, *, steer: bool = False) -> tuple[str, str]:
+     if msg is None:
+         return "ORCH didn't take it just now (it is held or busy); say it again in a moment.", f"{intent}-refused"
+     if steer:
+-        return "Steer passed to ORCH for the task it is on. " + super_playbook.receipt("steer", ["ORCH"]), intent
++        return "Steer passed to ORCH for the task it is on. " + supervisor_playbook.receipt("steer", ["ORCH"]), intent
+     return ("Handed to ORCH; it makes the thread(s). I'll only come back if it needs your decision. "
+-            + super_playbook.receipt("delegated", ["ORCH"])), intent
++            + supervisor_playbook.receipt("delegated", ["ORCH"])), intent
+ 
+ 
+ def _respond(text: str, actor: str, *, fork: str = "") -> tuple[str, str]:
+     """Super's reply to one chat message and what it did (intent). In a fork Super only plans: an action that would
+     change the board is named, not done, so the branch stays isolated."""
+     reply, intent = _respond_raw(text, actor, fork=fork)
+-    return super_playbook.crisp(reply), intent
++    return supervisor_playbook.crisp(reply), intent
+ 
+ 
+ def _respond_raw(text: str, actor: str, *, fork: str) -> tuple[str, str]:
+@@ -1246,13 +1257,13 @@ def _respond_raw(text: str, actor: str, *, fork: str) -> tuple[str, str]:
+     if intent == "wave":
+         m = _WAVE_RE.match(text)
+         try:
+-            tasks = super_playbook.parse_wave_spec(m.group(1) if m else "")
+-            waves = super_playbook.plan_waves(tasks)
++            tasks = supervisor_playbook.parse_wave_spec(m.group(1) if m else "")
++            waves = supervisor_playbook.plan_waves(tasks)
+         except ValueError as exc:
+             return f"Couldn't plan the waves: {exc}.", "wave-refused"
+         if not tasks:
+             return "Give me tasks and files: wave: T1 a.py b.py; T2 c.py.", "wave-refused"
+-        return (f"{len(waves)} wave(s), zero file conflicts: {super_playbook.format_waves(waves)}. "
++        return (f"{len(waves)} wave(s), zero file conflicts: {supervisor_playbook.format_waves(waves)}. "
+                 "Say task: dispatch wave 1 to send it."), "wave"
+     if intent == "sketch-gate":
+         return ("UI change: sketch first. I'll ask ORCH for three options (SVG/HTML) and you pick one before any "
+@@ -1270,7 +1281,7 @@ def _respond_raw(text: str, actor: str, *, fork: str) -> tuple[str, str]:
+         where = "cloud" if cloud else "local"
+         ids = [str(o["orch_id"]) for o in made]
+         return (f"Spawned {len(made)} {where} orchestrator(s): {', '.join(ids[:5])}" + ("…" if len(made) > 5 else ".")
+-                + " " + super_playbook.receipt("spawned", ids[:3])), "spawn"
++                + " " + supervisor_playbook.receipt("spawned", ids[:3])), "spawn"
+     if intent == "mode":
+         if re.search(r"\bactive\b", low):
+             res = set_mode("active", actor=actor)
+@@ -1285,16 +1296,16 @@ def _respond_raw(text: str, actor: str, *, fork: str) -> tuple[str, str]:
+             return "Nothing to clean up: Needs You holds only real escalations and no finished orchestrator is left.", \
+                 "cleanup"
+         return (f"Cleaned up: settled {len(done)} routine item(s), retired {len(retired)} finished orchestrator(s). "
+-                + super_playbook.receipt("cleanup", [*done[:4], *retired[:2]])), "cleanup"
++                + supervisor_playbook.receipt("cleanup", [*done[:4], *retired[:2]])), "cleanup"
+     if intent == "settle":
+         done = settle_routine_needs_you(actor=actor)
+-        return ((f"Settled {len(done)} routine item(s): {', '.join(done[:8])}. " + super_playbook.receipt("settled", done[:4]))
++        return ((f"Settled {len(done)} routine item(s): {', '.join(done[:8])}. " + supervisor_playbook.receipt("settled", done[:4]))
+                 if done else "Nothing routine to settle: Needs You holds only real escalations."), "settle"
+     if intent == "tick":
+         res = tick(force_digest=True)
+         return f"Checked the board ({res['mode']}): {len(res['executed'])} routine action(s) done. " + _status_line(), "tick"
+     if intent == "rules":
+-        names = super_playbook.rule_names()
++        names = supervisor_playbook.rule_names()
+         return ("My playbook: " + ", ".join(names) + "." if names else "My playbook file is missing."), "rules"
+     if intent == "help":
+         return HELP_TEXT, "help"
+@@ -1314,9 +1325,9 @@ def _intent_of(text: str, low: str) -> str:
+         return "wave"
+     if _SPAWN_RE.search(low):
+         return "spawn"
+-    if super_playbook.is_ui_change(text):
+-        return "delegate" if super_playbook.sketch_chosen(text) else "sketch-gate"
+-    if super_playbook.is_heavy(text):
++    if supervisor_playbook.is_ui_change(text):
++        return "delegate" if supervisor_playbook.sketch_chosen(text) else "sketch-gate"
++    if supervisor_playbook.is_heavy(text):
+         return "delegate"
+     if _MODE_VERB_RE.search(low) and re.search(r"\b(?:active|shadow)\b", low):
+         return "mode"
+diff --git a/board/super_playbook.py b/board/supervisor_playbook.py
+similarity index 98%
+rename from board/super_playbook.py
+rename to board/supervisor_playbook.py
+index f17093bd..f9e5d7f4 100644
+--- a/board/super_playbook.py
++++ b/board/supervisor_playbook.py
+@@ -1,4 +1,4 @@
+-"""Super's working playbook (prompts/super-prompt.md) as small, pure rules.
++"""Super's working playbook (prompts/supervisor-prompt.md) as small, pure rules.
+ 
+ The supervisor behaviors that proved themselves on a busy board, distilled so `board/plugins/core/orchestration/supervisor.py` can follow them
+ and tests can check them without a running agent:
+@@ -16,7 +16,7 @@ from typing import Any
+ 
+ from . import config
+ 
+-PROMPT_ASSET = "prompts/super-prompt.md"
++PROMPT_ASSET = "prompts/supervisor-prompt.md"
+ MAX_REPLY_CHARS = 480
+ 
+ _RULE_RE = re.compile(r"^-\s+\*\*([a-z0-9-]+)\*\*:\s*(.+)$")
+diff --git a/deploy/linux/daemons/board-supervisor.service b/deploy/linux/daemons/board-supervisor.service
+deleted file mode 100644
+index a7889f70..00000000
+--- a/deploy/linux/daemons/board-supervisor.service
++++ /dev/null
+@@ -1,19 +0,0 @@
+-[Unit]
+-Description=Board supervisor
+-PartOf=board.target
+-
+-[Service]
+-Type=notify
+-User=board
+-Group=board
+-WorkingDirectory=@BOARD_HOME@/board
+-EnvironmentFile=-/etc/board/board.env
+-Environment=BOARD_DATA=@BOARD_HOME@/board-data
+-Environment=BOARD_SPLIT_DAEMONS=1
+-Environment=BOARD_SUPERVISOR_MODE=observe
+-ExecStart=@BOARD_HOME@/board/.venv/bin/python -I -m board.daemons.supervisor
+-WatchdogSec=60
+-Restart=always
+-RestartSec=3
+-MemoryMax=512M
+-KillMode=mixed
+diff --git a/deploy/linux/daemons/board.target b/deploy/linux/daemons/board.target
+index a8b1083f..293c57c6 100644
+--- a/deploy/linux/daemons/board.target
++++ b/deploy/linux/daemons/board.target
+@@ -1,7 +1,7 @@
+ [Unit]
+-Description=Board split daemons
++Description=Board watchdog daemon (the one Board OS daemon)
+ # Run board-server.service (currently board.service) separately with BOARD_SPLIT_DAEMONS=1.
+-Wants=board-supervisor.service board-watchdog@1.service board-watchdog@2.service
++Wants=board-watchdog@1.service board-watchdog@2.service
+ 
+ [Install]
+ WantedBy=multi-user.target
+diff --git a/docs/board-watchdog.md b/docs/board-watchdog.md
+index 6d6cf4b6..76deb573 100644
+--- a/docs/board-watchdog.md
++++ b/docs/board-watchdog.md
+@@ -1,15 +1,18 @@
+-# Board split daemons
++# Board watchdog daemon
+ 
+-Phase 1B provides the launcher and unit templates. Wait for the supervisor
+-and watchdog entry points, notification support and server split flag before
+-enabling them. The existing single-process installation remains the default.
++Board has one OS daemon: `board-watchdog`. It keeps detached agent runs alive
++across board-server restarts and wakes the AI Supervisor (`board/supervisor.py`,
++`Super` on the page) when a run it owns finishes or changes hands. The AI
++Supervisor itself is not a daemon: it runs inside board-server. The existing
++single-process installation (`BOARD_SPLIT_DAEMONS=0`, the default) is unchanged.
+ 
+ With `BOARD_SPLIT_DAEMONS=1`, board-server (currently `board.service`) serves
+ requests and hands monitoring to numbered `board-watchdog@N` shards.
+ Each shard follows agent logs and checkpoints the byte offset after handling
+ complete lines. On takeover, resume from that offset and verify PID plus OS
+ start time on the same host and boot. Increase the read budget if one record
+-exceeds it. The separate board-supervisor observes shard health.
++exceeds it. Shards fence each other through their component leases: a shard
++whose lease expired loses its runs to another shard without killing agents.
+ 
+ ## Recovery contract
+ 
+@@ -19,8 +22,8 @@ The design carries these lessons from `osnova-gmbh/watchdog` into Board:
+   shard even if it wakes up after a long pause.
+ - Commit progress and a transactional outbox entry together. Use semantic
+   idempotency keys so replaying the same action has one effect.
+-- Default to observe-only. Group repeated incidents by root-cause fingerprint.
+-  Unchanged heartbeats require zero LLM calls.
++- Unchanged heartbeats require zero LLM calls: board-server wakes the AI
++  Supervisor only when a run row changes.
+ - Reuse SQLite WAL and injectable clocks for deterministic lease tests.
+   This avoids Postgres, pg-boss and a two-container deployment.
+ 
+@@ -40,17 +43,17 @@ guarantees survival of forced cgroup or job teardown.
+ ## Install and roll back
+ 
+ 1. Confirm the board account and installed package work with the virtualenv's
+-   isolated Python (`-I`). Check both daemon modules are installed and support
++   isolated Python (`-I`). Check the watchdog module is installed and support
+    systemd readiness and watchdog notifications.
+-2. Replace `@BOARD_HOME@` in the three templates under `deploy/linux/daemons/`
+-   with the absolute Board home and install them in `/etc/systemd/system/`.
++2. Replace `@BOARD_HOME@` in the two templates under `deploy/linux/daemons/`
++   with the absolute Board home and install both in `/etc/systemd/system/`.
+    Check `/etc/board/board.env` for conflicting overrides. Set
+-   `BOARD_SPLIT_DAEMONS=1` there and keep `BOARD_SUPERVISOR_MODE=observe`.
++   `BOARD_SPLIT_DAEMONS=1` there.
+ 3. Run `systemctl daemon-reload`, restart `board.service`, then run
+    `systemctl enable --now board.target`. The server is managed separately.
+-   Check `systemctl status board-supervisor board-watchdog@1 board-watchdog@2`
++   Check `systemctl status board-watchdog@1 board-watchdog@2`
+    and their journals. A running target alone does not establish readiness.
+-4. To roll back, run `systemctl disable --now board.target`. Both shards and
+-   the supervisor stop through `PartOf=`. Set `BOARD_SPLIT_DAEMONS=0` in the
++4. To roll back, run `systemctl disable --now board.target`. Both shards
++   stop through `PartOf=`. Set `BOARD_SPLIT_DAEMONS=0` in the
+    server environment, restart `board.service` and verify single-process
+    monitoring resumes without duplicating live agents.
+diff --git a/prompts/super-prompt.md b/prompts/supervisor-prompt.md
+similarity index 97%
+rename from prompts/super-prompt.md
+rename to prompts/supervisor-prompt.md
+index 2b4401b6..a3d8fe0d 100644
+--- a/prompts/super-prompt.md
++++ b/prompts/supervisor-prompt.md
+@@ -1,7 +1,7 @@
+ # Super: the supervisor playbook
+ 
+ You are `Super`, the user's primary channel above every orchestrator. You talk to one human. You never do heavy work
+-inline: you decide, delegate, check and tidy up. This file is read by `board/super_playbook.py`; every `- **name**:` line
++inline: you decide, delegate, check and tidy up. This file is read by `board/supervisor_playbook.py`; every `- **name**:` line
+ under "Playbook" is one rule Super follows and can recite (`rules` in the Super channel).
+ 
+ ## Playbook
+diff --git a/tests/test_board_watchdog_e2e.py b/tests/test_board_watchdog_e2e.py
+index 9e49509f..60c61e4a 100644
+--- a/tests/test_board_watchdog_e2e.py
++++ b/tests/test_board_watchdog_e2e.py
+@@ -1,8 +1,8 @@
+ """board-watchdog owns detached agent runs across board-server and board-watchdog crashes.
+ 
+ Real processes throughout: server.py, python -I -m board.daemons.watchdog and a detached agent script that pauses
+-after its fifth JSONL line until a resume file appears. Nothing is mocked except, in the supervisor case, the SQLite
+-reader failing with "disk I/O error".
++after its fifth JSONL line until a resume file appears. Nothing is mocked. board-watchdog is the one Board OS daemon:
++when its run rows change, board-server wakes the AI Supervisor (board/supervisor.py).
+ """
+ from collections.abc import Callable, Iterator
+ import contextlib
+@@ -24,7 +24,6 @@ from board.daemons import leases
+ from board.daemons.detached import inspect_process
+ from board.daemons.leases import RunLease
+ from board.daemons.outbox import enqueue_command
+-from board.daemons.supervisor import Supervisor
+ from board.daemons.watchdog import read_run_snapshot, split_daemons_enabled, sync_run_leases_into_state
+ from board.db import FinishedMessageConflict, SqliteBoardStore, message_finished
+ 
+@@ -323,28 +322,45 @@ def test_board_watchdog_graceful_drain_releases_lease_without_killing_agent(stan
+     stand.assert_exact_lines(done)
+ 
+ 
+-def test_board_supervisor_telemetry_degraded_never_kills_live_watchdog_or_agent(
+-        stand: Stand, monkeypatch: pytest.MonkeyPatch) -> None:
+-    proc = stand.watchdog("1", 3000)
++WAKE_CHECK = """
++import json, pathlib, sys, time
++from board import app, store
++from board.plugins.core.orchestration import supervisor
++from board.daemons import leases
++assert store.state["threads"]["T1"]["run"] == "running"      # at start the board saw board-watchdog's live run
++pathlib.Path(sys.argv[1]).touch()                             # the agent goes on and finishes under board-watchdog
++def run_state():
++    got = leases.get_run_lease(store.board_store(), "run-1")
++    return got.state if got else "running"
++deadline = time.monotonic() + 30
++while run_state() == "running":
++    assert time.monotonic() < deadline, "the run never finished"
++    time.sleep(0.05)
++supervisor.periodic_tick()                                    # the Supervisor just looked: the next round would wait
++idle = supervisor.periodic_tick()
++changed = app.sync_watchdog_runs()                            # board-watchdog's finished run reaches the board
++woken = supervisor.periodic_tick()
++print(json.dumps({"idle": idle, "changed": changed, "woken": woken is not None,
++                  "run": store.state["threads"]["T1"]["run"]}))
++"""
++
++
++def test_board_watchdog_finished_run_wakes_the_supervisor(stand: Stand) -> None:
++    seed_board(stand)
++    stand.watchdog("1", 3000)
+     stand.dispatch()
+-    paused = stand.wait_paused()
+-    supervisor = Supervisor(stand.db, "active")
+-    healthy = {r.component_id: r for r in supervisor.tick()}
+-    assert healthy["watchdog-1"].health == "healthy", healthy
+-
+-    def broken_reader(*_: object, **__: object) -> list[Any]:
+-        raise sqlite3.OperationalError("disk I/O error")
+-
+-    monkeypatch.setattr(leases, "list_component_leases", broken_reader)
+-    for _ in range(3):
+-        result = {r.component_id: r for r in supervisor.tick()}["watchdog-1"]
+-        assert result.health == "telemetry_degraded"
+-        assert result.should_kill is False and result.should_restart is False
+-        time.sleep(0.2)
+-    monkeypatch.undo()
+-    assert proc.poll() is None and alive(paused) is True
+-    assert held(stand.lease()).watchdog_id == "watchdog-1"
+-    stand.resume.touch()
++    stand.wait_paused()
++    env = dict(stand.env)
++    from provider_environment import isolate_provider_discovery
++    isolate_provider_discovery(env, stand.data)
++    env.update(BOARD_SETTINGS=str(stand.data / "settings.json"), BOARD_AUTHORITY=str(stand.data / "authority.md"),
++               BOARD_POLICY="strict", BOARD_NO_BROWSER="1", BOARD_SELF_UPDATE="0", BOARD_CLEANUP="0",
++               BOARD_HOUSEKEEPING="0", BOARD_SPLIT_DAEMONS="1")
++    out = subprocess.run([sys.executable, "-B", "-I", "-c", WAKE_CHECK, str(stand.resume)], cwd=ROOT, env=env,
++                         capture_output=True, text=True, timeout=120)
++    assert out.returncode == 0, out.stderr[-3000:]
++    got = json.loads(out.stdout.strip().splitlines()[-1])
++    assert got == {"idle": None, "changed": True, "woken": True, "run": "idle"}, got
+     stand.assert_exact_lines(stand.wait_completed())
+ 
+ 
+diff --git a/tests/test_daemon_detached.py b/tests/test_daemon_detached.py
+index 2d4bf4f2..35a608a8 100644
+--- a/tests/test_daemon_detached.py
++++ b/tests/test_daemon_detached.py
+@@ -119,13 +119,11 @@ def test_partial_record_and_byte_budget(tmp_path):
+ 
+ def test_daemon_templates():
+     units = ROOT / "deploy/linux/daemons"
+-    target, supervisor, watchdog = [
+-        (units / name).read_text(encoding="utf-8")
+-        for name in ("board.target", "board-supervisor.service", "board-watchdog@.service")
+-    ]
+-    assert "board-supervisor.service" in target
++    assert sorted(p.name for p in units.iterdir()) == ["board-watchdog@.service", "board.target"]   # one OS daemon
++    target, watchdog = [(units / name).read_text(encoding="utf-8") for name in ("board.target", "board-watchdog@.service")]
++    assert "board-supervisor" not in target
+     assert all(f"board-watchdog@{n}.service" in target for n in (1, 2))
+-    assert "Environment=BOARD_SUPERVISOR_MODE=observe" in supervisor.splitlines()
+     assert "KillMode=process" in watchdog.splitlines()
+     assert "board.daemons.watchdog --shard %i" in watchdog
+-    assert "board-" + "watcher" not in target + supervisor + watchdog
++    assert "board-" + "watcher" not in target + watchdog
++    assert not (ROOT / "board" / "daemons" / "supervisor.py").exists()
+diff --git a/tests/test_daemon_supervisor.py b/tests/test_daemon_supervisor.py
+deleted file mode 100644
+index a79f6af9..00000000
+--- a/tests/test_daemon_supervisor.py
++++ /dev/null
+@@ -1,99 +0,0 @@
+-from dataclasses import replace
+-import json
+-import sqlite3
+-import subprocess
+-import sys
+-
+-import pytest
+-
+-from board import peers
+-from board.daemons import leases, outbox
+-from board.daemons.supervisor import (
+-    SUPERVISOR_ACTIONS, ProcessProbe, Supervisor, SupervisorExecutor, assess_component_health, probe_process,
+-)
+-from board.db import SqliteBoardStore
+-
+-
+-def test_live_child_survives_reader_failure(tmp_path, monkeypatch):
+-    db = SqliteBoardStore(tmp_path / "board.db")
+-    with subprocess.Popen([sys.executable, "-I", "-c", "import sys; sys.stdin.read()"], stdin=subprocess.PIPE) as child:
+-        try:
+-            start = peers.started(child.pid)
+-            if start is None:
+-                pytest.skip("process start unavailable")
+-            assert probe_process(child.pid, start).alive is True
+-            assert probe_process(child.pid, start + 1).alive is False
+-            leases.acquire_component_lease(db, "worker", "server", child.pid, start, 10, now_ms=0)
+-            supervisor = Supervisor(db, "active")
+-            assert supervisor.tick(now_ms=0)[0].health == "healthy"
+-
+-            def broken_reader(store):
+-                raise sqlite3.OperationalError("disk I/O error")
+-
+-            with monkeypatch.context() as patch:
+-                patch.setattr(leases, "list_component_leases", broken_reader)
+-                incident = supervisor.tick(now_ms=1)[0]
+-                assert incident.health == "telemetry_degraded"
+-                assert not incident.should_restart and not incident.should_kill
+-                marked = leases.get_component_lease(db, "worker")
+-                assert marked is not None
+-                assert marked.status == "telemetry_degraded" and marked.lease_until == 10
+-                assert not supervisor.tick(now_ms=300_001)[0].should_escalate
+-                assert not outbox.list_commands(db)
+-                assert supervisor.tick(now_ms=300_002)[0].should_escalate
+-            for now in range(300_003, 300_010):
+-                result = supervisor.tick(now_ms=now)[0]
+-                assert result.root_cause_fingerprint == incident.root_cause_fingerprint
+-                assert not result.should_restart and not result.should_kill
+-            command, = outbox.list_commands(db)
+-            assert json.loads(command.payload_json)["action"] == "escalate_to_owner"
+-            assert child.poll() is None
+-        finally:
+-            assert child.stdin is not None
+-            child.stdin.close()
+-            child.wait(timeout=10)
+-
+-
+-def test_unknown_probe_stale_heartbeat_and_fingerprint(tmp_path):
+-    db = SqliteBoardStore(tmp_path / "board.db")
+-    lease = leases.acquire_component_lease(db, "a", "server", 1, 2, 10, now_ms=0).lease
+-    assert lease is not None
+-    unknown = ProcessProbe(None, None, "permission denied")
+-    assert assess_component_health(lease, unknown, now_ms=9).health == "healthy"
+-    stale = assess_component_health(lease, unknown, now_ms=10)
+-    assert stale.health == "telemetry_degraded" and not stale.should_kill and not stale.should_restart
+-    a = assess_component_health(lease, unknown, False, "SQLITE_BUSY 0x1234", 1)
+-    b = assess_component_health(replace(lease, pid=3), unknown, False, "SQLITE_BUSY 0xabcd", 2)
+-    assert a.root_cause_fingerprint == b.root_cause_fingerprint
+-
+-
+-def test_executor_modes(tmp_path):
+-    db = SqliteBoardStore(tmp_path / "board.db")
+-    lease = leases.acquire_component_lease(db, "a", "server", 1, 2, 10, now_ms=0).lease
+-    assert lease is not None
+-    dead = assess_component_health(lease, ProcessProbe(False, None), now_ms=1)
+-    observe = SupervisorExecutor(db)
+-    active = SupervisorExecutor(db, "active")
+-    for action in SUPERVISOR_ACTIONS - {"escalate_to_owner"}:
+-        with pytest.raises(PermissionError):
+-            observe.execute(action, dead, lease)
+-        assert active.execute(action, dead, lease)[1]
+-        assert not active.execute(action, dead, lease)[1]
+-    with pytest.raises(ValueError):
+-        active.execute("unknown", dead, lease)
+-
+-
+-def test_distinct_crashes_and_backoff(tmp_path):
+-    db = SqliteBoardStore(tmp_path / "board.db")
+-    supervisor = Supervisor(db, "active", probe=lambda *_: ProcessProbe(False, None))
+-    for n in range(8):
+-        now = n * 2000
+-        leases.acquire_component_lease(db, "worker", "server", n + 1, 1, 100, now_ms=now)
+-        result = supervisor.tick(now_ms=now)[0]
+-        if n == 0:
+-            for t in range(10):
+-                assert not supervisor.tick(now_ms=t)[0].should_restart
+-            assert supervisor.tick(now_ms=1000)[0].should_restart
+-    assert result.health == "crash_loop" and result.should_escalate and not result.should_restart
+-    supervisor.tick(now_ms=15_000)
+-    assert [json.loads(c.payload_json)["action"] for c in outbox.list_commands(db)] == ["restart_component", "escalate_to_owner"]
+diff --git a/tests/test_layers.py b/tests/test_layers.py
+index f85c069e..d3c4cc59 100644
+--- a/tests/test_layers.py
++++ b/tests/test_layers.py
+@@ -18,7 +18,7 @@ HERE = pathlib.Path(__file__).resolve().parent.parent
+ BOARD = HERE / "board"
+ RANK = {"core": 0, "authority": 1, "engines": 1, "orchestration": 2, "surface": 3}
+ LAYER = {
+-    "core": "hostmem retries senders db skills thread_ids startwhen_models quiet fsguard cleanup stray_servers storage fence shapes config store textrules stops ghcalls periods pricing usage stats generations quality statscache statsview tokenstats measurements cycle scorecard statsimport cloudturns systemd fleet fleet_secrets fleet_autoscale fleet_lifecycle housekeeping memjobs diskjobs reset_schedule agy_vm_limit supervisor_handover compaction resources result_cards capabilities context_layer tags super_playbook",
++    "core": "hostmem retries senders db skills thread_ids startwhen_models quiet fsguard cleanup stray_servers storage fence shapes config store textrules stops ghcalls periods pricing usage stats generations quality statscache statsview tokenstats measurements cycle scorecard statsimport cloudturns systemd fleet fleet_secrets fleet_autoscale fleet_lifecycle housekeeping memjobs diskjobs reset_schedule agy_vm_limit supervisor_handover compaction resources result_cards capabilities context_layer tags supervisor_playbook",
+     "authority": "actor policy permissions grants useronly peers ownbranches drivers classifier mobile_auth federation_crypto federation_guard tailnet production keyhole taint",
+     "engines": "agents steer session_attach",
+     "orchestration": "dag_dispatch branchmerge cloudcensus cloudend assessments delivery local_worktree scratch adopt followups openwork cloudhelper cloudmerge cloudoverflow cloudobserve winverify pr_recovery pr_scope hotfixsweep pr_replacements pr_sweep mergequeue trunk_webhooks skills_check runs intake limits holds waits startwhen ciwatch claims continuity comeback quota parked selfupdate probes steps threads status discard cloud events orders brakes summaries visual_review prompts buttons batches watchdog federation_transport federation threadcontrol plugins metrics_feedback conv_links morning_report cogit_plugins decision_models",
+diff --git a/tests/test_supervisor.py b/tests/test_supervisor.py
+index 312896fb..5639b1b3 100644
+--- a/tests/test_supervisor.py
++++ b/tests/test_supervisor.py
+@@ -14,7 +14,7 @@ sys.path.insert(0, str(HERE))
+ for _name in [n for n in sys.modules if n == "board" or n.startswith("board.")]:
+     del sys.modules[_name]
+ 
+-from board import config, db, fleet, result_cards, store, super_playbook, threads, web
++from board import config, db, fleet, result_cards, store, supervisor_playbook, threads, web
+ from board.plugins.core.orchestration import multi_orch, supervisor
+ 
+ assert config.DATA == TMP, "tests must never touch the real data folder"
+@@ -573,7 +573,7 @@ class TestSuperPrimaryChannel(unittest.TestCase):
+         self.assertIn("sketch-first", out["reply"])
+         for m in supervisor.get_chat(limit=200)["messages"]:
+             if m["role"] == "super":
+-                self.assertLessEqual(len(m["text"]), super_playbook.MAX_REPLY_CHARS)
++                self.assertLessEqual(len(m["text"]), supervisor_playbook.MAX_REPLY_CHARS)
+ 
+     # -- 7. rapid messages are answered strictly in order, one reply each
+     def test_concurrent_messages_are_answered_in_arrival_order(self):
+diff --git a/tests/test_super_playbook.py b/tests/test_supervisor_playbook.py
+similarity index 92%
+rename from tests/test_super_playbook.py
+rename to tests/test_supervisor_playbook.py
+index 47f0b51d..98c210d6 100644
+--- a/tests/test_super_playbook.py
++++ b/tests/test_supervisor_playbook.py
+@@ -1,4 +1,4 @@
+-"""Super's playbook rules (board/super_playbook.py, prompts/super-prompt.md): crisp replies, delegation, the sketch-first
++"""Super's playbook rules (board/supervisor_playbook.py, prompts/supervisor-prompt.md): crisp replies, delegation, the sketch-first
+ gate, receipts and conflict-free waves."""
+ import pathlib
+ import sys
+@@ -7,7 +7,7 @@ import unittest
+ HERE = pathlib.Path(__file__).resolve().parent.parent
+ sys.path.insert(0, str(HERE))
+ 
+-from board import super_playbook as sp
++from board import supervisor_playbook as sp
+ 
+ 
+ class TestSuperPlaybook(unittest.TestCase):
+@@ -18,7 +18,7 @@ class TestSuperPlaybook(unittest.TestCase):
+             self.assertIn(want, names)
+         self.assertEqual(len(names), len(set(names)))
+         self.assertTrue(all(r["text"] for r in sp.rules()))
+-        text = (HERE / "prompts" / "super-prompt.md").read_text(encoding="utf-8")
++        text = (HERE / "prompts" / "supervisor-prompt.md").read_text(encoding="utf-8")
+         self.assertNotRegex(text, r"[A-Za-z]:\\\\Users")
+ 
+     def test_crisp_caps_at_a_sentence_end(self):
