@@ -59,3 +59,57 @@ def test_github_metadata_is_allowlisted():
     assert event["thread_id"] == raw["thread_key"]
     assert "metadata" not in event
     assert "discard" not in str(event)
+
+
+def test_default_connector_poll_over_http(monkeypatch, capsys):
+    """Run the CLI without --gh and redirect only the final network hop to loopback."""
+    pytest.importorskip("cogit_connector_github")
+    import json
+    import runpy
+    import threading
+    from http.server import BaseHTTPRequestHandler, HTTPServer
+    from urllib.parse import parse_qs, urlsplit
+
+    import httpx
+
+    requests = []
+
+    class Issues(BaseHTTPRequestHandler):
+        def do_GET(self):
+            requests.append(urlsplit(self.path))
+            body = json.dumps([{"number": 7, "id": 7, "title": "External issue",
+                                "updated_at": "2026-01-01T10:00:00Z", "state": "open"}]).encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+    send = httpx.HTTPTransport.handle_request
+    with HTTPServer(("127.0.0.1", 0), Issues) as server:
+        def local_get(self, request):
+            assert request.method == "GET"
+            assert request.url.host == "api.github.com"
+            assert request.headers["Authorization"] == "Bearer test-only"
+            request.url = request.url.copy_with(scheme="http", host="127.0.0.1", port=server.server_port)
+            return send(self, request)
+
+        monkeypatch.setattr(httpx.HTTPTransport, "handle_request", local_get)
+        monkeypatch.setenv("GH_TOKEN", "test-only")
+        monkeypatch.setenv("BOARD_DATA", str(root))
+        script = Path(__file__).resolve().parents[1] / "scripts" / "verify_board_github_ingest_live.py"
+        monkeypatch.setattr(sys, "argv", [str(script), "example/project"])
+        worker = threading.Thread(target=server.serve_forever, args=(0.01,))
+        worker.start()
+        try:
+            runpy.run_path(str(script), run_name="__main__")
+        finally:
+            server.shutdown()
+            worker.join()
+
+    assert len(requests) == 1
+    assert requests[0].path == "/repos/example/project/issues"
+    assert parse_qs(requests[0].query)["state"] == ["all"]
+    output = capsys.readouterr().out
+    assert "'ingested': 1" in output
+    assert "['issue']" in output
