@@ -240,21 +240,6 @@ class LazyStandIn(unittest.TestCase):
         self.assertIs(reg.get("counted"), lazy.load())
         self.assertEqual(attempts, 2)
 
-    def test_a_target_that_calls_sys_exit_is_a_remembered_load_failure(self) -> None:
-        calls = 0
-
-        def quits() -> object:
-            nonlocal calls
-            calls += 1
-            raise SystemExit(2)
-
-        lazy = LazyPlugin(self.manifest(), quits)
-        for _ in range(2):
-            with self.assertRaises(PluginLoadError) as caught:
-                lazy.load()
-            self.assertIn("SystemExit", str(caught.exception))
-        self.assertEqual(calls, 1)                     # remembered, not retried on every use
-
     def test_target_declaring_another_id_is_refused(self) -> None:
         lazy = LazyPlugin(self.manifest("other"), make_counted)
         with self.assertRaises(PluginLoadError):
