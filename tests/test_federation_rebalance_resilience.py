@@ -98,7 +98,14 @@ class Fleet:
 
 
 @pytest.fixture()
-def fleet(tmp_path):
+def fleet(tmp_path, monkeypatch):
+    from board import cloudhelper
+
+    # These peers share a process. Keep their first probe pending throughout
+    # quota and delivery tests regardless of the machine's CLI installation.
+    monkeypatch.setattr(cloudhelper, "_probe_until", float("inf"))
+    monkeypatch.setattr(cloudhelper, "_probe_reason", None)
+
     made: list[Fleet] = []
 
     def build(names: list[str], **kw: Any) -> Fleet:

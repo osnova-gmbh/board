@@ -37,7 +37,7 @@ from urllib.parse import quote, quote_plus, unquote, urlparse
 import uuid
 import zlib
 
-from . import config, db, fleet_secrets, resources, store
+from . import config, db, fleet_secrets, openbao_vault, resources, store
 
 REDACTED = fleet_secrets.REDACTED
 DEFAULT_CACHE_TTL_S = 300.0
@@ -275,6 +275,13 @@ class SecretRedactor:
             raw_bytes = raw.encode("utf-8")
             candidates.append(raw_bytes.hex())
             candidates.append(raw_bytes.hex().upper())
+            # Every byte percent-encoded (both hex cases), every character \u-escaped (valid JSON), and reversed.
+            candidates.append("".join(f"%{b:02X}" for b in raw_bytes))
+            candidates.append("".join(f"%{b:02x}" for b in raw_bytes))
+            if all(ord(ch) < 0x10000 for ch in raw):
+                candidates.append("".join(f"\\u{ord(ch):04x}" for ch in raw))
+                candidates.append("".join(f"\\u{ord(ch):04X}" for ch in raw))
+            candidates.append(raw[::-1])
             candidates.extend(_base64_variants(raw_bytes))
             try:
                 parsed = json.loads(raw)
@@ -302,6 +309,50 @@ class SecretRedactor:
         if not data or not self._byte_variants:
             return data, 0
         return _scrub(data, self._byte_variants, self._byte_windows, REDACTED.encode("utf-8"))
+
+    def contains(self, data: bytes) -> bool:
+        """True when ``data`` holds the secret in any form this redactor recognises."""
+        return self.scrub_bytes(data)[1] > 0
+
+
+_COMPRESSION_MAGIC: tuple[tuple[bytes, int], ...] = (
+    (b"\x1f\x8b", 16 + zlib.MAX_WBITS),
+    (b"\x78\x01", zlib.MAX_WBITS),
+    (b"\x78\x5e", zlib.MAX_WBITS),
+    (b"\x78\x9c", zlib.MAX_WBITS),
+    (b"\x78\xda", zlib.MAX_WBITS),
+)
+_MAX_SNIFF_ATTEMPTS = 64
+_MAX_SNIFF_BYTES = 4 * 1024 * 1024
+
+
+def _inflate_candidates(data: bytes, budget: list[int]) -> list[bytes]:
+    out: list[bytes] = []
+    for magic, wbits in _COMPRESSION_MAGIC:
+        start = data.find(magic)
+        while start != -1 and budget[0] > 0:
+            budget[0] -= 1
+            try:
+                inflated = zlib.decompressobj(wbits).decompress(data[start:], _MAX_SNIFF_BYTES)
+            except zlib.error:
+                inflated = b""
+            if inflated:
+                out.append(inflated)
+            start = data.find(magic, start + 1)
+    return out
+
+
+def _compressed_secret_inside(body: bytes, redactor: SecretRedactor) -> bool:
+    """Detect a secret hidden in a gzip / zlib stream the upstream did not declare (no Content-Encoding, or a stream
+    embedded mid-body), up to two levels deep. Such a body cannot be scrubbed in place, so the caller refuses it.
+    Work is bounded: at most ``_MAX_SNIFF_ATTEMPTS`` inflate attempts of ``_MAX_SNIFF_BYTES`` each."""
+    budget = [_MAX_SNIFF_ATTEMPTS]
+    for inflated in _inflate_candidates(body, budget):
+        if redactor.contains(inflated):
+            return True
+        if any(redactor.contains(inner) for inner in _inflate_candidates(inflated, budget)):
+            return True
+    return False
 
 
 def _base64_variants(raw: bytes) -> list[str]:
@@ -381,7 +432,7 @@ SchemeHandler = Callable[[str], fleet_secrets.Secret]
 
 
 class SecretResolver:
-    """Resolve ``akv://``, ``env://``, and ``file://`` references into ``fleet_secrets.Secret`` objects.
+    """Resolve ``akv://``, ``openbao://``, ``env://``, and ``file://`` references into ``fleet_secrets.Secret`` objects.
 
     ``akv://`` delegates to ``board.fleet_secrets.KeyVaultSource`` (or an injected ``VaultSource``
     factory). Live vault reads always recheck validity. Custom sources may use the RAM-only TTL cache.
@@ -395,9 +446,13 @@ class SecretResolver:
         cache_ttl_s: float = DEFAULT_CACHE_TTL_S,
         clock: Callable[[], float] = time.monotonic,
         extra_handlers: Mapping[str, SchemeHandler] | None = None,
+        openbao_factory: VaultFactory | None = None,
     ) -> None:
         self._vault_factory: VaultFactory = vault_factory or (lambda vault: fleet_secrets.KeyVaultSource(vault))
         self._environ = environ
+        self._openbao_factory: VaultFactory = openbao_factory or (
+            lambda mount: openbao_vault.OpenBaoVaultSource.from_env(
+                mount, os.environ if self._environ is None else self._environ))
         self._cache_ttl_s = max(0.0, float(cache_ttl_s))
         self._clock = clock
         self._extra_handlers: dict[str, SchemeHandler] = dict(extra_handlers or {})
@@ -419,6 +474,9 @@ class SecretResolver:
         if scheme == "akv":
             vault_name, secret_name = rest.split("/", 1)
             return self._get_akv(vault_name, secret_name)
+        if scheme == "openbao":
+            mount, secret_name = rest.split("/", 1)
+            return self._resolve_cached(normalized, lambda: self._get_openbao(mount, secret_name))
         if scheme == "env":
             return self._get_env(rest)
         if scheme == "file":
@@ -457,6 +515,21 @@ class SecretResolver:
             raise SecretResolutionError(
                 f"vault resolution failed for akv://{vault_name}/{secret_name} ({type(exc).__name__})"
             ) from None
+
+    def _get_openbao(self, mount: str, secret_name: str) -> fleet_secrets.Secret:
+        ref = f"openbao://{mount}/{secret_name}"
+        try:
+            with self._lock:
+                source = self._vaults.get(f"openbao:{mount}")
+            if source is None:
+                source = self._openbao_factory(mount)  # env read and validation only, no network
+                with self._lock:
+                    source = self._vaults.setdefault(f"openbao:{mount}", source)
+            return source.get(secret_name)  # network I/O outside the lock
+        except fleet_secrets.FleetSecretsError as exc:
+            raise SecretResolutionError(f"vault resolution failed for {ref}: {exc}") from None
+        except Exception as exc:
+            raise SecretResolutionError(f"vault resolution failed for {ref} ({type(exc).__name__})") from None
 
     def _get_env(self, var_name: str) -> fleet_secrets.Secret:
         env = os.environ if self._environ is None else self._environ
@@ -633,6 +706,18 @@ def _validate_target_url(target_url: str) -> tuple[str, str, int, str, str]:
     quoted_path = quote(forward_path, safe="/:@!$&'()*+,;=-._~")
     path_with_query = f"{quoted_path}?{parsed.query}" if parsed.query else quoted_path
     return scheme, hostname, port, norm_path, path_with_query
+
+
+def _request_cost_eur(resource: Mapping[str, Any]) -> float | None:
+    """The resource's declared flat cost per forwarded request (0.0 when unset), or None when it is malformed."""
+    meta = resource.get("meta")
+    raw = meta.get("cost_per_request_eur") if isinstance(meta, dict) else None
+    if raw is None:
+        return 0.0
+    if isinstance(raw, bool) or not isinstance(raw, (int, float)):
+        return None
+    cost = float(raw)
+    return cost if math.isfinite(cost) and cost >= 0 else None
 
 
 def _is_framing_or_routing_header(name: str) -> bool:
@@ -937,6 +1022,43 @@ class KeyholeProxy:
             )
             return self._json_error(403, "no_secret_ref", "resource has no secret reference configured")
 
+        # 2b. Per-request cost the owner declared on the resource (meta.cost_per_request_eur). Keyhole charges it to the
+        # grant and the resource itself, so budget_cap_eur and monthly_budget_eur hold without an outside recorder.
+        request_cost = _request_cost_eur(resource)
+        if request_cost is None:
+            self._audit(
+                req_id=req_id,
+                principal_id=principal_id,
+                grant_id=grant_id,
+                resource_id=resource_id,
+                target_host="",
+                method=upper_method,
+                path_template=request_path.split("?", 1)[0],
+                decision="error",
+                deny_reason="invalid_cost_config",
+                latency_ms=(time.perf_counter() - started) * 1000,
+            )
+            return self._json_error(500, "invalid_cost_config", "resource meta.cost_per_request_eur is invalid")
+        if budget_cap is not None and request_cost > 0:
+            try:
+                over_cap = float(grant.get("spent_eur") or 0.0) + request_cost > float(budget_cap) + 1e-9
+            except (TypeError, ValueError):
+                over_cap = True
+            if over_cap:
+                self._audit(
+                    req_id=req_id,
+                    principal_id=principal_id,
+                    grant_id=grant_id,
+                    resource_id=resource_id,
+                    target_host="",
+                    method=upper_method,
+                    path_template=request_path.split("?", 1)[0],
+                    decision="deny",
+                    deny_reason="grant_budget_exhausted",
+                    latency_ms=(time.perf_counter() - started) * 1000,
+                )
+                return self._json_error(403, "grant_budget_exhausted", "grant budget cap has been reached")
+
         # 3. Determine upstream target URL (X-Keyhole-Target header OR /svc/<resource_id>/<path>).
         target_header = (lowered_headers.get("x-keyhole-target") or "").strip()
         if target_header:
@@ -1100,6 +1222,7 @@ class KeyholeProxy:
             scheme=scheme,
             method=upper_method,
             path=target_path,
+            proposed_spend_eur=request_cost,
             default_allow=not self.require_explicit_policy,
         )
         if not decision.allowed:
@@ -1221,6 +1344,32 @@ class KeyholeProxy:
         outbound_headers["Accept-Encoding"] = "identity"
         outbound_headers[inject_header] = inject_value
 
+        # 7b. Charge the declared cost atomically (grant and resource in one transaction) before anything is sent, so
+        # concurrent requests can never spend past budget_cap_eur or monthly_budget_eur together.
+        if request_cost > 0:
+            try:
+                charge_refusal = self.store.charge_resource_grant(grant_id, request_cost)
+            except (OSError, ValueError) as exc:
+                charge_refusal = f"budget_record_failed: {type(exc).__name__}"
+            if charge_refusal:
+                code = charge_refusal if charge_refusal.endswith("_exhausted") else "budget_record_failed"
+                self._audit(
+                    req_id=req_id,
+                    principal_id=principal_id,
+                    grant_id=grant_id,
+                    resource_id=resource_id,
+                    target_host=host_port,
+                    method=upper_method,
+                    path_template=target_path,
+                    decision="deny" if code.endswith("_exhausted") else "error",
+                    deny_reason=charge_refusal,
+                    policy_rule_id=decision.rule_id,
+                    latency_ms=(time.perf_counter() - started) * 1000,
+                )
+                if code.endswith("_exhausted"):
+                    return self._json_error(403, code, "budget has been reached")
+                return self._json_error(500, code, "Keyhole could not record the request's cost")
+
         # 8. Forward request to upstream (redirects are NEVER followed by http.client).
         conn: http.client.HTTPConnection | None = None
         try:
@@ -1327,6 +1476,25 @@ class KeyholeProxy:
                     return self._json_error(
                         502, "upstream_encoding_error", "upstream response encoding could not be safely decoded"
                     )
+            if _compressed_secret_inside(decoded_body, redactor):
+                self._audit(
+                    req_id=req_id,
+                    principal_id=principal_id,
+                    grant_id=grant_id,
+                    resource_id=resource_id,
+                    target_host=host_port,
+                    method=upper_method,
+                    path_template=target_path,
+                    decision="error",
+                    deny_reason="upstream_reflected_secret: undeclared compressed body",
+                    policy_rule_id=decision.rule_id,
+                    upstream_status=resp.status,
+                    latency_ms=(time.perf_counter() - started) * 1000,
+                    redactor=redactor,
+                )
+                return self._json_error(
+                    502, "upstream_reflected_secret", "upstream response carried the credential in a compressed stream"
+                )
             scrubbed_body, body_redactions = redactor.scrub_bytes(decoded_body)
             total_redactions = body_redactions
             clean_headers: list[tuple[str, str]] = []
@@ -1384,7 +1552,9 @@ class KeyholeProxy:
                 latency_ms=(time.perf_counter() - started) * 1000,
                 redactor=redactor,
             )
-            return self._json_error(502, "upstream_error", f"upstream request failed: {safe_err[:200]}")
+            # The client learns only the exception type: upstream-controlled text (a status line, a header) can carry
+            # the credential in an encoding no redactor recognises.
+            return self._json_error(502, "upstream_error", f"upstream request failed: {type(exc).__name__}")
         finally:
             if conn is not None:
                 try:

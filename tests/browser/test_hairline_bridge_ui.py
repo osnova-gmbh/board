@@ -117,7 +117,7 @@ def test_hairline_bridge_desktop(tmp_path):
             assert page.locator(".toolbar #dash-open, .toolbar #menu-btn").count() == 0
             assert "fractal" not in page.locator("body").inner_text().lower()
             bb = bridge.bounding_box()
-            assert bb and abs(bb["width"] - 52) < 0.5, bb
+            assert bb and abs(bb["width"] - 56) < 0.5, bb
             key = page.locator(".panel .key").first.bounding_box()
             for sel in ICONS:
                 btn = page.locator(sel).bounding_box()
@@ -179,7 +179,7 @@ def test_hairline_bridge_desktop(tmp_path):
             expect(page.locator("#view-boards")).to_have_attribute("aria-pressed", "true")
             expect(page.locator(".boards-tabs")).to_be_visible()
             expect(page.locator(".boards-tabs .tab")).to_have_count(1)
-            expect(page.locator(".boards-tabs .tab")).to_contain_text("boards")
+            expect(page.locator(".boards-tabs .tab")).to_have_text("all boards1")
             expect(page.locator(".threads-tabs")).to_be_hidden()
             assert page.locator(".boards-tabs .tab").evaluate("el=>el.className") == page.locator(".threads-tabs .tab").first.evaluate("el=>el.className")
             assert page.locator(".boards-tabs .tab").evaluate("el=>getComputedStyle(el).backgroundColor") == \
@@ -206,6 +206,15 @@ def test_hairline_bridge_desktop(tmp_path):
             expect(page.locator("#nb-h")).to_have_text("new board")
             expect(page.locator("#nb-go")).to_have_text("create board")
             page.screenshot(path=OUT / "bridge-new-board-1440.png", animations="disabled")
+            expect(page.locator("#nb-backend")).to_have_value("vps")
+            expect(page.locator("#nb-size")).to_be_visible()
+            expect(page.locator("#nb-sandbox")).to_be_hidden()
+            page.locator("#nb-backend").select_option("sandbox")
+            expect(page.locator("#nb-sandbox")).to_be_visible()
+            expect(page.locator("#nb-size")).to_be_hidden()
+            page.screenshot(path=OUT / "bridge-new-board-sandbox-1440.png", animations="disabled")
+            page.locator("#nb-backend").select_option("vps")
+            page.locator("#nb-size").select_option("medium")
             page.locator("#nb-name").fill("research")
             page.locator("#nb-cwd").fill(str(tmp_path / "work"))
             page.locator("#nb-notes").fill("a second board for long studies")
@@ -214,7 +223,8 @@ def test_hairline_bridge_desktop(tmp_path):
             assert made.value.ok, made.value.text()
             assert made.value.json()["tags"] == ["boards"], made.value.json()
             sent = made.value.request.post_data_json
-            assert 'a new board named "research"' in sent["first_message"] and "standalone" in sent["first_message"], sent
+            assert sent["provision"] == {"name": "research", "backend": "vps", "role": "standalone", "cwd": str(tmp_path / "work"),
+                                         "notes": "a second board for long studies", "size": "medium"}, sent
             expect(page.locator("#nb")).to_be_hidden()
 
             # 2: threads again, with the search box and the tags filter inline in the action bar
@@ -232,19 +242,50 @@ def test_hairline_bridge_desktop(tmp_path):
             page.locator("#thread-search").fill("")
             page.evaluate("document.activeElement.blur()")
 
-            # 3: stats; ",": the settings menu at the bottom of the bar
+            # 3: stats; ",": the settings app, opened by the bottom icon of the bar
             page.keyboard.press("3")
             expect(page.locator("#dash")).to_be_visible()
             expect(page.locator("#dash-open")).to_have_attribute("aria-pressed", "true")
             page.keyboard.press("2")
             expect(page.locator("#dash")).to_be_hidden()
             page.keyboard.press(",")
-            expect(page.locator("#board-menu")).to_be_visible()
-            expect(page.locator('[data-menu="settings"]')).to_be_visible()
-            menu = page.locator("#board-menu").bounding_box()
-            assert menu["x"] >= bb["x"] + bb["width"] - 1, menu
-            page.keyboard.press("Escape")
-            expect(page.locator("#board-menu")).to_be_hidden()
+            # settings is a canvas app in the workspace, not a dropdown: "," opens it, "," again goes back to the threads
+            expect(page.locator("#who")).to_be_visible()
+            expect(page.locator("#menu-btn")).to_have_attribute("aria-pressed", "true")
+            assert page.locator("#board-menu[role=menu], dialog[open]").count() == 0
+            workspace = page.locator(".workspace").bounding_box()
+            app = page.locator("#who").bounding_box()
+            assert app["x"] >= workspace["x"] - 1 and app["x"] + app["width"] <= workspace["x"] + workspace["width"] + 1, (app, workspace)
+            page.keyboard.press(",")
+            expect(page.locator("#who")).to_be_hidden()
+            _no_overflow(page, 1440)
+
+            # deep app links: #app/<app>/<tab> (or #<app>/<tab>) opens a canvas app straight on a tab, no pop-up
+            def strips():
+                return page.evaluate("[...document.querySelectorAll('.toolbar .tabs, #who .tabs')].filter(e=>e.offsetParent).map(e=>[...e.classList].find(c=>/^(threads|boards|stats|settings)-tabs$/.test(c)))")
+            page.goto("/#app/stats/latency")
+            expect(page.locator('.stats-tabs [data-stab-go="latency"]')).to_have_attribute("aria-selected", "true")
+            expect(page.locator("#dash-open")).to_have_attribute("aria-pressed", "true")
+            assert strips() == ["stats-tabs"], strips()
+            page.goto("/#app/stats/morning-report")
+            expect(page.locator("#dash-morning")).to_be_visible()
+            page.goto("/#app/settings/appearance")
+            expect(page.locator("#who")).to_be_visible()
+            expect(page.locator('[data-settings-tab="appearance"]')).to_have_attribute("aria-selected", "true")
+            expect(page.locator("#theme-toggle")).to_be_visible()
+            assert strips() == ["settings-tabs"], strips()
+            assert page.locator("dialog[open]").count() == 0
+            page.goto("/#app/boards/all")
+            expect(page.locator("#boards-row .board-card")).to_have_count(1)
+            assert strips() == ["boards-tabs"], strips()
+            page.goto("/#threads/done")
+            expect(page.locator('.threads-tabs [data-f="done"]')).to_have_attribute("aria-selected", "true")
+            assert strips() == ["threads-tabs"], strips()
+            # the short form lands on the canonical link; a link followed from a chat opens its app too
+            assert page.evaluate("location.hash") == "#app/threads/done"
+            page.evaluate("location.hash = 'app/stats/quality'")
+            expect(page.locator('.stats-tabs [data-stab-go="quality"]')).to_have_attribute("aria-selected", "true")
+            page.screenshot(path=OUT / "bridge-deeplink-stats-1440.png", animations="disabled")
             _no_overflow(page, 1440)
         finally:
             browser.close()
@@ -284,8 +325,8 @@ def test_hairline_bridge_phone_seam_strip(tmp_path):
             page.locator("#view-threads").tap()
             expect(page.locator(".table-container")).to_be_visible()
             page.locator("#menu-btn").tap()
-            expect(page.locator("#board-menu")).to_be_visible()
-            box = page.locator("#board-menu").bounding_box()
+            expect(page.locator("#who")).to_be_visible()
+            box = page.locator("#who").bounding_box()
             assert box["x"] >= 0 and box["x"] + box["width"] <= 390, box
             _no_overflow(page, 390)
         finally:
