@@ -1,6 +1,6 @@
 """Pluggable fast decision models: an opt-in second opinion beside the decision engine, never in its place by default.
 
-The decision engine (board/decisions.py, the decider on Claude Sonnet or Codex) stays the one that decides. A
+The decision engine (board/plugins/core/orchestration/decisions.py, the decider on Claude Sonnet or Codex) stays the one that decides. A
 ``DecisionModelProvider`` answers one structured choice ("which of these engine kinds fits this situation?") in
 milliseconds for a fraction of the cost; the backtest (scripts/backtest_decisions.py) and the experiment engine measure
 it against the logged decisions before anything routes live traffic to it.

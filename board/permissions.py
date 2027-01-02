@@ -916,7 +916,7 @@ def route(t: dict[str, Any] | None, req: dict[str, Any]) -> tuple[str, dict[str,
     if error := request_limit_error(req):
         return "deny", {"message": error, "by": "input limit"}
     what, more = _route(t, req)
-    from . import decisions                          # the thread's recorded decisions on this kind and resource
+    from .plugins.core.orchestration import decisions                          # the thread's recorded decisions on this kind and resource
     if carried := decisions.carried_route(t, req, what, more):
         return carried
     if what == "card" and t is not None:

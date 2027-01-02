@@ -4,7 +4,7 @@ import re
 import time
 from collections.abc import Callable
 from typing import Any
-from . import agents, config, engines, events, reviews, status, store, textrules, threads, useronly
+from . import agents, config, engines, events, status, store, textrules, threads, useronly
 from .shapes import Thread, Message, Summary, Option, Spawn
 
 CHANGE_REQUEST = re.compile(r"(?i)^\W*(?:(?:please|now|then|ok(?:ay)?|yes|go ahead(?: and)?|so)[,:]?\s+)*"
@@ -171,6 +171,7 @@ def probe_handback(tid: str, t: Thread, msg: Message, live: list[str]) -> tuple[
 
 def deliver_probe_result(parent: str, ptid: str, text: str) -> str | None:
     """The probe's report goes to its parent through enqueue(); the parent then goes on through the engine as usual."""
+    from .plugins.core.orchestration import reviews
     pt = store.state["threads"].get(parent)
     if not pt:
         return None

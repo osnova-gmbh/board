@@ -58,7 +58,7 @@ SCENARIOS: tuple[dict[str, Any], ...] = (
     {
         "domain": "decision-queue",
         "title": "Decision engine brake thresholds and continuation routing",
-        "files": ("board/decisions.py", "board/decider.py", "board/brakes.py"),
+        "files": ("board/plugins/core/orchestration/decisions.py", "board/plugins/core/orchestration/engine.py", "board/brakes.py"),
         "commands": (
             "rg -n \"decide_next\" board/",
             "pytest -q tests/test_real_http_lifecycle.py",

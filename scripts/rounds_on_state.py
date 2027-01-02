@@ -18,7 +18,8 @@ if len(sys.argv) < 2:
 os.environ["BOARD_DATA"] = tempfile.mkdtemp(prefix="board-rounds-state-")
 os.environ.setdefault("BOARD_NO_BROWSER", "1")
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent.parent))
-from board import rounds, store, textrules
+from board import store, textrules
+from board.plugins.core.orchestration import rounds
 
 with open(sys.argv[1], encoding="utf-8") as f:
     state = json.load(f)

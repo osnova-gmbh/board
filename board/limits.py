@@ -16,7 +16,7 @@ itself when the rest is over."""
 import time
 from typing import Any
 from . import retries
-from . import brakes, decisions, events, runs, status, store, textrules, threads
+from . import brakes, events, runs, status, store, textrules, threads
 from .engines import limits as recognise
 from .shapes import Message, Thread
 
@@ -276,6 +276,7 @@ def due(now: str | None = None) -> list[tuple[str, dict[str, Any]]]:
 def resume_due(now: str | None = None) -> list[str]:
     """Called every few seconds by the board: every thread whose wait for the reset is over goes on. A run starts
     again with the message it had; a decision is asked again. Returns the threads it moved."""
+    from .plugins.core.orchestration import decisions
     moved: list[str] = []
     with store.lock:
         waiting = due(now)[:runs.RESUME_PER_ROUND]     # the rest wait for the next round: a restart does not wake them all at once

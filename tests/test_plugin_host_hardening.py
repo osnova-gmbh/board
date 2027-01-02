@@ -23,11 +23,14 @@ from typing import Any
 
 HERE = pathlib.Path(__file__).resolve().parent.parent
 TMP = pathlib.Path(tempfile.mkdtemp(prefix="board-plugin-hardening-"))
-os.environ.setdefault("BOARD_DATA", str(TMP / "data"))
+os.environ["BOARD_DATA"] = str(TMP / "data")
 os.environ.setdefault("BOARD_SETTINGS", str(TMP / "board-settings.json"))
 os.environ.setdefault("BOARD_DOTENV", "0")
 (TMP / "data").mkdir(parents=True, exist_ok=True)
 
+# Keep the lazy package, its host and PluginManifest in the same board snapshot.
+for _name in [n for n in sys.modules if n == "board" or n.startswith("board.")]:
+    del sys.modules[_name]
 from board import config, plugins, web
 from board.plugins import host, routes
 from board.plugins.event_bus import EventBus
