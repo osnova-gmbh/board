@@ -428,6 +428,13 @@ class DirectHttpsTransport:
         ok_sig, sig_err = _verify_peer_response_signature(target, data)
         if not ok_sig:
             raise TransportError(f"metrics response receipt invalid: {sig_err}", http_status=status, retryable=False)
+        # a signed answer carries no request nonce: an older (replayed) answer of another period must not be aggregated
+        try:
+            window = (int(float(data.get("from"))), int(float(data.get("to"))))
+        except (TypeError, ValueError):
+            window = None
+        if window != (int(lo), int(hi)):
+            raise TransportError("metrics response window mismatch", http_status=status, retryable=False)
         return data
 
 

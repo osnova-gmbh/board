@@ -337,6 +337,36 @@ class FederatedMetrics(unittest.TestCase):
         self.assertEqual(conn.getresponse().status, 401)                       # unsigned: refused
         conn.close()
 
+    def test_a_metrics_answer_for_another_period_is_refused(self):
+        import http.server
+        import json as _json
+        import threading as _threading
+        stale = {"board_id": "board-3", "from": int(P0) - 7 * DAY, "to": int(P0), "counts": {}, "kpis": {}}
+
+        class Replay(http.server.BaseHTTPRequestHandler):
+            def do_GET(self):
+                raw = _json.dumps(stale).encode()
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(raw)))
+                self.end_headers()
+                self.wfile.write(raw)
+
+            def log_message(self, *a):
+                pass
+        srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Replay)
+        _threading.Thread(target=srv.serve_forever, daemon=True).start()
+        self.addCleanup(srv.server_close)
+        self.addCleanup(srv.shutdown)
+        kid, priv, _ = generate_keypair(issuer="master")
+        target = PeerTarget(board_id="board-3", url=f"http://127.0.0.1:{srv.server_address[1]}", key_id=kid,
+                            private_key_b64=priv, allow_insecure_http=True)
+        from board.federation_transport import TransportError
+        with self.assertRaisesRegex(TransportError, "window mismatch"):
+            DirectHttpsTransport().fetch_metrics(target, P0, P0 + 7 * DAY)
+        stale.update({"from": int(P0), "to": int(P0 + 7 * DAY)})               # the period asked for: taken
+        self.assertEqual(DirectHttpsTransport().fetch_metrics(target, P0, P0 + 7 * DAY)["board_id"], "board-3")
+
 
 class ReleaseEvaluation(unittest.TestCase):
     @classmethod
