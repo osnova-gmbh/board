@@ -1380,3 +1380,19 @@ def test_light_list_json_prints_only_json_on_stdout(tmp_path: pathlib.Path) -> N
                          cwd=str(local), capture_output=True, text=True, timeout=120)
     assert out.returncode == 0, out.stderr
     json.loads(out.stdout)
+
+
+def test_browser_gate_accepts_the_chromium_the_browser_tests_launch(tmp_path: pathlib.Path, monkeypatch) -> None:
+    """tests/browser launch BOARD_CHROMIUM when set; the gate takes that same browser, and only a real executable."""
+    browser = tmp_path / "chrome"
+    browser.write_text("#!/bin/sh\n", encoding="utf-8")
+    browser.chmod(0o755)
+    monkeypatch.setenv("BOARD_CHROMIUM", str(browser))
+    if os.name != "nt":
+        assert pre_pr_check.playwright_chromium_available() is True
+        browser.chmod(0o644)
+        assert pre_pr_check.playwright_chromium_available() is False
+    monkeypatch.setenv("BOARD_CHROMIUM", str(tmp_path / "missing-chrome"))
+    assert pre_pr_check.playwright_chromium_available() is False
+    monkeypatch.setenv("BOARD_CHROMIUM", str(tmp_path))
+    assert pre_pr_check.playwright_chromium_available() is False

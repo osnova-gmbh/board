@@ -30,7 +30,9 @@ def test_senders(tmp_path, width):
     threads = {tid: dict(id=tid, title=tid, engine="claude", driver="board", cwd=str(tmp_path), status="need",
                          needs="Check the notes", run="idle", updated="2026-01-01T00:00:00Z") for tid in ("ORCH", "T832")}
     threads["ORCH"]["kind"] = "orch"
-    db.write_state(dict(threads=threads, permissions=[], messages=[
+    # ORCH's review round would otherwise start ORCH on T832's open question right at start-up; while ORCH runs the
+    # orb is its Stop key, and the typed message below would never reach /api/send
+    db.write_state(dict(threads=threads, permissions=[], orchRounds={"on": False}, messages=[
         dict(id="order", thread="ORCH", state="answered", answeredAt="2026-01-01T08:37:00Z", at="2026-01-01T08:30:00Z", text="Check orders",
              decider="orchestrator", ref="abcd", summary="OK.", answer="OK."),
         dict(id="engine", thread="ORCH", state="answered", answeredAt="2026-01-01T08:37:00Z", at="2026-01-01T08:31:00Z", text="Check decisions",
