@@ -148,6 +148,10 @@ resource "azurerm_container_app" "board" {
         value = local.bind_host
       }
       env {
+        name  = "BOARD_MANAGED_VAULT"
+        value = var.key_vault_name
+      }
+      env {
         name  = "AZURE_CLIENT_ID"
         value = azurerm_user_assigned_identity.board.client_id
       }

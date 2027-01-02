@@ -35,7 +35,16 @@ registry the environment can pull from.
 
 The identity gets `Key Vault Secrets User` on the vault named by `key_vault_name` and its client id is exported as
 `AZURE_CLIENT_ID`, so `akv://<vault>/<secret>` references (`board/keyhole.py`, `board/fleet_secrets.py`) resolve
-through the managed identity. Use a dedicated RBAC-enabled vault because the grant covers every secret in it.
+through the managed identity. The Dockerfile installs the locked `managed-identity` extra.
+`BOARD_MANAGED_VAULT` selects `board/managed_vault.py` for Board secret references. It accepts only the configured
+vault and requires the platform identity endpoint and header. It never falls back to a controller CLI sign-in.
+The separate fleet provisioning CLI still uses its own sign-in. Use a dedicated RBAC-enabled vault because the grant covers every secret in it.
+
+## Runtime scope
+
+The supplied image controls model selection and federation. The repository image accepts per-thread model
+choices and signs federation messages with Ed25519. This deployment does not enforce a particular model
+or provide post-quantum hybrid end-to-end encryption. Do not rely on ingress TLS or signed messages for that guarantee.
 
 ## Ingress
 

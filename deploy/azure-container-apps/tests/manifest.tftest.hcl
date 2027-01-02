@@ -48,7 +48,6 @@ run "tailscale_mode_keeps_the_board_on_loopback_without_ingress" {
 
   variables {
     ingress_mode = "tailscale"
-
   }
 
   assert {
@@ -58,6 +57,10 @@ run "tailscale_mode_keeps_the_board_on_loopback_without_ingress" {
   assert {
     condition     = one([for e in azurerm_container_app.board.template[0].container[0].env : e.value if e.name == "BOARD_BIND_HOST"]) == "127.0.0.1"
     error_message = "tailscale mode binds the board to loopback"
+  }
+  assert {
+    condition     = one([for e in azurerm_container_app.board.template[0].container[0].env : e.value if e.name == "BOARD_MANAGED_VAULT"]) == var.key_vault_name
+    error_message = "Board must restrict runtime secret resolution to the deployment vault"
   }
   assert {
     condition     = [for c in azurerm_container_app.board.template[0].container : c.name] == ["board", "health", "tailscale"]
@@ -88,6 +91,10 @@ run "external_mode_sends_ingress_straight_to_the_board_which_asks_for_the_bearer
   assert {
     condition     = one([for s in azurerm_container_app.board.secret : s.key_vault_secret_id if s.name == "mobile-bearer"]) == "https://vault.vault.azure.net/secrets/bearer"
     error_message = "the bearer secret is a Key Vault reference"
+  }
+  assert {
+    condition     = one([for e in azurerm_container_app.board.template[0].container[0].env : e.value if e.name == "BOARD_MANAGED_VAULT"]) == var.key_vault_name
+    error_message = "Board must restrict runtime secret resolution to the deployment vault"
   }
   assert {
     condition     = [for c in azurerm_container_app.board.template[0].container : c.name] == ["board", "health"]

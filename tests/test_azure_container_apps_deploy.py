@@ -230,3 +230,18 @@ def test_healthz_follows_the_real_board_on_any_port_and_fails_when_it_stops():
         _stop(proc, data)
         health.terminate()
         health.wait(timeout=10)
+
+
+def test_managed_vault_refuses_other_vaults_and_never_uses_controller_login(monkeypatch):
+    from board.keyhole import SecretResolutionError, SecretResolver
+
+    monkeypatch.setenv("BOARD_MANAGED_VAULT", "deployment")
+    monkeypatch.delenv("IDENTITY_HEADER", raising=False)
+    resolver = SecretResolver()
+    with pytest.raises(SecretResolutionError, match="outside the managed vault"):
+        resolver.resolve("akv://another/sample")
+    with pytest.raises(SecretResolutionError, match="identity configuration is incomplete"):
+        resolver.resolve("akv://Deployment/sample")
+    monkeypatch.setenv("BOARD_MANAGED_VAULT", "")
+    with pytest.raises(SecretResolutionError, match="outside the managed vault"):
+        SecretResolver().resolve("akv://deployment/sample")
