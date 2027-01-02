@@ -22,7 +22,7 @@ LAYER = {
     "authority": "actor policy permissions grants useronly peers ownbranches drivers classifier mobile_auth federation_crypto federation_guard tailnet production keyhole taint",
     "engines": "agents steer session_attach",
     "orchestration": "dag_dispatch branchmerge cloudcensus cloudend assessments delivery local_worktree scratch adopt followups openwork cloudhelper cloudmerge cloudoverflow cloudobserve winverify pr_recovery pr_scope hotfixsweep pr_replacements pr_sweep mergequeue trunk_webhooks skills_check runs intake limits holds waits startwhen ciwatch claims continuity comeback quota parked selfupdate probes steps threads status discard cloud events orders brakes summaries visual_review prompts buttons batches watchdog federation_transport federation threadcontrol plugins metrics_feedback conv_links morning_report cogit_plugins decision_models",
-    "surface": "brief filelinks relay web payload pagefiles app runsettings federation_http cli",
+    "surface": "brief filelinks relay web payload pagefiles app runsettings federation_http cli cli_dynamic",
 }
 LAYER_OF = {m: layer for layer, names in LAYER.items() for m in names.split()}
 

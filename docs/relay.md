@@ -22,6 +22,14 @@ The page's session cookie marks the user's clicks. Everything the guard refuses 
 The user's assistant session is `""`: it is not a board run, and it holds no cookie. So the guard that keeps a thread's
 agent from becoming the user or the orchestrator also made the user's own relayed words a stranger's.
 
+## The `board` CLI
+
+`board threads|boards|stats|plugins|processes ...` (board/cli_dynamic.py; `board ops ...` is the separate in-process plugin-host CLI of board/plugins/cli.py) is a lazy CLI that
+generates one subcommand per Board and plugin function; plugin actions come from each plugin's `describe()` card. Every
+request is signed as above; a verified relay may also read `GET /api/*` routes with a signed, empty-body request (an
+agent run is refused exactly as for a POST). Writes are limited to `RELAY_ACTIONS`: the plugin routes (toggle, reload,
+install, action) stay page-only, so the CLI forwards them and the board answers 403. The CLI prints JSON and exits 0 (ok), 1 (refused or no answer) or 2 (usage).
+
 ## The mechanism: a signed relay
 
 * The board keeps a relay key in `<data>/runtime/relay-key` (made at start, kept across restarts). Each driver (who

@@ -995,9 +995,17 @@ class H(BaseHTTPRequestHandler):
             if not self._agent():
                 return self._json(403, {"error": "the context index is read by the board page and the board's own agents"})
             open_read = True
+        relay_read = False
         if not native and not open_read and not self._signed_in():
-            return self._json(401, {"error": "no board cookie: reload the board page"})
-        agent = None if native or open_read or context_read else self._agent()     # a cookie an agent got hold of reads nothing either
+            header = str(self.headers.get(relay.HEADER) or "")
+            if header and url.path.startswith("/api/"):     # `board` CLI reads: the user's own signed session, never an agent run
+                refused = self._relay_refusal(header, b"", "GET")
+                if refused:
+                    return self._json(403, {"error": refused})
+                relay_read = True
+            else:
+                return self._json(401, {"error": "no board cookie: reload the board page"})
+        agent = None if native or open_read or context_read or relay_read else self._agent()     # a cookie an agent got hold of reads nothing either
         if agent:
             self._agent_refused(agent, "an agent read with the board's cookie at")
             if url.path in ("/", "/index.html"):
