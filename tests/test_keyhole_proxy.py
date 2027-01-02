@@ -1,6 +1,12 @@
 """End-to-end tests for Keyhole Blind Proxy v1 (real loopback HTTP upstream + proxy)."""
 from __future__ import annotations
 
+import logging
+import os
+import secrets
+import shutil
+import subprocess
+import time
 import http.client
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
@@ -971,3 +977,107 @@ def test_the_board_starts_and_stops_the_keyhole_with_its_own_lifecycle():
 
     assert "keyhole.stop_active()" in inspect.getsource(app.release_for_restart)
     assert "keyhole.start_if_enabled()" in inspect.getsource(app.main)
+
+
+
+@pytest.fixture
+def live_openbao(tmp_path):
+    """Run with BOARD_TEST_OPENBAO=1 and bao on PATH. Never use an existing vault."""
+    if os.environ.get("BOARD_TEST_OPENBAO") != "1":
+        pytest.skip("set BOARD_TEST_OPENBAO=1 to launch a disposable OpenBao dev server")
+    binary = shutil.which("bao")
+    if not binary:
+        pytest.fail("BOARD_TEST_OPENBAO requires bao on PATH")
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1", 0))
+        addr = f"127.0.0.1:{sock.getsockname()[1]}"
+    token = secrets.token_hex(24)
+    env = {"BAO_ADDR": f"https://{addr}", "BAO_TOKEN": token, "BAO_CACERT": str(tmp_path / "vault-ca.pem")}
+    with subprocess.Popen(
+        [binary, "server", "-dev", "-dev-tls", "-dev-no-store-token",
+         f"-dev-tls-cert-dir={tmp_path}", f"-dev-listen-address={addr}"],
+        env={"HOME": str(tmp_path), "BAO_DEV_ROOT_TOKEN_ID": token, "PATH": os.defpath},
+        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+    ) as server:
+        try:
+            def cli(*args, data=None):
+                return subprocess.run(
+                    [binary, *args], input=data, capture_output=True, timeout=5,
+                    env={**env, "HOME": str(tmp_path), "PATH": os.defpath},
+                ).returncode
+
+            deadline = time.monotonic() + 15
+            while cli("status") != 0:
+                if server.poll() is not None or time.monotonic() >= deadline:
+                    pytest.fail("OpenBao dev TLS server did not become ready")
+                time.sleep(0.1)
+            yield env, cli
+        finally:
+            server.terminate()
+            try:
+                server.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                server.kill()
+
+
+def test_keyhole_live_openbao_kv2(live_openbao, tmp_path, caplog, capfd, monkeypatch):
+    env, cli = live_openbao
+    data = tmp_path / "board-data"
+    data.mkdir()
+    monkeypatch.setenv("BOARD_DATA", str(data))
+    caplog.set_level(logging.DEBUG)
+    secret = secrets.token_hex(32)
+    assert cli("kv", "put", "secret/apps/service", "-", data=json.dumps({"api_key": secret}).encode()) == 0
+    store = db.SqliteBoardStore(data / "board.db")
+    audit = data / "audit.jsonl"
+    resolver = keyhole.SecretResolver(environ=env)
+    upstream, port, recorded = _start_upstream()
+    try:
+        host = f"127.0.0.1:{port}"
+        resources.upsert_resource(store, {
+            "resource_id": "svc-live", "kind": "api_service", "name": "Local service",
+            "uri": f"http://{host}", "allowed_hosts": [host],
+            "secret_ref": "openbao://secret/apps/service#api_key",
+        })
+        proxy = keyhole.KeyholeProxy(store, resolver, audit_log_path=audit)
+        with keyhole.KeyholeServer(proxy, host="127.0.0.1", port=0) as server:
+            _, lease = resources.issue_grant(
+                store, principal_id="worker", resource_id="svc-live", capability="keyhole:proxy",
+                allowed_hosts=[host], allowed_methods=["GET"], allowed_paths=["/v1/*"], ttl_seconds=3,
+            )
+
+            def request():
+                return _proxy_request(server.port, "GET", "/svc/svc-live/v1/echo-secret",
+                                      headers={"X-Keyhole-Lease": lease})
+
+            ok = request()
+            assert ok[0] == 200
+            assert b"visible-data" in ok[2] and b"<secret>" in ok[2]
+            assert "<secret>" in ok[1]["x-debug-echo"]
+            headers = recorded[0]["headers"]
+            assert secrets.compare_digest(headers["authorization"], f"Bearer {secret}")
+            assert "x-keyhole-lease" not in headers
+            # Force an actual failed KV read, then let the same grant expire.
+            assert cli("kv", "delete", "secret/apps/service") == 0
+            resolver.clear_cache()
+            missing = request()
+            assert missing[0] == 502 and b"secret_resolution_failed" in missing[2]
+            time.sleep(3)
+            expired = request()
+            assert expired[0] == 401 and b"lease_expired" in expired[2]
+            assert len(recorded) == 1
+    finally:
+        upstream.shutdown()
+        upstream.server_close()
+
+    events = [json.loads(line) for line in audit.read_text().splitlines()]
+    assert len(events) == 3
+    assert events[0]["decision"] == "allow" and events[0]["redactions"] >= 2
+    assert events[1]["deny_reason"].startswith("secret_resolution_failed")
+    assert events[2]["deny_reason"] == "lease_expired"
+    output = capfd.readouterr()
+    surfaces = [repr((ok, missing, expired)).encode(), caplog.text.encode(), output.out.encode(), output.err.encode()]
+    surfaces.extend(path.read_bytes() for path in data.rglob("*") if path.is_file())
+    for value in (secret, env["BAO_TOKEN"], lease):
+        if any(value.encode() in surface for surface in surfaces):
+            pytest.fail("plaintext credential in worker response, logs or Board storage")
