@@ -22,6 +22,19 @@ from board.engines import antigravity
 assert config.DATA == TMP, "tests must never touch the real data folder"
 
 
+# This host's free memory is not under test here: a busy runner under the local_free_mb_min floor would cap local runs
+# (runs.memory_short) and make these checks depend on the machine. The memory floor itself is not what these tests check.
+_MEMORY = mock.patch.object(runs, "memory_short", return_value=False)
+
+
+def setUpModule():
+    _MEMORY.start()
+
+
+def tearDownModule():
+    _MEMORY.stop()
+
+
 class P:
     pid = 999_997
 

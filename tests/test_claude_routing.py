@@ -33,6 +33,19 @@ def flag(argv, name):
     return argv[argv.index(name) + 1]
 
 
+# This host's free memory is not under test here: a busy runner under the local_free_mb_min floor would cap local runs
+# (runs.memory_short) and make these checks depend on the machine. The memory floor itself is not what these tests check.
+_MEMORY = mock.patch.object(runs, "memory_short", return_value=False)
+
+
+def setUpModule():
+    _MEMORY.start()
+
+
+def tearDownModule():
+    _MEMORY.stop()
+
+
 class Route(unittest.TestCase):
     def test_the_model_follows_the_size(self):
         with settings():
