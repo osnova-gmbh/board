@@ -457,7 +457,7 @@ def main() -> None:
             permissions.FILE_BRIDGE_RUNS.add(str(_t["runId"]))
     for answer in pending_summaries:
         threading.Thread(target=summaries.summarize, args=(answer,), daemon=True).start()
-    threading.Thread(target=permissions.watch_permissions, daemon=True).start()
+    start_loop("permission-watch", permissions.watch_permissions)
     steps.resume()                               # steps the orchestrator was deciding when the board stopped
     orch.add_watch(runs.auto_continue_due)     # the continue a broken-off run was promised, kept in the state: a restart keeps it
     orch.add_watch(runs.auto_compact_due)      # opt-in pre-idle and settled boundary auto-compaction (default off)
