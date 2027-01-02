@@ -228,7 +228,7 @@ class Layers(unittest.TestCase):
                     )
 
 
-SECURITY_MODULES = ("actor", "capabilities", "drivers", "keyhole", "peers", "relay", "tailnet")
+SECURITY_MODULES = ("actor", "capabilities", "drivers", "keyhole", "mobile_auth", "peers", "relay", "tailnet")
 FLEET_MODULES = ("federation", "federation_crypto", "federation_http", "federation_transport", "fleet", "fleet_autoscale",
                  "fleet_lifecycle")
 PURE_ENGINE_MODULES = ("caps", "cloudreceipts", "codex_paths", "events", "gate", "git", "handover", "host", "limits", "pricing", "quota",
