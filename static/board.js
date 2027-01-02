@@ -2635,7 +2635,6 @@
   const canvas = document.createElement("dialog");
   canvas.className = "plugin-canvas";
   canvas.innerHTML = '<header><h2></h2><button class="button">Close</button></header><section></section>';
-  document.body.append(canvas);
   canvas.querySelector("button").onclick = ()=>canvas.close();
   canvas.onclose = ()=>{ if(location.hash.startsWith("#plugin/")) location.hash=""; };
   function openCanvas(){
@@ -2646,6 +2645,7 @@
     }
     const app = canvases.get(plugin);
     canvas.querySelector("h2").textContent = app.name;
+    if(!canvas.isConnected) document.body.append(canvas);
     if(!canvas.open) canvas.showModal();
     app.render(id);
   }
