@@ -1,4 +1,4 @@
-"""The two-layer morning report in the shipped page over a real server. Layer 1, scannable at once: the seven-tile KPI
+"""The two-layer morning report, a tab of the stats canvas, over a real server. Layer 1, scannable at once: the seven-tile KPI
 strip with its change against the previous period, the plain-English feature bullets, the incidents. Layer 2, on click:
 a bullet opens its pull requests, a board opens its threads, models, tokens, cost and the open decision points with live
 quick actions (snooze and retry here); tag pills slice the decision points. Desktop (1440x900) and phone (390x844); no
@@ -59,7 +59,7 @@ class MorningReportBrowser(RelayBoard):
 
     def no_overflow(self, page):
         assert page.evaluate("document.documentElement.scrollWidth <= innerWidth"), "page scrolls sideways"
-        for selector in ("#morning-report-view", "#mr-body", "#mr-kpis", "#mr-tags", ".mr-board-d"):
+        for selector in ("#dash-morning", "#mr-body", "#mr-kpis", "#mr-tags", ".mr-board-d"):
             assert page.locator(selector).evaluate("el=>el.hidden||el.scrollWidth<=el.clientWidth+1"), selector
 
     def exercise(self, width, height):
@@ -71,18 +71,31 @@ class MorningReportBrowser(RelayBoard):
                 page.on("console", lambda m: problems.append(m.text) if m.type == "error" else None)
                 page.on("pageerror", lambda e: problems.append(str(e)))
                 page.goto(self.origin)
-                button = page.locator(".toolbar #morning-report-btn")
-                expect(button).to_be_visible()
-                # the button rides inside the toolbar: no row of its own under the status tabs
-                inside = page.evaluate("""()=>{const t=document.querySelector('.toolbar').getBoundingClientRect(),
-                    b=document.getElementById('morning-report-btn').getBoundingClientRect();
-                    return b.top>=t.top-1&&b.bottom<=t.bottom+1}""")
-                assert inside, "morning report button sits outside the toolbar"
+                expect(page.locator("#rows tr[data-t]").first).to_be_attached(timeout=20000)
+                # no morning report button or menu item and no modal: the report is a tab of the stats canvas
+                self.assertEqual(page.locator("#morning-report-btn, .morning-report-btn, #morning-report-view, dialog.mr").evaluate_all("els=>els.map(e=>e.outerHTML.slice(0,80))"), [])
+                expect(page.locator(".threads-tabs")).to_be_visible()
+                expect(page.locator(".stats-tabs")).to_be_hidden()
+                page.locator("#dash-open").click()
+                # the stats show their own tabs in the shared skeleton, never the thread tabs
+                tabs = page.locator(".stats-tabs")
+                expect(tabs).to_be_visible()
+                expect(page.locator(".threads-tabs")).to_be_hidden()
+                self.assertEqual(tabs.locator(".tab").all_inner_texts(), ["overview", "performance", "quality", "latency", "morning report"])
+                for label in ("needs you", "working", "paused", "done"):
+                    expect(page.locator(".toolbar").get_by_role("tab", name=label)).to_have_count(0)
+                expect(tabs.get_by_role("tab", name="overview")).to_have_attribute("aria-selected", "true")
+                for name in ("performance", "quality", "latency"):
+                    tabs.get_by_role("tab", name=name).click()
+                    expect(tabs.get_by_role("tab", name=name)).to_have_attribute("aria-selected", "true")
+                    expect(page.locator("#dash-morning")).to_be_hidden()
+                    expect(page.locator("#dash")).to_have_attribute("data-tab", name)
                 with page.expect_response(lambda r: "/api/morning-report" in r.url) as got:
-                    button.click()
+                    tabs.get_by_role("tab", name="morning report").click()
                 assert got.value.ok, got.value.text()
-                card = page.locator("#morning-report-view")
+                card = page.locator("#dash-morning")
                 expect(card).to_be_visible()
+                expect(page.locator("#dash-body")).to_be_hidden()
                 # layer 1: the KPI strip, the feature bullets, the incidents
                 kpis = card.locator("#mr-kpis")
                 keys = kpis.locator("[data-kpi]").evaluate_all("els=>els.map(e=>e.dataset.kpi)")
@@ -171,11 +184,11 @@ class MorningReportBrowser(RelayBoard):
                 if SHOTS:
                     page.screenshot(path=f"{SHOTS}/morning-acted-{width}.png")
 
-                # the snooze is kept: a reload of the card still shows it
-                card.locator("#mr-close").click()
+                # the snooze is kept: leaving the tab and coming back still shows it
+                tabs.get_by_role("tab", name="overview").click()
                 expect(card).to_be_hidden()
                 with page.expect_response(lambda r: "/api/morning-report" in r.url):
-                    button.click()
+                    tabs.get_by_role("tab", name="morning report").click()
                 expect(card.locator('[data-mr-id="pr:acme/shop#7"] .mr-state')).to_contain_text("snoozed until")
                 self.command(op="flush")
                 self.assertTrue(self.snapshot()["threads"]["T7"].get("snoozeUntil"))

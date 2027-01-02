@@ -31,20 +31,20 @@ EDIT_TOOLS = ("Edit", "MultiEdit", "Write", "NotebookEdit")
 ORCH = "ORCH"                                            # the board's own orchestrator keeps its launch as it is
 
 BUILTIN_PROFILES: dict[str, dict[str, Any]] = {
-    "minimal": {"description": "default: local read, edit and shell tools under the board's policy; board MCP only, "
+    "minimal": {"agent_reads": ["read:own_thread"], "description": "default: local read, edit and shell tools under the board's policy; board MCP only, "
                                "no web tools, no auto-loaded skills",
                 "mcp_servers": [], "strict_mcp": True, "disallowed_tools": [*WEB_TOOLS], "skills": [],
                 "read_only": False},
-    "code": {"description": "coding: the full local toolset plus configured coding MCP servers and skills",
+    "code": {"agent_reads": ["read:own_thread"], "description": "coding: the full local toolset plus configured coding MCP servers and skills",
              "mcp_servers": [], "strict_mcp": True, "disallowed_tools": [*WEB_TOOLS], "skills": [], "read_only": False},
-    "review": {"description": "read-only inspection: no edits, no web, no extra MCP servers or skills",
+    "review": {"agent_reads": ["read:own_thread"], "description": "read-only inspection: no edits, no web, no extra MCP servers or skills",
                "mcp_servers": [], "strict_mcp": True, "disallowed_tools": [*EDIT_TOOLS, *WEB_TOOLS], "skills": [],
                "read_only": True},
-    "ops": {"description": "operations: coding tools plus configured ops MCP servers and skills",
+    "ops": {"agent_reads": ["read:own_thread"], "description": "operations: coding tools plus configured ops MCP servers and skills",
             "mcp_servers": [], "strict_mcp": True, "disallowed_tools": [*WEB_TOOLS], "skills": [], "read_only": False},
-    "web": {"description": "web research: WebFetch and WebSearch under the board's policy, configured web MCP servers",
+    "web": {"agent_reads": ["read:own_thread"], "description": "web research: WebFetch and WebSearch under the board's policy, configured web MCP servers",
             "mcp_servers": [], "strict_mcp": True, "disallowed_tools": [], "skills": [], "read_only": False},
-    "comms": {"description": "communication through configured board-managed comms MCP servers; no direct file edits",
+    "comms": {"agent_reads": ["read:own_thread"], "description": "communication through configured board-managed comms MCP servers; no direct file edits",
               "mcp_servers": [], "strict_mcp": True, "disallowed_tools": [*EDIT_TOOLS, *WEB_TOOLS], "skills": [],
               "read_only": False},
 }

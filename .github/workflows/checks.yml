@@ -7,9 +7,9 @@ on:
   # - explicit staging -> main promotion PRs go through Trunk (temporary
   #   trunk-merge/** draft PRs trigger pull_request, not push).
   pull_request:
-    branches: [main, staging, dev/plugin-host-v2]
+    branches: [main, staging]
   push:
-    branches: [main, staging, dev/plugin-host-v2]
+    branches: [main, staging]
   merge_group:
   workflow_dispatch:
 

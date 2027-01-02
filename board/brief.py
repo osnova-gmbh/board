@@ -47,6 +47,7 @@ FIELDS: dict[str, tuple[Any, bool, tuple[str, ...] | None, str]] = {
     "capability_profile": (str, False, capabilities.PROFILE_NAMES,
                            "agent capability profile (minimal, code, review, ops, web, comms)"),
     "tags": (list, False, None, "project tags (list of short lowercase strings)"),
+    "confirm_bundled": (bool, False, None, "true: dispatch a large or multi-deliverable brief as one thread"),
     "parent_orch_conversation_id": (str, False, None, "the orchestrator conversation that makes this thread"),
     "parent_orch_turn_id": (str, False, None, "the turn of that conversation that makes it"),
 }
