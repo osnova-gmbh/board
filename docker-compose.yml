@@ -4,7 +4,6 @@ services:
   board:
     build: .
     image: board:local
-    init: true
     restart: unless-stopped
     ports:
       - "${BOARD_PUBLISH:-127.0.0.1:7820}:7820"
@@ -16,11 +15,5 @@ services:
     cap_drop: [ALL]
     security_opt:
       - no-new-privileges:true
-    healthcheck:
-      test: ["CMD", "python", "-I", "-c", "import urllib.request as u; u.urlopen('http://127.0.0.1:7820/healthz', timeout=4)"]
-      interval: 30s
-      timeout: 5s
-      start_period: 40s
-      retries: 3
 volumes:
   board-data:

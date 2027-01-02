@@ -59,6 +59,8 @@ class ContainerFiles(unittest.TestCase):
         self.assertIn("BOARD_MOBILE_BEARER_TOKEN: ${BOARD_MOBILE_BEARER_TOKEN:?", text)
         self.assertIn("127.0.0.1:7820", text)          # published on loopback unless the owner widens it
         self.assertIn("no-new-privileges", text)
+        # Inherit the image probe and keep its entrypoint as PID 1.
+        self.assertNotRegex(text, r"(?m)^ +(?:init|healthcheck):")
 
     def test_dockerignore_keeps_secrets_state_and_git_out_of_the_build_context(self):
         lines = (ROOT / ".dockerignore").read_text(encoding="utf-8").split()
