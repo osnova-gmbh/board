@@ -1,4 +1,4 @@
-"""Native `Super` Executive Supervisor Agent v1 (super-agent-architecture.md).
+"""Supervisor channel, inbox and executive digest.
 
 `Super` sits above 1..N orchestrators (base + scoped batch orchestrators),
 aggregates compact structured telemetry across orchestrators, threads, open
@@ -25,7 +25,8 @@ import time
 import uuid
 from typing import Any, Literal
 
-from . import config, holds, multi_orch, quota, result_cards, status, store, super_playbook, textrules
+from .... import config, holds, quota, result_cards, status, store, super_playbook, textrules
+from . import multi_orch
 
 MODES = ("shadow", "active")
 SuperMode = Literal["shadow", "active"]
@@ -53,10 +54,14 @@ _last_periodic_mono = 0.0
 
 
 def _box_locked() -> dict[str, Any]:
-    box = store.state.setdefault("superAgent", {})
+    # Preserve the inbox and counters written by earlier Board versions.
+    legacy = "super" + "Agent"
+    if legacy in store.state and "supervisor" not in store.state:
+        store.state["supervisor"] = store.state.pop(legacy)
+    box = store.state.setdefault("supervisor", {})
     if not isinstance(box, dict):
         box = {}
-        store.state["superAgent"] = box
+        store.state["supervisor"] = box
     if box.get("mode") not in MODES:
         box["mode"] = "shadow"
     box.setdefault("modeChangedAt", store.now())
@@ -148,7 +153,7 @@ def _safe_quota_rollup() -> dict[str, Any]:
 
 def _safe_fleet_rollup() -> dict[str, Any]:
     """Registry machines merged with the live federated nodes (by name), so Super sees every board of a fleet."""
-    from .plugins.builtin import fleet_plugin      # the fleet subsystem loads only when Super asks for it
+    from ....plugins.builtin import fleet_plugin      # the fleet subsystem loads only when Super asks for it
     machines: dict[str, str] = {}
     try:
         db_path = config.STATE_FILE.with_name("board.db")
@@ -554,7 +559,7 @@ def _still_due(cand: dict[str, Any]) -> bool:
 def _settle_needs_you_thread(tid: str, *, actor: str = "super", stamp: str = "") -> bool:
     """Close one routine "Needs You" thread as accepted, the way the page's bulk accept does, and settle its open
     turn_result cards. Re-checks every safety rule under the lock first. True when it closed the thread."""
-    from . import cloudend, cycle, grants          # late: they import modules that import this one
+    from .... import cloudend, cycle, grants          # late: they import modules that import this one
     urgent = _urgent_card_tids()
     with store.lock:
         t = store.state["threads"].get(tid)
@@ -1207,7 +1212,7 @@ def _status_line() -> str:
 
 
 def _route(task: str, *, steer: bool = False) -> tuple[str, str]:
-    from . import threads                          # late: threads imports modules that import this one
+    from .... import threads                          # late: threads imports modules that import this one
     task = textrules.short(task.strip(), 4000)
     text = (f"Steer from the user, via Super (a correction to the task you are on): {task}" if steer
             else f"From the user, via Super: {task}")

@@ -32,7 +32,7 @@ def report(done="checked report delivered: 14 claims checked against the code, 1
 class ReportThreadDecisions(StateCase):
     def setUp(self):
         super().setUp()
-        self.decider = importlib.import_module('board.decider')
+        self.decider = importlib.import_module('board.plugins.core.orchestration.engine')
         self.assessments = importlib.import_module('board.assessments')
         # a completed report starts its review: the reviewer's process start is recorded, not made. These cases
         # check the board's decisions; a real reviewer process outlived the case and held its log open, and Windows

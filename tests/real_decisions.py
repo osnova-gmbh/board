@@ -16,7 +16,7 @@ class RealDecisionCase(StateCase):
     def setUp(self):
         super().setUp()
         for name in ('runs', 'decider', 'quiet', 'reviews', 'useronly', 'events', 'threads'):
-            setattr(self, name, importlib.import_module('board.' + name))
+            setattr(self, name, importlib.import_module({'decider': 'board.plugins.core.orchestration.engine', 'reviews': 'board.plugins.core.orchestration.reviews'}.get(name, 'board.' + name)))
         self.before_threads = set(threading.enumerate())
         self.calls = self.data / 'provider' / 'calls.jsonl'
         control = self.data / 'provider.json'

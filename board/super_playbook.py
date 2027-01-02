@@ -1,6 +1,6 @@
 """Super's working playbook (prompts/super-prompt.md) as small, pure rules.
 
-The supervisor behaviors that proved themselves on a busy board, distilled so `board/super_agent.py` can follow them
+The supervisor behaviors that proved themselves on a busy board, distilled so `board/plugins/core/orchestration/supervisor.py` can follow them
 and tests can check them without a running agent:
 - crisp replies (a few short sentences, capped);
 - heavy work (implementation, research, debugging, audits) is delegated, never done inline;

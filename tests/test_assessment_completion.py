@@ -210,7 +210,7 @@ class AssessmentCompletion(StateCase):
         self.assertEqual(self.engine_decisions.auto_accept_guard_violation('T1', t, changed)[0], 'unverified')
 
     def test_document_only_report_branch_is_delivered_while_code_and_bad_ci_stay_blocked(self):
-        reviewgate = importlib.import_module('board.reviewgate')
+        reviewgate = importlib.import_module('board.plugins.core.orchestration.reviewgate')
         ownbranches = importlib.import_module('board.ownbranches')
         t, msg = self.report()
         repo = self.data / 'report-repo'

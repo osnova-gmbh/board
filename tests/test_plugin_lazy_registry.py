@@ -50,7 +50,7 @@ class StartupImportsNothing(unittest.TestCase):
     def test_importing_the_board_app_imports_no_plugin_host_and_no_plugin(self) -> None:
         mods = _fresh_python(
             "import json, sys, board.app; print(json.dumps(list(sys.modules)))", self.data)
-        targets = {"board.plugins.builtin." + target.split(":")[0] for _, target in BUILTIN_SPECS.values()}
+        targets = {"board.plugins." + target.split(":")[0] for _, target in BUILTIN_SPECS.values()}
         self.assertFalse(set(mods) & (targets | {"board.plugins.host", "board.plugins.registry", "board.plugins.cogit"}))
 
     def test_viewing_storage_does_not_load_stats_or_reports(self) -> None:
@@ -66,15 +66,15 @@ class StartupImportsNothing(unittest.TestCase):
             "print(json.dumps({'ids': ids, 'before': before, 'after': after, 'enabled': enabled,"
             " 'loaded_before': loaded_before, 'loaded_after': {i: plugins.REGISTRY.is_loaded(i) for i in ids}}))",
             self.data)
-        self.assertEqual(res["ids"], ["agent_runtime", "fleet", "history", "morning-pr-report", "stats", "storage-manager"])
+        self.assertEqual(res["ids"], ["agent_runtime", "fleet", "history", "morning-pr-report", "orchestration", "stats", "storage-manager"])
         self.assertEqual(res["before"], [])
-        self.assertEqual(res["loaded_before"], {"agent_runtime": False, "fleet": False, "history": False, "morning-pr-report": False, "stats": False, "storage-manager": False})
-        self.assertEqual(res["enabled"], {"agent_runtime": True, "fleet": True, "history": True, "morning-pr-report": True, "stats": True, "storage-manager": False})
+        self.assertEqual(res["loaded_before"], {"agent_runtime": False, "fleet": False, "history": False, "morning-pr-report": False, "orchestration": False, "stats": False, "storage-manager": False})
+        self.assertEqual(res["enabled"], {"agent_runtime": True, "fleet": True, "history": True, "morning-pr-report": True, "orchestration": True, "stats": True, "storage-manager": False})
         self.assertEqual(res["after"], ["board.plugins.builtin.storage_manager"])    # only the one viewed
-        self.assertEqual(res["loaded_after"], {"agent_runtime": False, "fleet": False, "history": False, "morning-pr-report": False, "stats": False, "storage-manager": True})
+        self.assertEqual(res["loaded_after"], {"agent_runtime": False, "fleet": False, "history": False, "morning-pr-report": False, "orchestration": False, "stats": False, "storage-manager": True})
 
     def test_registration_and_first_use_of_every_builtin(self) -> None:
-        self.assertTrue({"agent_runtime", "fleet", "history", "morning-pr-report", "stats", "storage-manager"} <= BUILTIN_SPECS.keys())
+        self.assertTrue({"agent_runtime", "fleet", "history", "morning-pr-report", "orchestration", "stats", "storage-manager"} <= BUILTIN_SPECS.keys())
         for pid, (manifest, target) in BUILTIN_SPECS.items():
             with self.subTest(plugin=pid):
                 res = _fresh_python(f"""
@@ -84,7 +84,7 @@ from board.plugins.builtin.manifests import BUILTIN_SPECS
 reg = plugins.PluginRegistry()
 ids = plugins.ensure_builtins_registered(reg)
 enabled = {{i: reg.is_enabled(i) for i in ids}}
-modules = {{"board.plugins.builtin." + t.split(":")[0] for _, t in BUILTIN_SPECS.values()}}
+modules = {{"board.plugins." + t.split(":")[0] for _, t in BUILTIN_SPECS.values()}}
 before = sorted(modules.intersection(sys.modules))
 cold = [i for i in ids if reg.is_loaded(i)]
 plugin = reg.get({pid!r})
@@ -97,7 +97,7 @@ print(json.dumps(dict(enabled=enabled, before=before, cold=cold, identity=plugin
                 self.assertEqual(res["cold"], [])
                 self.assertTrue(res["identity"])
                 self.assertEqual(res["loaded"], [pid])
-                self.assertEqual(res["module"], "board.plugins.builtin." + target.split(":")[0])
+                self.assertEqual(res["module"], "board.plugins." + target.split(":")[0])
                 self.assertEqual(res["manifest"], manifest.id)
 
     def test_start_enabled_loads_only_enabled_plugins(self) -> None:
@@ -113,8 +113,8 @@ print(json.dumps(dict(enabled=enabled, before=before, cold=cold, identity=plugin
             "reg.stop_all()\n"
             "print(json.dumps({'started': started, 'loaded': {i: reg.is_loaded(i) for i in reg.list_ids()}}))",
             self.data)
-        self.assertEqual(res["started"], ["stats", "storage-manager"])
-        self.assertEqual(res["loaded"], {i: i in {"stats", "storage-manager"} for i in BUILTIN_SPECS})
+        self.assertEqual(res["started"], ["orchestration", "stats", "storage-manager"])
+        self.assertEqual(res["loaded"], {i: i in {"orchestration", "stats", "storage-manager"} for i in BUILTIN_SPECS})
 
     def test_startup_import_time_receipt(self) -> None:
         """BENCH: ``-X importtime`` cumulative microseconds of the plugin package, median of 5 fresh interpreters."""

@@ -399,7 +399,8 @@ def _work(tid: str, reqs: list[tuple[str, int, str]], msg: dict[str, Any] | None
         except Exception as e:                  # a failed look is an answer too: the thread must hear something
             res = {"ok": False, "reason": f"the board hit an error ({type(e).__name__}); ask again", "commit": ""}
         if res.get("review"):
-            from . import pr_sweep, reviewgate
+            from . import pr_sweep
+            from .plugins.core.orchestration import reviewgate
             with store.lock:
                 current = store.state["threads"].get(tid) or {}
                 if current.get("waitingReview"):
@@ -576,7 +577,7 @@ def _attribute_references(tid: str, refs: list[tuple[str, int]]) -> None:
                     if pr_state == "OPEN":
                         pr_recovery.track(repo, pr, tid, branch, str(info.get("baseRefName") or target))
                     elif pr_state == "MERGED":
-                        from . import decisions
+                        from .plugins.core.orchestration import decisions
                         decisions.mark_complete_if_ready(
                             tid,
                             reason=f"PR {repo}#{pr} merged",
@@ -595,7 +596,7 @@ def _attribute_references(tid: str, refs: list[tuple[str, int]]) -> None:
                                 merge_commit=merge_commit, merged_at=merged_at, url=pr_url, verified=False, pr_times=info,
                             )
                     if pr_state == "MERGED":
-                        from . import decisions
+                        from .plugins.core.orchestration import decisions
                         decisions.mark_complete_if_ready(
                             tid,
                             reason=f"PR {repo}#{pr} merged",

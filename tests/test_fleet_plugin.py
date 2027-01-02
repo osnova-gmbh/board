@@ -90,7 +90,8 @@ def test_the_board_loads_no_fleet_code_until_it_is_used(tmp_path):
     card and the settings sheet: none of the fleet modules is loaded."""
     script = (
         "import sys, json\n"
-        "from board import app, web, runsettings, plugins, super_agent\n"
+        "from board import app, web, runsettings, plugins\n"
+        "from board.plugins.core.orchestration import supervisor\n"
         "from board.plugins_builtin import fleet_plugin\n"
         "plugins.ensure_builtins_registered()\n"
         "v = plugins.view()\n"

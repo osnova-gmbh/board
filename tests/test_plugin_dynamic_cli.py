@@ -79,7 +79,7 @@ class RealScript(unittest.TestCase):
                  "rc = cli.main(['--help'], out=buf)\n"
                  "rc2 = cli.main(['storage-manager', '--help'], out=io.StringIO())\n"
                  "from board.plugins.builtin.manifests import BUILTIN_SPECS\n"
-                 "targets = {'board.plugins.builtin.' + t.split(':')[0] for _, t in BUILTIN_SPECS.values()}\n"
+                 "targets = {'board.plugins.' + t.split(':')[0] for _, t in BUILTIN_SPECS.values()}\n"
                  "mods = sorted(targets.intersection(sys.modules))\n"
                  "print(json.dumps({'rc': rc, 'help': buf.getvalue(), 'mods': mods}))")
         out = run_cli(self.data, code=probe)

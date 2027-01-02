@@ -196,7 +196,7 @@ def test_watchdog_and_ci_watch_share_the_nightly_claim(pair):
 def test_old_lease_success_cannot_turn_pending_checks_green(pair):
     _, (watch, _) = pair
     startwhen = importlib.import_module(watch.__package__ + ".startwhen")
-    reviewgate = importlib.import_module(watch.__package__ + ".reviewgate")
+    reviewgate = importlib.import_module(watch.__package__ + ".plugins.core.orchestration.reviewgate")
     checks = [{"__typename": "StatusContext", "context": "board-repair/main/" + "a" * 32, "state": "SUCCESS"}]
     data = {"state": "OPEN", "headRefOid": SHA, "mergeStateStatus": "CLEAN", "mergeable": "MERGEABLE",
             "baseRefName": "staging", "statusCheckRollup": checks}

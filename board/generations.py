@@ -177,8 +177,8 @@ _REVIEW_SKILLS = ("audit-security", "review-work", "eval-architect", "critique-p
 
 
 def _review_skills_verified() -> bool:
-    """Check review SKILL.md readability without importing board.reviews during core-layer startup."""
-    rev = sys.modules.get("board.reviews")
+    """Check review SKILL.md readability without importing the orchestration plugin during core-layer startup."""
+    rev = sys.modules.get("board.plugins.core.orchestration.reviews")
     if rev is not None and hasattr(rev, "REVIEWS") and hasattr(rev, "skill_path"):
         return all(_readable(rev.skill_path(k)) for k in rev.REVIEWS)
     base = pathlib.Path.home() / ".agents" / "skills"
