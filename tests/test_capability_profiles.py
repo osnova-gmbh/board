@@ -91,6 +91,16 @@ class Catalog(unittest.TestCase):
         self.assertFalse(view["mcp_servers"]["leaky"]["ok"])
         self.assertNotIn("command", json.dumps(view["mcp_servers"]))          # names only, never definitions
 
+    def test_catalog_screen_refuses_credentials_however_they_are_named_or_passed(self):
+        for bad in ({"env": {"OPENAI_KEY": "x"}}, {"env": {"GH_PAT": "x"}}, {"env": {"MODE": "sk-live-" + "a" * 20}},
+                    {"args": ["--api-key", "x"]}, {"args": ["--token=abc"]}, {"args": ["ghp_" + "b" * 20]}):
+            with self.subTest(bad=bad):
+                self.assertNotEqual(capabilities.server_problem({"command": "x-mcp", **bad}), "")
+        for good in ({"env": {"PATH": "/usr/bin", "MAIL_MODE": "read", "KEYBOARD_LAYOUT": "us"}},
+                     {"args": ["--stdio", "--port", "8080", "--keep-alive"]}):
+            with self.subTest(good=good):
+                self.assertEqual(capabilities.server_problem({"command": "x-mcp", **good}), "")
+
     def test_skills(self):
         refs = [{"name": "research", "path": "/s/research"}, {"name": "other", "path": "/s/other"}]
         self.assertEqual(capabilities.skills_allowed("minimal", refs, settings={}), refs)   # linked in the message
