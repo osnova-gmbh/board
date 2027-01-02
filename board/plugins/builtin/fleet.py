@@ -8,7 +8,7 @@ from collections.abc import Mapping
 from typing import Any
 
 from . import manifests
-from .fleet_plugin import PLUGIN_ID, RUNTIME, federation, restart_federation, runtime_status, start_runtime, stop_runtime
+from .fleet_plugin import PLUGIN_ID, RUNTIME, fleet_view, restart_federation, runtime_status, start_runtime, stop_runtime
 from ..host import BasePlugin, PluginContext
 
 
@@ -55,5 +55,5 @@ class FleetPlugin(BasePlugin):
             RUNTIME.submit(restart_federation)
             return {**runtime_status(), "queued": "restart_federation"}
         if action == "nodes":
-            return dict(federation().fleet_view())
+            return fleet_view()
         raise ValueError(f"unknown fleet action: {action}")

@@ -97,8 +97,12 @@ def test_the_board_loads_no_fleet_code_until_it_is_used(tmp_path):
         "v = plugins.view()\n"
         "runsettings.describe()\n"
         "card = plugins.REGISTRY.get('fleet').card(plugins.PluginContext('fleet'))\n"
+        "booted = fleet_plugin.boot()\n"
+        "rollup = supervisor._safe_fleet_rollup()\n"
+        "nodes = plugins.REGISTRY.get('fleet').handle_action(plugins.PluginContext('fleet'), 'nodes', {})\n"
         "loaded = sorted(m for m in fleet_plugin.LAZY_MODULES if 'board.' + m in sys.modules)\n"
-        "print(json.dumps({'loaded': loaded, 'card': card['headline'],\n"
+        "print(json.dumps({'loaded': loaded, 'card': card['headline'], 'booted': booted, 'rollup': rollup,\n"
+        "                  'view': fleet_plugin.fleet_view(), 'nodes': nodes,\n"
         "                  'ids': sorted(p['id'] for p in v['plugins'])}))\n"
     )
     env = {k: v for k, v in os.environ.items() if not k.startswith("BOARD_")}
@@ -109,7 +113,67 @@ def test_the_board_loads_no_fleet_code_until_it_is_used(tmp_path):
     got = json.loads(out.stdout.strip().splitlines()[-1])
     assert got["loaded"] == []
     assert got["card"] == "federation off"
+    assert got["booted"] == {"federation": False, "autoscale": False}
+    assert got["rollup"] == {"total": 0, "healthy": 0, "unhealthy": []}
+    assert got["view"] == got["nodes"] == {"role": "off", "nodes": [], "threads": []}
     assert "fleet" in got["ids"]
+
+
+GATE_CASES = [
+    ({}, {}), ({"mode": "off", "enabled": True}, {"autoscale": "yes"}), ({"mode": "master"}, {"autoscale": True}),
+    ({"mode": "node"}, {"autoscale": False}), ({"mode": "", "enabled": True}, {"autoscale": 1}),
+    ({"enabled": True, "role": "hybrid"}, {"dry_run": True}), ({"mode": "bogus"}, []), ("not a dict", "nor this"),
+]
+
+
+@pytest.mark.parametrize(("fed", "fleet"), GATE_CASES)
+def test_the_settings_gates_never_skip_a_start_the_modules_would_make(board, fed, fleet):
+    """boot() imports federation / the autoscaler only when the settings-only gates say they may run: the gates must
+    answer True wherever the modules themselves would start."""
+    _, settings = board
+    settings({"federation": fed, "fleet": fleet})
+    from board import fleet_autoscale
+    would_federate = fleet_plugin.federation().load_config().enabled
+    assert fleet_plugin.federation_wanted() or not would_federate
+    assert fleet_plugin.autoscale_wanted() == fleet_autoscale.settings_from().autoscale
+
+
+def test_the_environment_switch_also_turns_federation_on(board, monkeypatch):
+    _, settings = board
+    settings({})
+    assert not fleet_plugin.federation_wanted()
+    monkeypatch.setenv("BOARD_FEDERATION_ENABLED", "yes")
+    assert fleet_plugin.federation_wanted()
+
+
+def test_machine_states_reads_the_registry_as_the_registry_does(board):
+    data, _ = board
+    db = data / "board.db"
+    reg = fleet_plugin.provisioning().Registry(db)
+    reg.put("alpha", state="healthy", address="10.0.0.1")
+    reg.put("beta", state="unhealthy", address="10.0.0.2")
+    reg.put("gone", state="deleted", address="10.0.0.3")
+    assert fleet_plugin.machine_states(db) == {m["name"]: m["state"] for m in reg.all()} == \
+        {"alpha": "healthy", "beta": "unhealthy"}
+
+
+def test_status_reads_a_half_imported_federation_as_not_running(tmp_path):
+    """A queued restart imports federation on the lifecycle worker; a status read meanwhile sees the module published
+    before it defines active_runtime, and must answer "not running" instead of failing."""
+    script = (
+        "import sys, json, types\n"
+        "from board.plugins_builtin import fleet_plugin\n"
+        "sys.modules['board.federation'] = types.ModuleType('board.federation')\n"
+        "print(json.dumps({'status': fleet_plugin.runtime_status()['federation'], 'view': fleet_plugin.fleet_view()}))\n"
+    )
+    env = {k: v for k, v in os.environ.items() if not k.startswith("BOARD_")}
+    env.update(BOARD_DATA=str(tmp_path), BOARD_SETTINGS=str(tmp_path / "settings.json"))
+    out = subprocess.run([sys.executable, "-I", "-c", script], cwd=ROOT, env=env, capture_output=True, text=True,
+                         timeout=120)
+    assert out.returncode == 0, out.stderr
+    got = json.loads(out.stdout.strip().splitlines()[-1])
+    assert got == {"status": {"running": False, "role": "off", "boardId": ""},
+                   "view": {"role": "off", "nodes": [], "threads": []}}
 
 
 def test_fleet_is_a_registered_builtin_plugin():
