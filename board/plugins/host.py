@@ -544,6 +544,12 @@ class PluginRegistry:
                 raise KeyError(plugin_id)
             return is_loaded(rec.plugin)
 
+    def registered_manifest(self, plugin_id: str) -> PluginManifest | None:
+        """Read registration metadata without importing or constructing the plugin."""
+        with self._lock:
+            rec = self._records.get(plugin_id)
+            return rec.plugin.manifest if rec is not None else None
+
     def list_ids(self) -> list[str]:
         with self._lock:
             return sorted(self._records)
@@ -1441,8 +1447,8 @@ def _is_builtin_id(plugin_id: str, registry: PluginRegistry | None = None) -> bo
     if plugin_id in BUILTIN_PLUGIN_IDS:
         return True
     if registry is not None:
-        existing = registry.get(plugin_id)
-        if existing is not None and existing.manifest.source == "builtin":
+        existing = registry.registered_manifest(plugin_id)
+        if existing is not None and existing.source == "builtin":
             return True
     return False
 
@@ -1528,7 +1534,7 @@ def install_plugin(
                 raise FileExistsError(f"plugin {pid!r} is already installed; pass force=True to overwrite")
 
             # Stop and unload any existing instance before swapping files on disk.
-            if target_reg.get(pid) is not None:
+            if target_reg.registered_manifest(pid) is not None:
                 target_reg.unregister(pid)
                 _drop_plugin_modules(pid)
 
@@ -1575,7 +1581,7 @@ def uninstall_plugin(plugin_id: str, *, registry: PluginRegistry | None = None) 
     if _is_link(dest):
         raise ValueError(f"plugin folder is a symbolic link: {dest}")
     with _INSTALL_LOCK:
-        known = target_reg.get(plugin_id) is not None
+        known = target_reg.registered_manifest(plugin_id) is not None
         if not known and not dest.is_dir():
             raise KeyError(plugin_id)
         if not (dest / PLUGIN_MANIFEST_FILENAME).is_file():
@@ -1600,12 +1606,12 @@ def configure_plugin(plugin_id: str, values: Any) -> dict[str, Any]:
     """Save scalar settings for one plugin under ``plugins.<id>`` in ``board-settings.json`` (never ``enabled``).
     When the manifest declares ``settingsSchema.properties``, only those keys are accepted."""
     ensure_builtins_registered()
-    plugin = REGISTRY.get(plugin_id)
-    if plugin is None:
+    manifest = REGISTRY.registered_manifest(plugin_id)
+    if manifest is None:
         raise KeyError(plugin_id)
     if not isinstance(values, Mapping) or not values:
         raise ValueError("settings must be a non-empty JSON object")
-    schema = plugin.manifest.settings_schema
+    schema = manifest.settings_schema
     props = schema.get("properties") if isinstance(schema, dict) else None
     clean: dict[str, Any] = {}
     for key, val in values.items():
@@ -1750,8 +1756,8 @@ def remove_plugin(
             raise ValueError("refusing to remove a symbolic link plugin path")
         manifest_path = dest / PLUGIN_MANIFEST_FILENAME
         if not manifest_path.is_file():
-            existing = target_reg.get(plugin_id)
-            if existing is not None and existing.manifest.source == "entry-point":
+            existing = target_reg.registered_manifest(plugin_id)
+            if existing is not None and existing.source == "entry-point":
                 raise ValueError(
                     f"plugin {plugin_id!r} is provided by an installed Python package; uninstall the package instead"
                 )
