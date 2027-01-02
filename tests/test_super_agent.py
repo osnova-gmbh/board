@@ -177,6 +177,41 @@ print(json.dumps({'event': 'result', 'result': {'response': json.dumps(reply)}})
         node["mirror_age_s"] = 30
         self.assertEqual(before, super_engine.compact(snapshot))
 
+    def test_watchdog_evaluates_alerts_beyond_model_sample(self):
+        from board import stats, super_engine
+        super_agent.set_mode("active")
+        repo = store.board_store()
+        assert isinstance(repo, db.SqliteBoardStore)
+        offset = len(stats._decision_log())
+        for i in range(13):
+            tid = f"T{100+i}"
+            store.state["threads"][tid] = {**store.state["threads"]["T03"], "id": tid}
+            store.state["permissions"].append({"id": f"p{i}", "thread": tid, "state": "waiting", "tool": "Bash"})
+            repo.upsert_result_card({"created_at": store.now(), "turn_id": f"turn-{i}", "card_id": f"c{i}",
+                                     "thread_id": tid, "kind": "escalation", "title": "review", "summary": "",
+                                     "status": "open", "artifacts": [], "actions": []})
+        first = super_agent.tick()
+        alerts = [item["refs"] for item in first["emitted"] if item["kind"] == "escalation"]
+        self.assertEqual({a["card_id"] for a in alerts if "card_id" in a}, {f"c{i}" for i in range(13)})
+        self.assertEqual({a["permission_id"] for a in alerts if "permission_id" in a}, {f"p{i}" for i in range(13)})
+        sample = super_engine.compact(first["summary"])
+        self.assertEqual(len(sample["cards"]["escalation_items"]), 12)
+        self.assertEqual(len(sample["permissions"]["waiting"]), 12)
+        self.assertEqual(super_agent.tick()["emitted"], [])
+        rows = [r for r in stats._decision_log()[offset:] if stats.super_surfaced(r)]
+        self.assertEqual(len(rows), 13)
+
+    def test_started_thread_is_reported_when_working_count_stays_flat(self):
+        super_agent.set_mode("active")
+        threads_map = store.state["threads"]
+        threads_map["T01"].update(run="running", status="working")
+        super_agent.tick()
+        threads_map["T01"].update(run="idle", status="done")
+        threads_map["T02"].update(run="running", status="working")
+        changes = super_agent.tick()["emitted"]
+        self.assertEqual([item["message"] for item in changes], ["Started: /#T02"])
+        self.assertEqual(super_agent.tick()["emitted"], [])
+
     def test_feed_ledger_counts_only_new_owner_interruptions(self):
         from board import stats
         offset = len(stats._decision_log())
@@ -242,6 +277,21 @@ print(json.dumps({'event': 'result', 'result': {'response': json.dumps(reply)}})
         self.assertEqual(alert["message"], expected)
         self.assertEqual(alert["refs"]["file"], "~/report")
         self.assertEqual(alert["refs"]["link"], link)
+
+    def test_external_blocker_keeps_private_text_out_of_feed_and_log(self):
+        from board import stats
+        offset = len(stats._decision_log())
+        home = "/" + "home/" + "sample"
+        secret = "token=" + "x" * 24
+        self.assertTrue(super_agent.record_escalation("T03", home + "/task", "Blocked " + secret, "handoff", "ext-one"))
+        self.assertFalse(super_agent.record_escalation("T03", "retry", "retry", "handoff", "ext-one"))
+        alert = store.state["superAgent"]["feed"][-1]
+        rows = [r for r in stats._decision_log()[offset:] if stats.super_surfaced(r)]
+        self.assertEqual(len(rows), 1)
+        self.assertIn("Blocked", alert["message"])
+        self.assertEqual(alert["title"], "~/task")
+        for value in (home, secret):
+            self.assertNotIn(value, str([alert, rows]))
 
     def test_list_brief_is_returned_before_dispatch(self):
         code, result = _post("/api/super/chat", {"text": "task: 1. Audit coverage\n2. Add a parser"})

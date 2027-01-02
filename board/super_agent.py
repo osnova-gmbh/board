@@ -303,6 +303,7 @@ def aggregate_state() -> dict[str, Any]:
                          and isinstance(p := t.get("pr"), dict) and (p.get("ref") or p.get("number"))})
         perms = store.state.get("permissions") or []
         counts = {"total": 0, "working": 0, "need": 0, "done": 0, "complete": 0, "held": 0}
+        working_ids: list[str] = []
         closed_tids: set[str] = set()
         for tid, t in threads_map.items():
             if tid == multi_orch.BASE_THREAD or not isinstance(t, dict):
@@ -314,6 +315,7 @@ def aggregate_state() -> dict[str, Any]:
                 closed_tids.add(tid)
             elif t.get("run") == "running" or st == "working":
                 counts["working"] += 1
+                working_ids.append(tid)
             elif st == "need":
                 counts["need"] += 1
             if t.get("complete") and st != "done":
@@ -345,7 +347,7 @@ def aggregate_state() -> dict[str, Any]:
             "retired_scoped": len(retired_scoped),
             "retire_ready": [str(o["orch_id"]) for o in retire_ready],
         },
-        "threads": counts, "stalled": stalled[:24], "merged": merged,
+        "threads": counts, "working_ids": sorted(working_ids), "stalled": sorted(stalled), "merged": merged,
         "cards": {
             "open_total": len(open_cards),
             "escalations": len(escalation_cards),
@@ -356,13 +358,13 @@ def aggregate_state() -> dict[str, Any]:
                     "thread_id": str(c["thread_id"]),
                     "kind": str(c["kind"]),
                 }
-                for c in escalation_cards[:12]
+                for c in escalation_cards
             ],
             "closable_ids": [str(c["card_id"]) for c in stale_closed_cards],
         },
         "permissions": {
             "waiting_count": len(waiting_perms),
-            "waiting": waiting_perms[:12],
+            "waiting": waiting_perms,
         },
         "quota": quota_rollup,
         "fleet": fleet_rollup,
@@ -804,6 +806,10 @@ def record_escalation(thread_id: str, title: str, summary: str, reason: str, fin
     executive feed. Deduplicated by fingerprint for good (not only within the recent feed), so a blocker that stays is
     reported once. Works the same in shadow and active mode and changes nothing but the feed. Returns whether it was
     new."""
+    from .decision_models import redact
+    title = super_engine.mask_home(redact(str(title or thread_id)))
+    summary = super_engine.mask_home(redact(str(summary or "")))
+    reason = super_engine.mask_home(redact(str(reason or "")))
     fp = hashlib.sha256(f"ext:{fingerprint}".encode()).hexdigest()[:16]
     with store.lock:
         box = _box_locked()
@@ -816,9 +822,9 @@ def record_escalation(thread_id: str, title: str, summary: str, reason: str, fin
             "kind": "escalation",
             "tier": 2,
             "mode": str(box["mode"]),
-            "title": textrules.short(str(title or thread_id), 80),
-            "message": textrules.short(str(summary or ""), 240),
-            "refs": {"thread_id": str(thread_id), "reason": str(reason or "")},
+            "title": textrules.short(title, 80),
+            "message": textrules.short(summary, 240),
+            "refs": {"thread_id": str(thread_id), "reason": reason},
             "fingerprint": fp,
         })
         if len(box["feed"]) > MAX_FEED_ITEMS:
@@ -828,8 +834,7 @@ def record_escalation(thread_id: str, title: str, summary: str, reason: str, fin
         "thread": str(thread_id),
         "decision": "super-escalation",
         "source": "super",
-        "reason": textrules.short(str(summary or ""), 240),
-        "kind": "super", "category": str(reason or ""),
+        "kind": "super", "category": reason,
     })
     return True
 

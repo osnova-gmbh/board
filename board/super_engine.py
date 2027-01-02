@@ -189,8 +189,13 @@ def compact(snapshot: dict[str, Any]) -> dict[str, Any]:
     nodes = [{"board": n["board"], "healthy": n["healthy"], "working": n.get("working"),
               "slots": (n.get("quota") or {}).get("capacity_available")}
              for n in fleet.get("federated_nodes", [])]
-    return {**{k: snapshot[k] for k in ("threads", "cards", "permissions", "orchestrators", "quota")},
-            "stalled": snapshot["stalled"], "merged": snapshot["merged"][-12:],
+    # Sample only for the model. The watchdog and owner ledger need the full candidate lists.
+    cards, permissions = snapshot["cards"], snapshot["permissions"]
+    return {**{k: snapshot[k] for k in ("threads", "orchestrators", "quota")},
+            "cards": {**cards, "escalation_items": cards["escalation_items"][:12]},
+            "permissions": {**permissions, "waiting": permissions["waiting"][:12]},
+            "working_ids": snapshot["working_ids"][:24],
+            "stalled": snapshot["stalled"][:24], "merged": snapshot["merged"][-12:],
             "fleet": {"unhealthy": fleet["unhealthy"], "nodes": nodes}}
 
 
@@ -200,11 +205,15 @@ def delta(snapshot: dict[str, Any], previous: dict[str, Any], executed: list[dic
              "Waiting": snapshot["threads"]["need"], "Capacity": snapshot["quota"]["worst_level"],
              "Unhealthy boards": len(snapshot["fleet"]["unhealthy"])}
     changes = [f"{key}: {value}" for key, value in facts.items() if previous.get(key) != value]
-    for label, key in (("Merged", "merged"), ("Stuck", "stalled")):
+    for label, key in (("Merged", "merged"), ("Started", "working_ids"), ("Stuck", "stalled")):
         values = snapshot[key]
-        fresh = sorted(set(values) - set(previous.get(label, []))) if previous else []
+        fresh = sorted(set(values) - set(previous[label])) if label in previous else []
         if fresh:
-            changes.append(f"{label}: " + ", ".join(fresh[:6]))
+            sample = fresh[:6]
+            if label == "Started":
+                sample = [f"/#{tid}" for tid in sample]
+            suffix = f" (+{len(fresh) - 6} more)" if len(fresh) > 6 else ""
+            changes.append(f"{label}: " + ", ".join(sample) + suffix)
         facts[label] = values
     if executed:
         changes.append(f"Settled: {len(executed)}")
