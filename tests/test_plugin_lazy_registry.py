@@ -52,7 +52,9 @@ class StartupImportsNothing(unittest.TestCase):
             "import json, sys, board.app\n"
             "print(json.dumps(sorted(m for m in sys.modules if m.startswith(('board.plugins', 'board.cogit')))))",
             self.data)
-        self.assertEqual(mods, ["board.plugins", "board.plugins.routes"])
+        # The fleet plugin's light helpers (settings, federation) load at start; the host and every plugin class don't.
+        self.assertEqual(mods, ["board.plugins", "board.plugins.builtin", "board.plugins.builtin.fleet_plugin",
+                                "board.plugins.routes"])
 
     def test_registering_builtins_imports_no_builtin_module_until_first_use(self) -> None:
         res = _fresh_python(
@@ -67,16 +69,17 @@ class StartupImportsNothing(unittest.TestCase):
             "print(json.dumps({'ids': ids, 'before': before, 'after': after, 'enabled': enabled,"
             " 'loaded_before': loaded_before, 'loaded_after': {i: plugins.REGISTRY.is_loaded(i) for i in ids}}))",
             self.data)
-        self.assertEqual(res["ids"], ["morning-pr-report", "storage-manager"])
+        self.assertEqual(res["ids"], ["fleet", "morning-pr-report", "storage-manager"])
         self.assertEqual(res["before"], [])
-        self.assertEqual(res["loaded_before"], {"morning-pr-report": False, "storage-manager": False})
-        self.assertEqual(res["enabled"], {"morning-pr-report": True, "storage-manager": False})
+        self.assertEqual(res["loaded_before"], {"fleet": False, "morning-pr-report": False, "storage-manager": False})
+        self.assertEqual(res["enabled"], {"fleet": True, "morning-pr-report": True, "storage-manager": False})
         self.assertEqual(res["after"], ["board.plugins.builtin.storage_manager"])    # only the one viewed
-        self.assertEqual(res["loaded_after"], {"morning-pr-report": False, "storage-manager": True})
+        self.assertEqual(res["loaded_after"], {"fleet": False, "morning-pr-report": False, "storage-manager": True})
 
     def test_start_enabled_loads_only_enabled_plugins(self) -> None:
         (self.data / "board-settings.json").write_text(
-            json.dumps({"plugins": {"morning-pr-report": {"enabled": False}, "storage-manager": {"enabled": True}}}),
+            json.dumps({"plugins": {"morning-pr-report": {"enabled": False}, "storage-manager": {"enabled": True},
+                        "fleet": {"enabled": False}}}),
             encoding="utf-8")
         res = _fresh_python(
             "import json, sys, os\n"
@@ -90,7 +93,7 @@ class StartupImportsNothing(unittest.TestCase):
             "print(json.dumps({'started': started, 'loaded': {i: reg.is_loaded(i) for i in reg.list_ids()}}))",
             self.data)
         self.assertEqual(res["started"], ["storage-manager"])
-        self.assertEqual(res["loaded"], {"morning-pr-report": False, "storage-manager": True})
+        self.assertEqual(res["loaded"], {"fleet": False, "morning-pr-report": False, "storage-manager": True})
 
     def test_startup_import_time_receipt(self) -> None:
         """BENCH: ``-X importtime`` cumulative microseconds of the plugin package, median of 5 fresh interpreters."""
@@ -242,23 +245,26 @@ class SysModulesSwap(unittest.TestCase):
             "code, body = routes.ROUTER.dispatch(routes.ROUTER.match('GET', '/api/plugins'), routes.RouteRequest('GET', '/api/plugins'))\n"
             "print(json.dumps({'names': names, 'code': code, 'ids': [p['id'] for p in body['plugins']]}))",
             data)
-        self.assertEqual(res["names"], ["api", "board", "morning-pr-report", "storage-manager"])
-        self.assertEqual((res["code"], res["ids"]), (200, ["morning-pr-report", "storage-manager"]))
+        self.assertEqual(res["names"], ["api", "board", "fleet", "morning-pr-report", "storage-manager"])
+        self.assertEqual((res["code"], res["ids"]), (200, ["fleet", "morning-pr-report", "storage-manager"]))
 
 
 class CompatibilityShims(unittest.TestCase):
     def test_old_module_names_are_the_same_module_objects(self) -> None:
-        import board.cogit_plugins as old_cogit
-        import board.plugins.builtin.storage_manager as new_sm
-        import board.plugins.cogit as new_cogit
-        import board.plugins_builtin.morning_report as old_mr
-        import board.plugins_builtin.storage_manager as old_sm
-        from board.plugins.builtin import MorningReportPlugin
-        from board.plugins_builtin import StorageManagerPlugin
-        self.assertIs(old_cogit, new_cogit)
-        self.assertIs(old_sm, new_sm)
-        self.assertIs(StorageManagerPlugin, new_sm.StorageManagerPlugin)
-        self.assertIs(old_mr.MorningReportPlugin, MorningReportPlugin)
+        # In a fresh interpreter: other test files in this process purge board.* from sys.modules.
+        data = pathlib.Path(tempfile.mkdtemp(prefix="board-lazy-shims-"))
+        res = _fresh_python(
+            "import json\n"
+            "import board.cogit_plugins as old_cogit, board.plugins.cogit as new_cogit\n"
+            "import board.plugins.builtin.storage_manager as new_sm, board.plugins_builtin.storage_manager as old_sm\n"
+            "import board.plugins_builtin.morning_report as old_mr, board.plugins_builtin.fleet_plugin as old_fp\n"
+            "import board.plugins.builtin.fleet_plugin as new_fp\n"
+            "from board.plugins.builtin import MorningReportPlugin, FleetPlugin\n"
+            "from board.plugins_builtin import StorageManagerPlugin\n"
+            "print(json.dumps([old_cogit is new_cogit, old_sm is new_sm, StorageManagerPlugin is new_sm.StorageManagerPlugin,"
+            " old_mr.MorningReportPlugin is MorningReportPlugin, old_fp is new_fp, new_fp.FleetPlugin is FleetPlugin]))",
+            data)
+        self.assertEqual(res, [True] * 6)
 
     def test_package_forwards_reads_writes_and_patches_to_the_live_host(self) -> None:
         self.assertIs(plugins.PluginRegistry, host.PluginRegistry)
@@ -280,11 +286,17 @@ class CompatibilityShims(unittest.TestCase):
             plugins.no_such_name  # noqa: B018
 
     def test_builtin_manifests_are_shared_with_the_plugin_classes(self) -> None:
-        from board.plugins.builtin import MorningReportPlugin, StorageManagerPlugin, manifests
-        self.assertIs(StorageManagerPlugin.manifest, manifests.STORAGE_MANAGER)
-        self.assertIs(MorningReportPlugin.manifest, manifests.MORNING_PR_REPORT)
-        self.assertEqual(set(manifests.BUILTIN_SPECS), set(host.BUILTIN_PLUGIN_IDS))
-        self.assertEqual(StorageManagerPlugin().describe(), manifests.STORAGE_MANAGER_SPEC)
+        data = pathlib.Path(tempfile.mkdtemp(prefix="board-lazy-manifests-"))
+        res = _fresh_python(
+            "import json\n"
+            "from board.plugins import host\n"
+            "from board.plugins.builtin import FleetPlugin, MorningReportPlugin, StorageManagerPlugin, manifests\n"
+            "print(json.dumps([StorageManagerPlugin.manifest is manifests.STORAGE_MANAGER,"
+            " MorningReportPlugin.manifest is manifests.MORNING_PR_REPORT, FleetPlugin.manifest is manifests.FLEET,"
+            " set(manifests.BUILTIN_SPECS) == set(host.BUILTIN_PLUGIN_IDS),"
+            " StorageManagerPlugin().describe() == manifests.STORAGE_MANAGER_SPEC]))",
+            data)
+        self.assertEqual(res, [True] * 5)
 
 
 if __name__ == "__main__":

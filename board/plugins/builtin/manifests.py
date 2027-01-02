@@ -34,10 +34,22 @@ MORNING_PR_REPORT = PluginManifest(
     source="builtin",
 )
 
+FLEET = PluginManifest(
+    id="fleet",
+    name="Fleet",
+    version="1.0.0",
+    description="Federation of boards and VPS fleet provisioning, loaded only when federation or autoscale is on",
+    default_enabled=True,
+    tick_interval_s=60.0,
+    capabilities=("federation", "fleet_provisioning"),
+    source="builtin",
+)
+
 # id -> (manifest, "module:attr" relative to board.plugins.builtin): the registry's lazy import targets.
 BUILTIN_SPECS: dict[str, tuple[PluginManifest, str]] = {
     STORAGE_MANAGER.id: (STORAGE_MANAGER, "storage_manager:StorageManagerPlugin"),
     MORNING_PR_REPORT.id: (MORNING_PR_REPORT, "morning_report:MorningReportPlugin"),
+    FLEET.id: (FLEET, "fleet:FleetPlugin"),
 }
 
 
@@ -84,7 +96,19 @@ MORNING_PR_REPORT_SPEC: dict[str, object] = {
     ],
 }
 
+FLEET_SPEC: dict[str, object] = {
+    "name": FLEET.id,
+    "summary": FLEET.description,
+    "operations": [
+        {"name": "status", "summary": "what of the fleet runs now (loads nothing)", "readOnly": True, "params": []},
+        {"name": "restart_federation", "summary": "apply a changed federation.mode now", "readOnly": False,
+         "params": []},
+        {"name": "nodes", "summary": "the federated boards this master sees", "readOnly": True, "params": []},
+    ],
+}
+
 BUILTIN_DESCRIBE: dict[str, dict[str, object]] = {
     STORAGE_MANAGER.id: STORAGE_MANAGER_SPEC,
     MORNING_PR_REPORT.id: MORNING_PR_REPORT_SPEC,
+    FLEET.id: FLEET_SPEC,
 }

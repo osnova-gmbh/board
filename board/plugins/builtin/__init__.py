@@ -14,6 +14,7 @@ if TYPE_CHECKING:
     from .storage_manager import StorageBackend, StorageManagerPlugin, resolve_storage_backend
 
 _LAZY = {
+    "FleetPlugin": "fleet",
     "MorningReportPlugin": "morning_report",
     "StorageBackend": "storage_manager",
     "StorageManagerPlugin": "storage_manager",

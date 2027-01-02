@@ -18,7 +18,7 @@ HERE = pathlib.Path(__file__).resolve().parent.parent
 BOARD = HERE / "board"
 RANK = {"core": 0, "authority": 1, "engines": 1, "orchestration": 2, "surface": 3}
 LAYER = {
-    "core": "hostmem retries senders db skills thread_ids startwhen_models quiet cleanup stray_servers storage fence shapes config store textrules stops ghcalls periods pricing usage stats generations quality statscache statsview tokenstats measurements cycle scorecard statsimport cloudturns systemd fleet fleet_secrets fleet_autoscale fleet_lifecycle housekeeping memjobs diskjobs reset_schedule agy_vm_limit supervisor_handover compaction resources result_cards capabilities context_layer tags super_playbook",
+    "core": "hostmem retries senders db skills thread_ids startwhen_models quiet fsguard cleanup stray_servers storage fence shapes config store textrules stops ghcalls periods pricing usage stats generations quality statscache statsview tokenstats measurements cycle scorecard statsimport cloudturns systemd fleet fleet_secrets fleet_autoscale fleet_lifecycle housekeeping memjobs diskjobs reset_schedule agy_vm_limit supervisor_handover compaction resources result_cards capabilities context_layer tags super_playbook",
     "authority": "actor policy permissions grants useronly peers ownbranches drivers classifier mobile_auth federation_crypto federation_guard tailnet production keyhole taint",
     "engines": "agents steer session_attach",
     "orchestration": "dag_dispatch branchmerge cloudcensus cloudend assessments delivery local_worktree scratch adopt followups openwork cloudhelper cloudmerge cloudoverflow cloudobserve winverify pr_recovery pr_scope hotfixsweep pr_replacements pr_sweep mergequeue trunk_webhooks skills_check runs orch multi_orch super_agent intake limits holds waits startwhen ciwatch claims continuity comeback quota parked settle selfupdate probes steps threads status discard cloud events orders decider decisions brakes summaries reviewgate reviews visual_review rounds prompts buttons batches watchdog federation_transport federation threadcontrol plugins metrics_feedback conv_links morning_report cogit_plugins decision_models",
@@ -157,7 +157,7 @@ class Layers(unittest.TestCase):
         expected = {"__init__", "cli", "cogit", "event_bus", "host", "registry", "routes"}
         self.assertEqual({p.stem for p in pkg.glob("*.py")}, expected, "register new board/plugins modules here")
         self.assertEqual({p.stem for p in (pkg / "builtin").glob("*.py")},
-                         {"__init__", "manifests", "morning_report", "storage_manager"})
+                         {"__init__", "fleet", "fleet_plugin", "manifests", "morning_report", "storage_manager"})
         # The package root imports nothing at runtime: every host name resolves on first use.
         self.assertEqual(module_imports(pkg / "__init__.py"), set())
         for light in ("event_bus", "routes"):
@@ -176,6 +176,25 @@ class Layers(unittest.TestCase):
             with mock.patch(__name__ + ".BOARD", folder):
                 self.assertEqual(package_imports("plugins"), {"store", "config", "web"})
 
+    def test_fleet_subsystem_loads_only_through_its_plugin(self):
+        """Federation and fleet provisioning are one lazy plugin (board/plugins/builtin/fleet_plugin.py): no module
+        outside them imports one at module level, and the plugin itself imports none of them at any level."""
+        fleet = set(FLEET_MODULES)
+        for m in modules():
+            if m in fleet:
+                continue
+            self.assertEqual(imports_of(m) & fleet, set(),
+                             f"{m} imports the fleet at module level: reach it through fleet_plugin, inside a function")
+        for name in ("fleet_plugin.py", "fleet.py"):
+            plugin = BOARD / "plugins" / "builtin" / name
+            self.assertEqual(any_board_imports_in_package(plugin) & fleet, set(), name)
+        # The light helpers import only config from the board (level 3 from board/plugins/builtin/): never the host.
+        helpers = ast.parse((BOARD / "plugins" / "builtin" / "fleet_plugin.py").read_text(encoding="utf-8")).body
+        self.assertEqual({(n.level, n.module, tuple(a.name for a in n.names)) for n in helpers
+                          if isinstance(n, ast.ImportFrom) and n.level}, {(3, None, ("config",))})
+        for p in sorted((BOARD / "experiments").glob("*.py")):
+            self.assertEqual(any_board_imports_in_package(p) & (fleet | {"plugins_builtin"}), set(), p.name)
+
     def test_experiments_package_stays_below_orchestration_and_surface(self):
         pkg = BOARD / "experiments"
         self.assertTrue(pkg.is_dir(), "missing board/experiments package")
@@ -192,6 +211,8 @@ class Layers(unittest.TestCase):
                     )
 
 
+FLEET_MODULES = ("federation", "federation_crypto", "federation_http", "federation_transport", "fleet", "fleet_autoscale",
+                 "fleet_lifecycle")
 PURE_ENGINE_MODULES = ("caps", "cloudreceipts", "codex_paths", "events", "gate", "git", "handover", "host", "limits", "pricing", "quota",
                        "text", "usage", "wording")
 

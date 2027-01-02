@@ -35,14 +35,14 @@ from collections.abc import Mapping
 from dataclasses import dataclass, field
 from typing import Any, Protocol, runtime_checkable
 
-from .. import cleanup, config, events, store
+from .. import config, events, fsguard, store
 from . import event_bus
 
 PLUGIN_ID_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,63}$")
 ENTRY_POINT_GROUP = "board.plugins"
 LOCAL_DIR_SETTING = "discover_local_dir"          # settings "plugins": {"discover_local_dir": true} turns folder discovery on
 RESERVED_IDS = frozenset({LOCAL_DIR_SETTING, "ext"})  # keys/subfolders under plugins that are not plugin ids
-BUILTIN_PLUGIN_IDS = frozenset({"storage-manager", "morning-pr-report"})
+BUILTIN_PLUGIN_IDS = frozenset({"storage-manager", "morning-pr-report", "fleet"})
 LOCAL_FILE_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,63}\.py$")
 PLUGIN_MANIFEST_FILENAME = "plugin.json"
 SEMVER_RE = re.compile(
@@ -71,7 +71,7 @@ def _plugins_runtime_disabled() -> bool:
         return True
     if env in ("1", "true", "yes", "on"):
         return False
-    return cleanup.is_test_data()
+    return fsguard.is_test_data()
 
 
 def _board_version() -> str:
