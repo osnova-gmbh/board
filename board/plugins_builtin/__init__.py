@@ -9,7 +9,7 @@ from __future__ import annotations
 import importlib
 from typing import Any
 
-__all__ = ["MorningReportPlugin", "StorageBackend", "StorageManagerPlugin", "resolve_storage_backend"]
+__all__ = ["AgentRuntimePlugin", "MorningReportPlugin", "StorageBackend", "StorageManagerPlugin", "resolve_storage_backend"]
 
 
 def __getattr__(name: str) -> Any:

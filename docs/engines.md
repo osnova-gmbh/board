@@ -126,3 +126,19 @@ reads fresh every time.
 A path is held against the rule twice: where it really lies (links and junctions followed) and where it was named. A rule
 for a folder that is itself a link holds for the link's name and the real folder's. So `keys/out/x.pem`, with `keys/out` a
 link to a folder elsewhere, is refused under `keys/**`, and so is the real path.
+
+### Board's agent_runtime plugin
+
+The built-in plugin exposes the same registry used by Board before plugin startup.
+Its status reads metadata only. Each trusted adapter registers a capabilities record,
+a lazy driver loader and Board routing options in `board/engines/registry.py`.
+Registration publishes a new snapshot. Registering a duplicate engine or session
+field fails. The shared agent-engines package remains unchanged.
+
+Fatt runs locally. Install the CLI on PATH or set `BOARD_FATT`, configure
+`fatt_provider` (default `openai-responses`) and select a thread model or set
+`fatt_model`. Supply provider credentials through the CLI environment. The
+runner sends prompts over the control socket and resumes the thread's JSONL
+session under Board data. Headless mode denies tool calls. Fatt supports
+conversation only until Board can authorize individual tool calls. It is
+excluded from cloud placement, steering, reviews and Board-owned helper runs.

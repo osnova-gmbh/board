@@ -281,7 +281,7 @@ def _simulate_peer_restart(monkeypatch) -> None:
         store.check_settings(t)
         if t.get("status") in ("paused", "stuck"):
             t["status"] = "need"
-        eng = t.get("engine") if t.get("engine") in (store.CODEX, store.PI, store.ANTIGRAVITY) else store.CLAUDE
+        eng = store.engine_of(t)
         if t.get("runnerEngine", store.CODEX) != eng:
             t["runner"] = False
             t.pop("steerDir", None)

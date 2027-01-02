@@ -83,7 +83,7 @@ class RealScript(unittest.TestCase):
         self.assertEqual(out.returncode, 0, out.stderr)
         res = json.loads(out.stdout.strip().splitlines()[-1])
         self.assertEqual(res["rc"], 0)
-        for name in ("board", "api", "storage-manager", "morning-pr-report", "fleet", "history"):
+        for name in ("board", "api", "storage-manager", "morning-pr-report", "fleet", "history", "agent_runtime"):
             self.assertIn(name, res["help"])
         self.assertEqual(res["mods"], [], "help and a built-in's operation list come from static specs")
 
@@ -91,8 +91,12 @@ class RealScript(unittest.TestCase):
         out = run_cli(self.data, "--json", "board", "plugins")
         self.assertEqual(out.returncode, 0, out.stderr)
         listed = {p["id"]: p for p in json.loads(out.stdout)["plugins"]}
-        self.assertEqual(set(listed), {"storage-manager", "morning-pr-report", "fleet", "history"})
+        self.assertEqual(set(listed), {"storage-manager", "morning-pr-report", "fleet", "history", "agent_runtime"})
         self.assertFalse(any(p["loaded"] for p in listed.values()))
+
+        runtime = run_cli(self.data, "--json", "agent_runtime", "status")
+        self.assertEqual(runtime.returncode, 0, runtime.stderr)
+        self.assertIn("fatt", json.loads(runtime.stdout)["status"]["engines"])
 
         out = run_cli(self.data, "--json", "storage-manager", "inventory")
         self.assertEqual(out.returncode, 1)
@@ -124,7 +128,7 @@ class RealScript(unittest.TestCase):
         out = run_cli(self.data, "describe")
         self.assertEqual(out.returncode, 0, out.stderr)
         cat = {p["name"]: p for p in json.loads(out.stdout)["providers"]}
-        self.assertEqual(set(cat), {"board", "api", "storage-manager", "morning-pr-report", "fleet", "history"})
+        self.assertEqual(set(cat), {"board", "api", "storage-manager", "morning-pr-report", "fleet", "history", "agent_runtime"})
         ops = {o["command"]: o for o in cat["storage-manager"]["operations"]}
         self.assertEqual(ops["housekeeping-run"]["params"][0]["flag"], "--job")
         self.assertTrue(ops["inventory"]["readOnly"])

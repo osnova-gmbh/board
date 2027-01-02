@@ -10,10 +10,12 @@ import importlib
 from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
+    from .agent_runtime_plugin import AgentRuntimePlugin
     from .morning_report import MorningReportPlugin
     from .storage_manager import StorageBackend, StorageManagerPlugin, resolve_storage_backend
 
 _LAZY = {
+    "AgentRuntimePlugin": "agent_runtime_plugin",
     "FleetPlugin": "fleet",
     "HistoryPlugin": "history",
     "MorningReportPlugin": "morning_report",
@@ -22,7 +24,7 @@ _LAZY = {
     "resolve_storage_backend": "storage_manager",
 }
 
-__all__ = ["MorningReportPlugin", "StorageBackend", "StorageManagerPlugin", "resolve_storage_backend"]
+__all__ = ["AgentRuntimePlugin", "MorningReportPlugin", "StorageBackend", "StorageManagerPlugin", "resolve_storage_backend"]
 
 
 def __getattr__(name: str) -> Any:
