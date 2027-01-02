@@ -415,6 +415,31 @@ def _watchdog_sync_at_start():
 
 
 _WATCHDOG_AT_START = _watchdog_sync_at_start()
+
+
+def _forget_previous_boot() -> list[str]:
+    """After a reboot of the machine, no run saved as running can still be going, and its process id may now belong
+    to another process that started at a similar moment of the new boot. Such ids are dropped, so the run counts as
+    cut off (continued by app.continue_cut_off, a cloud run re-attached to its session) and never as a live one the
+    board watches forever. Returns the threads whose run was from the previous boot."""
+    boot, was = peers.boot_id(), state.get("bootId")
+    if CANARY or not boot:
+        return []
+    state["bootId"] = boot
+    if not was or was == boot:
+        return []
+    dropped = []
+    for tid, t in state["threads"].items():
+        if tid in _WATCHDOG_AT_START.managed or not isinstance(t.get("pid"), int):
+            continue
+        t.pop("pid", None)
+        t.pop("pidStarted", None)
+        if t.get("run") == "running":
+            dropped.append(tid)
+    return dropped
+
+
+REBOOTED_RUNS = _forget_previous_boot()
 REATTACH = []
 _known = {t["pid"] for t in state["threads"].values() if isinstance(t.get("pid"), int) and t.get("run") == "running"}
 for tid, t in state["threads"].items():   # re-attach to agents still running from before a restart
@@ -500,6 +525,9 @@ def _orphan_runs() -> list[dict[str, Any]]:
 
 
 _START_NOTES = _orphan_runs() if not CANARY else []
+_START_NOTES += [{"thread": _tid, "decision": "run-from-previous-boot", "source": "board",
+                  "reason": "the machine restarted while this run was going: it counts as cut off and goes on by itself"}
+                 for _tid in REBOOTED_RUNS]
 _live = {r[0] for r in REATTACH} | _WATCHDOG_AT_START.managed_running(state)
 if isinstance(state.get("logCarry"), dict):   # the reading places of runs that are not re-attached: of no use any more
     for _tid in [k for k in state["logCarry"] if k not in _live]:
@@ -1692,6 +1720,30 @@ def _reload_thread(tid: str) -> None:
             continue
     if dq:
         _index[tid] = dq
+
+
+def decisions_since(tid: str, cut_s: float) -> list[dict[str, Any]]:
+    """Every logged entry of the thread stamped at or after cut_s, oldest first, read from the log files themselves
+    (the current month and the one before), not from the index: the index keeps only the last INDEX_KEEP entries, and
+    a window that needs more (the per-hour brake of a busy thread) would be cut short. Takes no lock: callers must not
+    hold store.lock for this file read."""
+    needle = json.dumps(tid)
+    out: list[dict[str, Any]] = []
+    for path in log_files()[-2:]:
+        try:
+            with open(path, encoding="utf-8", errors="replace") as f:
+                for line in f:
+                    if needle not in line:
+                        continue
+                    try:
+                        d = json.loads(line)
+                    except ValueError:
+                        continue
+                    if isinstance(d, dict) and d.get("thread") == tid and ts(d.get("at")) >= cut_s:
+                        out.append(d)
+        except OSError:
+            continue
+    return out
 
 
 def _file_size() -> int:
