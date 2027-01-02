@@ -6,9 +6,7 @@ import tempfile
 import textwrap
 import unittest
 from pathlib import Path
-from unittest import mock
 
-import pytest
 
 HERE = Path(__file__).resolve().parent.parent
 MOVED = ("actor", "capabilities", "drivers", "keyhole", "peers", "relay", "tailnet")
@@ -47,21 +45,33 @@ class SecurityShims(unittest.TestCase):
             self.assertIn("BAD []", done.stdout, name)
 
     def test_the_old_and_the_new_name_share_one_state(self):
-        from board import peers
-        from board.security import peers as moved
-        self.assertIs(peers.started, moved.started)
-        with mock.patch("board.peers.started", lambda *a, **k: "patched"):
-            self.assertEqual(moved.started(1), "patched")
+        done = run("""
+            from unittest import mock
+            from board import peers
+            from board.security import peers as moved
+            assert peers.started is moved.started
+            with mock.patch("board.peers.started", lambda *a, **k: "patched"):
+                assert moved.started(1) == "patched"
+            assert peers.started is moved.started
+            print("OK")
+        """)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertIn("OK", done.stdout)
 
     def test_a_patch_through_the_old_name_is_undone_by_pytests_monkeypatch(self):
-        with pytest.MonkeyPatch.context() as mp:
+        done = run("""
+            import pytest
             from board import peers
             from board.security import peers as moved
             original = moved.agent_of
-            mp.setattr(peers, "agent_of", lambda *a: "T99")
-            self.assertEqual(moved.agent_of(1, 2, {}), "T99")
-        self.assertIs(moved.agent_of, original)
-        self.assertIn("agent_of", vars(peers))
+            with pytest.MonkeyPatch.context() as mp:
+                mp.setattr(peers, "agent_of", lambda *a: "T99")
+                assert moved.agent_of(1, 2, {}) == "T99"
+            assert moved.agent_of is original and "agent_of" in vars(peers)
+            print("OK")
+        """)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertIn("OK", done.stdout)
 
     def test_a_private_name_and_the_module_identity_read_through(self):
         done = run("""
