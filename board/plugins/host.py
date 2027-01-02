@@ -1818,7 +1818,7 @@ def start_orchestration(target: PluginRegistry) -> None:
     target.get("orchestration")  # resolve the lazy class outside the registry lock
     with target._lock:
         record = target._records["orchestration"]
-    if not target._start_record(record, time.time()):    # plugin code runs without the registry lock
+    if not target._start_record(record, time.time()):   # plugin code runs outside the registry lock
         raise RuntimeError(record.last_error)
 
 
