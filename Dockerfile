@@ -5,15 +5,14 @@
 
 FROM python:3.12-slim AS build
 ENV PIP_DISABLE_PIP_VERSION_CHECK=1 PIP_NO_CACHE_DIR=1
-RUN apt-get update && apt-get install -y --no-install-recommends git \
+RUN --mount=type=secret,id=ca,target=/etc/ssl/certs/ca-certificates.crt apt-get update && apt-get install -y --no-install-recommends git \
     && rm -rf /var/lib/apt/lists/* \
-    && pip install uv
+    && pip install uv==0.13.9
 WORKDIR /src
 COPY pyproject.toml uv.lock ./
 # exactly what uv.lock pins, runtime dependencies only, into a venv the final stage copies whole
-RUN uv export --frozen --no-dev --no-emit-project --no-hashes -o requirements.txt \
-    && python -m venv /opt/venv \
-    && /opt/venv/bin/pip install -r requirements.txt
+RUN --mount=type=secret,id=ca,target=/etc/ssl/certs/ca-certificates.crt \
+    UV_PROJECT_ENVIRONMENT=/opt/venv uv sync --system-certs --frozen --no-dev --no-install-project
 
 FROM python:3.12-slim
 # tini: PID 1 that hands SIGTERM on and reaps children (Azure Container Apps has no `init: true`); git: the board drives it
@@ -23,13 +22,13 @@ RUN apt-get update && apt-get install -y --no-install-recommends git tini ca-cer
     && mkdir /data && chown board:board /data
 COPY --from=build /opt/venv /opt/venv
 WORKDIR /app
-COPY --chown=root:root server.py board-settings.example.json authority.example.md policy.example.json ./
-COPY --chown=root:root board ./board
-COPY --chown=root:root prompts ./prompts
-COPY --chown=root:root static ./static
-COPY --chown=root:root plugins ./plugins
-COPY --chown=root:root patches ./patches
-COPY --chown=root:root deploy/vps ./deploy/vps
+COPY --chown=root:root --chmod=u=rwX,go=rX server.py board-settings.example.json authority.example.md policy.example.json ./
+COPY --chown=root:root --chmod=u=rwX,go=rX board ./board
+COPY --chown=root:root --chmod=u=rwX,go=rX prompts ./prompts
+COPY --chown=root:root --chmod=u=rwX,go=rX static ./static
+COPY --chown=root:root --chmod=u=rwX,go=rX plugins ./plugins
+COPY --chown=root:root --chmod=u=rwX,go=rX patches ./patches
+COPY --chown=root:root --chmod=u=rwX,go=rX deploy/vps ./deploy/vps
 ENV PATH=/opt/venv/bin:$PATH \
     PYTHONUNBUFFERED=1 \
     PYTHONDONTWRITEBYTECODE=1 \
