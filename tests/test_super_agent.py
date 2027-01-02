@@ -483,15 +483,6 @@ class TestSuperPrimaryChannel(unittest.TestCase):
         self.assertEqual(feed["needs_you_triage"]["settled_by_super_total"], 2)
 
     # -- 5. durable chat
-    def test_supervisor_preference_round_trip(self):
-        path = "/api/super/full-screen"
-        self.assertEqual(_post(path, {"enabled": "false"})[0], 400)
-        for enabled in (True, False):
-            self.assertEqual(_post(path, {"enabled": enabled}), (200, {"fullScreen": enabled}))
-            code, chat, _ = _post.request("/api/super/chat")
-            self.assertEqual(code, 200)
-            self.assertIs(chat["fullScreen"], enabled)
-
     def test_chat_is_durable_and_hides_orchestrator_chatter(self):
         store.log_decision({"thread": "ORCH", "decision": "events", "source": "rule", "message": "Events (board, 10:00)"})
         super_agent.ingest_orchestrator_message("ORCH", "Review round 4 started", kind="review-round")

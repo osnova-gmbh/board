@@ -33,7 +33,7 @@ from collections.abc import Callable, Iterable
 from typing import Any, Protocol
 
 from . import config, fence, measurements, store, textrules, usage
-from .db import DatabaseError, SqliteBoardStore
+from .db import SqliteBoardStore
 
 Row = dict[str, Any]
 
@@ -311,10 +311,6 @@ def _quality(folder: pathlib.Path) -> list[Row]:
     return measurements.unique(rows)
 
 
-def _ro_db(folder: pathlib.Path) -> Any:
-    return SqliteBoardStore.open_readonly(folder)
-
-
 def _state_json(folder: pathlib.Path) -> Row:
     try:
         data = json.loads((folder / "state.json").read_text(encoding="utf-8"))
@@ -345,26 +341,18 @@ class Traces:
 
     def _permissions(self) -> list[Row]:
         bodies: list[Row] = []
-        con = _ro_db(self.folder)
-        if con is not None:
-            try:
-                cols = SqliteBoardStore.table_columns(con, "threads")
-                join = "t.display_id" if "display_id" in cols else "t.id"
-                for body, code in con.execute(
-                        f"SELECT p.body_json, {join} FROM permissions p LEFT JOIN threads t ON t.id = p.thread_id"):  # noqa: S608
-                    try:
-                        b = json.loads(body)
-                    except ValueError:
-                        continue
-                    if isinstance(b, dict):
-                        if code and not str(b.get("thread") or "").startswith("T"):
-                            b["thread"] = code
-                        bodies.append(b)
-            except DatabaseError:
-                bodies = []
-            finally:
-                con.close()
-        if not bodies and con is None:
+        rows = SqliteBoardStore.read_only_permission_bodies(self.folder / "board.db")
+        if rows is not None:
+            for body, code in rows:
+                try:
+                    b = json.loads(body)
+                except ValueError:
+                    continue
+                if isinstance(b, dict):
+                    if code and not str(b.get("thread") or "").startswith("T"):
+                        b["thread"] = code
+                    bodies.append(b)
+        else:
             self.source = "state.json"
             bodies = [p for p in self._state_cached().get("permissions") or [] if isinstance(p, dict)]
         out = []
@@ -379,23 +367,11 @@ class Traces:
         want = [t for t in {str(t) for t in tids} if t and t not in self._meta]
         if want:
             found: dict[str, Row] = {}
-            con = _ro_db(self.folder)
-            if con is not None:
+            for code, body in SqliteBoardStore.iter_thread_bodies_readonly(self.folder / "board.db", want):
                 try:
-                    cols = SqliteBoardStore.table_columns(con, "threads")
-                    key = "display_id" if "display_id" in cols else "id"
-                    for i in range(0, len(want), 500):
-                        chunk = want[i:i + 500]
-                        marks = ",".join("?" * len(chunk))
-                        for code, body in con.execute(f"SELECT {key}, body_json FROM threads WHERE {key} IN ({marks})", chunk):  # noqa: S608
-                            try:
-                                found[str(code)] = json.loads(body)
-                            except ValueError:
-                                continue
-                except DatabaseError:
-                    pass
-                finally:
-                    con.close()
+                    found[str(code)] = json.loads(body)
+                except ValueError:
+                    continue
             missing = [t for t in want if t not in found]
             if missing:
                 threads = self._state_cached().get("threads") or {}
@@ -462,7 +438,6 @@ def _owner_burden(decisions: list[Row], perms: list[Row]) -> tuple[list[tuple[st
     owner answered afterwards is that answer, not a second decision. Completions, parks and pauses are automated: they
     come back as the second value (a count) and are never added in.
     Each event is (thread, "owner" | "escalation", the decision line or card it stands on)."""
-    from . import stats
     events: list[tuple[str, str, Row]] = []
     acted: dict[str, list[float]] = defaultdict(list)
     for d in decisions:
@@ -480,10 +455,6 @@ def _owner_burden(decisions: list[Row], perms: list[Row]) -> tuple[list[tuple[st
             automated += 1
         elif not any(t >= d["_at"] for t in acted.get(str(d["thread"]), ())):
             events.append((str(d["thread"]), "escalation", d))
-    for d in decisions:         # what Super put in front of the owner is an escalation too (board/stats.py)
-        tid = str(d.get("thread") or "")
-        if tid and stats.super_surfaced(d) and not any(t >= d["_at"] for t in acted.get(tid, ())):
-            events.append((tid, "escalation", d))
     for p in perms:
         if not p.get("thread") or not _card_reaches_owner(p) or store.ts(p.get("decidedAt")):
             continue

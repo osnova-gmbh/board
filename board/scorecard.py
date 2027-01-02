@@ -382,8 +382,8 @@ def window(facts: Row, lo: float, hi: float, filters: dict[str, list[str]] | Non
     inside = m.window_of(runs, lo, hi, _in_time_order(facts, "runList"))
     agent_hours = sum(max(0.0, min(float(r.get("end") or r["at"]), hi) - r["at"]) for r in inside) / 3600
     metrics["decisionsPerThread"] = m.rate(
-        lo, hi, "active work", len(all_events), len(work), unit="/thread",
-        decisionsBy={k: sum(1 for e in all_events if e.get("why") == k) for k in stats.REASONS},
+        lo, hi, "active work", len(work_events), len(work), unit="/thread",
+        decisionsBy={k: sum(1 for e in work_events if e.get("why") == k) for k in stats.REASONS},
         decisionsScope=decisions_scope, **formula,
     )
     metrics["decisionsPerDay"] = m.rate(
@@ -448,7 +448,7 @@ def _trend_label(at: float, step: float) -> str:
 
 
 def decisions_trend(facts: Row, days: int, filters: dict[str, list[str]] | None = None) -> Row:
-    """Decisions per thread over time, by the KPI's own definition: the owner-facing decisions across all threads
+    """Decisions per thread over time, by the KPI's own definition: the owner-facing decisions on active work threads
     of a span over the distinct active work threads of that span (statsview.work_threads), with the same filters.
     current/previous are the KPI's own two windows; each point is one bucket of the period (UTC), ending now."""
     filters = {k: v for k, v in (filters or {}).items() if v}
@@ -466,7 +466,7 @@ def decisions_trend(facts: Row, days: int, filters: dict[str, list[str]] | None 
         inside = owners[bisect_left(times, lo):bisect_left(times, hi)]
         decided = sum(1 for t in inside if t in work)
         total = decided if filters else len(inside)      # every decision of the span, as the KPI's decisionsPerDay
-        return total, len(work), total, (total / len(work) if work else None)
+        return decided, len(work), total, (decided / len(work) if work else None)
 
     points = []
     first = hi - step * count

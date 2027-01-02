@@ -46,7 +46,7 @@ def _bounded_helper(ask):
 
 
 # Summaries and the decision engine both call the singleton drivers directly.
-for _engine in (engines.CLAUDE, engines.CODEX, engines.PI, engines.ANTIGRAVITY):
+for _engine in engines.names(helper=True):
     # Standalone driver imports may themselves import runs before defining ENGINE.
     _module = sys.modules.get(f"{engines.__name__}.{_engine}")
     if _module is not None and not hasattr(_module, "ENGINE"):
@@ -203,7 +203,7 @@ def launch(tid, msg, args, cwd, prompt=None):
     threading.Thread(target=read_run, args=(tid, msg, p.pid, log_path), daemon=True).start()
 
 
-RUNNERS = ("steer_runner.py", "codex_runner.py", "cloud_runner.py", "codex_cloud_runner.py", "antigravity_cloud_runner.py")
+RUNNERS = ("fatt_runner.py", "steer_runner.py", "codex_runner.py", "cloud_runner.py", "codex_cloud_runner.py", "antigravity_cloud_runner.py")
 
 
 def launch_facts(args, cfg=None):
@@ -218,6 +218,8 @@ def launch_facts(args, cfg=None):
             cfg = json.loads(pathlib.Path(args[-1]).read_text(encoding="utf-8"))
         except (OSError, ValueError):
             cfg = {}
+    if runner == "fatt_runner.py":
+        return {"engine": engines.FATT, "model": str((cfg or {}).get("model") or ""), "effort": ""}
     if runner == "codex_cloud_runner.py":
         return {"engine": engines.CODEX, "model": str((cfg or {}).get("model") or ""), "effort": usage.CLOUD_EFFORT}
     if runner == "cloud_runner.py":
@@ -768,7 +770,7 @@ def _start_run(tid, msg):
     if reviewer and msg.get("review"):
         reviews.place_review(tid)
     if msg.get("review") and not (reviewer and (store.state["threads"][tid].get("cloud")
-                                              or store.state["threads"][tid].get("engine") in (engines.PI, engines.ANTIGRAVITY))):
+                                              or store.state["threads"][tid].get("engine") in engines.names(inline_review=True))):
         # an independent review runs in its own fresh agent, in its own thread. (A Pi reviewer runs below, as a Pi
         # thread does: its session and the board's gate; opening() gives it the review prompt)
         if reviewer:
@@ -854,51 +856,29 @@ def _start_run(tid, msg):
         except RuntimeError as e:
             return fail_start(tid, msg, str(e)[:300])
         args, agent_exe = plan.args, plan.exe
-    elif t.get("engine") == engines.PI:
-        text += skills_check.link_text(engines.PI, msg["text"], agents.skill_refs(t, msg["text"]))
-        try:
-            with store.lock:
-                pi_thread = dict(t)
-            plan = engines.get(engines.PI).plan_run(RunContext(tid, pi_thread, msg, run_id, text, host=host))
-            with store.lock:
-                if pi_thread.get("pi_sid"):
-                    t["pi_sid"] = pi_thread["pi_sid"]
-        except RuntimeError as e:
-            return fail_start(tid, msg, str(e)[:300])
-        args, agent_exe = plan.args, plan.exe
-        env.update(plan.env)
-    elif t.get("engine") == engines.ANTIGRAVITY:
-        text += skills_check.link_text(engines.ANTIGRAVITY, msg["text"], agents.skill_refs(t, msg["text"]))
-        try:
-            plan = engines.get(engines.ANTIGRAVITY).plan_run(RunContext(tid, t, msg, run_id, text, rules=rules_in_message(tid, t), host=host))
-        except RuntimeError as e:
-            return fail_start(tid, msg, str(e)[:300])
-        args, agent_exe = plan.args, plan.exe
-        env.update(plan.env)
-    elif t.get("engine") == engines.FIXTURE:
-        try:
-            with store.lock:
-                fx_thread = dict(t)
-            plan = engines.get(engines.FIXTURE).plan_run(RunContext(tid, fx_thread, msg, run_id, text, host=host))
-            with store.lock:
-                if fx_thread.get("fixture_sid"):
-                    t["fixture_sid"] = fx_thread["fixture_sid"]
-        except RuntimeError as e:
-            return fail_start(tid, msg, str(e)[:300])
-        args, agent_exe = plan.args, plan.exe
-        env.update(plan.env)
-    elif t.get("engine") == engines.CODEX:
-        plan = engines.get(engines.CODEX).plan_run(RunContext(tid, t, msg, run_id, text, rules=rules_in_message(tid, t), host=host))   # board/engines/codex.py
-        args, prompt, agent_exe = plan.args, plan.prompt, plan.exe
-        env.update(plan.env)
     else:
-        text += skills_check.link_text(engines.CLAUDE, msg["text"], agents.skill_refs(t, msg["text"]))
-        plan = engines.get(engines.CLAUDE).plan_run(RunContext(tid, t, msg, run_id, text, host=host))      # board/engines/claude.py
+        with store.lock:
+            local = engines.engine_of(t)
+            adapter = engines.REGISTRY.adapter(local)
+            run_thread = dict(t) if adapter.private_session else t
+        caps = adapter.caps
+        if not caps.native_skills and not caps.synthetic:
+            text += skills_check.link_text(local, msg["text"], agents.skill_refs(run_thread, msg["text"]))
+        rules = "" if caps.system_prompt or caps.synthetic else rules_in_message(tid, run_thread)
+        try:
+            plan = engines.get(local).plan_run(RunContext(tid, run_thread, msg, run_id, text, rules=rules, host=host))
+        except (RuntimeError, OSError) as e:
+            return fail_start(tid, msg, str(e)[:300])
         args, prompt, agent_exe, opus_plans = plan.args, plan.prompt, plan.exe, plan.planned
         env.update(plan.env)
     with store.lock:
         if _closed_to(t, msg) or store.message_finished(msg) or retry_exhausted(msg):
             return
+        if cloud_thread is None:
+            if engines.engine_of(t) != local:
+                return
+            if adapter.private_session and run_thread.get(caps.sid_field):
+                t[caps.sid_field] = run_thread[caps.sid_field]
         if cloud_thread is not None and plan.stop_file:
             t["cloudStopFile"] = plan.stop_file
         elif plan.runner_engine:
@@ -1823,7 +1803,7 @@ def _read_run(
                         # Claude says when it read the message (its replayed user line); Antigravity runs it as the
                         # next turn after turn.completed; Codex and Pi take it at their next model call.
                         reng = store.state["threads"][tid].get("runnerEngine")
-                        delayed_delivery = reng in (engines.CLAUDE, engines.ANTIGRAVITY)
+                        delayed_delivery = reng in engines.names(delayed_delivery=True)
                         if not sm.get("reply"):
                             watch.steered(sm["id"], sm["text"], delivered=not delayed_delivery,
                                           grace=0 if delayed_delivery else steer.GRACE, ref=sm.get("ref", ""))
@@ -1944,7 +1924,7 @@ def _read_run(
                     keep_place()
             if not quiet:
                 store.save_and_push()
-        elif ev.get("type") == "board.session" and ev.get("engine") in (engines.ANTIGRAVITY, engines.FIXTURE):
+        elif ev.get("type") == "board.session" and ev.get("engine") in engines.names(session_event=True, include_synthetic=True):
             if not quiet:
                 usage.seen(run_id, ev)
             ev_eng = str(ev.get("engine") or "")
@@ -2058,7 +2038,6 @@ def _read_run(
     wip_proof = quota.verify_wip(tid, t_snap, final or "") if isinstance(red_pending, dict) and red_pending.get("msg") == msg.get("id") \
         else None
     overflow_repo = cloudoverflow.repo_of(t_snap) if need_cloud_probe else ""      # (git: outside the lock)
-    overflow_local = need_cloud_probe and errored and cloudoverflow.local_ready(but=tid)   # (CLI, auth, memory: outside the lock)
     if errored and cloud_run and not paused:
         cloudoverflow.retire_failed_launch(tid, t_snap, final)     # an overflowed Codex launch that never reached Codex
     cloud_wait = cloudturns.reason(tid, t_snap) if cloud_run else ""
@@ -2341,8 +2320,7 @@ def _read_run(
             "until": limits.until(msg.get("limit"), engine=eng)}, available_cloud=cloud_ready))
         if not closed and not moved and current and not skip_recovery and not t.get("handoff") and t.get("cloud"):
             # its cloud refused the launch (Claude full, Codex unreachable or out): the other cloud takes it over
-            moved = cloudoverflow.after_run(tid, t, msg, final, errored, overflow_repo, available_cloud=cloud_ready, before=t_snap,
-                                           local_ok=overflow_local)
+            moved = cloudoverflow.after_run(tid, t, msg, final, errored, overflow_repo, available_cloud=cloud_ready, before=t_snap)
         if not skip_recovery and not closed and not moved and t.get("kind") == "review" and not t.get("reviewDone"):
             # a review that ended without a verdict because its engine failed starts again on another engine (Claude
             # first), whether or not continuity is on; the engine is out for reviews until its reset
@@ -2534,7 +2512,7 @@ def compact_message(tid, text="/compact", **extra):
 def compact_blocked(t) -> str:
     """Why this thread's conversation can't be compacted (empty when it can)."""
     eng = t.get("engine") or engines.CLAUDE
-    if eng not in COMPACT_ENGINES:
+    if eng not in engines.names(work=True, compact=True):
         return f"{eng} has no compaction: nothing was sent to the agent."
     if not t.get(engines.sid_fields().get(eng) or engines.caps_of(engines.CLAUDE).sid_field):
         return "there's no conversation to compact yet: nothing was sent to the agent."
@@ -2582,24 +2560,14 @@ def start_compact(tid, msg):
         msg.update(state="running", startedAt=store.now(), live="· compacting the conversation…")
         run_id = uuid.uuid4().hex[:8]
         log_path = config.LOGS / f"{tid}-{run_id}-compact.jsonl"
-        env = agent_env()
-        not_started = None
-        if t.get("engine") == engines.CODEX:
-            args = engines.get(engines.CODEX).plan_compact(tid, t, run_id, prompt).args
-        elif t.get("engine") == engines.PI:
-            # Pi's own compaction over rpc (steer_runner.py), in the thread's session, with the board's prompt
-            try:
-                plan = engines.get(engines.PI).plan_compact(tid, t, run_id, prompt)
-                args, env = plan.args, {**env, **plan.env}
-            except RuntimeError as e:
-                args, not_started = None, e          # nothing to start: the item ends as failed below
-        else:
-            # the board's compact prompt, no message text: the slash command goes as the argument
-            args = engines.get(engines.CLAUDE).compact_args(tid, t, prompt)     # the board's compact prompt, no message text
+        compact_thread = dict(t)
         cwd = t["cwd"]
     try:
-        if not_started:
-            raise not_started
+        env = agent_env()
+        driver = engines.get(engines.engine_of(compact_thread))
+        plan = driver.plan_compact(tid, compact_thread, run_id, prompt)
+        args = plan.args
+        env.update(plan.env)
         facts = launch_facts(args)
         p = spawn(args, cwd, log_path, env)
     except (OSError, RuntimeError) as e:
@@ -2668,7 +2636,7 @@ def _compact_wait(tid, msg, p, log_path, before, orch_row):
         t = store.state["threads"][tid]
         t_engine = t.get("engine")
     rid = usage.run_id_of(log_path)
-    if t_engine in (engines.CODEX, engines.PI):
+    if t_engine in engines.names(compact_event=True):
         ok = '"type": "board.compacted", "ok": true' in raw
         for line in raw.splitlines():
             if '"board.engine"' in line:                 # Pi's own state: the model and effort it ran with
@@ -2710,7 +2678,7 @@ def _compact_wait(tid, msg, p, log_path, before, orch_row):
                     and isinstance(ev.get("model_usage_since_last_result"), dict):
                 cost_usd = float(ev["total_cost_usd"])   # (only a result that also carries its own share)
     fields = tokens.fields()
-    if t_engine in (engines.CODEX, engines.PI) or not fields.get("cum"):
+    if t_engine in engines.names(compact_event=True) or not fields.get("cum"):
         overhead_tokens, overhead_usd = compaction.overhead_from_fields(fields)
     else:        # Claude's legacy json reply: only cumulative totals of the whole session, no share of its own
         overhead_tokens, overhead_usd = compaction.overhead_from_fields({})
@@ -3070,11 +3038,26 @@ def _child_pids(pid: int) -> list[int]:
 
 def _descendant_pids(root: int) -> list[int]:
     """Every live descendant of root (breadth first), whatever session or group it moved to."""
+    # Some Linux kernels omit task/*/children. Take one parent snapshot per sweep on
+    # those hosts, without spawning ps for each process in a runner's tree.
+    children: dict[int, list[int]] | None = None
+    if sys.platform.startswith("linux") and not pathlib.Path(f"/proc/{root}/task/{root}/children").is_file():
+        children = {}
+        try:
+            for entry in pathlib.Path("/proc").iterdir():
+                if entry.name.isdecimal():
+                    pid = int(entry.name)
+                    info = peers._linux_parent(pid)
+                    if info:
+                        children.setdefault(info[0], []).append(pid)
+        except OSError:
+            pass
     seen: set[int] = {root}
     order: list[int] = []
     queue = [root]
     while queue:
-        for kid in _child_pids(queue.pop(0)):
+        parent = queue.pop(0)
+        for kid in children.get(parent, []) if children is not None else _child_pids(parent):
             if kid not in seen:
                 seen.add(kid)
                 order.append(kid)

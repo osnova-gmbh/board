@@ -13,9 +13,14 @@ import tempfile
 import threading
 from typing import Any
 
-from . import agents, agy_vm_limit, compaction, config, diskjobs, engines, federation, policy, pr_sweep, reset_schedule, rounds, runs, selfupdate, store, trunk_webhooks
+from .plugins.builtin import fleet_plugin   # light: loads no federation or fleet code until used
+from . import agents, agy_vm_limit, compaction, config, diskjobs, engines, policy, pr_sweep, reset_schedule, rounds, runs, selfupdate, store, trunk_webhooks
 
-ENGINES = [engines.CODEX, engines.CLAUDE, engines.ANTIGRAVITY, engines.PI]
+def _choices() -> list[str]:
+    return list(engines.names(work=True, ordered=True))
+
+
+
 _save_lock = threading.Lock()
 
 # Three top-level bulk presets for Settings -> Decisions.
@@ -89,11 +94,11 @@ def _housekeeping_entries() -> list[dict[str, Any]]:
 
 def catalog() -> list[dict[str, Any]]:
     out = [
-        _s("agents", "Runs", "Primary engine", "choice", engines.CODEX, options=ENGINES),
+        _s("agents", "Runs", "Primary engine", "choice", engines.CODEX, options=_choices()),
         _s("default_where", "Runs", "Work threads location", "choice", "cloud", options=["cloud", "local"]),
         _s("orch_where", "Runs", "Orchestrator (ORCH) location", "choice", "local", options=["local", "cloud"]),
         _s("continuity.order.work", "Runs", "Work failover order", "order",
-           [engines.CODEX, engines.CLAUDE, engines.ANTIGRAVITY, engines.PI], options=ENGINES),
+           _choices(), options=_choices()),
         _s("local_runs_max", "Runs", "Local concurrency cap", "int", config.LOCAL_RUNS_MAX, min=0, max=256),
         _s("test_workers", "Runs", "Test workers (pytest -n for local checks)", "int", config.TEST_WORKERS, min=1, max=64),
         _s("local_free_mb_min", "Runs", "Free memory floor for a new local run (MB)", "int", config.LOCAL_FREE_MB_MIN, min=0, max=1048576),
@@ -101,7 +106,7 @@ def catalog() -> list[dict[str, Any]]:
         _s("board_name", "Runs", "Board name for public GitHub repair claims", "text", config.repair_name()),
         _s("self_update.mode", "Runs", "Board self-update", "choice", selfupdate.mode(), options=["off", "manual", "auto"]),
         # this board's place in a fleet (board/federation.py): off unless the owner switches it here
-        _s("federation.mode", "Runs", "Fleet federation (this board's role)", "choice", "off", options=list(federation.MODES)),
+        _s("federation.mode", "Runs", "Fleet federation (this board's role)", "choice", "off", options=list(fleet_plugin.FEDERATION_MODES)),
         _s("state:rounds.on", "Runs", "Orchestrator review round", "bool", True),
         _s("state:rounds.every_min", "Runs", "Review round interval (minutes)", "int", 15, min=5, max=1440),
         _s("merge_queue.default", "Runs", "Merge queue", "choice", "direct", options=["direct", "trunk", "auto"]),
@@ -120,6 +125,7 @@ def catalog() -> list[dict[str, Any]]:
         ("codex_model_large", "Codex · large / complex (Astra)", "gpt-6.3-astra"),
         ("antigravity_model", "Antigravity / Gemini · default (Neon)", "gemini-4-neon"),
         ("antigravity_model_large", "Antigravity / Gemini · optional large tier", ""),
+        ("fatt_model", "Fatt · default", ""),
         ("pi_model", "Pi · default (DeepSeek, both tiers)", config.PI_MODEL),
     ]:
         out.append(_s(key, "Runs", title, "model", default))
@@ -130,15 +136,19 @@ def catalog() -> list[dict[str, Any]]:
                       options=list(agents.CLAUDE_EFFORTS)))
     out += [
         _s("review_routing.mode", "Reviews", "Reviewer routing", "choice", "auto", options=["auto", "matrix"]),
-        _s("review_routing.matrix", "Reviews", "From → to", "routes", {engines.CODEX: engines.CLAUDE, engines.CLAUDE: engines.ANTIGRAVITY, engines.ANTIGRAVITY: engines.CODEX, engines.PI: engines.CODEX}),
-        _s("vision_order", "Reviews", "Vision critic priority", "order", [engines.ANTIGRAVITY, engines.CLAUDE, engines.CODEX], options=ENGINES[:-1]),
+        _s("review_routing.matrix", "Reviews", "From → to", "routes", {
+            name: engines.REGISTRY.adapter(name).review_target for name in engines.names(review=True)
+            if engines.REGISTRY.adapter(name).review_target}),
+        _s("vision_order", "Reviews", "Vision critic priority", "order", list(reversed(engines.names(vision=True, ordered=True))),
+           options=list(engines.names(vision=True, ordered=True))),
         _s("continuity.quota", "Limits & Safety", "Route by quota when continuity is enabled", "bool", True),
         _s("continuity.yellow", "Limits & Safety", "Yellow · route new work at (%)", "number", 80, min=1, max=99),
         _s("continuity.red", "Limits & Safety", "Red · hand over at (%)", "number", 95, min=1, max=100),
         _s("continuity.quota_probes", "Limits & Safety", "Refresh idle quota readings", "bool", True),
         _s("continuity.probe_minutes", "Limits & Safety", "Retry out engines (30–60 minutes, 0 = off)", "int", 45, max=60),
-        _s("continuity.cost_caps_usd.pi.per_thread", "Limits & Safety", "Pi per-thread cap (USD)", "number", 5, min=0),
-        _s("continuity.cost_caps_usd.pi.per_day", "Limits & Safety", "Pi per-day cap (USD)", "number", 20, min=0),
+        *(_s(f"continuity.cost_caps_usd.{name}.{period}", "Limits & Safety",
+             f"{name.capitalize()} {period.replace('_', '-')} cap (USD)", "number", default, min=0)
+          for name in engines.names(paid=True) for period, default in (("per_thread", 5), ("per_day", 20))),
         _s("continuity.cost_caps_usd.codex.per_thread", "Limits & Safety", "Codex per-thread cap (USD, API-equivalent; 0 = none)", "number", 0, min=0),
         _s("continuity.cost_caps_usd.codex.per_day", "Limits & Safety", "Codex per-day cap (USD, API-equivalent; 0 = none)", "number", 0, min=0),
         _s("continuity.cost_caps_usd.antigravity.per_thread", "Limits & Safety", "Antigravity per-thread cap (USD, API-equivalent; 0 = none)", "number", 0, min=0),
@@ -147,7 +157,7 @@ def catalog() -> list[dict[str, Any]]:
         _s("agy_cloud_vm.overflow_policy", "Limits & Safety", "Antigravity cloud VMs: past the limit", "choice", "auto",
            options=list(agy_vm_limit.POLICIES)),
         _s("agy_cloud_vm.fallbacks", "Limits & Safety", "Antigravity cloud VMs: fallback engines (in order)", "order",
-           list(agy_vm_limit.DEFAULT_FALLBACKS), options=[engines.CLAUDE, engines.CODEX]),
+           list(agy_vm_limit.DEFAULT_FALLBACKS), options=[e for e in engines.names(cloud=True) if e != engines.ANTIGRAVITY]),
         _s("agy_cloud_vm.local_min_free_mb", "Limits & Safety", "Antigravity cloud VMs: free memory a local run needs (MB)", "int",
            agy_vm_limit.DEFAULT_LOCAL_MIN_FREE_MB, min=256, max=1048576),
         _s("storage.warn_free_gb", "Limits & Safety", "Low-disk warning threshold (GB)", "number", 15, min=0, max=10000),
@@ -201,7 +211,7 @@ RESET_SETTINGS = {s["key"]: s for s in (
     _s("continuity.supervisor_reserve_pct", "Limits & Safety", "Supervisor reserve · no new work on it from (%, 0 = off)",
        "int", 0, min=0, max=100),
     _s("continuity.supervisor_engine", "Limits & Safety", "Supervisor engine (empty = the orchestrator's engine)",
-       "choice", "", options=["", *ENGINES]),
+       "choice", "", options=["", *_choices()]),
     _s("continuity.supervisor_allow_work_fallback", "Limits & Safety",
        "Supervisor takes work when every other build engine is Red or out", "bool", False),
     _s("continuity.pool_cycling", "Limits & Safety", "Park work until a reset when every build engine is Red or out",
@@ -210,6 +220,8 @@ RESET_SETTINGS = {s["key"]: s for s in (
 
 
 def by_key(key: str) -> dict[str, Any] | None:
+    if key == "continuity.supervisor_engine":
+        return {**RESET_SETTINGS[key], "options": ["", *_choices()]}
     return RESET_SETTINGS.get(key) or next((s for s in catalog() if s["key"] == key), None)
 
 
@@ -309,9 +321,9 @@ def describe() -> dict[str, Any]:
         elif s["key"] == "self_update.mode":
             v = selfupdate.mode()
         elif s["key"] == "federation.mode":
-            v = federation.mode_of(raw.get("federation"))
+            v = fleet_plugin.federation_mode_of(raw.get("federation"))
         elif s["key"] == "continuity.order.work" and not own:
-            v = [primary, *[e for e in ENGINES if e != primary]]
+            v = [primary, *[e for e in _choices() if e != primary]]
         elif s["key"] in ("pr_unqueued_minutes", "pr_stale_hours"):
             # Compare edits against the runtime value so saving another field cannot activate a numeric string.
             v = pr_sweep.threshold_value(v, s["default"])
@@ -334,7 +346,7 @@ def describe() -> dict[str, Any]:
     presets = [{"id": p["id"], "title": p["title"], "about": p["about"], "settings": dict(p["settings"]),
                 "policy": {"preset": p["policy"]["preset"], "classes": dict(p["policy"]["classes"])}}
                for p in DECISION_PRESETS]
-    return {"file": str(config.SETTINGS_FILE), "problem": why, "groups": groups, "engines": ENGINES,
+    return {"file": str(config.SETTINGS_FILE), "problem": why, "groups": groups, "engines": _choices(),
             "local_running": active, "decision_presets": presets,
             "decision_preset": _active_decision_preset(raw)}
 
@@ -343,7 +355,7 @@ def check(s: dict[str, Any], v: Any) -> tuple[Any, str]:
     """The value as it is written, or why it can't be."""
     t, title = s["type"], s["title"]
     if t == "reset_schedule":
-        return v, reset_schedule.validate(v, ENGINES)
+        return v, reset_schedule.validate(v, _choices())
     if t == "bool":
         if not isinstance(v, bool):
             return None, f"{title}: on or off"
@@ -374,7 +386,7 @@ def check(s: dict[str, Any], v: Any) -> tuple[Any, str]:
     if t in ("mapping", "routes"):
         if not isinstance(v, dict) or len(v) > 100:
             return None, f"{title}: an object with at most 100 entries"
-        if t == "routes" and any(k not in ENGINES or x not in ENGINES or k == x for k, x in v.items()):
+        if t == "routes" and any(k not in _choices() or x not in engines.names(review=True) or k == x for k, x in v.items()):
             return None, "Review routes must name different engines"
         if t == "mapping" and any(not isinstance(k, str) or not re.fullmatch(r"[\w.-]+/[\w.-]+", k) or x not in ("direct", "trunk", "auto") for k, x in v.items()):
             return None, "Use owner/repo and direct, trunk or auto"
@@ -452,7 +464,8 @@ def _apply_key(raw: dict[str, Any], s: dict[str, Any], value: Any, reset: bool =
 
 def _sync_continuity_order(raw: dict[str, Any], primary: str) -> None:
     """Keep continuity.order aligned with Primary engine so failover never routes away from it."""
-    if primary not in ENGINES:
+    choices = _choices()
+    if primary not in choices:
         return
     cont = raw.get("continuity")
     if not isinstance(cont, dict):
@@ -463,48 +476,17 @@ def _sync_continuity_order(raw: dict[str, Any], primary: str) -> None:
         order = {}
         cont["order"] = order
     raw_work = order.get("work")
-    cur_work = raw_work if isinstance(raw_work, list) else ENGINES
-    base_work = [e for e in cur_work if isinstance(e, str) and e in ENGINES and e != primary]
+    cur_work = raw_work if isinstance(raw_work, list) else choices
+    base_work = [e for e in cur_work if isinstance(e, str) and e in choices and e != primary]
     if not base_work:
-        base_work = [e for e in ENGINES if e != primary]
+        base_work = [e for e in choices if e != primary]
     order["work"] = [primary, *base_work]
     if engines.caps_of(primary).own_runs:
         for kind in ("orch", "decider", "review", "probe"):
             cur = order.get(kind)
             if isinstance(cur, list):
-                rest = [e for e in cur if isinstance(e, str) and e in ENGINES and e != primary]
+                rest = [e for e in cur if isinstance(e, str) and e in choices and e != primary]
                 order[kind] = [primary, *rest]
-
-
-def _save_role(raw: dict[str, Any], setting: dict[str, Any], value: Any, reset: bool) -> str:
-    """Serialize persistence and runtime replacement under _save_lock, outside store.lock."""
-    section = raw.get("federation", {})
-    if not isinstance(section, dict):
-        return "invalid federation configuration"
-    candidate = {**raw, "federation": dict(section)}
-    _apply_key(candidate, setting, value, reset=reset)
-    try:
-        cfg = federation.load_config(candidate.get("federation", {}))
-    except (TypeError, ValueError, AttributeError):
-        return "invalid federation configuration"
-    if cfg.runs_master and not cfg.peers:
-        return "master requires a configured remote peer"
-    if cfg.enabled and not 0 <= cfg.remote_port <= 65535:
-        return "invalid federation port"
-    current_runtime = federation.active_runtime()
-    if current_runtime and current_runtime.cfg == cfg:
-        _write(candidate)
-        return ""
-    _write(candidate)
-    try:
-        runtime = federation.restart()
-        if cfg.enabled and runtime is None:
-            raise RuntimeError("federation unavailable")
-    except Exception:
-        _write(raw)
-        federation.restart()
-        return "could not start federation"
-    return ""
 
 
 def save(key: Any, value: Any = None, reset: bool = False) -> str:
@@ -534,8 +516,6 @@ def save(key: Any, value: Any = None, reset: bool = False) -> str:
         raw, why = _read()                           # without a file of its own yet: the example, in force until now
         if why:
             return why
-        if s["key"] == "federation.mode":
-            return _save_role(raw, s, value, reset)
         _apply_key(raw, s, value, reset=reset)
         if s["key"] in ("continuity.yellow", "continuity.red"):
             limits = {item["key"]: current(raw, item)[0] for item in catalog()
@@ -564,6 +544,8 @@ def save(key: Any, value: Any = None, reset: bool = False) -> str:
         if s["key"] == "agents":
             _sync_continuity_order(raw, str(s["default"] if reset else value))
         _write(raw)
+    if s["key"] == "federation.mode":
+        fleet_plugin.restart_federation()            # the switch takes effect now, not at the next start
     return ""
 
 

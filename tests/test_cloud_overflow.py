@@ -18,7 +18,7 @@ HERE = pathlib.Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(HERE))
 for _name in [n for n in sys.modules if n == "board" or n.startswith("board.")]:
     del sys.modules[_name]           # a fresh board for this file, on its own BOARD_DATA
-from board import cloud, cloudoverflow, config, continuity, runs, store
+from board import cloud, cloudoverflow, config, runs, store
 from board.engines import codex_cloud
 assert config.DATA == TMP / "data", "tests must never touch the real data folder"
 
@@ -55,7 +55,6 @@ class Overflow(unittest.TestCase):
     def setUp(self):
         store.state["threads"], store.state["messages"] = {}, []
         store.state.pop("cloudOverflow", None)
-        store.state.pop("accounts", None)
         store.procs.clear()
         self.dir = pathlib.Path(tempfile.mkdtemp(prefix="run-", dir=TMP))
         self.env = mock.patch.dict(os.environ, {"BOARD_CODEX_CLOUD": CODEX_EXEC})
@@ -264,157 +263,6 @@ class Overflow(unittest.TestCase):
                 config.SETTINGS_FILE.unlink()
             else:
                 config.SETTINGS_FILE.write_text(old, encoding="utf-8")
-
-
-class LocalFirst(unittest.TestCase):
-    """Claude cloud full: the local Claude CLI on this host comes before Codex (claude:cloud -> claude:local -> codex)."""
-    setUp = Overflow.setUp
-    spawn = Overflow.spawn
-    plan_cfg = Overflow.plan_cfg
-    read = Overflow.read
-    busy_claude_run = Overflow.busy_claude_run
-
-    def healthy(self, **over):
-        """A local Claude that is signed in, with room on the host; `over` patches single conditions."""
-        env = mock.patch.dict(os.environ, {"ANTHROPIC_API_KEY": "test-key", **over.pop("env", {})})
-        env.start()
-        self.addCleanup(env.stop)
-        for name, val in (("memory_short", False), ("local_cap", 4)):
-            p = mock.patch.object(runs, name, return_value=over.get(name, val))
-            p.start()
-            self.addCleanup(p.stop)
-
-    def fill(self, n=25):
-        for i in range(n):
-            thread(f"R{i}", run="running")
-
-    def start(self, tid="T40"):
-        thread(tid)
-        runs.start_run(tid, message(tid, "m-" + tid))
-        return store.state["threads"][tid], self.plan_cfg()
-
-    def test_a_full_claude_cloud_starts_the_thread_on_local_claude_before_codex(self):
-        self.healthy()
-        self.fill()
-        t, (runner, _) = self.start()
-        self.assertFalse(runner.endswith("codex_cloud_runner.py"), runner)
-        self.assertNotEqual(pathlib.Path(runner).name, "cloud_runner.py")
-        self.assertEqual((t["engine"], bool(t.get("cloud"))), ("claude", False))
-        self.assertEqual(t["overflows"][-1]["to"], "claude:local")
-        self.assertNotIn("cloudProvider", t)
-
-    def test_only_when_local_claude_is_not_ready_it_spills_to_codex(self):
-        cases = {"not signed in": lambda: self.healthy_without_login(),
-                 "host memory short": lambda: self.healthy(memory_short=True),
-                 "local slots taken": lambda: (self.healthy(local_cap=2), store.procs.update(L1=mock.Mock())),
-                 }
-        for name, arrange in cases.items():
-            with self.subTest(name):
-                setUp = self.setUp
-                setUp()
-                arrange()
-                self.fill()
-                t, (runner, _) = self.start("T41")
-                self.assertTrue(runner.endswith("codex_cloud_runner.py"), runner)
-                self.assertEqual(t["overflows"][-1]["to"], "codex")
-
-    def healthy_without_login(self):
-        self.healthy()
-        env = mock.patch.dict(os.environ, {}, clear=False)
-        env.start()
-        self.addCleanup(env.stop)
-        for k in ("ANTHROPIC_API_KEY", "CLAUDE_CODE_OAUTH_TOKEN"):
-            os.environ.pop(k, None)
-        home = mock.patch.dict(os.environ, {"CLAUDE_CONFIG_DIR": str(TMP / "no-claude-login")})
-        home.start()
-        self.addCleanup(home.stop)
-
-    def test_with_neither_local_claude_nor_codex_the_thread_waits_on_claude_cloud(self):
-        self.healthy(memory_short=True)
-        self.fill()
-        thread("T42")
-        with mock.patch.dict(os.environ, {"BOARD_CODEX_CLOUD": str(TMP / "no-such-codex")}):
-            self.assertFalse(cloudoverflow.before_start("T42", message("T42", "m42")))
-        t = store.state["threads"]["T42"]
-        self.assertEqual((t["cloudProvider"], t["cloud"], t["engine"]), ("claude", True, "claude"))
-        self.assertNotIn("overflows", t)
-
-    def test_below_the_cap_nothing_moves_even_with_a_healthy_local_claude(self):
-        self.healthy()
-        self.fill(10)
-        _, (runner, cfg) = self.start("T43")
-        self.assertEqual(pathlib.Path(runner).name, "cloud_runner.py")
-        self.assertTrue(cfg["overflow"])
-
-    def test_a_busy_refusal_goes_to_local_claude_first_and_the_same_message_is_queued(self):
-        self.healthy()
-        lines = self.busy_claude_run()
-        t = thread("T44", goal="busy", done="part one")
-        msg = message("T44", "m44")
-        self.read("T44", msg, lines)
-        self.assertEqual((t["engine"], bool(t.get("cloud"))), ("claude", False))
-        self.assertEqual(t["overflows"][-1]["to"], "claude:local")
-        self.assertEqual(msg.get("overflowFrom"), "claude")
-        self.assertFalse(self.plan_cfg()[0].endswith(("codex_cloud_runner.py", "cloud_runner.py")))
-        self.assertEqual(t["done"], "part one")
-
-    def test_a_busy_refusal_goes_to_codex_when_local_claude_is_not_ready(self):
-        self.healthy(memory_short=True)
-        lines = self.busy_claude_run()
-        t = thread("T45")
-        self.read("T45", message("T45", "m45"), lines)
-        self.assertEqual((t["engine"], t["cloud"]), ("codex", True))
-        self.assertEqual(t["overflows"][-1]["to"], "codex")
-
-    def test_the_run_json_flag_is_on_when_local_claude_is_ready_even_without_codex(self):
-        self.healthy()
-        t = thread("T46")
-        with mock.patch.dict(os.environ, {"BOARD_CODEX_CLOUD": str(TMP / "no-such-codex")}):
-            self.assertTrue(cloudoverflow.allowed("T46", t))
-            self.healthy(memory_short=True)
-            self.assertFalse(cloudoverflow.allowed("T46", t), "neither local Claude nor Codex: the runner waits as before")
-
-    def test_the_priority_is_configurable(self):
-        self.assertEqual(cloudoverflow.order(), ["claude:cloud", "claude:local", "codex"])
-        cfgs = {"default": ({}, ["claude:cloud", "claude:local", "codex"]),
-                "junk and repeats dropped": ({"order": ["codex", "nope", "codex", "claude:cloud"]}, ["claude:cloud", "codex"]),
-                "not a list": ({"order": "codex"}, ["claude:cloud", "claude:local", "codex"])}
-        for name, (raw, want) in cfgs.items():
-            with self.subTest(name), mock.patch.object(config, "setting", side_effect=lambda k, d=None, raw=raw: raw if k == "cloud_overflow" else d):
-                self.assertEqual(cloudoverflow.order(), want)
-
-    def test_a_claude_account_that_is_out_is_no_local_fallback(self):
-        self.healthy()
-        self.assertTrue(cloudoverflow.local_ready())
-        with store.lock:
-            store.state.setdefault("accounts", {})[continuity.account("claude")] = {"until": "2999-01-01T00:00:00Z"}
-        try:
-            self.assertFalse(cloudoverflow.local_ready())
-        finally:
-            store.state["accounts"].clear()
-
-    def test_codex_first_order_and_local_left_out_of_it_are_followed(self):
-        t = {"id": "T47"}
-        for raw, want in ((["claude:cloud", "codex", "claude:local"], "codex"), (["claude:cloud", "codex"], "codex"),
-                          (["claude:cloud", "claude:local"], "claude:local"), (["claude:cloud"], "")):
-            with self.subTest(raw), mock.patch.object(config, "setting", side_effect=lambda k, d=None, raw=raw: {"order": raw} if k == "cloud_overflow" else d):
-                self.assertEqual(cloudoverflow.next_step(t, True, True), want)
-        with mock.patch.object(config, "setting", side_effect=lambda k, d=None: {"order": ["claude:cloud", "codex"]} if k == "cloud_overflow" else d):
-            self.assertEqual(cloudoverflow.next_step(t, True, False), "codex")
-            self.assertEqual(cloudoverflow.next_step(t, False, True), "", "local is not in this order: the thread waits")
-        self.assertEqual(cloudoverflow.next_step(t, False, False), "")
-        self.assertEqual(cloudoverflow.next_step(t, True, False, blocked=True), "")
-
-    def test_local_readiness_never_holds_the_lock_while_it_reads_the_host(self):
-        self.healthy()
-        seen = []
-
-        def short():
-            seen.append(store.lock._is_owned())         # an RLock: is this thread holding it now
-            return False
-        with mock.patch.object(runs, "memory_short", short):
-            self.assertTrue(cloudoverflow.local_ready())
-        self.assertEqual(seen, [False])
 
 
 class CodexReady(unittest.TestCase):

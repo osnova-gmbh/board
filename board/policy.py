@@ -37,8 +37,7 @@ IS_PACKAGED_INSTALL = (
 
 def _default_user_config_base() -> pathlib.Path:
     if not IS_PACKAGED_INSTALL:
-        data_dir = (os.environ.get("BOARD_DATA_DIR") or "").strip()     # a container's volume (see board/__init__.py)
-        return pathlib.Path(data_dir) if data_dir else HERE
+        return HERE
     explicit_data = (os.environ.get("BOARD_DATA") or "").strip()
     if explicit_data:
         return pathlib.Path(explicit_data)
@@ -4133,7 +4132,7 @@ ONLY_READS = re.compile(r"(?i)^\s*(cat|type|more|less|head|tail|bat|get-content|
 # which no shell command may forge): a call to one is the agent's own business, whatever it sends (the orchestrator's
 # own call to close threads is no step about credentials). Every other route is the user's page. A test keeps this
 # list and web.py's together.
-OPEN_ROUTES = (r"(?:send|control|orch/view|orchestrators/spawn|super/inbox|orchestrators/[A-Za-z0-9_-]+/retire|cards/answer|policy/repo-rules|github|health|housekeeping|stats/(?:period|compare|baselines?)|metrics/feedback/(?:boundaries|report|federated|evaluate)|"
+OPEN_ROUTES = (r"(?:send|control|orch/view|dag/(?:plan|dispatch|status)|orchestrators/spawn|super/inbox|orchestrators/[A-Za-z0-9_-]+/retire|cards/answer|policy/repo-rules|github|health|housekeeping|stats/(?:period|compare|baselines?)|metrics/feedback/(?:boundaries|report|federated|evaluate)|"
                r"context/index|capabilities|"
                r"threads/(?:new|rename|follow-ups|hold|release|cloud|engine|profile|start-when|wait|batch|review-limit|discard|covered|tags|[A-Za-z0-9_-]+/tags))")
 
@@ -5193,19 +5192,6 @@ def file_verdict(tool: str, inp: Any, cwd: str, data_folder: str = "") -> Verdic
         if target != base and not target.startswith(base.rstrip("/") + "/"):
             return Verdict("user", ["flagged-step"], "the file is outside the thread's folder")
         relative_forms.append(posixpath.relpath(target, base))
-    # A new synthetic fixture cannot expose an existing credential. Keep reads,
-    # edits, links and protected parent directories under the ordinary rules.
-    if (tool == "Write" and relative_forms[0] == relative_forms[1]
-            and re.fullmatch(r"tests/(?:[a-zA-Z0-9_-]+/)*[a-zA-Z0-9_-]+[.]key", relative_forms[0])):
-        fixture = pathlib.Path(cwd) / path
-        try:
-            if (fixture.parent.is_dir() and fixture.absolute() == fixture.resolve()
-                    and not fixture.is_symlink() and not fixture.exists()
-                    and not set(part.lower() for part in fixture.resolve().parts)
-                    & (KEY_DIRS | {".claude", ".codex", ".config", ".env"})):
-                return Verdict("allow", ["local-work"], "new local test fixture", True)
-        except (OSError, RuntimeError):
-            pass
     if any(_dotfile(f) or file_names_keys(f) for f in relative_forms):
         return Verdict("user", ["flagged-step"], "the file is a protected dotfile or credential file")
     return Verdict("allow", ["local-work"], "work in the thread's own folder", True)

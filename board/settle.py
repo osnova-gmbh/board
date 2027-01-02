@@ -207,8 +207,8 @@ def classify(tid: str, t: dict[str, Any], messages: list[dict[str, Any]], perms:
     """The class of a thread the page shows under "needs you" ('' for any other thread). Pure: reads only what it is
     given (callers pass store.state under the lock, or a read-only copy of board.db)."""
     now_s = time.time() if now_s is None else now_s
-    if tid == "ORCH" or t.get("kind") in ("review", "probe", "route", "process"):
-        return ""           # a route's thread settles by its own ack (board/routes.py; "process": its older name)
+    if tid == "ORCH" or t.get("kind") in ("review", "probe"):
+        return ""
     if (tab or status.board_tab(t, messages, perms, now_s)) != "need":
         return ""
     cards = [p for p in perms if p.get("thread") == tid and p.get("state") == "waiting"]

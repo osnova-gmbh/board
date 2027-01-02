@@ -318,9 +318,6 @@ def _validate_meta(obj: Any, *, depth: int = 0) -> None:
             if key == "inject_header" and v:
                 if not isinstance(v, str) or not _HEADER_NAME_RE.fullmatch(v.strip()):
                     raise ResourceValidationError("meta.inject_header must be a valid HTTP header name")
-            if key == "cost_per_request_eur" and depth == 0 and v is not None:
-                if isinstance(v, bool) or not isinstance(v, (int, float)) or not math.isfinite(v) or v < 0:
-                    raise ResourceValidationError("meta.cost_per_request_eur must be a finite non-negative number")
             if key == "inject_prefix" and v is not None:
                 if not isinstance(v, str) or any(c in v for c in ("\r", "\n", "\0")) or len(v) > 32:
                     raise ResourceValidationError("meta.inject_prefix must be a short single-line string")
@@ -696,7 +693,7 @@ def _path_matches_patterns(path: str, patterns: list[str]) -> bool:
     for pat in patterns:
         if pat == "*" or pat == "/*":
             return True
-        if fnmatch.fnmatchcase(norm, pat):  # never case-folded (fnmatch.fnmatch folds case on Windows)
+        if fnmatch.fnmatch(norm, pat):
             return True
         if pat.endswith("/*") and (norm == pat[:-2] or norm.startswith(pat[:-1])):
             return True

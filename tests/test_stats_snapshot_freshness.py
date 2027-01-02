@@ -401,13 +401,13 @@ def test_the_week_trend_has_fourteen_daily_points_and_shows_the_fall():
     assert trend["unit"] == "/thread" and trend["periodDays"] == 7 and trend["bucketCount"] == 14
     assert len(trend["points"]) == 14 and trend["points"][-1]["to"] == now
     assert all(p["to"] - p["from"] == m.DAY for p in trend["points"])
-    assert [p["decisionsPerThread"] for p in trend["points"]] == [3.5] * 7 + [1.5] * 7
-    assert trend["points"][0]["threads"] == 2 and trend["points"][0]["decisions"] == 7
+    assert [p["decisionsPerThread"] for p in trend["points"]] == [3.0] * 7 + [1.0] * 7
+    assert trend["points"][0]["threads"] == 2 and trend["points"][0]["decisions"] == 6
     assert trend["points"][0]["totalDecisions"] == 7                   # the orchestrator's decision counts in the total
     # the same definition as the KPI: the current point of the summary is the KPI's value
-    assert trend["current"] == card["current"]["metrics"]["decisionsPerThread"]["value"] == 1.5
-    assert trend["previous"] == card["reference"]["metrics"]["decisionsPerThread"]["value"] == 3.5
-    assert trend["delta"] == -2.0 and trend["deltaPct"] == -57.1 and trend["direction"] == "down"
+    assert trend["current"] == card["current"]["metrics"]["decisionsPerThread"]["value"] == 1.0
+    assert trend["previous"] == card["reference"]["metrics"]["decisionsPerThread"]["value"] == 3.0
+    assert trend["delta"] == -2.0 and trend["deltaPct"] == -66.7 and trend["direction"] == "down"
     assert scorecard.report(facts, 7, {}, "")["decisionsTrend"] is facts["trend"][7]      # precomputed
     filtered = scorecard.report(facts, 7, {"model": ["opus"]}, "")["decisionsTrend"]
     assert all(p["threads"] == 1 for p in filtered["points"])

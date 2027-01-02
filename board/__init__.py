@@ -7,10 +7,3 @@ The flow modules (threads, reviews, probes, decisions, orch, runs) call each oth
 the engine decides, a message is queued, the next run starts). They import each other as modules and use names only
 inside functions, as module.name: so a test patches a name once, in the module that owns it, and every caller sees it.
 """
-import os as _os
-
-# BOARD_DATA_DIR is the container-friendly name of BOARD_DATA (which wins when both are set). Exported as BOARD_DATA so
-# every module, the policy hook and the agents' child processes read one folder.
-if _os.environ.get("BOARD_DATA_DIR", "").strip() and not _os.environ.get("BOARD_DATA", "").strip():
-    _os.environ["BOARD_DATA"] = _os.environ["BOARD_DATA_DIR"].strip()
-

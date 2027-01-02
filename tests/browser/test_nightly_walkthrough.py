@@ -2,7 +2,7 @@
 
 Covers the four core Board surfaces in one continuous WebM recording (640x360):
 1. Main tabs (`needs you`, `working`, `waiting`, `done`, `all`, and `stats`).
-2. Settings canvas app across all five tabs (`general`, `engines`, `federation`, `plugins`, `appearance`).
+2. Settings dialog across all four tabs (`Runs`, `Reviews`, `Limits & Safety`, `Decisions`).
 3. Screens card view (`#panel-view` toggle + card navigation).
 4. Live thread messaging (`#msg` + `#orb` against the real HTTP server and stand-in agent).
 """
@@ -131,23 +131,23 @@ def test_nightly_low_res_full_app_walkthrough(tmp_path: Path) -> None:
             expect(page.locator('.tabs button[data-f="need"]')).to_have_attribute("aria-selected", "true")
             sections_visited.append("main_tabs")
 
-            # 2. Settings canvas app across all five tabs
+            # 2. Settings dialog across all four tabs
             page.locator("#menu-btn").click()
+            page.locator('[data-menu="settings"]').click()
             dialog = page.locator("#who")
             expect(dialog).to_be_visible()
             for tab_id, panel_id in (
-                ("tab-general", "settings-general"),
-                ("tab-engines", "settings-engines"),
-                ("tab-federation", "settings-federation"),
-                ("tab-plugins", "settings-plugins"),
-                ("tab-appearance", "settings-appearance"),
+                ("tab-runs", "settings-runs"),
+                ("tab-reviews", "settings-reviews"),
+                ("tab-limits", "settings-limits"),
+                ("tab-decisions", "settings-decisions"),
             ):
                 page.locator(f"#{tab_id}").click()
                 expect(page.locator(f"#{tab_id}")).to_have_attribute("aria-selected", "true")
                 expect(page.locator(f"#{panel_id}")).to_be_visible()
                 _pause(page, record, 220)
             _snap(page, walkthrough_dir, screenshots, record, "02_settings.png", "walkthrough-settings")
-            page.locator("#menu-btn").click()
+            page.locator("#who-x").click()
             expect(dialog).to_be_hidden()
             sections_visited.append("settings")
 

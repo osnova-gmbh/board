@@ -69,11 +69,11 @@ def discard(path: str) -> None:
 
 
 def _remove(p: pathlib.Path) -> None:
-    from . import cleanup
+    from . import fsguard
     if p.is_symlink():
         p.unlink()
     elif p.exists():
-        cleanup.rmtree(p)
+        fsguard.rmtree(p)
 
 
 def _owned(rec: Any) -> pathlib.Path | None:

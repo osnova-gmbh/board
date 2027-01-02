@@ -234,7 +234,8 @@ def check_waiting_tabs(page, screenshots, data):
     expect(page.locator("#accept-done")).to_be_hidden()
     page.locator('[data-f="need"]').click()
     page.locator("#menu-btn").click()
-    expect(page.locator("#who")).to_be_visible()
+    page.get_by_role("menuitem", name="Settings", exact=True).click()
+    expect(page.get_by_role("dialog", name="Settings", exact=True)).to_be_visible()
     resume = page.get_by_role("button", name=re.compile(r"^Resume all held"))
     expect(resume).to_be_visible()
     # Resuming starts the lifted thread's run, so the answer can take longer than the page default on a loaded machine.
@@ -244,7 +245,7 @@ def check_waiting_tabs(page, screenshots, data):
     response = sent.value
     assert response.ok, response.text()
     assert response.json()["resumed"] == ["T512"]
-    page.locator("#menu-btn").click()
+    page.locator("#who-x").click()
     state = page.request.get("/api/state").json()
     assert "hold" not in state["threads"]["T512"]
     assert state["threads"]["T513"]["hold"]["by"] == "orchestrator"
@@ -338,12 +339,6 @@ def check_threads(page, zombie, screenshots):
     expect(orphan).not_to_contain_text("running since")
 
 
-def stats_tab(page, name):
-    """The stats keep each section on its own tab (overview, performance, quality, latency)."""
-    page.locator(".stats-tabs").get_by_role("tab", name=name).click()
-    expect(page.locator("#dash")).to_have_attribute("data-tab", name)
-
-
 def check_controls(page, screenshots):
     page.locator("#dash-open").click()
     cards = page.locator(".sc-grid > details")
@@ -354,7 +349,6 @@ def check_controls(page, screenshots):
     expect(cards.nth(1)).to_contain_text("/day")
     cost, green = cards.nth(2), cards.nth(3)
     expect(green.locator("strong")).to_have_text("80%")
-    stats_tab(page, "performance")
     engines = page.locator('section.sc-engines[data-evidence="tokens"]')
     expect(engines).to_be_visible()
     expect(engines.locator("tbody tr").last).to_contain_text("Total")
@@ -372,7 +366,6 @@ def check_controls(page, screenshots):
     expect(engines.locator("tbody tr").last).to_contain_text("Total")
     expect(page.locator(".sc details[open]")).to_have_count(0)
     capture(page, screenshots, "04_desktop_1440_stats.png", "stats")
-    stats_tab(page, "overview")
     cost.locator("summary").press("Enter")
     expect(cost.locator("p").first).to_contain_text("API-equivalent")
     expect(cost).to_contain_text("known USD $2.00", use_inner_text=True)
@@ -381,18 +374,15 @@ def check_controls(page, screenshots):
     page.locator('[data-dash-period="day"]').click()
     expect(page.locator('[data-dash-period="day"]')).to_have_attribute("aria-pressed", "true")
     expect(cost).to_have_attribute("open", "")
-    stats_tab(page, "quality")
     page.locator('[data-evidence="leading"] > summary').click()
     expect(page.locator('[data-evidence="leading"] tbody tr')).to_have_count(9)
     expect(page.locator('[data-evidence="leading"]')).to_contain_text("-2 min vs previous")
-    stats_tab(page, "overview")
     desktop = page.viewport_size
     page.set_viewport_size({"width":390,"height":844})
     page.locator(".sc").evaluate("el=>el.scrollIntoView({block:'start',behavior:'instant'})")
     expect(cards.first).to_be_in_viewport()
     expect(cost).to_contain_text("API-equivalent", use_inner_text=True)
     assert page.locator(".sc").evaluate("el=>el.scrollWidth<=el.clientWidth")
-    stats_tab(page, "performance")
     # the narrow-screen rule that hides the thread list's third column leaves the token table's Input column alone
     input_th = engines.locator("thead th").nth(2)
     expect(input_th).to_have_text("Input")
@@ -405,9 +395,7 @@ def check_controls(page, screenshots):
     assert measures.evaluate("el=>el.scrollWidth<=el.clientWidth+1")
     capture(page, screenshots, "04_mobile_390_measures.png", "stats measures")
     page.set_viewport_size(desktop)
-    stats_tab(page, "overview")
     expect(green.locator("strong")).to_have_text("70%")
-    stats_tab(page, "latency")
     page.locator('[data-evidence="cycle"] > summary').click()
     quota = page.locator('[data-evidence="quota"]')
     quota.locator("summary").click()
@@ -417,18 +405,13 @@ def check_controls(page, screenshots):
     expect(quota.locator("tbody tr").last).to_contain_text("Unavailable")
     quota.evaluate("el=>el.scrollIntoView({block:'center',behavior:'instant'})")
     capture(page, screenshots, "04_desktop_1440_quota.png", "quota comparison")
-    stats_tab(page, "overview")
     page.locator("[data-sc-baseline]").select_option("legacy")
-    stats_tab(page, "latency")
     expect(cells.nth(2)).to_have_text("Unavailable")
-    stats_tab(page, "overview")
     expect(green).to_contain_text("Not comparable")
     page.locator('[data-dash-period="week"]').click()
     expect(page.locator('[data-dash-period="week"]')).to_have_attribute("aria-pressed", "true")
-    stats_tab(page, "latency")
     expect(cells.nth(1)).to_contain_text("16.67 pp/day")
     page.locator('[data-evidence="cycle"] > summary').click()
-    stats_tab(page, "overview")
     page.locator('[data-evidence="filters"] > summary').click()
     engine = page.locator('[data-dash-f="engine"]')
     engine.select_option(index=1)
@@ -438,11 +421,9 @@ def check_controls(page, screenshots):
     expect(page.locator(".sc > p")).not_to_contain_text("filtered")
     page.locator("[data-sc-baseline]").select_option("")
     expect(green).not_to_contain_text("Not comparable")
-    stats_tab(page, "latency")
     for name in ("cycle", "wip"):
         page.locator(f'[data-evidence="{name}"] > summary').click()
     expect(page.locator('[data-evidence="tokens"] h3')).to_have_count(1)
-    stats_tab(page, "performance")
     page.locator('[data-evidence="runs"] > summary').click()
     grid = page.locator(".st-row")
     expect(grid).to_be_visible()
@@ -484,30 +465,24 @@ def check_accept(page, screenshots):
     capture(page, screenshots, "10_accept_disabled.png", "accepted")
 
 
-def toggle_theme(page):
-    """Dark mode lives in the settings app (appearance tab): open it, flip the switch, go back to the threads."""
-    page.locator("#menu-btn").click()
-    page.get_by_role("tab", name="appearance", exact=True).click()
-    switch = page.locator("#theme-toggle")
-    switch.set_checked(not switch.is_checked())
-    page.locator("#menu-btn").click()
-
-
 def check_accept_layout(page):
     button = page.locator("#accept-done")
     button.scroll_into_view_if_needed()
     expect(button).to_have_text("accept (8)")
     expect(button).to_have_css("background-color", "rgb(173, 92, 58)")
     bounds = button.bounding_box()
-    toolbar = page.locator(".toolbar").bounding_box()
+    menu = page.locator(".board-menu").bounding_box()
     sibling = page.locator("#new-thread").bounding_box()
     vw = page.viewport_size["width"]
     assert abs(bounds["height"] - sibling["height"]) < 1, (bounds, sibling)
-    # the toolbar holds no menu or theme button any more: the contextual button sits in the action row, inside the bar
-    assert bounds["x"] >= toolbar["x"] - 1 and bounds["x"] + bounds["width"] <= toolbar["x"] + toolbar["width"] + 1
-    assert abs(bounds["y"] + bounds["height"] / 2 - sibling["y"] - sibling["height"] / 2) < 4
-    if vw <= 820:
+    if vw > 820:
+        assert bounds["x"] >= 0 and bounds["x"] + bounds["width"] <= menu["x"]
+        assert abs(bounds["y"] + bounds["height"] / 2 - menu["y"] - menu["height"] / 2) < 12
+    else:
+        # Option A mobile: row 2 action bar pins the contextual button right, aligned with new thread and always visible
         assert bounds["x"] >= 0 and bounds["x"] + bounds["width"] <= vw + 1
+        assert abs(bounds["y"] + bounds["height"] / 2 - sibling["y"] - sibling["height"] / 2) < 4
+        assert bounds["y"] >= menu["y"] + menu["height"] - 2
     assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
 
 
@@ -785,19 +760,21 @@ def test_settings_four_tabs_persist(tmp_path, viewport_width):
                 if r.method == "GET" and r.url.endswith("/api/policy"):
                     policy_reads.append(r.url)
             page.on("request", read_policy)
-            # Settings opens on the canvas after all three live reads, each bounded by the shipped page's 15-second
-            # request deadline. Observe the actual responses rather than racing that contract with a five-second poll.
+            page.locator("#menu-btn").click()
+            expect(page.get_by_role("menuitem", name="who decides", exact=True)).to_have_count(0)
+            expect(page.get_by_role("menuitem", name="restart board (same code)", exact=True)).to_be_visible()
+            expect(page.get_by_role("menuitem", name="stop all agents", exact=True)).to_be_visible()
+            # Settings opens after all three live reads, each bounded by the
+            # shipped page's 15-second request deadline. Observe the actual
+            # responses rather than racing that contract with a five-second poll.
             with ExitStack() as pending:
                 reads = [pending.enter_context(page.expect_response(
                     lambda r, endpoint=endpoint: r.request.method == "GET" and r.url.endswith(endpoint),
                     timeout=15000)) for endpoint in ("/api/run-settings", "/api/usage", "/api/policy")]
-                page.locator("#menu-btn").click()
+                page.get_by_role("menuitem", name="Settings", exact=True).click()
             for read in reads:
                 assert read.value.ok, (read.value.url, read.value.status)
-            assert page.locator("dialog[open], #board-menu[role=menu]").count() == 0
-            expect(page.get_by_role("button", name="restart board (same code)", exact=True)).to_be_visible(timeout=5000)
-            expect(page.get_by_role("button", name="Stop all agents", exact=True)).to_be_visible()
-            expect(page.locator("#who")).to_be_visible(timeout=5000)
+            expect(page.get_by_role("dialog", name="Settings", exact=True)).to_be_visible(timeout=5000)
             page.remove_listener("request", read_policy)
             assert len(policy_reads) == 1
 
@@ -815,14 +792,14 @@ def test_settings_four_tabs_persist(tmp_path, viewport_width):
         page.get_by_label("Trunk reconcile interval (minutes; 0 = off)", exact=True).fill("25")
         page.get_by_label("PR sweep unqueued threshold (minutes)", exact=True).fill("5")
         page.get_by_label("PR sweep stale threshold (hours)", exact=True).fill("48")
-        page.get_by_role("tab", name="engines", exact=True).click()
+        page.get_by_role("tab", name="Reviews", exact=True).click()
         page.get_by_label("Reviewer routing", exact=True).select_option("matrix")
         routes = page.locator(".settings-route")
         routes.nth(0).get_by_label("From engine", exact=True).select_option("claude")
         routes.nth(0).get_by_label("To engine", exact=True).select_option("codex")
         routes.nth(1).get_by_label("From engine", exact=True).select_option("codex")
         routes.nth(1).get_by_label("To engine", exact=True).select_option("antigravity")
-        page.get_by_role("tab", name="engines", exact=True).click()
+        page.get_by_role("tab", name="Limits & Safety", exact=True).click()
         page.get_by_label("Pi per-thread cap (USD)", exact=True).fill("6")
         page.get_by_label("Pi per-day cap (USD)", exact=True).fill("21")
         page.get_by_label("Low-disk warning threshold (GB)", exact=True).fill("20")
@@ -830,7 +807,7 @@ def test_settings_four_tabs_persist(tmp_path, viewport_width):
         page.locator('[data-preset=".env*"]').click()
         page.get_by_label("Test a path against your rules", exact=True).fill("/repo/.env.local")
         expect(page.locator("#settings-path-result")).to_have_text("Protected by **/.env*")
-        page.get_by_role("tab", name="general", exact=True).click()
+        page.get_by_role("tab", name="Decisions", exact=True).click()
         # Real repository CRUD, visible error feedback, and focused mobile geometry.
         repo_input = page.get_by_label("repository (owner/name)", exact=True)
         repo_input.fill("not a repository")
@@ -893,30 +870,30 @@ def test_settings_four_tabs_persist(tmp_path, viewport_width):
         expect(page.get_by_label("Trunk reconcile interval (minutes; 0 = off)", exact=True)).to_have_value("25")
         expect(page.get_by_label("PR sweep unqueued threshold (minutes)", exact=True)).to_have_value("5")
         expect(page.get_by_label("PR sweep stale threshold (hours)", exact=True)).to_have_value("48")
-        page.get_by_role("tab", name="engines", exact=True).click()
+        page.get_by_role("tab", name="Reviews", exact=True).click()
         expect(page.get_by_label("Reviewer routing", exact=True)).to_have_value("matrix")
         expect(page.locator(".settings-route").nth(0).get_by_label("From engine", exact=True)).to_have_value("claude")
         expect(page.locator(".settings-route").nth(0).get_by_label("To engine", exact=True)).to_have_value("codex")
-        page.get_by_role("tab", name="general", exact=True).click()
+        page.get_by_role("tab", name="Decisions", exact=True).click()
         expect(page.get_by_label("soon notification delay (seconds)", exact=True)).to_have_value("120")
         expect(page.locator(".who-name")).to_contain_text("t669-production")
         expect(page.get_by_label("note for t669-verification/disposable", exact=True)).to_have_value("persists after reload and restart")
         for width in (viewport_width,):
             page.set_viewport_size({"width": width, "height": 1000 if width == 1440 else 844})
             boxes = []
-            for tab, slug in (("general", "general"), ("engines", "engines"), ("federation", "federation"), ("plugins", "plugins"), ("appearance", "appearance")):
+            for tab, slug in (("Runs", "runs"), ("Reviews", "reviews"), ("Limits & Safety", "limits"), ("Decisions", "decisions")):
                 page.get_by_role("tab", name=tab, exact=True).click()
-                page.evaluate("scrollTo(0, 0)")
+                page.locator(".settings-content").evaluate("el => el.scrollTop = 0")
                 assert page.locator("#who").evaluate("el => el.scrollWidth <= el.clientWidth")
                 box = page.locator("#who").bounding_box()
                 assert box is not None
                 boxes.append((tab, box["y"], box["x"], box["x"] + box["width"]))
                 assert page.locator(f"#who [data-settings-tab='{tab}']").evaluate("el => getComputedStyle(el).fontFamily").startswith('"DM Sans"')
-                if slug == "engines":
+                if slug == "limits":
                     for h3_font in page.locator("#who .settings-card h3").evaluate_all("els => els.map(e => getComputedStyle(e).fontFamily)"):
                         assert "Newsreader" not in h3_font and h3_font.startswith('"DM Sans"')
                 capture(page, screenshots, f"settings-{width}-{slug}.png", f"Settings: {tab}")
-                if slug == "engines":
+                if slug == "limits":
                     page.locator("#settings-paths").scroll_into_view_if_needed()
                     capture(page, screenshots, f"settings-{width}-paths.png", "Settings: Never Touch Paths")
             base_y, base_x, base_r = boxes[0][1], boxes[0][2], boxes[0][3]
@@ -924,7 +901,7 @@ def test_settings_four_tabs_persist(tmp_path, viewport_width):
                 assert abs(ty - base_y) <= 1.5, f"{tab_name} top shifted: {ty} vs {base_y}"
                 assert abs(tx - base_x) <= 1.5, f"{tab_name} left shifted: {tx} vs {base_x}"
                 assert abs(tr - base_r) <= 1.5, f"{tab_name} right shifted: {tr} vs {base_r}"
-        page.get_by_role("tab", name="engines", exact=True).click()
+        page.get_by_role("tab", name="Limits & Safety", exact=True).click()
         expect(page.locator('[data-remove-rule="0"]')).to_contain_text("**/.env*")
         page.get_by_label("Test a path against your rules", exact=True).fill("/repo/src/app.py")
         expect(page.locator("#settings-path-result")).to_have_text("No matching rule")
@@ -964,9 +941,9 @@ def test_settings_four_tabs_persist(tmp_path, viewport_width):
         expect(page.get_by_label("Trunk reconcile interval (minutes; 0 = off)", exact=True)).to_have_value("25")
         expect(page.get_by_label("PR sweep unqueued threshold (minutes)", exact=True)).to_have_value("5")
         expect(page.get_by_label("PR sweep stale threshold (hours)", exact=True)).to_have_value("48")
-        page.get_by_role("tab", name="engines", exact=True).click()
+        page.get_by_role("tab", name="Reviews", exact=True).click()
         expect(page.get_by_label("Reviewer routing", exact=True)).to_have_value("matrix")
-        page.get_by_role("tab", name="general", exact=True).click()
+        page.get_by_role("tab", name="Decisions", exact=True).click()
         expect(page.locator(".who-name")).to_contain_text("t669-production")
         expect(page.get_by_label("note for t669-verification/disposable", exact=True)).to_have_value("persists after reload and restart")
         browser.close()
@@ -990,7 +967,8 @@ def test_settings_trunk_reconcile_env_override_hint(tmp_path, viewport_width):
         page.on("pageerror", lambda e: errors.append(str(e)))
         page.goto(url)
         page.locator("#menu-btn").click()
-        expect(page.locator("#who")).to_be_visible(timeout=5000)
+        page.get_by_role("menuitem", name="Settings", exact=True).click()
+        expect(page.get_by_role("dialog", name="Settings", exact=True)).to_be_visible(timeout=5000)
 
         reconcile_input = page.get_by_label("Trunk reconcile interval (minutes; 0 = off)", exact=True)
         expect(reconcile_input).to_have_value("15")
@@ -1341,7 +1319,6 @@ def theme_open_stats(page):
     loaded.value.finished()
     expect(page.locator("#dash")).to_be_visible()
     expect(page.locator("#dash-body")).not_to_have_attribute("aria-busy", "true")
-    stats_tab(page, "overview")         # the stats reopen on the tab last used; the summary cards sit on overview
     cards = page.locator(".sc-grid > details")
     expect(cards).to_have_count(4)
     for card in cards.all():
@@ -1429,14 +1406,10 @@ def test_theme_before_app_script(tmp_path, saved, query, blocked, want):
         # Release the real application and verify the control still works when storage is denied.
         page.unroute("**/static/board.js")
         page.reload()
-        # the switch lives in the settings app (appearance tab); the top toolbar has no moon or sun button
-        assert page.locator(".toolbar #theme-toggle").count() == 0
-        page.locator("#menu-btn").click()
-        page.get_by_role("tab", name="appearance", exact=True).click()
-        switch = page.get_by_role("switch", name="Dark mode", exact=True)
-        expect(switch).to_be_checked(checked=want == "dark")
-        switch.focus()
-        switch.press("Space")
+        button = page.get_by_role("button", name=f"Switch to {'light' if want == 'dark' else 'dark'} version", exact=True)
+        expect(button).to_have_attribute("title", button.get_attribute("aria-label"))
+        button.focus()
+        button.press("Enter")
         expect(page.locator("html")).to_have_class("" if want == "dark" else "dark")
         expect(page.locator('meta[name="theme-color"]')).to_have_attribute("content", "#f4f2eb" if want == "dark" else "#090b09")
         ctx.close()
@@ -1499,9 +1472,19 @@ def test_theme_surfaces_and_persistence(tmp_path, tmp_path_factory, width, heigh
         assert page.locator(".panel").evaluate("el=>getComputedStyle(el).backgroundColor") == "rgb(251, 250, 245)"
         for theme in ("light", "dark"):
             if theme == "dark":
-                toggle_theme(page)
-            expect(page.locator("html")).to_have_class("dark" if theme == "dark" else "")
-            assert page.locator(".toolbar #theme-toggle, .toolbar .theme-moon, .toolbar .theme-sun").count() == 0
+                page.get_by_role("button", name="Switch to dark version", exact=True).click()
+            label = f"Switch to {'dark' if theme == 'light' else 'light'} version"
+            button = page.get_by_role("button", name=label, exact=True)
+            expect(button).to_have_attribute("title", label)
+            expect(button.locator(".theme-moon" if theme == "light" else ".theme-sun")).to_be_visible()
+            expect(button.locator(".theme-sun" if theme == "light" else ".theme-moon")).to_be_hidden()
+            page.mouse.move(0, 0)
+            for prop in ("height", "backgroundColor"):
+                assert button.evaluate("(el,prop)=>getComputedStyle(el)[prop]", prop) == page.locator("#menu-btn").evaluate("(el,prop)=>getComputedStyle(el)[prop]", prop)
+            button.hover()
+            hover = button.evaluate("el=>getComputedStyle(el).backgroundColor")
+            page.locator("#menu-btn").hover()
+            assert hover == page.locator("#menu-btn").evaluate("el=>getComputedStyle(el).backgroundColor")
             page.mouse.move(0, 0)
             # Preserve the old small-text regression using the actual cascade in both palettes.
             palette = page.evaluate("""() => {
@@ -1531,7 +1514,7 @@ def test_theme_surfaces_and_persistence(tmp_path, tmp_path_factory, width, heigh
                 expect(page.locator(f'[data-f="{tab}"]')).to_have_attribute("aria-selected", "true")
             page.locator(".toolbar .threads-tabs").evaluate("el=>el.scrollLeft=0")
             shot("main")
-            for control in (page.locator("#menu-btn"),):
+            for control in (button, page.locator("#menu-btn")):
                 rect = control.bounding_box()
                 assert rect and rect["x"] >= 0 and rect["x"] + rect["width"] <= width and rect["y"] >= 0 and rect["y"] + rect["height"] <= height, rect
             contrast(".row-name,.row-now,.row-goal,.row-miss,.row-wait,.row-why,.row-dim,.row-id,.row-snooze,.pill,.tab,.number")
@@ -1594,9 +1577,10 @@ def test_theme_surfaces_and_persistence(tmp_path, tmp_path_factory, width, heigh
             page.locator("#menu-btn").click()
             expect(page.locator("#menu-ver")).to_be_hidden()
             shot("menu")
+            page.get_by_role("menuitem", name="Settings", exact=True).click()
             # Settings tabs reuse the toolbar .tabs/.tab component and exact theme tokens in light and dark modes.
             assert page.locator("#who .settings-tabs").evaluate("el => el.classList.contains('tabs')")
-            for tab, suffix in (("general", "general"), ("engines", "engines"), ("federation", "federation"), ("plugins", "plugins"), ("appearance", "appearance")):
+            for tab, suffix in (("Runs", "runs"), ("Reviews", "reviews"), ("Limits & Safety", "limits"), ("Decisions", "decisions")):
                 tab_btn = page.locator("#who").get_by_role("tab", name=tab, exact=True)
                 tab_btn.click()
                 assert tab_btn.evaluate("el => el.classList.contains('tab')")
@@ -1604,10 +1588,10 @@ def test_theme_surfaces_and_persistence(tmp_path, tmp_path_factory, width, heigh
                 assert tab_btn.evaluate("el => getComputedStyle(el).color") == page.locator('.toolbar .threads-tabs .tab[aria-selected="true"]').evaluate("el => getComputedStyle(el).color")
                 shot("settings-" + suffix)
                 contrast(".settings-tabs button,.settings-card h3,.settings-field input,.settings-field select,.usage-engine small,.settings-footer .button,.decisions-preset,.decisions-preset span")
-                for control in page.locator(".settings-tabs button,#settings-save").all():
+                for control in page.locator(".settings-tabs button,#who-x,#settings-save").all():
                     rect = control.bounding_box()
                     assert rect and rect["x"] >= 0 and rect["x"] + rect["width"] <= width and rect["y"] >= 0 and rect["y"] + rect["height"] <= height, rect
-            page.locator("#menu-btn").click()
+            page.locator("#who-x").click()
             page.locator("#new-thread").click()
             shot("new-thread")
             contrast(".nt-form label,.nt-form input,.nt-form textarea,.nt-form select")
@@ -1616,12 +1600,11 @@ def test_theme_surfaces_and_persistence(tmp_path, tmp_path_factory, width, heigh
             page.locator(".sc").evaluate("el=>el.scrollIntoView({block:'start',behavior:'instant'})")
             shot("stats")
             contrast(".sc-grid>details,.sc-grid strong,.sc-grid small,.sc summary,.sc p,.sc label")
-            stats_tab(page, "performance")      # the run breakdown and its chart live on the performance tab
             if page.locator(".sc-runs").get_attribute("open") is None:
                 page.locator('[data-evidence="runs"] > summary').click()
             expect(page.locator(".st-row")).to_be_visible()
             contrast(".st-label,.st-val,.st-sub,.dash-chip,.dash-note")
-            page.locator(".dash-svg:not(.pf-svg)").scroll_into_view_if_needed()   # the runs chart (the performance tab has its own)
+            page.locator(".dash-svg").scroll_into_view_if_needed()
             if theme == "dark" and width == 390:
                 # Dense comparisons must scroll in their own region, not squeeze labels into one-letter columns.
                 assert page.locator(".cmp-tab").first.bounding_box()["width"] >= 800
@@ -1634,7 +1617,7 @@ def test_theme_surfaces_and_persistence(tmp_path, tmp_path_factory, width, heigh
                 page.reload()
                 expect(page.locator("html")).to_have_class("dark")
                 expect(page.locator('meta[name="theme-color"]')).to_have_attribute("content", "#090b09")
-                toggle_theme(page)
+                page.get_by_role("button", name="Switch to light version", exact=True).click()
                 page.reload()
                 expect(page.locator("html")).not_to_have_class("dark")
                 assert page.evaluate("localStorage.getItem('theme')") == "light"
@@ -1721,7 +1704,8 @@ def test_decisions_presets_and_orch_where_persist(tmp_path, viewport_width):
 
         def open_settings():
             page.locator("#menu-btn").click()
-            expect(page.locator("#who")).to_be_visible(timeout=20000)
+            page.get_by_role("menuitem", name="Settings", exact=True).click()
+            expect(page.get_by_role("dialog", name="Settings", exact=True)).to_be_visible(timeout=20000)
 
         page.goto(url)
         open_settings()
@@ -1743,7 +1727,7 @@ def test_decisions_presets_and_orch_where_persist(tmp_path, viewport_width):
         expect(page.get_by_label("Orchestrator (ORCH) location", exact=True)).to_have_value("cloud")
 
         # 2. Decisions tab: dual-selector labels + 3-button preset selector + customized-preset highlight clearing.
-        page.get_by_role("tab", name="general", exact=True).click()
+        page.get_by_role("tab", name="Decisions", exact=True).click()
         expect(page.locator("#settings-decisions")).to_contain_text("Quick mode (policy + auto-accept + delays)")
         expect(page.locator("#who-body")).to_contain_text("Authority rules only:")
         restrict_btn = page.locator('[data-decision-preset="restrict"]')
@@ -1765,7 +1749,7 @@ def test_decisions_presets_and_orch_where_persist(tmp_path, viewport_width):
 
         page.reload()
         open_settings()
-        page.get_by_role("tab", name="general", exact=True).click()
+        page.get_by_role("tab", name="Decisions", exact=True).click()
         expect(page.locator('[data-decision-preset="approve"]')).to_have_attribute("aria-pressed", "true")
         expect(page.locator('input[name="who-merge-pr"][value="orchestrator"]')).to_be_checked()
 
@@ -1777,7 +1761,7 @@ def test_decisions_presets_and_orch_where_persist(tmp_path, viewport_width):
 
         page.reload()
         open_settings()
-        page.get_by_role("tab", name="general", exact=True).click()
+        page.get_by_role("tab", name="Decisions", exact=True).click()
         expect(page.locator('[data-decision-preset="approve"]')).to_have_attribute("aria-pressed", "false")
         expect(page.locator('input[name="who-merge-pr"][value="user"]')).to_be_checked()
 
@@ -1797,7 +1781,7 @@ def test_decisions_presets_and_orch_where_persist(tmp_path, viewport_width):
 
         page.reload()
         open_settings()
-        page.get_by_role("tab", name="general", exact=True).click()
+        page.get_by_role("tab", name="Decisions", exact=True).click()
         expect(page.locator('[data-decision-preset="yolo"]')).to_have_attribute("aria-pressed", "false")
         expect(page.locator("#setting-auto_accept_complete")).to_be_checked()
         expect(page.locator("#setting-auto_accept_complete_after_minutes")).to_have_value("60")
@@ -1814,7 +1798,7 @@ def test_decisions_presets_and_orch_where_persist(tmp_path, viewport_width):
 
         page.reload()
         open_settings()
-        page.get_by_role("tab", name="general", exact=True).click()
+        page.get_by_role("tab", name="Decisions", exact=True).click()
         expect(page.locator('[data-decision-preset="restrict"]')).to_have_attribute("aria-pressed", "true")
         expect(page.locator("#setting-auto_accept_complete")).not_to_be_checked()
         expect(page.get_by_label("soon notification delay (seconds)", exact=True)).to_have_value("300")
@@ -2964,13 +2948,13 @@ def test_panel_engine_switch_control(tmp_path):
 
         # Dark theme.
         page.locator('#rows tr[data-t="T10"] .row-name').click()
-        toggle_theme(page)
+        page.locator("#theme-toggle").click()
         expect(page.locator("html")).to_have_class(re.compile(r"\bdark\b"))
         assert_rail_clean()
         capture(page, [], "panel-engine-switch-dark.png", "rail dark")
 
         # Screens view keeps #scr-feed focus outline clean.
-        toggle_theme(page)
+        page.locator("#theme-toggle").click()
         page.locator("#panel-view").click()
         expect(page.locator("#scr-feed")).to_be_visible()
         page.locator("#scr-feed").focus()
@@ -3076,10 +3060,10 @@ def test_waiting_tab_release_hold_and_warned_run_all(tmp_path):
         capture(page, screenshots, "waiting-controls-desktop-light.png", "waiting")
 
         # Dark mode check on Waiting tab controls.
-        toggle_theme(page)
+        page.locator("#theme-toggle").click()
         expect(page.locator("html")).to_have_class(re.compile(r"\bdark\b"))
         capture(page, screenshots, "waiting-controls-desktop-dark.png", "waiting")
-        toggle_theme(page)
+        page.locator("#theme-toggle").click()
         expect(page.locator("html")).not_to_have_class(re.compile(r"\bdark\b"))
 
         # Mobile 390px check on Waiting tab controls.
@@ -3129,14 +3113,14 @@ def test_waiting_tab_release_hold_and_warned_run_all(tmp_path):
         expect(page.locator('#rows tr[data-t="T_WAIT_FOR"]')).to_have_count(1)
 
         # Dark theme check on Run All confirmation dialog (cancel again leaves untouched).
-        toggle_theme(page)
+        page.locator("#theme-toggle").click()
         run_btn.click()
         expect(dlg).to_be_visible()
         capture(page, screenshots, "waiting-run-all-confirm-dark.png", "waiting confirm dark")
         page.locator("#run-all-cancel").click()
         expect(dlg).to_be_hidden()
         assert run_all_requests == []
-        toggle_theme(page)
+        page.locator("#theme-toggle").click()
 
         # 3. Run All -> Confirm: sends confirmed request and force-starts startWhen and waitFor threads.
         run_btn.click()
@@ -3722,7 +3706,7 @@ def test_accept_count_and_a_cloud_question_agree_with_the_server(tmp_path, width
         expect(asked).to_contain_text("asks you")
         expect(asked).to_contain_text("Which file should the parser fix touch?")
         expect(page.locator("#conv")).not_to_contain_text("pick continue below")
-        expect(page.locator("#runkey")).to_have_count(0)
+        expect(page.locator("#runkey")).to_be_disabled()
         page.screenshot(path=OUT / f"cloud-question-chat-{width}.png")
         # nor on its card: only the chat, where the answer is written
         cards = browser.new_page(base_url=url, viewport={"width": width, "height": 844})
@@ -3884,7 +3868,7 @@ def test_a_held_cloud_question_is_left_to_its_written_answer(tmp_path, width, la
         expect(page.locator("#conv .q-gone")).to_have_count(0)
         expect(page.locator("#conv [data-qnow]")).to_have_count(0)
         expect(page.locator('#conv [data-qedit="eT5"]')).to_have_count(1)
-        expect(page.locator("#runkey")).to_have_count(0)
+        expect(page.locator("#runkey")).to_be_disabled()
         page.screenshot(path=OUT / f"held-cloud-question-chat-{width}.png")
         def answer_with(text):
             # the user's written answer, typed in its chat: filed as the user's own, then it goes on as the answer

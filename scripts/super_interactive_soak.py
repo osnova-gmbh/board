@@ -120,7 +120,7 @@ class Human:
         self.placeholders: list[str] = []         # the composer's placeholder while messages are in flight
 
     def note_placeholder(self) -> None:
-        self.placeholders.append(str(self.page.locator("#super-msg").get_attribute("placeholder") or ""))
+        self.placeholders.append(str(self.page.locator("#msg").get_attribute("placeholder") or ""))
 
     def api(self, method: str, path: str, body: dict[str, Any] | None = None) -> dict[str, Any]:
         res: dict[str, Any] = self.page.evaluate(
@@ -161,15 +161,18 @@ class Human:
         self.page.wait_for_function(self._ANSWERED_JS, arg=text, timeout=timeout_s * 1000)
 
     def open_super(self) -> None:
-        # the left panel is always Super's: no channel switch, whichever chat the right canvas shows
-        with self.page.expect_response(lambda r: "/api/super/chat" in r.url and r.request.method == "GET"):
-            self.page.goto("/#ORCH")
+        self.page.goto("/#ORCH")
+        pill = self.page.locator("#superchannel-pill")
+        pill.wait_for(state="visible", timeout=30000)
+        if "super" not in pill.inner_text():
+            with self.page.expect_response(lambda r: "/api/super/chat" in r.url and r.request.method == "GET"):
+                pill.click()
         self.page.locator("#super-head").wait_for(state="visible", timeout=20000)
         self.shot("open")
 
     def say_slowly(self, text: str, *, timeout_s: float = 30.0) -> float:
         """Type key by key, press Enter, wait for Super's reply in the page; returns the reply latency in ms."""
-        box = self.page.locator("#super-msg")
+        box = self.page.locator("#msg")
         box.click()
         half = max(1, len(text) // 2)
         box.press_sequentially(text[:half], delay=self.type_delay_ms)
@@ -186,7 +189,7 @@ class Human:
 
     def rapid_burst(self, texts: list[str], *, timeout_s: float = 60.0) -> dict[str, Any]:
         """Send every text as fast as a person can hit Enter, while Super is still answering the first."""
-        box = self.page.locator("#super-msg")
+        box = self.page.locator("#msg")
         box.click()
         t0 = time.perf_counter()
         for text in texts:
