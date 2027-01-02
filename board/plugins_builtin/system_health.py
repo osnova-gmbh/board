@@ -116,7 +116,7 @@ class SystemHealthPlugin(BasePlugin):
         with self._lock:
             running, persist_error = self._running, self._persist_error
         report = self.monitor.view(self._settings(ctx))
-        state, why = admission(report)
+        state, why = admission(report) if running else ("off", "")     # a stopped plugin holds nothing
         return {"ok": True, "running": running, **report, "admission": {"state": state, "reason": why},
                 "persist_error": persist_error}
 

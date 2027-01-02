@@ -374,7 +374,9 @@ def test_plugin_registration_is_deferred_and_toggle_stops_cooldown(monkeypatch):
     assert ctx.load_data()["sample"]["cpu_temp_c"] == 99
     result = plugins.REGISTRY.set_enabled("system-health", False)
     assert not result["running"] and plugins.local_dispatch_reason(0) == ""
-    assert not plugins.REGISTRY.describe_one("system-health")["status"]["running"]
+    stopped = plugins.REGISTRY.describe_one("system-health")
+    assert not stopped["status"]["running"] and stopped["status"]["admission"] == {"state": "off", "reason": ""}
+    assert stopped["card"]["status"] == "disabled" and stopped["card"]["headline"] == "Off"
     assert json.loads(config.SETTINGS_FILE.read_text())["plugins"]["system-health"]["enabled"] is False
 
 
