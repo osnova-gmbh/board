@@ -3218,21 +3218,22 @@ class H(BaseHTTPRequestHandler):
             return self._json(400, {"error": "invalid envelope"})
         if isinstance(admission, dict):
             return self._json(409 if admission.get("error") else 200, admission)
-        # The reservation is released on every path: an exception escaping the command would otherwise leave its
-        # inbox row 'receiving' until a restart, and SENDER_LIMIT of them refuse the sender with backend_overloaded.
-        code, result = 500, None
         try:
             try:
                 code, result = self._command_result(body, thread_id, message_text, request_id, repository, admission)
             except threads.Draining as exc:      # the fleet tool drained this board: no new thread (docs/fleet.md)
                 code, result = 409, {"error": str(exc)}
+            except BaseException:
+                # An unhandled error must still release the reservation, or the sender's SENDER_LIMIT slot stays
+                # held for good and every later request from it is refused with 429 backend_overloaded.
+                try:
+                    repository.finish(admission, None)
+                except OSError:
+                    pass
+                raise
+            repository.finish(admission, result if code == 200 else None)
         except OSError:
-            code, result = 503, {"error": "capacity_unavailable"}
-        finally:
-            try:
-                repository.finish(admission, result if code == 200 else None)
-            except OSError:
-                code, result = 503, {"error": "capacity_unavailable"}
+            return self._json(503, {"error": "capacity_unavailable"})
         return self._json(code, result)
 
     def _command_result(self, body, thread_id, message_text, request_id, repository, seq):

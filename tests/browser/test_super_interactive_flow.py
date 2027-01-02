@@ -104,3 +104,19 @@ def test_conversation_check_flags_reordering_and_orphan_replies():
     assert "does not answer" in " ".join(soak.check_conversation(orphan, ["a"])["problems"])
     broken = {"messages": [turn(0, "user", "a"), turn(1, "user", "b")]}
     assert not soak.check_conversation(broken, ["a", "b"])["ok"]
+
+
+def test_conversation_check_flags_unmatched_final_turns():
+    def turn(i, role, text, reply_to=None):
+        meta = {"seq": i // 2, **({"reply_to": reply_to} if reply_to else {})}
+        return {"id": f"t{i}", "role": role, "text": text, "meta": meta}
+
+    unanswered = {"messages": [turn(0, "user", "a")]}
+    res = soak.check_conversation(unanswered, ["a"])
+    assert not res["ok"] and "unanswered" in " ".join(res["problems"]), res
+    last_unanswered = {"messages": [turn(0, "user", "a"), turn(1, "super", "ok", "t0"), turn(2, "user", "b")]}
+    assert not soak.check_conversation(last_unanswered, ["a", "b"])["ok"]
+    trailing_orphan = {"messages": [turn(0, "user", "a"), turn(1, "super", "ok", "t0"), turn(2, "super", "extra", "t0")]}
+    res = soak.check_conversation(trailing_orphan, ["a"])
+    assert not res["ok"] and "orphan" in " ".join(res["problems"]), res
+    assert soak.check_conversation({"messages": [turn(0, "user", "a"), turn(1, "super", "ok", "t0")]}, ["a"])["ok"]

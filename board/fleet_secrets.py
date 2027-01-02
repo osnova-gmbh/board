@@ -115,11 +115,11 @@ class KeyVaultSource:
             err = _text(done.stderr)
             if "SecretNotFound" in err or "was not found" in err:
                 raise SecretNotFound(f"{secret_name} is not in {self.name}")
-            # az's error text names the problem (no sign-in, no access), never a secret's value
-            hint = err.strip().splitlines()[-1][:300] if err.strip() else f"exit {done.returncode}"
+            # CLI diagnostics can contain credentials. Only return locally constructed guidance.
+            hint = "Please run 'az login'" if "az login" in err else f"exit {done.returncode}"
             raise FleetSecretsError(f"az could not read {secret_name} from {self.name}: {hint}")
         value = _text(done.stdout).rstrip("\r\n")
-        if not value:
+        if not value.strip():
             raise FleetSecretsError(f"{secret_name} in {self.name} is empty")
         return Secret(value)
 

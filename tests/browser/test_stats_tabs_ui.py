@@ -17,7 +17,7 @@ sys.path.insert(0, str(HERE))
 sys.path.insert(0, str(HERE.parents[1] / "tests" / "fixtures"))
 
 from test_stats_trend_tiles import open_stats, seed
-from test_ui_e2e import OUT, server
+from test_ui_e2e import OUT, capture, server
 
 TABS = ["overview", "performance", "quality", "latency", "morning report", "routes"]
 OWN = {"overview": ["decisionsTrend"], "performance": ["measures", "tokens", "delivery"], "quality": ["leading"],
@@ -70,6 +70,19 @@ def test_stats_own_tabs_and_inline_morning_report(tmp_path, width, height):
         assert page.evaluate("document.documentElement.scrollWidth") <= width
 
         expect(page).to_have_url(url.rstrip("/") + "/#plugin/stats/morning-report")
+        # Performance and latency have already rendered outside #dash-body.
+        page.goto("/#plugin/stats/routes")
+        expect(tabs.get_by_role("tab", name="routes")).to_have_attribute("aria-selected", "true")
+        route = page.locator("#dash-routes [data-route]").first
+        expect(route).to_be_visible()
+        expect(page.locator("#pf-performance")).to_be_hidden()
+        expect(page.locator("#pf-latency")).to_be_hidden()
+        expect(page.locator("#dash-morning")).to_be_hidden()
+        page.locator(".toolbar").evaluate("el => el.scrollIntoView({block: 'start', behavior: 'instant'})")
+        expect(route).to_be_in_viewport()
+        capture(page, [], f"stats-tab-routes-{tag}.png", "routes after visiting stats tabs")
+        page.go_back()
+        expect(page.locator("#dash-morning")).to_be_visible()
         page.evaluate("location.hash = 'plugin/stats/quality'")
         expect(page.locator("#dash")).to_have_attribute("data-tab", "quality")
         page.go_back()

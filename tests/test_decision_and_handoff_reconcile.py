@@ -400,6 +400,29 @@ class OrphanedHandoffs(Base):
             self.assertIn("handoff", self.thread(tid), tid)
             self.assertEqual(super_escalations(tid), [], tid)
 
+    def test_a_handoff_beside_a_run_the_restart_brings_back_is_left_to_it(self):
+        # a reboot cut the run off (cutOff) or the cloud observer watches its turn: not a stale handoff for the user,
+        # even when it is otherwise blocked, and a round that listed it does not count a miss while it comes back
+        self.put(work("T60", handoff={"item": "a"}, cutOff="m60", cloud=True, cloudSid="session_a"))
+        self.put(work("T61", handoff={"item": "b"}, observingCloud=True, cloud=True))
+        self.put(work("T62", handoff={"item": "c"}, cutOff="m62", retry={"exhausted": True, "counts": {}}))
+        self.put(work("T63", handoff={"item": "d"}, cloudObservedPending="m63", cloud=True))
+        with store.lock:
+            store.state["messages"].append({"id": "round63", "thread": "ORCH", "text": "round", "state": "answered",
+                                            "answer": "nothing for T63"})
+            rounds.box()["seen"]["T63"] = {"msg": "round63", "misses": 2, "handoff": {"item": "d"}}
+        for _ in range(3):
+            self.assertEqual(self.handoffs(), [])
+        self.assertEqual(self.started, [])
+        for tid in ("T60", "T61", "T62", "T63"):
+            t = self.thread(tid)
+            self.assertIn("handoff", t, tid)
+            self.assertEqual(t["status"], "need", tid)
+            self.assertEqual(t["needs"], "", tid)
+            self.assertEqual(super_escalations(tid), [], tid)
+        with store.lock:
+            self.assertEqual(rounds.box()["seen"]["T63"]["misses"], 2)
+
     def test_a_handoff_the_round_listed_stays_with_the_round(self):
         self.put(work("T55", handoff={"item": "review the plan"}))
         with store.lock:
