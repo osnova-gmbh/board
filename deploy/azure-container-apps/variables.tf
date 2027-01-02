@@ -16,14 +16,8 @@ variable "name_prefix" {
 }
 
 variable "board_image" {
-  description = "Board image (registry/name:tag), built from this repository. The board listens on 127.0.0.1 only."
+  description = "Board image (registry/name:tag), built from this repository."
   type        = string
-}
-
-variable "relay_image" {
-  description = "Forwards the replica's 0.0.0.0:8080 to the board on 127.0.0.1:7820."
-  type        = string
-  default     = "docker.io/alpine/socat:1.8.0.0"
 }
 
 variable "tailscale_image" {
@@ -33,7 +27,7 @@ variable "tailscale_image" {
 }
 
 variable "ingress_mode" {
-  description = "external: public HTTPS ingress. tailscale: no ingress; a Tailscale sidecar serves the board on the tailnet."
+  description = "external: public HTTPS ingress straight to the board, which asks every caller for the mobile credentials. tailscale: no ingress; a Tailscale sidecar serves the board on the tailnet."
   type        = string
   default     = "tailscale"
 
@@ -76,4 +70,15 @@ variable "tailnet_users" {
   description = "BOARD_TAILNET_USERS: comma separated tailnet logins allowed in (tailscale mode)."
   type        = string
   default     = ""
+}
+
+variable "mobile_bearer_secret_id" {
+  description = "Versionless secret id in that vault holding BOARD_MOBILE_BEARER_TOKEN, https://<vault>.vault.azure.net/secrets/<name>. external mode needs it: every ingress caller must present it."
+  type        = string
+  default     = ""
+
+  validation {
+    condition     = var.ingress_mode != "external" || var.mobile_bearer_secret_id != ""
+    error_message = "external mode needs mobile_bearer_secret_id: the board refuses every outside caller without the mobile credentials."
+  }
 }

@@ -4,6 +4,12 @@
 locals {
   tailscale = var.ingress_mode == "tailscale"
   vault     = var.key_vault_name != ""
+  mobile    = var.mobile_bearer_secret_id != ""
+  # tailscale: only the local `tailscale serve` talks to the board, so it listens on loopback. external: the platform's
+  # ingress connects from another address, so the board listens on every interface and, because that peer is not
+  # loopback, asks it for the mobile credentials (board/mobile_auth.py). Never forward outside traffic to 127.0.0.1:
+  # the board trusts a loopback caller with a local Host header and hands it the owner's sign-in cookie.
+  bind_host = local.tailscale ? "127.0.0.1" : "0.0.0.0"
   suffix    = substr(md5("${data.azurerm_resource_group.this.id}/${var.name_prefix}"), 0, 10)
   storage   = "${var.name_prefix}${local.suffix}"
 }
@@ -92,11 +98,20 @@ resource "azurerm_container_app" "board" {
     }
   }
 
+  dynamic "secret" {
+    for_each = local.mobile ? [1] : []
+    content {
+      name                = "mobile-bearer"
+      key_vault_secret_id = var.mobile_bearer_secret_id
+      identity            = azurerm_user_assigned_identity.board.id
+    }
+  }
+
   dynamic "ingress" {
     for_each = local.tailscale ? [] : [1]
     content {
       external_enabled           = true
-      target_port                = 8080
+      target_port                = 7820
       transport                  = "http"
       allow_insecure_connections = false
       traffic_weight {
@@ -132,6 +147,10 @@ resource "azurerm_container_app" "board" {
         value = "7820"
       }
       env {
+        name  = "BOARD_BIND_HOST"
+        value = local.bind_host
+      }
+      env {
         name  = "AZURE_CLIENT_ID"
         value = azurerm_user_assigned_identity.board.client_id
       }
@@ -144,32 +163,21 @@ resource "azurerm_container_app" "board" {
         value = var.tailnet_users
       }
 
+      dynamic "env" {
+        for_each = local.mobile ? [1] : []
+        content {
+          name        = "BOARD_MOBILE_BEARER_TOKEN"
+          secret_name = "mobile-bearer"
+        }
+      }
+
       volume_mounts {
         name = "data"
         path = "/data"
       }
-    }
 
-    # The board answers on 127.0.0.1 only, which the platform's ingress cannot reach: this container shares the
-    # replica's network and forwards 8080 to it.
-    container {
-      name   = "relay"
-      image  = var.relay_image
-      args   = ["TCP-LISTEN:8080,fork,reuseaddr", "TCP:127.0.0.1:7820"]
-      cpu    = 0.25
-      memory = "0.5Gi"
-    }
-
-    # GET /healthz on 8081 answers 200 only while the board answers /api/health (healthz.py, run by the board
-    # image's own Python), and 503 when it does not; the three probes call it.
-    container {
-      name    = "health"
-      image   = var.board_image
-      command = ["python3", "-c"]
-      args    = [file("${path.module}/healthz.py")]
-      cpu     = 0.25
-      memory  = "0.5Gi"
-
+      # The probes sit on the board container so that a failing liveness probe restarts the board itself, not the
+      # health container. They call port 8081 of the replica's shared network, where the health container answers.
       startup_probe {
         transport               = "HTTP"
         port                    = 8081
@@ -191,6 +199,17 @@ resource "azurerm_container_app" "board" {
         interval_seconds        = 30
         failure_count_threshold = 5
       }
+    }
+
+    # GET /healthz on 8081 answers 200 only while the board answers /api/health (healthz.py, run by the board
+    # image's own Python), and 503 when it does not. The board container's probes call it.
+    container {
+      name    = "health"
+      image   = var.board_image
+      command = ["python3", "-c"]
+      args    = [file("${path.module}/healthz.py")]
+      cpu     = 0.25
+      memory  = "0.5Gi"
     }
 
     dynamic "container" {
