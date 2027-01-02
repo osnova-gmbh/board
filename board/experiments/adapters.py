@@ -35,8 +35,8 @@ LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost", "::1", "0.0.0.0", "[::1]"}
 RELAY_HEADER = "X-Board-Relay"
 NEW_THREAD_PATH = "/api/threads/new"
 START_WHEN_PATH = "/api/threads/start-when"
-FALLBACK_HOLD_S = 86400           # the threads/new fallback holds its first wave this long at most (until its commit)
-FALLBACK_MAX_CONDS = 10           # a thread waits on at most this many (board/startwhen.py MAX_CONDS)
+FIRST_WAVE_HOLD_S = 86400           # hold the first wave until all threads are created
+MAX_WAVE_CONDS = 10           # a thread waits on at most this many (board/startwhen.py MAX_CONDS)
 _BUSY_MESSAGE_STATES = frozenset({"queued", "running", "steering", "intake", "pending"})
 _FINAL_MESSAGE_STATES = frozenset({"answered", "failed"})
 _ARM_KEYS = ("engine", "model", "effort", "size", "cloud")
@@ -361,8 +361,8 @@ class HttpDagAdapter:
         """/api/threads/new per node in topological order, all or
         nothing. Every node is made waiting: a depends_on edge becomes a start_when wait on the parent thread (goal
         reached); a wave with no edges into it waits for the previous wave's threads to answer (their runs ended:
-        the max_wave_width stagger, on at most FALLBACK_MAX_CONDS of them); the first wave waits on a time
-        FALLBACK_HOLD_S ahead, so nothing runs while the DAG is being made. Once every node is made the first wave
+        the max_wave_width stagger, on at most MAX_WAVE_CONDS of them); the first wave waits on a time
+        FIRST_WAVE_HOLD_S ahead, so nothing runs while the DAG is being made. Once every node is made the first wave
         is started (the commit). When a node can't be made, every node made so far is discarded (rollback) and the
         AdapterError says which; nothing of the DAG has run."""
         nodes = list(dag_payload.get("nodes") or [])
@@ -370,7 +370,7 @@ class HttpDagAdapter:
         made: list[str] = []
         first_wave: list[str] = []
         waves = sorted({int(n.get("wave", 0)) for n in nodes})
-        hold = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() + FALLBACK_HOLD_S))
+        hold = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() + FIRST_WAVE_HOLD_S))
         prev_threads: list[str] = []
         try:
             for w in waves:
@@ -383,7 +383,7 @@ class HttpDagAdapter:
                     }
                     conds = [{"thread": out[d]["thread"], "is": "goal_reached"} for d in node.get("depends_on") or []]
                     if not conds and prev_threads:
-                        conds = [{"thread": t, "is": "answered"} for t in prev_threads[:FALLBACK_MAX_CONDS]]
+                        conds = [{"thread": t, "is": "answered"} for t in prev_threads[:MAX_WAVE_CONDS]]
                     held = not conds
                     body["start_when"] = conds or [{"at": hold}]
                     status, data = self.request("POST", NEW_THREAD_PATH, body)
@@ -408,13 +408,13 @@ class HttpDagAdapter:
             status, _data = self.request("POST", START_WHEN_PATH, {"thread": tid, "action": "start"})
             if status >= 400:
                 not_started.append(tid)
-        if not_started:                             # held until FALLBACK_HOLD_S passes: say so rather than hide it
+        if not_started:                             # held until FIRST_WAVE_HOLD_S passes: say so rather than hide it
             raise AdapterError(f"made every node but could not start {', '.join(not_started)}: they start by "
                                f"themselves at {hold}, or start them on the board")
         return out
 
     def _rollback_threads(self, tids: list[str]) -> list[str]:
-        """Discard waiting threads the fallback made; the ones that could not be discarded."""
+        """Discard waiting threads and return the IDs that could not be discarded."""
         kept = []
         for tid in tids:
             try:

@@ -16,6 +16,7 @@ from pathlib import Path
 import re
 import sqlite3
 import tempfile
+import threading
 from typing import Any, Protocol, TypeAlias
 import uuid
 
@@ -337,6 +338,9 @@ class SnapshotRows(list):
         return positions, removed
 
 
+DatabaseError = sqlite3.Error  # for callers that read through SqliteBoardStore and must not import sqlite3
+
+
 class SqliteBoardStore:
     """All SQL, connection setup and migrations stay inside this adapter.
 
@@ -598,8 +602,16 @@ class SqliteBoardStore:
         "BEGIN SELECT RAISE(ABORT, 'immutable'); END",
     )
 
+    _FEDERATION_REPLAY_DDL = (
+        """CREATE TABLE IF NOT EXISTS federation_replay_cache (
+            sender_id TEXT NOT NULL, msg_id TEXT NOT NULL, expires_at REAL NOT NULL,
+            PRIMARY KEY (sender_id, msg_id))""",
+        "CREATE INDEX IF NOT EXISTS federation_replay_cache_expires ON federation_replay_cache(expires_at)",
+    )
+
     def __init__(self, path: Path):
         self.path = path
+        self._replay_local = threading.local()
         self.path.parent.mkdir(parents=True, exist_ok=True)
         with self._connection() as con:
             if str(con.execute("PRAGMA journal_mode").fetchone()[0]).lower() != "wal":
@@ -612,6 +624,8 @@ class SqliteBoardStore:
                     con.execute("BEGIN IMMEDIATE")
                     for statement in self._LIFECYCLE_DDL:
                         con.execute(statement)
+            for statement in self._FEDERATION_REPLAY_DDL:
+                con.execute(statement)
             if version == 0:
                 con.execute("BEGIN IMMEDIATE")
                 if con.execute("PRAGMA user_version").fetchone()[0] == 0:
@@ -800,6 +814,95 @@ class SqliteBoardStore:
     def thread_ids(self) -> dict[str, str]:
         with self._connection() as con:
             return self._ids(con)
+
+    @staticmethod
+    def read_pr_recovery(path: Path) -> dict[tuple[str, int], dict[str, Any]]:
+        """PR recovery history by (repo, number), read-only; {} when the table is absent or unreadable."""
+        out: dict[tuple[str, int], dict[str, Any]] = {}
+        try:
+            with closing(sqlite3.connect(f"file:{path.as_posix()}?mode=ro", uri=True, timeout=2)) as con:
+                con.row_factory = sqlite3.Row
+                for row in con.execute("SELECT repo, pr, tid, attempts, ejected, escalated FROM prs"):
+                    out[(str(row["repo"]).lower(), int(row["pr"]))] = {
+                        "tid": row["tid"] or "", "attempts": int(row["attempts"] or 0),
+                        "ejected": bool(row["ejected"]), "escalated": bool(row["escalated"])}
+        except sqlite3.Error:
+            return {}
+        return out
+
+    @staticmethod
+    def open_readonly(folder: Path) -> sqlite3.Connection | None:
+        """Read-only connection to folder/board.db, or None when it is absent or unreadable.
+
+        mode=ro still creates the -wal and -shm side files of a WAL database when they are missing. They exist
+        while the board has the database open (read through them); without them nobody writes, and the file is
+        read as immutable so nothing appears beside it.
+        """
+        path = folder / "board.db"
+        if not path.is_file():
+            return None
+        live = path.with_name(path.name + "-wal").exists()
+        try:
+            con = sqlite3.connect(path.resolve().as_uri() + ("?mode=ro" if live else "?mode=ro&immutable=1"), uri=True, timeout=5)
+            con.execute("SELECT 1 FROM sqlite_master LIMIT 1")
+            return con
+        except sqlite3.Error:
+            return None
+
+    @staticmethod
+    def table_columns(con: sqlite3.Connection, table: str) -> set[str]:
+        return {r[1] for r in con.execute(f"PRAGMA table_info({table})")}
+
+    def claim_federation_replay(self, sender_id: str, msg_id: str, now: float, ttl: float) -> bool:
+        """Atomically record (sender_id, msg_id) until now+ttl; False if a live entry already exists.
+
+        One WAL-backed upsert decides the winner, so concurrent threads and restarts cannot both
+        accept the same message. An expired row is reclaimed in place, so correctness never depends
+        on pruning having run.
+        """
+        con = self._replay_connection()
+        try:
+            cur = con.execute(
+                "INSERT INTO federation_replay_cache(sender_id, msg_id, expires_at) VALUES (?, ?, ?) "
+                "ON CONFLICT(sender_id, msg_id) DO UPDATE SET expires_at = excluded.expires_at "
+                "WHERE federation_replay_cache.expires_at <= ?",
+                (sender_id, msg_id, now + ttl, now),
+            )
+            con.commit()
+            return cur.rowcount == 1
+        except sqlite3.OperationalError as exc:
+            con.close()
+            self._replay_local.con = None
+            raise OSError(str(exc)) from exc
+
+    def _replay_connection(self) -> sqlite3.Connection:
+        """A per-thread autocommit-off connection: reopening SQLite per request caps throughput."""
+        con = getattr(self._replay_local, "con", None)
+        if con is None:
+            try:
+                con = sqlite3.connect(self.path, timeout=5)
+                con.execute("PRAGMA busy_timeout=5000")
+                con.execute("PRAGMA synchronous=NORMAL")
+            except sqlite3.OperationalError as exc:
+                raise OSError(str(exc)) from exc
+            self._replay_local.con = con
+        return con
+
+    def prune_federation_replay(self, now: float, batch: int = 500) -> int:
+        """Delete expired replay rows in small batches so writers are never blocked for long."""
+        removed = 0
+        while True:
+            with self._connection() as con:
+                cur = con.execute(
+                    "DELETE FROM federation_replay_cache WHERE rowid IN "
+                    "(SELECT rowid FROM federation_replay_cache WHERE expires_at <= ? LIMIT ?)",
+                    (now, batch),
+                )
+                con.commit()
+                count = cur.rowcount
+            removed += count
+            if count < batch:
+                return removed
 
     @contextmanager
     def _connection(self) -> Iterator[sqlite3.Connection]:
