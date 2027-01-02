@@ -3903,6 +3903,96 @@ ${note}${d.scorecard?"</details>":""}
     try{ const j=await post("/api/stats/baseline",{name,from:a.get("from"),to:a.get("to")}); cmpList=null; cmpQ.baseline=j.id||""; }
     catch(e){ alert("couldn't record the baseline: "+(e.message||e)); }
     cmpLoad(); }
+  // ---- the performance and latency tabs of the stats (board/perfstats.py: GET /api/stats/performance; the tokens and
+  // spend come from GET /api/stats/tokens). Inline SVG in the page's own colours (the theme's variables, so light and
+  // dark follow the page), a tooltip on hover and on keyboard focus, no library and nothing fetched from elsewhere.
+  let pfData=null, pfTok=null, pfErr="", pfSeq=0, pfTries=0;
+  const pfSecs=v=>v==null?"–":v<1?Math.round(v*1000)+" ms":v<90?String(+v.toFixed(v<10?1:0))+" s":Math.round(v/60)+" min";
+  const pfInt=n=>{ n=Number(n)||0; return n>=1e9?(n/1e9).toFixed(1)+"B":n>=1e6?(n/1e6).toFixed(1)+"M":n>=1e3?Math.round(n/1e3)+"K":String(Math.round(n)); };
+  function pfAxis(max){ const raw=(max||1)/4, mag=Math.pow(10,Math.floor(Math.log10(raw))), step=[1,2,5,10].map(m=>m*mag).find(s=>s>=raw);
+    return {step,top:Math.max(step,Math.ceil(max/step)*step)}; }
+  function pfGrid(W,H,L,R,T,B,top,step,fmt,bs,xs){ let o="";
+    for(let v=0;v<=top+step/1e6;v+=step){ const y=T+(H-T-B)*(1-v/top); o+=`<line class="dash-grid" x1="${L}" x2="${W-R}" y1="${y.toFixed(1)}" y2="${y.toFixed(1)}"/><text class="dash-ax" x="${L-6}" y="${(y+3).toFixed(1)}" text-anchor="end">${esc(fmt(v))}</text>`; }
+    const every=bs.length>12?3:1;
+    bs.forEach((b,i)=>{ if(i%every===0) o+=`<text class="dash-ax" x="${xs(i).toFixed(1)}" y="${H-B+14}" text-anchor="middle">${esc(b.label)}</text>`; });
+    return o; }
+  const pfW=()=>{ const w=($("pf-"+dashTab)||{}).clientWidth||720; return Math.max(300,Math.min(720,Math.round(w))); };
+  function pfThroughput(bs){ const W=pfW(),H=W<500?200:230,L=34,R=8,T=10,B=34, n=bs.length||1, max=Math.max(1,...bs.map(b=>Math.max(b.started,b.finished)));
+    const {top,step}=pfAxis(max), y=v=>T+(H-T-B)*(1-v/top), bw=(W-L-R)/n, cx=i=>L+i*bw+bw/2, pad=Math.min(6,bw*0.18);
+    let o=`<svg class="dash-svg pf-svg" viewBox="0 0 ${W} ${H}" role="img" aria-label="runs started and finished per ${bs.length>12?"hour":"day"}">`+pfGrid(W,H,L,R,T,B,top,step,String,bs,cx);
+    bs.forEach((b,i)=>{ const ok=Math.max(0,b.finished-b.failed), x=L+i*bw+pad, w=Math.max(1,bw-2*pad);
+      if(ok) o+=`<rect class="pf-ok" x="${x.toFixed(1)}" y="${y(ok).toFixed(1)}" width="${w.toFixed(1)}" height="${Math.max(.5,y(0)-y(ok)).toFixed(1)}"/>`;
+      if(b.failed) o+=`<rect class="pf-bad" x="${x.toFixed(1)}" y="${y(ok+b.failed).toFixed(1)}" width="${w.toFixed(1)}" height="${Math.max(.5,y(ok)-y(ok+b.failed)).toFixed(1)}"/>`; });
+    o+=`<polyline class="dash-thr" points="${bs.map((b,i)=>`${cx(i).toFixed(1)},${y(b.started).toFixed(1)}`).join(" ")}"/>`;
+    bs.forEach((b,i)=>{ o+=`<rect class="pf-hit" tabindex="0" x="${(L+i*bw).toFixed(1)}" y="${T}" width="${bw.toFixed(1)}" height="${H-T-B}" data-pf-tip="${esc(`${b.label}: ${b.started} started, ${b.finished} finished, ${b.failed} failed`)}" aria-label="${esc(`${b.label}: ${b.started} started, ${b.finished} finished, ${b.failed} failed`)}"/>`; });
+    return o+"</svg>"; }
+  function pfLatency(bs){ const W=pfW(),H=W<500?200:230,L=W<500?44:46,R=8,T=10,B=34, n=bs.length||1, vals=bs.flatMap(b=>[b.p50,b.p95]).filter(v=>v!=null), max=Math.max(1,...vals);
+    const {top,step}=pfAxis(max), y=v=>T+(H-T-B)*(1-v/top), bw=(W-L-R)/n, cx=i=>L+i*bw+bw/2;
+    let o=`<svg class="dash-svg pf-svg" viewBox="0 0 ${W} ${H}" role="img" aria-label="decision latency, median and 95th percentile, per ${bs.length>12?"hour":"day"}">`+pfGrid(W,H,L,R,T,B,top,step,pfSecs,bs,cx);
+    const line=(k,cls)=>{ let seg=[], o2=""; const flush=()=>{ if(seg.length>1) o2+=`<polyline class="${cls}" points="${seg.join(" ")}"/>`; seg=[]; };
+      bs.forEach((b,i)=>{ if(b[k]==null){ flush(); return; } seg.push(`${cx(i).toFixed(1)},${y(b[k]).toFixed(1)}`); }); flush();
+      return o2+bs.map((b,i)=>b[k]==null?"":`<circle class="${cls}-dot" cx="${cx(i).toFixed(1)}" cy="${y(b[k]).toFixed(1)}" r="3"/>`).join(""); };
+    o+=line("p95","pf-p95")+line("p50","pf-p50");
+    bs.forEach((b,i)=>{ const t=b.decisions?`${b.label}: p50 ${pfSecs(b.p50)}, p95 ${pfSecs(b.p95)}, ${b.decisions} decision${b.decisions===1?"":"s"}`:`${b.label}: no decisions`;
+      o+=`<rect class="pf-hit" tabindex="0" x="${(L+i*bw).toFixed(1)}" y="${T}" width="${bw.toFixed(1)}" height="${H-T-B}" data-pf-tip="${esc(t)}" aria-label="${esc(t)}"/>`; });
+    return o+"</svg>"; }
+  // rows of bars: each { label, parts:[[value,colour index,name]], note, tip }
+  function pfRows(rows,aria){ const W=pfW(), wide=W>=560, L=wide?190:4, R=wide?230:4, RH=wide?28:46, H=Math.max(RH,rows.length*RH)+4, max=Math.max(1,...rows.map(r=>r.parts.reduce((a,p)=>a+p[0],0)));
+    let o=`<svg class="dash-svg pf-svg pf-rows" viewBox="0 0 ${W} ${H}" role="img" aria-label="${esc(aria)}">`;
+    rows.forEach((r,i)=>{ const y=2+i*RH, by=wide?y+5:y+20, bh=wide?RH-12:RH-26; let x=L;
+      const lab=r.label.length>(wide?30:42)?r.label.slice(0,wide?29:41)+"…":r.label;
+      o+=wide?`<text class="dash-ax pf-lab" x="${L-8}" y="${y+RH/2+3}" text-anchor="end">${esc(lab)}</text>`:`<text class="dash-ax pf-lab" x="${L}" y="${y+13}">${esc(lab)}</text><text class="dash-ax" x="${W-R}" y="${y+13}" text-anchor="end">${esc(r.note)}</text>`;
+      r.parts.forEach(([v,k])=>{ const w=(W-L-R)*v/max; if(w<=0) return; o+=`<rect x="${x.toFixed(1)}" y="${by}" width="${Math.max(1,w).toFixed(1)}" height="${bh}" fill="${DASH_COLORS[k%DASH_COLORS.length]}"/>`; x+=w; });
+      if(wide) o+=`<text class="dash-ax" x="${(W-R+8).toFixed(1)}" y="${y+RH/2+3}">${esc(r.note)}</text>`;
+      o+=`<rect class="pf-hit" tabindex="0" x="0" y="${y}" width="${W}" height="${RH}" data-pf-tip="${esc(r.tip)}" aria-label="${esc(r.tip)}"/>`; });
+    return o+"</svg>"; }
+  function pfTokenRows(tok,period){ const w=(tok&&tok.windows||[]).find(x=>x.key===(period==="day"?"1d":"7d"))||null; if(!w) return "";
+    const rows=(w.rows||[]).map(r=>{ const t=(r.new||0)+(r.cacheWrite||0)+(r.output||0), sp=r.spend==null?"spend unknown":"$"+Number(r.spend).toFixed(2);
+      return {label:`${r.engine} · ${r.model||"?"}`, parts:[[r.new||0,0,"new input"],[r.cacheWrite||0,2,"cache writes"],[r.output||0,1,"output"]], note:`${pfInt(t)} tokens · ${sp}`,
+        tip:`${r.engine} ${r.model||""}: ${pfInt(r.new)} new input, ${pfInt(r.cacheWrite)} cache writes, ${pfInt(r.output)} output, ${pfInt(r.cacheRead)} cache reads (left out of the bar); ${sp}`}; });
+    if(!rows.length) return `<p class="dash-note">no measured tokens in this period.</p>`;
+    return pfRows(rows,"tokens and estimated spend per engine and model")+`<div class="dash-legend"><span class="dash-key"><i style="background:${DASH_COLORS[0]}"></i>new input</span><span class="dash-key"><i style="background:${DASH_COLORS[2]}"></i>cache writes</span><span class="dash-key"><i style="background:${DASH_COLORS[1]}"></i>output</span></div>`; }
+  function pfHealthRows(engines){ const rows=(engines||[]).map(e=>{ const rate=e.failRate==null?"no finished runs":Math.round(100*e.failRate)+"% failed";
+      return {label:e.engine, parts:[[Math.max(0,e.finished-e.failed),0,"ok"],[e.failed,1,"failed"]], note:`${e.runs} runs · ${rate}`,
+        tip:`${e.engine}: ${e.runs} runs, ${e.finished} finished, ${e.failed} failed (${rate}); run time median ${pfSecs(e.medianSecs)}, p95 ${pfSecs(e.p95Secs)}`}; });
+    return rows.length?pfRows(rows,"runs and failures per engine")+`<div class="dash-legend"><span class="dash-key"><i style="background:${DASH_COLORS[0]}"></i>finished</span><span class="dash-key"><i style="background:${DASH_COLORS[1]}"></i>failed</span></div>`:`<p class="dash-note">no runs in this period.</p>`; }
+  function pfHtml(tab,d,tok,err,period){
+    const per=[["day","24 hours"],["week","7 days"]].map(([k,l])=>`<button class="dash-chip" data-pf-period="${k}" aria-pressed="${period===k}">${l}</button>`).join("");
+    const head=`<div class="dash-head"><strong class="dash-title">${esc(tab)}</strong><div class="dash-per">${per}</div></div>`;
+    if(err&&!d) return head+`<div class="empty"><strong>couldn't load the numbers</strong><p>${esc(err)}</p></div>`;
+    if(!d) return head+`<div class="empty"><strong>counting</strong><p>reading the runs and decisions.</p></div>`;
+    const bs=d.buckets||[], unit=period==="day"?"hour":"day";
+    if(tab==="latency"){ const l=d.latency||{};
+      return head+`<div class="pf-tiles"><div class="st-card"><div class="st-label">decision latency · p50</div><div class="st-val" data-pf-val="p50">${esc(pfSecs(l.p50))}</div></div><div class="st-card"><div class="st-label">decision latency · p95</div><div class="st-val" data-pf-val="p95">${esc(pfSecs(l.p95))}</div></div><div class="st-card"><div class="st-label">decisions measured</div><div class="st-val">${esc(l.n||0)}</div></div></div>`
+        +(l.n?pfLatency(bs)+`<div class="dash-legend"><span class="dash-key"><i style="background:var(--green)"></i>p50</span><span class="dash-key"><i style="background:var(--orange)"></i>p95</span></div>`:`<div class="empty"><strong>no decisions measured</strong><p>the decision engine has not answered in this period.</p></div>`)
+        +`<p class="dash-note">how long the decision engine took to answer, per ${unit}; a run's own time is under performance.</p>`; }
+    const tot=bs.reduce((a,b)=>({s:a.s+b.started,f:a.f+b.finished,x:a.x+b.failed}),{s:0,f:0,x:0});
+    return head+`<div class="st-label">runs per ${unit}: ${tot.s} started, ${tot.f} finished, ${tot.x} failed</div>`+pfThroughput(bs)
+      +`<div class="dash-legend"><span class="dash-key"><i class="pf-k-ok"></i>finished</span><span class="dash-key"><i class="pf-k-bad"></i>failed</span><span class="dash-key"><i class="dash-key-thr"></i>started</span></div>`
+      +`<div class="st-label">tokens and estimated spend</div>`+(pfTokenRows(tok,period)||`<p class="dash-note">${tok?"no figures for this period.":"token figures unavailable."}</p>`)
+      +`<div class="st-label">engine health</div>`+pfHealthRows(d.engines); }
+  function pfRender(){ for(const tab of ["performance","latency"]){ const box=$("pf-"+tab); if(!box) continue;
+      box.innerHTML=pfHtml(tab,pfData,pfTok,pfErr,dashQ.period)+`<div class="pf-tip" role="status" hidden></div>`; } pfLastW=pfW(); }
+  async function pfLoad(){ if(dashTab!=="performance"&&dashTab!=="latency") return; const seq=++pfSeq;
+    const get=async u=>{ const r=await fetch(u,{cache:"no-store"}); const j=await r.json().catch(()=>({})); if(!r.ok) throw new Error(j.error||("HTTP "+r.status)); return j; };
+    const [p,t]=await Promise.allSettled([get("/api/stats/performance?period="+encodeURIComponent(dashQ.period)),get("/api/stats/tokens")]);
+    if(seq!==pfSeq) return;
+    if(p.status==="fulfilled"){ if(p.value.building){ pfErr=""; if(pfTries++<20) setTimeout(()=>{ if(seq===pfSeq&&dashOn) pfLoad(); },700); } else { pfData=p.value; pfErr=""; pfTries=0; } }
+    else pfErr=p.reason?.message||String(p.reason);
+    pfTok=t.status==="fulfilled"?t.value:null; pfRender(); }
+  let pfRaf=0, pfLastW=0;
+  window.addEventListener("resize",()=>{ if(!dashOn||(dashTab!=="performance"&&dashTab!=="latency")) return; cancelAnimationFrame(pfRaf); pfRaf=requestAnimationFrame(()=>{ const w=pfW(); if(w!==pfLastW){ pfLastW=w; pfRender(); } }); });
+  function pfTip(e){ const box=e.currentTarget, tip=box.querySelector(".pf-tip"); if(!tip) return; const h=e.target.closest&&e.target.closest("[data-pf-tip]");
+    if(!h){ tip.hidden=true; return; }
+    tip.textContent=h.dataset.pfTip; tip.hidden=false;
+    const b=box.getBoundingClientRect(), r=h.getBoundingClientRect(), px=e.clientX||r.left+r.width/2, py=e.clientY||r.top;
+    tip.style.left=Math.max(4,Math.min(b.width-tip.offsetWidth-4,px-b.left-tip.offsetWidth/2))+"px"; tip.style.top=Math.max(4,py-b.top-tip.offsetHeight-12)+"px"; }
+  // the tabs themselves are the stats' own (dashTabSet): its "dash-tab" event loads the numbers of these two
+  { const s=$("dash"); if(s){ s.addEventListener("dash-tab",e=>{ if(e.detail==="performance"||e.detail==="latency"){ pfRender(); pfLoad(); } });
+      s.addEventListener("click",e=>{ const p=e.target.closest("[data-pf-period]"); if(p){ dashQ.period=p.dataset.pfPeriod; pfData=null; dashKeep(); pfRender(); pfLoad(); dashLoad(); } });
+      for(const tab of ["performance","latency"]){ const box=$("pf-"+tab); if(!box) continue;
+        for(const ev of ["pointermove","pointerover","focusin"]) box.addEventListener(ev,pfTip);
+        for(const ev of ["pointerleave","focusout"]) box.addEventListener(ev,()=>{ const t=box.querySelector(".pf-tip"); if(t) t.hidden=true; }); } } }
   let dashOn=false, dashSeq=0;
   const dashQ={period:"week",by:"engine",f:{},open:{},baseline:"",sort:null};
   // the page reloads itself when the board's files change (checkPage below): the stats stay open across it, with their
