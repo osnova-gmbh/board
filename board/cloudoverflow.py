@@ -91,7 +91,7 @@ def local_ready(but: str = "") -> bool:
 
 
 def next_step(t: dict[str, Any], codex_ready: bool, local_ok: bool, repo: str = "", blocked: bool = False) -> str:
-    """Where a Claude cloud thread goes when its cloud is full: "claude:local", "codex" or "" (nowhere: it waits).
+    """Where a Claude cloud thread goes when its cloud is full: LOCAL, CODEX or "" (nowhere: it waits).
     Follows `order`; a step that is not ready is skipped, so Codex is taken only when local Claude is not."""
     for step in order()[1:]:
         if step == LOCAL and local_ok:
