@@ -410,6 +410,21 @@ class DecisionsReachingTheOwner(unittest.TestCase):
         n = self.n(perms=perms)
         self.assertEqual((n["ownerActions"], n["openEscalations"], n["escalationsToOwner"], n["decisions"]), (1, 1, 2, 2))
 
+    def test_every_item_super_puts_in_front_of_the_owner_counts(self):
+        """A question the supervisor raised is a decision that reached the owner, even one they should never have
+        seen: board-level escalations count, a routine orchestrator report Super only counted does not."""
+        at = NOW - DAY
+        decisions = [{"thread": "T1", "decision": "super-escalation", "source": "super", "at": stamp(at)},
+                     {"thread": "BOARD", "decision": "super-inbox", "source": "O1", "escalated": True, "at": stamp(at + 60)},
+                     {"thread": "BOARD", "decision": "super-inbox", "source": "O1", "escalated": False, "at": stamp(at + 90)},
+                     {"thread": "BOARD", "decision": "super-chat", "source": "user", "at": stamp(at + 120)}]
+        n = self.n(decisions=decisions)
+        self.assertEqual((n["escalationsToOwner"], n["openEscalations"], n["decisions"]), (2, 2, 2))
+        self.assertGreater(n["decisionsPerHour"], 0)
+        msgs = [{"id": "1", "thread": "T1", "text": "allow", "principal": "user", "via": "button", "at": stamp(at + 600)}]
+        n = self.n(msgs, decisions)
+        self.assertEqual((n["ownerActions"], n["openEscalations"], n["decisions"]), (1, 1, 2))    # answered once, not twice
+
 
 class FormulaAudit(unittest.TestCase):
     """Regressions found by the formula audit (docs/stats-formula-audit.md)."""

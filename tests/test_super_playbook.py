@@ -14,7 +14,8 @@ class TestSuperPlaybook(unittest.TestCase):
     def test_prompt_ships_every_core_rule(self):
         names = sp.rule_names()
         for want in ("crisp", "delegate", "control-rounds", "waves", "receipts", "sketch-first", "cleanup",
-                     "queue-order", "forks"):
+                     "queue-order", "forks", "identity", "proof", "recover", "heartbeat", "delta", "delegated-memory",
+                     "count-every-ask", "use-capacity", "small-tasks", "no-invented-names"):
             self.assertIn(want, names)
         self.assertEqual(len(names), len(set(names)))
         self.assertTrue(all(r["text"] for r in sp.rules()))
