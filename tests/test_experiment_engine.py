@@ -833,8 +833,8 @@ class ExperimentEngineTests(unittest.TestCase):
             "import board.adopt as adopt, board.peers as peers; "
             "peers.started = lambda pid: 1.0; "
             "adopt.run_roots = lambda skip=(): [('T06', os.getpid(), sys.argv[2], 'a1b2c3d4', 1.0)]; "
-            "import board.app, board.runs, board.reviews; "
-            "assert board.runs.reviews is board.reviews; "
+            "import board.app, board.runs, board.plugins.core.orchestration.reviews; "
+            "assert board.runs.reviews is board.plugins.core.orchestration.reviews; "
             "assert hasattr(board.runs.reviews, 'verdict_before_stop'); "
             "print('OK')"
         )

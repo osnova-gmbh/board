@@ -74,7 +74,13 @@ class Route(unittest.TestCase):
 class Start(unittest.TestCase):
     def setUp(self):
         usage.LEDGER = TMP / f"usage-{self._testMethodName}.jsonl"
+        # The stand-in has no reader thread to release its local slot when the test ends.
+        self.addCleanup(store.procs.clear)
         store.state["threads"], store.state["messages"] = {}, []
+        # runs another test file left in this process would fill the local slots and make the start wait
+        store.procs.clear()
+        runs._reserved.clear()
+        runs._starting.clear()
 
     def start(self, t):
         store.state["threads"][t["id"]] = t

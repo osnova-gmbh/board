@@ -13,8 +13,8 @@ import tempfile
 import threading
 from typing import Any
 
-from .plugins.builtin import fleet_plugin   # light: loads no federation or fleet code until used
-from . import agents, agy_vm_limit, compaction, config, diskjobs, engines, policy, pr_sweep, reset_schedule, rounds, runs, selfupdate, store, trunk_webhooks
+from .plugins.builtin import fleet_plugin
+from . import agents, agy_vm_limit, compaction, config, diskjobs, engines, policy, pr_sweep, reset_schedule, runs, selfupdate, store, trunk_webhooks
 
 def _choices() -> list[str]:
     return list(engines.names(work=True, ordered=True))
@@ -250,6 +250,7 @@ def _get(d: Any, path: list[str]) -> Any:
 
 
 def _state_value(key: str) -> Any:
+    from .plugins.core.orchestration import rounds
     v = rounds.fast_view()
     return v["on"] if key == "state:rounds.on" else v["every_min"]
 
@@ -491,6 +492,7 @@ def _sync_continuity_order(raw: dict[str, Any], primary: str) -> None:
 
 def save(key: Any, value: Any = None, reset: bool = False) -> str:
     """Change one setting (reset: back to its default). '' or why not."""
+    from .plugins.core.orchestration import rounds
     s = by_key(str(key or ""))
     if not s:
         return "no such setting"

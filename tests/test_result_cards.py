@@ -237,7 +237,8 @@ class TestResultCards(unittest.TestCase):
         self.assertEqual(code_missing, 404)
 
     def test_deciding_placeholder_records_turn_result_and_supersedes_without_false_escalations(self):
-        from board import status, super_agent
+        from board import status
+        from board.plugins.core.orchestration import supervisor
 
         with store.lock:
             store.state["threads"]["T03"] = {
@@ -273,7 +274,7 @@ class TestResultCards(unittest.TestCase):
         self.assertEqual(result_cards.get_card(cards[0]["card_id"])["status"], "superseded")
         self.assertEqual(result_cards.get_card(cards[1]["card_id"])["status"], "superseded")
         self.assertEqual(result_cards.get_card(cards[2]["card_id"])["status"], "open")
-        snap = super_agent.aggregate_state()
+        snap = supervisor.aggregate_state()
         self.assertEqual(snap["cards"]["escalations"], 0)
         self.assertEqual(snap["cards"]["open_total"], 1)
 
@@ -288,7 +289,8 @@ class TestResultCards(unittest.TestCase):
             self.assertNotIn(placeholder, c_tr.summary)
 
     def test_decision_refresh_upgrades_ask_user_and_keeps_complete_with_accept(self):
-        from board import decisions, status, super_agent, textrules
+        from board import status, textrules
+        from board.plugins.core.orchestration import decisions, supervisor
 
         # 1. Complete decision: initial deciding card is turn_result; after apply_decision("complete"),
         #    it remains turn_result and gains the "accept" action (and Super Tier 0 auto-closes once done).
@@ -345,8 +347,8 @@ class TestResultCards(unittest.TestCase):
             t10["status"] = "done"
             t10["complete"] = False
             t10["needs"] = ""
-        super_agent.set_mode("active")
-        tick_out = super_agent.tick()
+        supervisor.set_mode("active")
+        tick_out = supervisor.tick()
         self.assertTrue(any(e["action"] == "settle_closed_thread_card" for e in tick_out["executed"]))
         self.assertEqual(result_cards.get_card(initial_done["card_id"])["status"], "settled")
 
@@ -409,7 +411,7 @@ class TestResultCards(unittest.TestCase):
         self.assertEqual(refreshed_ask["card_id"], initial_ask["card_id"])
         self.assertEqual(refreshed_ask["kind"], "escalation")
         self.assertEqual(refreshed_ask["actions"][0]["label"], "Approve migration")
-        self.assertEqual(super_agent.aggregate_state()["cards"]["escalations"], 1)
+        self.assertEqual(supervisor.aggregate_state()["cards"]["escalations"], 1)
 
     def test_async_summary_race_preserves_enriched_title_and_summary(self):
         from board import status

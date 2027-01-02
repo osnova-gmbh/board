@@ -44,7 +44,7 @@ import uuid
 from collections.abc import Callable
 from typing import Any, Protocol
 
-from . import batches, fence, multi_orch, startwhen, store, textrules
+from . import batches, fence, startwhen, store, textrules
 from .engines.caps import ANTIGRAVITY, CLAUDE, CODEX
 
 MAX_DAG_NODES = 50
@@ -589,6 +589,7 @@ class BoardDispatchBackend:
         return gone
 
     def spawn_orchestrator(self, tids: list[str], *, summary: str, batch_id: str, actor: str) -> dict[str, Any]:
+        from .plugins.core.orchestration import multi_orch
         return multi_orch.spawn_scoped(tids, summary=summary, batch_id=batch_id, actor=actor)
 
     def retire_remote(self, entry: dict[str, Any], *, why: str, attempt: int) -> bool:
@@ -743,6 +744,7 @@ def dispatch_dag(raw_spec: Any, *, backend: DispatchBackend | None = None, actor
     """Plan and make a DAG: every node a thread (or a remote placement), later waves waiting on their dependencies
     through start_when, one batch, the strategy's scoped orchestrators. All or nothing: a failure before the commit
     discards every node made (rolled back). Raises DagError for a refused spec."""
+    from .plugins.core.orchestration import multi_orch
     be: Any = backend if backend is not None else BoardDispatchBackend()
     plan = validate_and_plan(raw_spec, supports_cross_board_waits=bool(getattr(be, "supports_cross_board_waits", False)),
                              auto_peer=getattr(be, "pick_peer", None))

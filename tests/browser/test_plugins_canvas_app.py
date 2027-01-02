@@ -1,0 +1,121 @@
+"""Real-server Playwright checks of the plugins Canvas App: a bridge button opens the app, built on the shared canvas skeleton.
+
+- the bridge gains a fifth item, plugins, with the same size and vanish-on-hover dot as its siblings and no line of its own
+- tabs installed / available / health: an installed drop-in plugin lists with its descriptor and status, can be disabled,
+  configured and uninstalled (after a confirm); a built-in plugin lists as available and can be enabled; a plugin is
+  installed from a path; health shows the counts
+- 1440x900 and 390x844: 0 console or page errors, 0px horizontal overflow
+"""
+from __future__ import annotations
+
+import json
+import os
+import shutil
+import sys
+from pathlib import Path
+
+from playwright.sync_api import expect, sync_playwright
+
+HERE = Path(__file__).resolve().parent
+ROOT = HERE.parents[1]
+sys.path.insert(0, str(ROOT))
+sys.path.insert(0, str(HERE))
+sys.path.insert(0, str(ROOT / "tests" / "fixtures"))
+
+from test_ui_e2e import OUT, capture, server
+
+
+def _watch(page, errors, tag):
+    page.on("pageerror", lambda exc: errors.append(f"{tag} pageerror: {exc}"))
+    page.on("console", lambda msg: errors.append(f"{tag} console: {msg.text}") if msg.type == "error" else None)
+
+
+def _overflow(page):
+    return page.evaluate("document.documentElement.scrollWidth - document.documentElement.clientWidth")
+
+
+def test_plugins_canvas_app_desktop_and_mobile(tmp_path):
+    OUT.mkdir(parents=True, exist_ok=True)
+    shutil.copytree(ROOT / "plugins" / "template", tmp_path / "plugins" / "my-plugin")   # a drop-in, found at start
+    shots: list[dict] = []
+    with server(tmp_path, claude=tmp_path / "absent-claude") as (url, _), sync_playwright() as pw:
+        browser = pw.chromium.launch(executable_path=os.getenv("BOARD_CHROMIUM"))
+        errors: list[str] = []
+        try:
+            page = browser.new_page(base_url=url, viewport={"width": 1440, "height": 900})
+            _watch(page, errors, "desktop")
+            page.goto("/#ORCH")
+            btn = page.locator("#view-plugins")
+            expect(btn).to_have_attribute("aria-label", "plugins")
+            sib = page.locator("#view-boards").bounding_box()
+            me = btn.bounding_box()
+            assert abs(me["width"] - sib["width"]) < 0.5 and abs(me["height"] - sib["height"]) < 0.5, (me, sib)
+            assert page.locator("#view-plugins .bridge-dot").count() == 1
+            btn.click()
+            app = page.locator("#plugins-view")
+            expect(app).to_be_visible()
+            expect(btn).to_have_attribute("aria-pressed", "true")
+            assert page.evaluate("document.body.dataset.mainView") == "plugins"
+            expect(page.locator(".table-container")).to_be_hidden()
+            assert app.locator('[role="tab"]').evaluate_all("els=>els.map(e=>e.dataset.cvTab)") == ["installed", "available", "health"]
+
+            # installed: the drop-in, with its descriptor, configure form, disable and uninstall
+            row = app.locator('.cv-row[data-plugin-id="my-plugin"]')
+            expect(row).to_be_visible(timeout=15000)
+            row.locator("[data-cvp-details]").click()
+            expect(row.locator(".cv-dl")).to_contain_text("0.1.0")
+            cfg = row.locator("[data-cvp-config]")
+            cfg.locator('input[name="label"]').fill("hello")
+            with page.expect_response(lambda r: r.url.endswith("/api/plugins/config") and r.ok):
+                cfg.locator('button[type="submit"]').click()
+            expect(page.locator("#cvp-status")).to_contain_text("Saved settings")
+            saved = json.loads(page.evaluate("fetch('/api/plugins?id=my-plugin').then(r=>r.text())"))
+            assert saved["plugin"]["settings"]["label"] == "hello", saved
+            capture(page, shots, "plugins-app-installed.png", "plugins installed")
+            assert _overflow(page) == 0
+            row.locator("[data-cvp-toggle]").click()
+            expect(page.locator("#cvp-status")).to_contain_text("my-plugin enabled")
+            expect(app.locator('.cv-row[data-plugin-id="my-plugin"] [data-cvp-toggle]')).to_have_text("disable")
+
+            # health
+            app.locator('[data-cv-tab="health"]').click()
+            expect(app.locator(".cv-nums")).to_be_visible()
+            capture(page, shots, "plugins-app-health.png", "plugins health")
+
+            # available: a built-in that is off; then uninstall the drop-in and install it back from its path
+            app.locator('[data-cv-tab="available"]').click()
+            expect(app.locator("#cvp-install-form")).to_be_visible()
+            app.locator('[data-cv-tab="installed"]').click()
+            app.locator('.cv-row[data-plugin-id="my-plugin"] [data-cvp-uninstall]').click()
+            with page.expect_response(lambda r: r.url.endswith("/api/plugins/uninstall") and r.ok):
+                app.locator('[data-cvp-uninstall][data-sure]').click()
+            expect(app.locator('.cv-row[data-plugin-id="my-plugin"]')).to_have_count(0)
+            assert not (tmp_path / "plugins" / "my-plugin").exists()
+            app.locator('[data-cv-tab="available"]').click()
+            app.locator("#cvp-install-spec").fill(str(ROOT / "plugins" / "template"))
+            with page.expect_response(lambda r: r.url.endswith("/api/plugins/install") and r.ok):
+                app.locator("#cvp-install-btn").click()
+            app.locator('[data-cv-tab="installed"]').click()
+            expect(app.locator('.cv-row[data-plugin-id="my-plugin"]')).to_be_visible()
+            capture(page, shots, "plugins-app-available.png", "plugins available")
+            assert _overflow(page) == 0
+
+            # leaving and the shortcut
+            btn.click()
+            expect(app).to_be_hidden()
+            page.keyboard.press("4")
+            expect(app).to_be_visible()
+
+            mob = browser.new_page(base_url=url, viewport={"width": 390, "height": 844}, has_touch=True, is_mobile=True)
+            _watch(mob, errors, "mobile")
+            mob.goto("/#ORCH")
+            mob.locator("#view-plugins").tap()
+            expect(mob.locator("#plugins-view")).to_be_visible()
+            expect(mob.locator('#plugins-view .cv-row[data-plugin-id="my-plugin"]')).to_be_visible(timeout=15000)
+            capture(mob, shots, "plugins-app-mobile.png", "plugins mobile")
+            assert _overflow(mob) == 0
+            size = mob.locator("#view-plugins").bounding_box()
+            assert abs(size["width"] - 36) < 0.5 and abs(size["height"] - 36) < 0.5, size
+        finally:
+            browser.close()
+        assert errors == [], errors

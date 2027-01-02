@@ -58,7 +58,7 @@ def excluded_assignment(tid: str) -> tuple[set[str], set[str]]:
     Other mentions in trusted instructions veto an exclusion: contradictory or
     ambiguous scope must retain the ordinary completion checks.
     """
-    from . import reviewgate
+    from .plugins.core.orchestration import reviewgate
     messages = assessments._assignment_messages(tid)
     if not messages or not assessments._assignment_author(messages[0]):
         return set(), set()
@@ -152,7 +152,7 @@ class Scope:
         The stored answer stays intact. Closing fields, execution admissions and
         change claims stay visible even when they share a clause with a subject.
         """
-        from . import reviewgate
+        from .plugins.core.orchestration import reviewgate
         if not self.references:
             return text
         kept = []
@@ -176,7 +176,7 @@ def of(tid: str, thread: dict, extra: str = "", *, cached: bool = False) -> Scop
     saved without verification is not ownership evidence. Repository-qualified
     identities remain distinct, including equal PR numbers in different repos.
     """
-    from . import reviewgate
+    from .plugins.core.orchestration import reviewgate
     scope = Scope()
     tasks = report_assignment(tid)
     excluded, scope.required = excluded_assignment(tid) if not tasks else (set(), set())
@@ -299,7 +299,7 @@ def reconcile_binding(tid: str, thread: dict, scope: Scope) -> None:
     Uses only cached provenance under store.lock. Ordinary PR, proof, review,
     pending-message and acceptance checks still decide whether the work is done.
     """
-    from . import reviewgate
+    from .plugins.core.orchestration import reviewgate
     bound = thread.get("pr")
     if not isinstance(bound, dict):
         return

@@ -441,17 +441,17 @@ def test_recursion_guard_requires_live_authenticated_parent_marker(tmp_path: pat
 
 
 def test_discovery_propagates_short_symbol_and_reverse_importers_for_leaf_modules() -> None:
-    actor_lines = (ROOT / "board" / "actor.py").read_text(encoding="utf-8").splitlines()
+    actor_lines = (ROOT / "board" / "security" / "actor.py").read_text(encoding="utf-8").splitlines()
     resolve_line = next(i for i, line in enumerate(actor_lines, 1) if 'Principal("driver", driver.driver)' in line)
     diff = (
-        "diff --git a/board/actor.py b/board/actor.py\n"
-        "--- a/board/actor.py\n"
-        "+++ b/board/actor.py\n"
+        "diff --git a/board/security/actor.py b/board/security/actor.py\n"
+        "--- a/board/security/actor.py\n"
+        "+++ b/board/security/actor.py\n"
         f"@@ -{resolve_line},1 +{resolve_line},1 @@ def resolve(*, browser: bool = False):\n"
         '-        return Principal("driver", driver.driver)\n'
         '+        return Principal("driver", "forged")\n'
     )
-    res = pre_pr_check.discover_affected_tests(ROOT, "HEAD", changed=["board/actor.py"], diff=diff)
+    res = pre_pr_check.discover_affected_tests(ROOT, "HEAD", changed=["board/security/actor.py"], diff=diff)
     assert "resolve" in res.symbols
     assert "tests/test_drivers.py" in res.test_files
     assert res.ui_changed is True

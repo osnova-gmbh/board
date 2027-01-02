@@ -19,8 +19,8 @@ sys.path.insert(0, str(HERE))
 for _name in [n for n in sys.modules if n == "board" or n.startswith("board.")]:
     del sys.modules[_name]
 
-from board import (config, db, decisions, ghcalls, multi_orch, result_cards, rounds, runs, store, super_agent,
-                   threads, watchdog, web)
+from board import config, db, ghcalls, result_cards, runs, store, threads, watchdog, web
+from board.plugins.core.orchestration import decisions, multi_orch, rounds, supervisor
 
 assert config.DATA == TMP, "tests must never touch the real data folder"
 
@@ -52,7 +52,7 @@ def closed_pr(num: int) -> dict:
 
 
 def super_escalations(tid: str) -> list[dict]:
-    return [i for i in super_agent.get_feed(limit=100)["feed"]
+    return [i for i in supervisor.get_feed(limit=100)["feed"]
             if i.get("kind") == "escalation" and i["refs"].get("thread_id") == tid]
 
 
@@ -66,7 +66,7 @@ class Base(unittest.TestCase):
             store.state["messages"], store.state["threads"], store.state["permissions"] = [], {}, []
             store.state["orchestrators"] = {}
             store.state["orchEvents"] = {"pending": [], "sent": []}
-            store.state["superAgent"] = {}
+            store.state["supervisor"] = {}
             store.state["orchRounds"] = {}
             store.procs.clear()
         threads.ensure_orch()
