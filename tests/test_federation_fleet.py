@@ -448,7 +448,12 @@ def test_failed_cloud_probe_is_visible_and_blocks_placement(fleet):
     assert runtime is not None
     probe = {"healthy": False, "diagnostic": "Refresh OAuth"}
     runtime.quota.ingest_peer_digest(NODE, {"cloud_claude": probe})
-    node = next(n for n in federation.fleet_view()["nodes"] if n["board"] == NODE)
+    code, body, _ = post.request("/api/federation/health")
+    assert code == 200
+    local = body["cloud_claude"]
+    assert local["healthy"] is None or isinstance(local["healthy"], bool)
+    assert isinstance(local["diagnostic"], str)
+    node = next(n for n in body["fleet"]["nodes"] if n["board"] == NODE)
     assert node["quota"]["cloud_claude"] == probe
     with pytest.raises(federation.PlacementError, match="Cloud Claude"):
         federation.place_on_node(NODE, "report", "write a report")
