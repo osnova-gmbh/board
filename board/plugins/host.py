@@ -427,6 +427,7 @@ class _PluginRecord:
     last_tick_result: dict[str, Any] | None = None
     last_error: str = ""
     tick_count: int = 0
+    ticking: bool = False                                   # a tick is in flight; a second caller skips instead of overlapping
     extra: dict[str, Any] = field(default_factory=dict)
     # Serializes this plugin's start/stop (and a toggle's save with it). The registry lock is never held while plugin
     # code runs, so a slow start() or stop() blocks only its own plugin, not reads, webhooks or the other plugins.
@@ -742,8 +743,10 @@ class PluginRegistry:
                         errors[pid] = rec.last_error
                 continue
             with self._lock:
-                if not force and rec.last_tick_at is not None and ts - rec.last_tick_at < interval:
-                    continue
+                if rec.ticking or (not force and rec.last_tick_at is not None and ts - rec.last_tick_at < interval):
+                    continue                      # not due, or another thread is already ticking this plugin
+                rec.ticking = True
+                claimed = rec
 
             ctx = self._ctx(pid)
             try:
@@ -768,6 +771,9 @@ class PluginRegistry:
                         rec.last_error = err
                 errors[pid] = err
                 event_bus.emit(event_bus.PLUGIN_TICKED, {"id": pid, "ok": False, "error": err, "at": ts})
+            finally:
+                with self._lock:
+                    claimed.ticking = False
 
         return {"ticked": ticked, "errors": errors, "checkedAt": ts}
 

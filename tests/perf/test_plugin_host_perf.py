@@ -243,7 +243,7 @@ class LifecycleRaceTests(HostFixture):
         self._enable_in_settings("orphan-check")
         rec = plugins.REGISTRY._records["orphan-check"]
         started: list[list[str]] = []
-        with rec.transition:                      # a transition of this plugin is in flight: the selected start must wait
+        with rec.lifecycle:                      # a transition of this plugin is in flight: the selected start must wait
             starter = threading.Thread(target=lambda: started.append(plugins.REGISTRY.start_enabled()))
             starter.start()
             time.sleep(0.3)                        # start_enabled has selected the record and is blocked on the lock
@@ -263,7 +263,7 @@ class LifecycleRaceTests(HostFixture):
         self._enable_in_settings("disabled-check")
         rec = plugins.REGISTRY._records["disabled-check"]
         result: list[dict[str, Any]] = []
-        with rec.transition:
+        with rec.lifecycle:
             ticker = threading.Thread(target=lambda: result.append(plugins.REGISTRY.tick_due(force=True)))
             ticker.start()
             time.sleep(0.3)
