@@ -2,8 +2,10 @@
 data folder, settings and authority inside the volume), its /healthz probe, and SIGTERM. The Dockerfile and compose file
 are checked for the same settings, so the two cannot drift."""
 import os
+from contextlib import closing
 import re
 import socket
+import sqlite3
 import subprocess
 import sys
 import tempfile
@@ -43,10 +45,11 @@ class ContainerFiles(unittest.TestCase):
 
     def test_image_environment_points_every_writable_path_into_the_volume(self):
         env = dockerfile_env()
-        self.assertEqual(env["BOARD_DATA"], "/data")
+        self.assertEqual(env["BOARD_DATA_DIR"], "/data")
+        self.assertNotIn("BOARD_DATA", env)            # one variable: settings and authority follow it, whatever the mount
         self.assertEqual(env["BOARD_BIND_HOST"], "0.0.0.0")  # noqa: S104
-        self.assertTrue(env["BOARD_SETTINGS"].startswith("/data/"))
-        self.assertTrue(env["BOARD_AUTHORITY"].startswith("/data/"))
+        self.assertNotIn("BOARD_SETTINGS", env)
+        self.assertNotIn("BOARD_AUTHORITY", env)
         self.assertEqual(env["BOARD_NO_BROWSER"], "1")
         self.assertEqual(env["BOARD_SELF_UPDATE"], "0")
 
@@ -65,15 +68,16 @@ class ContainerFiles(unittest.TestCase):
 
 @unittest.skipUnless(POSIX, "the container is linux; SIGTERM has no Windows equivalent")
 class ContainerStartup(unittest.TestCase):
-    def start(self, **extra):
-        data = Path(tempfile.mkdtemp(prefix="board-container-"))
-        self.addCleanup(lambda: __import__("shutil").rmtree(data, ignore_errors=True))
+    def start(self, data=None, **extra):
+        if data is None:
+            data = Path(tempfile.mkdtemp(prefix="board-container-"))
+            self.addCleanup(lambda: __import__("shutil").rmtree(data, ignore_errors=True))
         port = free_port()
         env = {k: v for k, v in os.environ.items() if not k.startswith("BOARD_")}
-        env.update(BOARD_DATA=str(data), BOARD_SETTINGS=str(data / "board-settings.json"),
-                   BOARD_AUTHORITY=str(data / "authority.md"), BOARD_PORT=str(port), BOARD_NO_BROWSER="1",
+        env.update(BOARD_PORT=str(port), BOARD_NO_BROWSER="1",
                    BOARD_SELF_UPDATE="0", BOARD_DOTENV="0", BOARD_CLEANUP="0", BOARD_BIND_HOST="0.0.0.0",  # noqa: S104
-                   BOARD_MOBILE_BEARER_TOKEN="t" * 32, **extra)
+                   BOARD_MOBILE_BEARER_TOKEN="t" * 32)
+        env.update(extra or {"BOARD_DATA_DIR": str(data)})
         proc = subprocess.Popen([sys.executable, "-I", "server.py"], cwd=ROOT, env=env, stdin=subprocess.DEVNULL,
                                 stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
         self.addCleanup(lambda: proc.poll() is None and proc.kill())
@@ -97,9 +101,31 @@ class ContainerStartup(unittest.TestCase):
             self.assertEqual(s.connect_ex(("0.0.0.0", port)), 0)  # noqa: S104
         self.assertTrue((data / "board-settings.json").is_file())
         self.assertTrue((data / "authority.md").is_file())
-        self.assertTrue((data / "board.db").is_file() or (data / "state.json").is_file() or any(data.iterdir()))
         proc.terminate()
         self.assertEqual(proc.wait(timeout=30), 0)     # the normal exit, not -15: the exit-time save ran
+
+    def threads(self, data):
+        with closing(sqlite3.connect(data / "board.db")) as db:
+            return sorted(r[0] for r in db.execute("SELECT id FROM threads"))
+
+    def test_a_custom_mount_holds_everything_and_the_saved_state_survives_a_sigterm_restart(self):
+        mount = Path(tempfile.mkdtemp(prefix="board-mount-")) / "volume"      # not /data: only BOARD_DATA_DIR says where
+        mount.mkdir()
+        self.addCleanup(lambda: __import__("shutil").rmtree(mount.parent, ignore_errors=True))
+        proc, _port, _data, _ = self.start(mount)
+        proc.terminate()
+        self.assertEqual(proc.wait(timeout=30), 0)
+        first = self.threads(mount)
+        self.assertTrue(first)                                  # the orchestrator's row was written to the mount
+        self.assertTrue((mount / "board-settings.json").is_file())
+        authority = mount / "authority.md"
+        self.assertTrue(authority.is_file())
+        authority.write_text(authority.read_text(encoding="utf-8") + "\nkept across restarts\n", encoding="utf-8")
+        proc, _port, _data, _ = self.start(mount)               # same volume, new process
+        proc.terminate()
+        self.assertEqual(proc.wait(timeout=30), 0)
+        self.assertEqual(self.threads(mount), first)            # the same rows, none made again
+        self.assertIn("kept across restarts", authority.read_text(encoding="utf-8"))
 
     def test_healthz_needs_no_credentials_and_the_rest_of_the_api_still_does_for_outside_peers(self):
         _proc, port, _data, _ = self.start()

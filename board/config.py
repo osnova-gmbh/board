@@ -217,7 +217,8 @@ if os.environ.get("BOARD_DOTENV") != "0":
 
 _EXPLICIT_DATA = (os.environ.get("BOARD_DATA") or "").strip()
 DATA = pathlib.Path(_EXPLICIT_DATA) if _EXPLICIT_DATA else _default_data_dir()   # tests point this at a throwaway folder
-_USER_CONFIG_BASE = DATA if IS_PACKAGED_INSTALL else _FOLDER
+# BOARD_DATA_DIR (a container's volume): settings and authority live beside the data, not in the read-only code folder
+_USER_CONFIG_BASE = DATA if IS_PACKAGED_INSTALL or (os.environ.get("BOARD_DATA_DIR") or "").strip() else _FOLDER
 SETTINGS_FILE = pathlib.Path(os.environ.get("BOARD_SETTINGS") or _USER_CONFIG_BASE / "board-settings.json")
 # The user's own files stay out of the repository: the repository ships *.example versions, copied on first start.
 AUTHORITY_FILE = pathlib.Path(os.environ.get("BOARD_AUTHORITY") or _USER_CONFIG_BASE / "authority.md")

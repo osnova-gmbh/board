@@ -37,7 +37,8 @@ IS_PACKAGED_INSTALL = (
 
 def _default_user_config_base() -> pathlib.Path:
     if not IS_PACKAGED_INSTALL:
-        return HERE
+        data_dir = (os.environ.get("BOARD_DATA_DIR") or "").strip()     # a container's volume (see board/__init__.py)
+        return pathlib.Path(data_dir) if data_dir else HERE
     explicit_data = (os.environ.get("BOARD_DATA") or "").strip()
     if explicit_data:
         return pathlib.Path(explicit_data)
