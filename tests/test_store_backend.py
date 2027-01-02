@@ -89,7 +89,7 @@ def test_importing_the_persistence_modules_reads_nothing(tmp_path):
     code = (
         "import sys, types\n"
         "import board.db, board.thread_ids, board.orders, board.senders, board.store.backend, board.payload\n"
-        "import board.daemons.supervisor\n"
+        "import board.daemons.watchdog\n"
         "s = sys.modules['board.store']\n"
         "assert type(s) is not types.ModuleType, 'board.store was loaded by an import'\n"
         "assert 'state' not in vars(s) and 'lock' not in vars(s)\n"
