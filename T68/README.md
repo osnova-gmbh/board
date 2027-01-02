@@ -20,7 +20,7 @@ The base advanced with #1778. The only new file is a browser test. The six patch
 
 ## Verification
 
-Each row lists the pytest targets under tests/ for a separate candidate. Ruff passed on all six. GitHub reported conflicts on all six published heads. The first affected unit job and Ubuntu gate failed on #1728. The other five had successful or skipped checks.
+Each row lists the pytest targets under tests/ for a separate candidate. Ruff passed on all six. GitHub reported conflicts on all six published heads. The first affected unit job and Ubuntu gate failed on #1728. The rerun of both jobs passed on the same head. All six published heads now have only successful or skipped checks.
 
 | PR | Targeted pytest results | Test modules |
 |---|---|---|
