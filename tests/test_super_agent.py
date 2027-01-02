@@ -5,6 +5,7 @@ import sqlite3
 import sys
 import tempfile
 import threading
+import time
 import unittest
 
 TMP = pathlib.Path(tempfile.mkdtemp(prefix="board-super-agent-"))
@@ -14,7 +15,7 @@ sys.path.insert(0, str(HERE))
 for _name in [n for n in sys.modules if n == "board" or n.startswith("board.")]:
     del sys.modules[_name]
 
-from board import config, db, fleet, multi_orch, result_cards, store, super_agent, super_playbook, threads, web
+from board import config, db, fleet, multi_orch, result_cards, stats, store, super_agent, super_playbook, threads, web
 
 assert config.DATA == TMP, "tests must never touch the real data folder"
 
@@ -194,7 +195,7 @@ class TestSuperAgent(unittest.TestCase):
         super_agent.tick()
         self.assertEqual(total(), first + 1)
 
-    def test_a_scoped_orchestrators_delegated_decisions_are_not_counted_as_noise(self):
+    def test_a_scoped_orchestrators_delegated_decisions_are_not_counted_as_noise(self) -> None:
         # a scoped orchestrator's queue carries every kind the board routes to it; only the chatter (rests, handoffs,
         # waits) is noise, never an ask-user, pause or complete it still has to act on
         oid = multi_orch.spawn_scoped(["T03"], summary="one")["orch_id"]
@@ -210,6 +211,75 @@ class TestSuperAgent(unittest.TestCase):
             store.state["orchEvents"]["pending"].append(dict(chatter, mirrored=True))    # its mirror in ORCH's queue
         self.assertEqual({k for k in super_agent._orch_noise_keys() if k.startswith("ev:")},
                          {"ev:T03:rest:2.0:T03 rests"}, "the chatter counts, once with its mirror")
+
+    def _super_escalations(self) -> list[dict]:
+        """The super-escalation lines this test logged (the decision log is shared by the whole module)."""
+        seen = getattr(self, "_seen_escalations", None)
+        if seen is None:
+            seen = self._seen_escalations = {id(d) for tid in ("BOARD", "T03") for d in store.recent_decisions(tid, 400)}
+        return [d for tid in ("BOARD", "T03") for d in store.recent_decisions(tid, 400)
+                if d.get("decision") == "super-escalation" and id(d) not in seen]
+
+    def test_each_new_tick_escalation_reaches_the_owner_ledger_once(self) -> None:
+        self._super_escalations()
+        # what a tick puts in front of the owner counts as a decision reaching them, once; a waiting permission card
+        # and an escalation Result Card are counted by the ledger as those cards already, never a second time
+        now = time.time()
+        with store.lock:
+            store.state["permissions"].append({"id": "perm_1", "thread": "T03", "state": "waiting", "tool": "Bash",
+                                               "rule": "prod deploy", "at": store.now()})
+        card = result_cards.record_turn_card("T03", store.state["threads"]["T03"],
+                                             {"id": "m_esc", "thread": "T03", "state": "answered", "answer": "Need a call"})
+        assert card is not None and card["kind"] == "escalation"
+        fleet.Registry(config.STATE_FILE.with_name("board.db")).put("node-b", state="unhealthy", address="192.0.2.9")
+        first = super_agent.tick()
+        kinds = sorted(i["title"] for i in first["emitted"] if i["kind"] == "escalation")
+        self.assertEqual(kinds, ["Escalate fleet unhealthy", "Escalate permission", "Escalate result card"])
+        logged = self._super_escalations()
+        self.assertEqual([(d["thread"], d["kind"]) for d in logged], [("BOARD", "escalate_fleet_unhealthy")])
+        with store.lock:                        # push the escalation out of the feed's 25-item look-back
+            store.state["superAgent"]["feed"] = []
+        for _ in range(3):
+            super_agent.tick()
+        self.assertEqual(len(self._super_escalations()), 1, "logged once for good, not on every tick")
+        # the ledger: the open permission card and the fleet escalation, 2 decisions in the week
+        with store.lock:
+            state = {"threads": {"T03": dict(store.state["threads"]["T03"])}, "messages": [],
+                     "permissions": [dict(p) for p in store.state["permissions"]]}
+        mine = self._super_escalations()
+        decisions = [d for tid in ("BOARD", "T03") for d in store.recent_decisions(tid, 400)
+                     if d.get("decision") != "super-escalation" or d in mine]
+        runs = {"a": {"run": "a", "thread": "T03", "at": now - 600, "end": now - 60, "kind": "work", "engine": "e",
+                      "model": "m", "effort": "default", "repo": "o/board", "where": "local"}}
+        n = stats.report("week", data=stats.gather(state, runs, decisions), now=now + 60)["now"]
+        self.assertEqual(n["decisions"], 2)
+        self.assertEqual(n["decisionsBySource"]["super"]["count"], 1)
+        self.assertEqual(n["decisionsPerHour"], round(2 / 7 / 24, 3))
+
+    def test_a_failure_card_super_raises_is_a_decision_of_its_own(self) -> None:
+        self._super_escalations()
+        card = result_cards.record_turn_card("T03", store.state["threads"]["T03"],
+                                             {"id": "m_fail", "thread": "T03", "state": "failed", "answer": "crashed"})
+        assert card is not None and card["kind"] == "failure"
+        super_agent.tick()
+        self.assertEqual([(d["thread"], d["kind"]) for d in self._super_escalations()],
+                         [("T03", "escalate_result_card")])
+
+    def test_only_cards_the_policy_gave_the_owner_are_escalated_and_active_mode_never_settles_them(self) -> None:
+        # a card waits only after permissions.route applied the owner's policy; one the orchestrator decides
+        # ("deciding") is not the owner's and is never raised, and active mode leaves an owner card to the owner
+        super_agent.set_mode("active", actor="test")
+        with store.lock:
+            store.state["permissions"] += [
+                {"id": "perm_owner", "thread": "T03", "state": "waiting", "tool": "Bash", "rule": "deploy"},
+                {"id": "perm_orch", "thread": "T03", "state": "deciding", "tool": "Bash", "rule": "git status"}]
+        out = super_agent.tick()
+        raised = [i["refs"].get("permission_id") for i in out["emitted"] if i["title"] == "Escalate permission"]
+        self.assertEqual(raised, ["perm_owner"])
+        self.assertFalse([e for e in out["executed"] if "perm" in str(e.get("target"))])
+        with store.lock:
+            states = {p["id"]: p["state"] for p in store.state["permissions"]}
+        self.assertEqual(states, {"perm_owner": "waiting", "perm_orch": "deciding"})
 
     def test_concurrent_ticks_run_one_at_a_time(self):
         import threading

@@ -53,6 +53,14 @@ ORCH_NOISE_DECISIONS = frozenset({
 # park) is a delegated decision it still has to act on, never noise, in ORCH's queue and in a scoped one alike.
 ORCH_NOISE_EVENTS = frozenset({"rest", "handoff", "waits"})
 
+def _counted_as_card(esc: dict[str, Any]) -> bool:
+    """A Tier 2 escalation of something the owner-burden ledger (stats, metrics_feedback) already counts: a waiting
+    permission card, or an escalation Result Card (the ask-user decision behind it). Failure and paused cards are
+    counted there as automated events, so Super raising one to the owner is a decision of its own."""
+    if esc["action"] == "escalate_permission":
+        return True
+    return esc["action"] == "escalate_result_card" and (esc.get("refs") or {}).get("kind") == "escalation"
+
 _last_periodic_mono = 0.0
 
 
@@ -665,6 +673,7 @@ def _tick(*, now: str | None = None, force_digest: bool = False) -> dict[str, An
     digest_title, digest_msg = _compose_digest(mode, snapshot, executed, len(tier2))
 
     noise_keys = _orch_noise_keys()
+    owner_escalations: list[dict[str, Any]] = []
     with store.lock:
         box = _box_locked()
         tick_num = int(box.get("tickCount") or 0) + 1
@@ -718,6 +727,11 @@ def _tick(*, now: str | None = None, force_digest: bool = False) -> dict[str, An
                 feed_list.append(item)
                 new_feed_items.append(item)
                 existing_fps.add(efp)
+            logged = [str(x) for x in box.get("escalationFingerprints") or []]
+            if not _counted_as_card(esc) and efp not in logged:
+                # logged once for good: the feed check above looks back only 25 items
+                owner_escalations.append(esc)
+                box["escalationFingerprints"] = [*logged, efp][-MAX_ESCALATION_FINGERPRINTS:]
 
         # Emit one calm digest when state materially changed (or explicitly forced).
         if force_digest or box.get("lastDigestFingerprint") != digest_fp:
@@ -748,6 +762,18 @@ def _tick(*, now: str | None = None, force_digest: bool = False) -> dict[str, An
         if len(feed_list) > MAX_FEED_ITEMS:
             del feed_list[:-MAX_FEED_ITEMS]
 
+    # Each new escalation the tick puts in front of the owner is one decision reaching them (stats.super_surfaced),
+    # logged once: an escalation already in the feed is not logged again on later ticks. A waiting permission card or
+    # an open Result Card is counted by the owner-burden ledger as that card already, so it is not logged twice.
+    for esc in owner_escalations:
+        refs = esc.get("refs") or {}
+        store.log_decision({
+            "thread": str(refs.get("thread_id") or "BOARD"),
+            "decision": "super-escalation",
+            "source": "super",
+            "reason": textrules.short(str(esc["reason"]), 240),
+            "kind": str(esc["action"]),
+        })
     if mode == "shadow" and counterfactuals_added:
         store.log_decision({
             "thread": "BOARD",
