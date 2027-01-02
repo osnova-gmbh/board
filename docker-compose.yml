@@ -12,6 +12,13 @@ services:
     volumes:
       - board-data:/data
     stop_grace_period: 30s
+    # OCI builds can discard the image health check.
+    healthcheck:
+      test: ["CMD", "python", "-I", "-c", "import http.client,os,sys; c=http.client.HTTPConnection('127.0.0.1', int(os.environ.get('BOARD_PORT', '7820')), timeout=4); c.request('GET', '/healthz'); sys.exit(0 if c.getresponse().status == 200 else 1)"]
+      interval: 30s
+      timeout: 5s
+      start_period: 40s
+      retries: 3
     cap_drop: [ALL]
     security_opt:
       - no-new-privileges:true

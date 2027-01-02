@@ -18,6 +18,8 @@ import urllib.error
 import urllib.request
 from pathlib import Path
 
+import yaml
+
 ROOT = Path(__file__).resolve().parents[1]
 POSIX = sys.platform != "win32"
 
@@ -87,8 +89,11 @@ class ContainerFiles(unittest.TestCase):
         self.assertIn("BOARD_MOBILE_BEARER_TOKEN: ${BOARD_MOBILE_BEARER_TOKEN:?", text)
         self.assertIn("127.0.0.1:7820", text)          # published on loopback unless the owner widens it
         self.assertIn("no-new-privileges", text)
-        # Inherit the image probe and keep its entrypoint as PID 1.
-        self.assertNotRegex(text, r"(?m)^ +(?:init|healthcheck):")
+        service = yaml.safe_load(text)["services"]["board"]
+        self.assertNotIn("init", service)
+        image = (ROOT / "Dockerfile").read_text(encoding="utf-8")
+        command = json.loads(image.split("HEALTHCHECK ", 1)[1].split("CMD ", 1)[1].splitlines()[0])
+        self.assertEqual(service["healthcheck"]["test"], ["CMD", *command])
 
     def test_dockerignore_keeps_secrets_state_and_git_out_of_the_build_context(self):
         lines = (ROOT / ".dockerignore").read_text(encoding="utf-8").split()
@@ -148,6 +153,15 @@ class ContainerStartup(unittest.TestCase):
             proc.terminate()
             # Keep the subscriber connected through exit. A counted stream would wait 25 seconds.
             self.assertEqual(proc.wait(timeout=10), 0)
+
+    def test_sigterm_skips_an_idle_connection(self):
+        proc, port, _, _ = self.start()
+        with socket.create_connection(("127.0.0.1", port), timeout=5):
+            # A later request proves the listener has accepted the idle socket.
+            with OPEN(f"http://127.0.0.1:{port}/healthz", timeout=5) as response:
+                self.assertEqual(response.status, 200)
+            proc.terminate()
+            self.assertEqual(proc.wait(timeout=5), 0)
 
     def test_sigterm_finishes_an_accepted_request_before_exit(self):
         proc, port, _, _ = self.start()

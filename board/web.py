@@ -478,6 +478,13 @@ class H(BaseHTTPRequestHandler):
         self._cpu0 = time.thread_time()
         super().handle_one_request()
 
+    def parse_request(self):
+        # The request line has arrived. Idle connections must not consume the stop grace period.
+        if hasattr(self.server, "track_request") and not self.server.track_request(self.connection):
+            self.close_connection = True
+            return False
+        return super().parse_request()
+
     def end_headers(self):
         # the request's own work so far: CPU time of the thread that answers it (no wait for a lock, a process or a
         # busy machine), as a standard Server-Timing entry for probes and the request-path benchmark

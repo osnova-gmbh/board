@@ -24,13 +24,15 @@ class Server(ThreadingHTTPServer):
     def __init__(self, server_address: tuple[str, int], handler: type[web.H], bind_and_activate: bool = True):
         self._pending: set[socket.socket] = set()
         self._drained = threading.Condition()
+        self._stopping = False
         super().__init__(server_address, handler, bind_and_activate)
 
-    def process_request(self, request: Any, client_address: Any) -> None:
-        # Count before dispatch so a newly started worker cannot miss the drain.
+    def track_request(self, request: socket.socket) -> bool:
         with self._drained:
+            if self._stopping:
+                return False
             self._pending.add(request)
-        super().process_request(request, client_address)
+            return True
 
     def shutdown_request(self, request: Any) -> None:
         try:
@@ -47,6 +49,7 @@ class Server(ThreadingHTTPServer):
     def drain(self, timeout: float) -> None:
         self.server_close()
         with self._drained:
+            self._stopping = True
             self._drained.wait_for(lambda: not self._pending, timeout)
 
     def server_bind(self) -> None:
