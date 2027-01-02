@@ -2944,13 +2944,20 @@
   // ---- the primary Super channel. In ORCH's row the pill switches the left rail between ORCH's conversation and the
   // user's own conversation with Super (GET/POST /api/super/chat): a calm header (mode, real escalations in Needs You,
   // orchestrator updates kept out of sight), critical Tier 2 alerts, then the direct chat. var: read before this runs
-  function setFullSuper(on){
+  let fullSuperLoaded=false;
+  let saveFullSuper=Promise.resolve();
+  function setFullSuper(on,persist=true){
+    if(persist){
+      fullSuperLoaded=true;
+      saveFullSuper=saveFullSuper.then(()=>post("/api/super/full-screen",{enabled:on}))
+        .catch(err=>status(err.message,true));
+    }
     document.body.classList.toggle("full-super",on);
     $("full-super").setAttribute("aria-pressed",String(on));
     try{ localStorage.setItem("board.fullSuper",String(on)); }catch{}
     if(on) $("super-msg").focus();
   }
-  try{ if(localStorage.getItem("board.fullSuper")==="true") setFullSuper(true); }catch{}
+  try{ if(localStorage.getItem("board.fullSuper")==="true") setFullSuper(true,false); }catch{}
   document.addEventListener("click",e=>{
     if(e.target.closest("#full-super")) setFullSuper(!document.body.classList.contains("full-super"));
     if(e.target.closest("#bridge [data-view-go]")) setFullSuper(false);
@@ -2971,7 +2978,12 @@
     try{
       const r=await fetchWithin("/api/super/chat?limit=60",{cache:"no-store"},10000);
       if(r.status===404){ superAvailable=false; }
-      else{ const j=await r.json().catch(()=>null); if(r.ok&&j){ superChat=j; if(j.mode==="shadow"||j.mode==="active"){ superMode=j.mode; updateSuperPill(); } } }
+      else{ const j=await r.json().catch(()=>null); if(r.ok&&j){ superChat=j;
+        if(!fullSuperLoaded&&typeof j.fullScreen==="boolean"){
+          fullSuperLoaded=true;
+          setFullSuper(j.fullScreen,false);
+        }
+        if(j.mode==="shadow"||j.mode==="active"){ superMode=j.mode; updateSuperPill(); } } }
     }catch(_){}
     finally{ superChatAt=Date.now(); superChatBusy=false; renderSuperChannel(); }
   }
@@ -3009,7 +3021,8 @@
     if(superSending){ superQueue.push(text); status("queued ("+superQueue.length+"): Super answers in order."); return; }
     superSending=true;
     orb.dataset.mode="stop";
-    orb.setAttribute("aria-label","Stop waiting and clear queue");
+    orb.title="Stop waiting and clear queued messages. Actions already accepted by Super can still finish.";
+    orb.setAttribute("aria-label",orb.title);
     try{
       for(let next=text; next!==undefined; next=superQueue.shift()){
         orb.dataset.state="sending"; status("sending to Super…"+(superQueue.length?" ("+superQueue.length+" queued)":""));
@@ -3025,7 +3038,8 @@
     }
     finally{
       orb.dataset.mode="play";
-      orb.setAttribute("aria-label","send to Super");
+      orb.title="Send to Super";
+      orb.setAttribute("aria-label",orb.title);
       superSending=false; renderSuperChannel(true); }
   }
   document.addEventListener("keydown",e=>{ if(e.target&&e.target.id==="super-msg"&&e.key==="Enter"&&!e.shiftKey&&!e.isComposing){ e.preventDefault(); sendSuper(e.target.value,true); } });

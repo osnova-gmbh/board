@@ -309,10 +309,10 @@ class Button(Base):
 
 
 class Page(unittest.TestCase):
-    def test_page_shows_the_chip_and_never_disables_the_button_for_a_run(self):
+    def test_page_keeps_the_queued_chip_and_slash_command(self):
         js = (HERE / "static" / "board.js").read_text(encoding="utf-8")
         self.assertIn('class="q-chip"', js)
-        self.assertIn('cmk.disabled=!connected||!onBoard;', js)
+        self.assertNotIn('id="compactkey"', (HERE / "static" / "index.html").read_text(encoding="utf-8"))
         self.assertIn('name:"compact"', js)                     # "/compact" in the "/" picker
 
 
