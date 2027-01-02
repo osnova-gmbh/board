@@ -176,10 +176,13 @@ class IsolationAndAsync(BusCase):
         entered, release, drained = threading.Event(), threading.Event(), threading.Event()
         seen: list[int] = []
 
+        finished = threading.Event()
+
         async def slow(e: Event[int]) -> None:
             if e.payload == 0:
                 entered.set()
                 await asyncio.to_thread(release.wait, 10)
+                finished.set()
 
         def fast(e: Event[int]) -> None:
             seen.append(e.payload)
@@ -195,6 +198,7 @@ class IsolationAndAsync(BusCase):
             for i in range(1, 2000):
                 self.bus.publish("s", i)
             self.assertTrue(drained.wait(5))
+            self.assertFalse(finished.is_set())
             self.assertEqual(seen, list(range(2000)))
             print(f"BENCH fast subscriber drained during async wait in {1000 * (time.perf_counter() - start):.2f} ms")
         finally:
