@@ -2139,6 +2139,62 @@ else:
     assert diagnostic.startswith(expected) if expected else diagnostic == ""
 
 
+def test_master_lease_renewal_and_same_candidate_reacquisition(tmp_path):
+    from board.federation_transport import MasterLease
+
+    now = 100
+    path = str(tmp_path / "authority.db")
+    primary = MasterLease(path, lambda: now)
+    standby = MasterLease(path, lambda: now)
+    assert primary.current("a") == ("a", 1)
+    now += 5
+    assert primary.current("a") == ("a", 1)
+    now += 5
+    assert standby.current("b") == ("a", 1)
+    now += 1
+    assert standby.current() == ("", 1)
+    restarted = MasterLease(path, lambda: now)
+    assert restarted.current("a") == ("a", 2)
+    assert standby.current("b") == ("a", 2)
+
+
+def test_signed_cancel_retries_until_confirmed_then_replays_receipt(tmp_path):
+    kid, secret, public = generate_keypair()
+    attempts = []
+
+    def reconcile(mutation):
+        if mutation["op"] == "thread.cancel":
+            attempts.append(mutation["thread_id"])
+            if len(attempts) == 1:
+                raise OSError("interrupted stop")
+
+    node, listener, _, url = _start_vps_node(tmp_path, "node", kid, public, mutation_hook=reconcile)
+    try:
+        direct = DirectHttpsTransport()
+        peer = PeerTarget(board_id="node", url=url, key_id=kid, private_key_b64=secret)
+
+        def send(op, rid, payload):
+            return direct._signed_request(peer, "POST", "/remote/v1/commands", {
+                "op": op, "thread_id": "remote", "request_id": rid, "payload": payload,
+            })
+
+        def cancel_state():
+            with sqlite3.connect(node.path) as con:
+                return con.execute("SELECT state FROM inbox WHERE op='thread.cancel'").fetchall()
+
+        assert send("thread.dispatch", "start", {"text": "inspect build"})[0] == 200
+        assert send("thread.cancel", "stop", {}) == (503, {"error": "stop not confirmed"})
+        assert cancel_state() == [("stopping",)]
+        code, receipt = send("thread.cancel", "stop", {})
+        assert code == 200 and receipt["replayed"] is False
+        assert cancel_state() == [("settled",)]
+        assert send("thread.cancel", "stop", {}) == (200, dict(receipt, replayed=True))
+        assert attempts == ["remote", "remote"]
+    finally:
+        listener.shutdown()
+        listener.server_close()
+
+
 def test_master_lease_takeover_routes_and_fences_signed_commands(tmp_path):
     from board.federation_transport import MasterLease
 
@@ -2168,10 +2224,13 @@ def test_master_lease_takeover_routes_and_fences_signed_commands(tmp_path):
         assert lease.current(first) == (second, 2)
         assert direct.pull_changes(peer, 0).board_id == "node"
         threading.Thread(target=listener.serve_forever, daemon=True).start()
-        assert direct._signed_request(primary, "POST", path, cmd)[0] == 503
+        assert direct._signed_request(primary, "POST", path, cmd) == (503, {"error": "stale leader"})
+        assert node.get_thread("T-ha")[0]["title"] == "initial"
         successor = PeerTarget(board_id="node", url=url, key_id=second, private_key_b64=other_secret,
                                lease=lease, candidate=second, epoch=2)
-        assert direct._signed_request(successor, "POST", path, dict(cmd, request_id="new"))[0] == 200
+        update = dict(cmd, request_id="new", payload={"title": "promoted"})
+        assert direct._signed_request(successor, "POST", path, update)[0] == 200
+        assert node.get_thread("T-ha")[0]["title"] == "promoted"
     finally:
         listener.shutdown()
         standby.shutdown()
