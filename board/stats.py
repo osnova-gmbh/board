@@ -309,8 +309,8 @@ def gather(state: dict[str, Any] | None = None, runs: dict[str, dict[str, Any]] 
         e["source"] = "permission" if e["kind"] == "card" else "super" if tid == "ORCH" else "thread"
         if e["kind"] == "ask":
             pending.setdefault(tid, []).append(e)
-    for questions in pending.values():
-        questions.sort(key=lambda question: question["at"], reverse=True)
+    for queue in pending.values():
+        queue.sort(key=lambda question: question["at"], reverse=True)
     for action in owner_actions:
         tid = action["thread"]
         questions = pending.get(tid)
