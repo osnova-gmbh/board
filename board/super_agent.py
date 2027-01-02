@@ -1212,13 +1212,20 @@ def _status_line() -> str:
     return line
 
 
-def _route(task: str, *, steer: bool = False) -> tuple[str, str]:
+def _route(task: str, *, actor: str = "user", steer: bool = False) -> tuple[str, str]:
     from . import threads                          # late: threads imports modules that import this one
     task = textrules.short(task.strip(), 4000)
-    text = (f"Steer from the user, via Super (a correction to the task you are on): {task}" if steer
-            else f"From the user, via Super: {task}")
+    # only the page's own user speaks as the user: a signed relay (supervisor:<via>) is recorded in its own name, as
+    # every relay action is, so its words are never taken as the user's go-ahead
+    who = "the user" if actor == "user" else actor
+    text = (f"Steer from {who}, via Super (a correction to the task you are on): {task}" if steer
+            else f"From {who}, via Super: {task}")
     intent = "steer" if steer else "route"
-    msg = threads.enqueue(multi_orch.BASE_THREAD, text, principal="user", by="you", via="super", entryChannel="super")
+    said: dict[str, Any] = ({"principal": "user", "by": "you"} if actor == "user"
+                            else {"principal": actor, "by": actor,
+                                  **({"relay": actor.removeprefix("supervisor:")} if actor.startswith("supervisor:")
+                                     else {"from_agent": True})})
+    msg = threads.enqueue(multi_orch.BASE_THREAD, text, **said, via="super", entryChannel="super")
     if msg is None:
         return "ORCH didn't take it just now (it is held or busy); say it again in a moment.", f"{intent}-refused"
     if steer:
@@ -1241,10 +1248,10 @@ def _respond_raw(text: str, actor: str, *, fork: str) -> tuple[str, str]:
         return (f"In this fork I only plan ({intent}): say it in the main channel to act on it."), "fork-plan"
     if intent == "route":
         m = _ROUTE_RE.match(text)
-        return _route(m.group(1) if m else text)
+        return _route(m.group(1) if m else text, actor=actor)
     if intent == "steer":
         m = _STEER_RE.match(text)
-        return _route(m.group(1) if m else text, steer=True)
+        return _route(m.group(1) if m else text, actor=actor, steer=True)
     if intent == "wave":
         m = _WAVE_RE.match(text)
         try:
@@ -1260,7 +1267,7 @@ def _respond_raw(text: str, actor: str, *, fork: str) -> tuple[str, str]:
         return ("UI change: sketch first. I'll ask ORCH for three options (SVG/HTML) and you pick one before any "
                 "production edit. Say \"go with option 1, 2 or 3\" once you've seen them."), "sketch-gate"
     if intent == "delegate":
-        return _route(text)
+        return _route(text, actor=actor)
     if intent == "spawn":
         m = _SPAWN_RE.search(low)
         n = int((m.group(1) if m else "") or 1)
