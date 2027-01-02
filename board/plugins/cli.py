@@ -181,6 +181,30 @@ CORE_SPEC: dict[str, Any] = {
                     {"name": "limit", "type": "int", "default": 50, "help": "at most this many"}]},
         {"name": "load-stats", "summary": "which plugins were loaded lazily, and how long each import took",
          "readOnly": True, "params": []},
+        {"name": "storage-inventory", "summary": "what takes disk space, by category (GET /api/storage)",
+         "readOnly": True,
+         "params": [{"name": "categories", "type": "list", "help": "only these storage categories"},
+                    {"name": "pressure", "type": "str", "choices": ["ok", "warn", "critical"],
+                     "help": "pretend this disk pressure"}]},
+        {"name": "storage-prune", "summary": "prune safe-to-delete storage (POST /api/storage/prune; dry run unless "
+                                             "--no-dry-run)",
+         "params": [{"name": "dry_run", "type": "bool", "default": True, "help": "only list what would go"},
+                    {"name": "categories", "type": "list", "help": "only these storage categories"},
+                    {"name": "pressure", "type": "str", "choices": ["ok", "warn", "critical"],
+                     "help": "pretend this disk pressure"}]},
+        {"name": "resources", "summary": "the board's resources, or one by --id (GET /api/resources)",
+         "readOnly": True,
+         "params": [{"name": "id", "type": "str", "help": "one resource"},
+                    {"name": "kind", "type": "str", "help": "only this kind"},
+                    {"name": "environment_class", "type": "str", "help": "only this environment class"},
+                    {"name": "owner_scope", "type": "str", "help": "only this owner scope"},
+                    {"name": "status", "type": "str", "help": "only this status"}]},
+        {"name": "super-feed", "summary": "Super's feed (GET /api/super/feed)", "readOnly": True,
+         "params": [{"name": "limit", "type": "int", "default": 20, "help": "at most this many"},
+                    {"name": "tier", "type": "int", "help": "only this tier"}]},
+        {"name": "super-chat", "summary": "Super's chat (GET /api/super/chat)", "readOnly": True,
+         "params": [{"name": "limit", "type": "int", "default": 50, "help": "at most this many"},
+                    {"name": "fork", "type": "str", "default": "", "help": "a forked conversation"}]},
     ],
 }
 
@@ -223,6 +247,34 @@ def _run_core(op: OperationSpec, args: dict[str, Any]) -> Any:
     if op.name == "load-stats":
         from .registry import load_stats
         return {"loaded": load_stats()}
+    if op.name in ("storage-inventory", "storage-prune"):
+        storage = importlib.import_module("board.storage")
+        cats = list(args.get("categories") or []) or None
+        bad = [c for c in cats or () if c not in storage.CATEGORIES]
+        if bad:
+            raise ValueError("unknown storage category: " + ", ".join(bad))
+        if op.name == "storage-inventory":
+            return storage.inventory(categories=cats, pressure_override=args.get("pressure"))
+        return storage.prune(dry_run=bool(args.get("dry_run", True)), categories=cats,
+                             pressure_override=args.get("pressure"))
+    if op.name == "resources":
+        db, resources, store = (importlib.import_module(f"board.{m}") for m in ("db", "resources", "store"))
+        repo_store = store.board_store()
+        if not isinstance(repo_store, db.SqliteBoardStore):
+            raise RuntimeError("SQLite store unavailable")
+        if args.get("id"):
+            item = resources.get_resource(repo_store, args["id"])
+            if item is None:
+                raise KeyError(args["id"])
+            return {"resource": item}
+        return {"resources": resources.list_resources(
+            repo_store, kind=args.get("kind") or "", environment_class=args.get("environment_class") or "",
+            owner_scope=args.get("owner_scope") or "", status=args.get("status") or "")}
+    if op.name in ("super-feed", "super-chat"):
+        super_agent = importlib.import_module("board.super_agent")
+        if op.name == "super-feed":
+            return super_agent.get_feed(limit=int(args.get("limit") or 20), tier=args.get("tier"))
+        return super_agent.get_chat(limit=int(args.get("limit") or 50), fork=str(args.get("fork") or ""))
     raise ValueError(f"unknown board operation: {op.name}")
 
 
@@ -273,6 +325,33 @@ class CommandFailed(RuntimeError):
         self.body = body
 
 
+_NAME_OK = frozenset("abcdefghijklmnopqrstuvwxyz0123456789_-")
+
+
+def _derived_spec(pid: str, manifest: Any, reg: Any) -> dict[str, Any]:
+    """The spec of a plugin without ``describe()``: ``status``, every action its card offers, and ``action`` (any action
+    by name). Reading the card is this provider's first use, so the plugin is loaded here, never while listing."""
+    ops: list[dict[str, Any]] = [{"name": "status", "summary": "the plugin's status and card", "readOnly": True,
+                                  "params": []}]
+    try:
+        card = reg.describe_one(pid).get("card") or {}
+    except Exception:
+        card = {}
+    seen = {"status", "action"}
+    for item in card.get("actions") or () if isinstance(card, Mapping) else ():
+        name = str(item.get("action") or "").strip() if isinstance(item, Mapping) else ""
+        if not name or name in seen or not set(name.lower()) <= _NAME_OK:
+            continue
+        seen.add(name)
+        ops.append({"name": name, "summary": str(item.get("label") or f"run the {name} action"),
+                    "params": [{"name": "params", "type": "json", "default": item.get("params") or {},
+                                "help": "action params as a JSON object"}]})
+    ops.append({"name": "action", "summary": "run any action of this plugin by name",
+                "params": [{"name": "name", "type": "str", "required": True, "help": "action name"},
+                           {"name": "params", "type": "json", "default": {}, "help": "action params as a JSON object"}]})
+    return {"name": pid, "summary": manifest.description, "operations": ops}
+
+
 def _plugin_provider(pid: str, manifest: Any) -> Provider:
     def load_spec() -> Mapping[str, Any]:
         reg = _registry()
@@ -287,17 +366,29 @@ def _plugin_provider(pid: str, manifest: Any) -> Provider:
                 return result
             except AttributeError:
                 pass
-        return {"name": pid, "summary": manifest.description, "operations": [
-            {"name": "status", "summary": "the plugin's status", "readOnly": True, "params": []}]}
+        return _derived_spec(pid, manifest, reg)
 
     def run(op: OperationSpec, args: dict[str, Any]) -> Any:
         reg = _registry()
-        if op.name == "status" and op.action == "status":
+        spec_params = {p.name for p in op.params}
+        if op.name == "status" and op.action == "status" and not spec_params:
             return reg.describe_one(pid)
+        if op.name == "action" and spec_params == {"name", "params"}:        # the generic action of a derived spec
+            return reg.run_action(pid, str(args["name"]), _json_object(args.get("params")))
+        if spec_params == {"params"}:                                           # a card action of a derived spec
+            return reg.run_action(pid, op.action, _json_object(args.get("params")))
         params = {k: v for k, v in args.items() if v is not None}
         return reg.run_action(pid, op.action, params)
 
     return Provider(pid, manifest.description, load_spec, run)
+
+
+def _json_object(raw: Any) -> dict[str, Any]:
+    if raw is None:
+        return {}
+    if not isinstance(raw, dict):
+        raise ValueError("--params must be a JSON object")
+    return raw
 
 
 def providers() -> dict[str, Provider]:
