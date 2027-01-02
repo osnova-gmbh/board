@@ -1,5 +1,8 @@
 """UUID persistence and legacy lookup against live SQLite files and HTTP sockets."""
+from concurrent.futures import ThreadPoolExecutor
 import contextlib
+import shutil
+import threading
 import json
 import sqlite3
 from uuid import UUID, uuid4
@@ -72,6 +75,39 @@ def test_upgrade_backup_reopen_and_immutable_identity(tmp_path):
     with contextlib.closing(sqlite3.connect(backup)) as con, con:
         assert con.execute("PRAGMA user_version").fetchone() == (2,)
         assert con.execute("SELECT thread_id FROM messages").fetchone() == ("T999",)
+
+
+def test_concurrent_upgrade_restores_committed_wal_from_single_backup(tmp_path):
+    path = tmp_path / "board.db"
+    body = legacy(path)
+    start = threading.Barrier(6)
+
+    def upgrade():
+        start.wait(timeout=10)
+        return SqliteBoardStore(path).thread_ids()
+
+    with contextlib.closing(sqlite3.connect(path)) as writer:
+        assert writer.execute("PRAGMA journal_mode=WAL").fetchone() == ("wal",)
+        writer.execute("PRAGMA wal_autocheckpoint=0")
+        writer.execute("UPDATE threads SET rev=8 WHERE id='T999'")
+        writer.commit()
+        # The main file alone still holds revision 7.
+        stale = shutil.copyfile(path, tmp_path / "stale.db")
+        with contextlib.closing(sqlite3.connect(stale)) as con:
+            assert con.execute("SELECT rev FROM threads WHERE id='T999'").fetchone() == (7,)
+        with ThreadPoolExecutor(6) as pool:
+            futures = [pool.submit(upgrade) for _ in range(6)]
+            ids = [f.result(timeout=15) for f in futures]
+        assert all(mapping == ids[0] for mapping in ids)
+        backup, = tmp_path.glob("board.db.pre-uuid-*.bak")
+        restored = shutil.copyfile(backup, tmp_path / "restored.db")
+
+    repo = SqliteBoardStore(restored)
+    assert repo.get_thread("T999") == (body, 8)
+    assert repo.read_state()["messages"][0]["answer"] == "history"
+    with repo._connection() as con:
+        assert con.execute("PRAGMA integrity_check").fetchall() == [("ok",)]
+        assert not con.execute("PRAGMA foreign_key_check").fetchall()
 
 
 def test_failed_upgrade_rolls_back_schema_and_data(tmp_path):

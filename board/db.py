@@ -17,6 +17,7 @@ import re
 import sqlite3
 import tempfile
 import threading
+import time
 from typing import Any, Protocol, TypeAlias
 import uuid
 
@@ -341,6 +342,34 @@ class SnapshotRows(list):
 DatabaseError = sqlite3.Error  # for callers that read through SqliteBoardStore and must not import sqlite3
 
 
+class MasterLease:
+    """One trusted SQLite authority per fleet. Never cache a successful read."""
+
+    def __init__(self, path: str, clock: Callable[[], float] = time.time) -> None:
+        self.path = path
+        self.clock = clock
+
+    def current(self, candidate: str = "") -> tuple[str, int]:
+        with closing(sqlite3.connect(self.path, timeout=0, isolation_level=None)) as db:
+            if candidate:
+                db.execute("BEGIN IMMEDIATE")
+                db.execute("CREATE TABLE IF NOT EXISTS leader (slot INTEGER PRIMARY KEY, owner TEXT, "
+                           "epoch INTEGER, expires REAL)")
+            row = db.execute("SELECT owner, epoch, expires FROM leader WHERE slot=1").fetchone()
+            now = self.clock()
+            owner, epoch, expires = row or ("", 0, 0)
+            if expires <= now:
+                owner = ""
+            if candidate and owner in ("", candidate):
+                if not owner:
+                    epoch += 1
+                owner = candidate
+                db.execute("INSERT OR REPLACE INTO leader VALUES (1, ?, ?, ?)", (owner, epoch, now + 6))
+            if candidate:
+                db.commit()
+            return owner, epoch
+
+
 class SqliteBoardStore:
     """All SQL, connection setup and migrations stay inside this adapter.
 
@@ -615,7 +644,7 @@ class SqliteBoardStore:
         self.path.parent.mkdir(parents=True, exist_ok=True)
         with self._connection() as con:
             if str(con.execute("PRAGMA journal_mode").fetchone()[0]).lower() != "wal":
-                con.execute("PRAGMA journal_mode=WAL")
+                self._enable_wal(con)
             version = con.execute("PRAGMA user_version").fetchone()[0]
             if version > 3:
                 raise ValueError(f"Unsupported Board database schema {version}")
@@ -747,6 +776,51 @@ class SqliteBoardStore:
                         raise
 
     @staticmethod
+    def route_snapshot(
+        path: Path, *, create: dict[str, Any] | None = None,
+        update: tuple[str, Callable[[dict[str, Any]], None]] | None = None,
+    ) -> list[dict[str, Any]]:
+        """Keep a manual route change and the returned snapshot in one transaction."""
+        with closing(sqlite3.connect(path, timeout=0.25)) as db, db:
+            db.execute("CREATE TABLE IF NOT EXISTS routes (id TEXT PRIMARY KEY, payload TEXT)")
+            if create is not None or update is not None:
+                db.execute("BEGIN IMMEDIATE")
+            if create is not None:
+                db.execute("INSERT INTO routes VALUES (?, ?)", (create["id"], json.dumps(create)))
+            elif update is not None:
+                key, change = update
+                row = db.execute("SELECT payload FROM routes WHERE id=?", (key,)).fetchone()
+                if not row:
+                    raise KeyError(key)
+                route = json.loads(row[0])
+                change(route)
+                db.execute("UPDATE routes SET payload=? WHERE id=?", (json.dumps(route), key))
+            return [json.loads(row[0]) for row in db.execute("SELECT payload FROM routes ORDER BY rowid")]
+
+    @staticmethod
+    def _enable_wal(con: sqlite3.Connection) -> None:
+        # A rollback-journal writer can make the lock upgrade return BUSY
+        # immediately, bypassing SQLite's busy handler. Retry only this pragma
+        # outside a transaction, within the connection's original wait budget.
+        timeout = con.execute("PRAGMA busy_timeout").fetchone()[0]
+        deadline = time.monotonic() + timeout / 1000
+        con.execute("PRAGMA busy_timeout=0")
+        try:
+            while True:
+                try:
+                    mode = con.execute("PRAGMA journal_mode=WAL").fetchone()[0]
+                    if str(mode).lower() != "wal":
+                        raise OSError("Board database requires WAL journal mode")
+                    return
+                except sqlite3.OperationalError as exc:
+                    remaining = deadline - time.monotonic()
+                    if exc.sqlite_errorcode != sqlite3.SQLITE_BUSY or remaining <= 0:
+                        raise
+                    time.sleep(min(0.025, remaining))
+        finally:
+            con.execute(f"PRAGMA busy_timeout={timeout}")
+
+    @staticmethod
     def _backup(path: Path) -> None:
         # Called with the writer reservation held. A second connection sees the
         # last committed snapshot, including pages still in the WAL.
@@ -755,10 +829,18 @@ class SqliteBoardStore:
         tmp = Path(name)
         try:
             with closing(sqlite3.connect(path)) as source, closing(sqlite3.connect(tmp)) as target:
+                target.execute("PRAGMA synchronous=FULL")
                 source.backup(target)
                 if target.execute("PRAGMA quick_check").fetchall() != [("ok",)]:
                     raise ValueError("Invalid pre-UUID backup")
             tmp.rename(tmp.with_suffix(".bak"))
+            # Persist the directory entry before committing the UUID migration.
+            if hasattr(os, "O_DIRECTORY"):
+                directory = os.open(path.parent, os.O_RDONLY | os.O_DIRECTORY)
+                try:
+                    os.fsync(directory)
+                finally:
+                    os.close(directory)
         finally:
             tmp.unlink(missing_ok=True)
 

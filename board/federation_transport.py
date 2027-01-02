@@ -17,49 +17,18 @@ from datetime import UTC, datetime, timedelta
 import http.client
 import ipaddress
 import json
-import sqlite3
 import ssl
-from contextlib import closing
-from collections.abc import Callable
 import time
 from typing import Any, Protocol
 from urllib.parse import quote, urlsplit
 import uuid
 
-from .db import canonical
+from .db import DatabaseError, MasterLease as MasterLease, canonical
 from .federation_crypto import HEADER, sign_envelope, sign_request, verify_receipt
 
 MAX_RESPONSE_BYTES = 16 * 1024 * 1024
 PRIMARY_VPS_CARRIER = "cogit_gateway"
 DIRECT_CARRIER = "direct"
-
-
-class MasterLease:
-    """One trusted SQLite authority per fleet. Never cache a successful read."""
-
-    def __init__(self, path: str, clock: Callable[[], float] = time.time) -> None:
-        self.path = path
-        self.clock = clock
-
-    def current(self, candidate: str = "") -> tuple[str, int]:
-        with closing(sqlite3.connect(self.path, timeout=0, isolation_level=None)) as db:
-            if candidate:
-                db.execute("BEGIN IMMEDIATE")
-                db.execute("CREATE TABLE IF NOT EXISTS leader (slot INTEGER PRIMARY KEY, owner TEXT, "
-                           "epoch INTEGER, expires REAL)")
-            row = db.execute("SELECT owner, epoch, expires FROM leader WHERE slot=1").fetchone()
-            now = self.clock()
-            owner, epoch, expires = row or ("", 0, 0)
-            if expires <= now:
-                owner = ""
-            if candidate and owner in ("", candidate):
-                if not owner:
-                    epoch += 1
-                owner = candidate
-                db.execute("INSERT OR REPLACE INTO leader VALUES (1, ?, ?, ?)", (owner, epoch, now + 6))
-            if candidate:
-                db.commit()
-            return owner, epoch
 
 
 class TransportError(OSError):
@@ -314,7 +283,7 @@ class DirectHttpsTransport:
         if target.lease:
             try:
                 owner, epoch = target.lease.current()
-            except sqlite3.Error as exc:
+            except DatabaseError as exc:
                 raise TransportError("lease unavailable") from exc
             if target.master_urls:
                 url = dict(target.master_urls).get(owner, "")

@@ -84,6 +84,10 @@ uv run pytest -q tests/browser/test_ui_e2e.py::test_board
 
 ### patch → staging
 
+The [review gate](board/reviewgate.py) flags changes to permissions (`authority`), untrusted input (`outside-text`),
+downloads (`artifact-integrity`), private records (`confidential-data`), credentials (`secrets`), exposed endpoints
+(`network`) and removal of existing data (`deletion`).
+
 use the assigned feature branch based on `staging`. keep main and staging in separate worktrees per [AGENTS.md](AGENTS.md). run affected tests and stage only the intended files before checking the patch.
 
 ```sh

@@ -198,20 +198,79 @@ def test_idempotent_receipt_survives_restart(tmp_path):
 def test_process_death_rolls_back_whole_snapshot(tmp_path):
     path = tmp_path / "board.db"
     state = {"threads": {"T": {"title": "before"}}, "messages": [], "permissions": []}
-    SqliteBoardStore(path).write_state(state)
+    SqliteBoardStore(path)
+    initial = path.read_bytes()
     script = '''
-import os, sys
+import json, os, sqlite3, sys
 from pathlib import Path
 from board.db import SqliteBoardStore
 class Interrupted(SqliteBoardStore):
     def _put_thread(self, con, tid, body, ids):
         super()._put_thread(con, tid, body, ids)
         os._exit(73)
-Interrupted(Path(sys.argv[1])).write_state({"threads": {"T": {"title": "after"}}, "messages": []})
+path = Path(sys.argv[1])
+# Pin the original snapshot so the committed state cannot be checkpointed.
+reader = sqlite3.connect(path)
+reader.execute("BEGIN")
+assert reader.execute("SELECT COUNT(*) FROM threads").fetchone() == (0,)
+SqliteBoardStore(path).write_state(json.loads(sys.argv[2]))
+Interrupted(path).write_state({"threads": {"T": {"title": "after"}}, "messages": []})
 '''
-    result = subprocess.run([sys.executable, "-c", script, str(path)], cwd=Path(__file__).resolve().parents[1], check=False)
+    result = subprocess.run([sys.executable, "-c", script, str(path), json.dumps(state)],
+                            cwd=Path(__file__).resolve().parents[1], timeout=30, check=False)
     assert result.returncode == 73
+    assert path.read_bytes() == initial
+    assert (tmp_path / "board.db-wal").stat().st_size > 32
     assert SqliteBoardStore(path).read_state() == state
+
+
+def test_wal_upgrade_waits_for_reserved_writer(tmp_path):
+    path = tmp_path / "board.db"
+    attempting = threading.Event()
+
+    class ObservedStore(SqliteBoardStore):
+        @contextmanager
+        def _connection(self):
+            with super()._connection() as con:
+                def trace(statement):
+                    if statement == "PRAGMA journal_mode=WAL":
+                        attempting.set()
+                con.set_trace_callback(trace)
+                yield con
+
+    with ThreadPoolExecutor(1) as pool:
+        writer = sqlite3.connect(path)
+        try:
+            writer.execute("CREATE TABLE prior(value)")
+            writer.execute("INSERT INTO prior VALUES (42)")
+            future = pool.submit(ObservedStore, path)
+            assert attempting.wait(5)
+            assert not future.done()
+            with pytest.raises(TimeoutError):
+                future.result(timeout=0.1)
+            writer.commit()
+        finally:
+            writer.close()
+        with future.result(timeout=10)._connection() as con:
+            assert con.execute("PRAGMA journal_mode").fetchone() == ("wal",)
+            assert con.execute("SELECT value FROM prior").fetchone() == (42,)
+
+
+def test_busy_writers_leave_no_partial_state_and_can_retry(tmp_path):
+    path = tmp_path / "board.db"
+    store = SqliteBoardStore(path)
+    store.put_thread("T", {"n": 1}, 0)
+    with ThreadPoolExecutor(4) as pool, store._transaction() as holder:
+        holder.execute("UPDATE threads SET rev=99")
+        attempts = [pool.submit(store.put_thread, "T", {"n": i}, 1) for i in range(2, 6)]
+        assert store.get_thread("T") == ({"n": 1}, 1)
+        for attempt in attempts:
+            with pytest.raises(OSError) as exc:
+                attempt.result(timeout=10)
+            assert exc.value.__cause__.sqlite_errorcode == sqlite3.SQLITE_BUSY
+        holder.rollback()
+    assert store.put_thread("T", {"n": 6}, 1) == 2
+    assert SqliteBoardStore(path).get_thread("T") == ({"n": 6}, 2)
 
 
 def test_open_reader_does_not_block_writer_or_require_replace(tmp_path):
