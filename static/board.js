@@ -3921,6 +3921,7 @@ ${note}${d.scorecard?"</details>":""}
   const statsPrefix="#plugin/stats/";
   function statsRoute(){
     const hash=location.hash;
+    if(hash.startsWith("#app/stats")){ const tab=(deepLinkTarget(hash)||{}).tab||"overview"; return DASH_TABS.includes(tab)?tab:"overview"; }   // the app link names the same tabs
     if(!hash.startsWith(statsPrefix)) return "";
     const slug=hash.slice(statsPrefix.length);
     if(slug==="morning-report") return "morning";
@@ -3932,10 +3933,11 @@ ${note}${d.scorecard?"</details>":""}
       dashTab=tab;
       if(dashOn) dashTabSet(tab);
       else dashShow(true);
-    }else if(dashOn) dashShow(false);
+    }else if(dashOn&&!deepLinkTarget(location.hash)) dashShow(false);   // another app's link is opened by openDeepLink
   }
   function dashTabSet(t){ if(!DASH_TABS.includes(t)) t="overview"; dashTab=t;
-    if(dashOn) history.replaceState(null,"",statsPrefix+(t==="morning"?"morning-report":t));
+    // the address follows the tab in the form it was opened by: an app link (#app/stats/...) or the plugin route
+    if(dashOn&&!location.hash.startsWith("#app/stats")) history.replaceState(null,"",statsPrefix+(t==="morning"?"morning-report":t));
     const s=$("dash"); if(s) s.dataset.tab=t;
     document.querySelectorAll(".stats-tabs [data-stab-go]").forEach(b=>b.setAttribute("aria-selected",String(b.dataset.stabGo===t)));
     const m=$("dash-morning"); if(m) m.hidden=t!=="morning";
