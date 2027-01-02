@@ -15,7 +15,8 @@ Design (all stdlib, importable at no cost: no thread starts until the first subs
   producer's choice, so the host's own lifecycle events can never be stalled by a plugin.
 - **Callbacks off the publisher's thread.** A pool of dispatch workers drains queues in batches. One subscription's
   events are delivered in publish order and never concurrently (its callback needs no lock of its own); different
-  subscriptions run in parallel. ``async def`` callbacks run on one private asyncio loop thread. A callback that
+  subscriptions run in parallel. ``async def`` callbacks run on one private asyncio loop thread; the worker waits
+  for each one, so they keep the same per-subscriber order, bound and flush guarantees as sync callbacks. A callback that
   raises is counted and logged once per subscription; it never reaches the publisher or other subscribers. Slow
   callbacks (over ``slow_callback_s``) are counted, so a plugin hogging a worker is visible in :meth:`EventBus.stats`.
 - **Measured.** Every delivery records its dispatch latency (publish to callback start, ``perf_counter_ns``) in a
@@ -324,6 +325,8 @@ class EventBus:
                 lat.append(start - ev.published_ns)
                 if sub.is_async:
                     self._run_async(sub, ev)
+                    if time.perf_counter_ns() - start > slow_ns:
+                        sub.slow += 1
                     continue
                 try:
                     sub.callback(ev)
@@ -336,6 +339,11 @@ class EventBus:
                 ready.put(sub)                          # more waiting: back of the line, so others get a turn
 
     def _run_async(self, sub: Subscription, ev: Event[Any]) -> None:
+        """Run one ``async def`` callback on the bus loop and wait for it on this worker.
+
+        Waiting keeps async subscribers under the same rules as sync ones: one event at a time per subscriber, in
+        order, bounded by its queue (a blocked coroutine holds back its own queue, which then drops or pushes back,
+        instead of piling up unbounded tasks on the loop), and ``flush``/``close`` return only after it finished."""
         loop = self._loop
         if loop is None:
             return
@@ -344,15 +352,13 @@ class EventBus:
         except RuntimeError as exc:                     # loop closed during shutdown
             self._callback_failed(sub, exc)
             return
-
-        def done(f: Any) -> None:
-            exc = f.exception() if not f.cancelled() else None
-            if exc is None:
-                sub.delivered += 1
-            else:
-                self._callback_failed(sub, exc)
-
-        fut.add_done_callback(done)
+        try:
+            fut.result()
+            sub.delivered += 1
+        except BaseException as exc:
+            if isinstance(exc, (KeyboardInterrupt, SystemExit)):
+                raise
+            self._callback_failed(sub, exc)
 
     def _callback_failed(self, sub: Subscription, exc: BaseException) -> None:
         sub.errors += 1
@@ -409,6 +415,12 @@ class EventBus:
             with s._lock:
                 s.active = False
                 s._room.notify_all()
+        loop = self._loop
+        if loop is not None and loop.is_running():       # a coroutine still running after the flush: cancel it,
+            def _cancel_all() -> None:                   # so the worker waiting on it returns
+                for task in asyncio.all_tasks(loop):
+                    task.cancel()
+            loop.call_soon_threadsafe(_cancel_all)
         for _ in workers:
             self._ready.put(_STOP)
         for t in workers:
