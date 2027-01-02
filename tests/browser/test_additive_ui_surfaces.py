@@ -622,6 +622,7 @@ def test_plugin_install_draft_survives_reload_and_clears_on_install(tmp_path, wi
                 page.locator('#who [data-settings-tab="Plugins"]').click()
             assert response.value.ok
             rows = response.value.json()["plugins"]
+            from board.plugins.builtin.manifests import BUILTIN_SPECS      # here: importing it at collection time opens the default store
             assert BUILTIN_SPECS.keys() <= {row["id"] for row in rows}
             panel = page.locator("#settings-plugins")
             expect(panel.locator("[data-plugin-id]")).to_have_count(len(rows))
