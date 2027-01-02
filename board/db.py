@@ -1969,6 +1969,11 @@ class SqliteBoardStore:
         with self._transaction() as con:
             if receipt is None:
                 con.execute("DELETE FROM inbox WHERE seq=? AND state='receiving' AND message_id IS NULL", (seq,))
+                # A command that failed after its message was queued: the message stays accepted, as after a restart
+                # (recover_reservations). 'pending' lets the next snapshot settle the row once the message is handled;
+                # left 'receiving', it would hold the sender's slot until a restart.
+                con.execute("UPDATE inbox SET state='pending' WHERE seq=? AND state='receiving' AND message_id IS NOT NULL",
+                            (seq,))
             else:
                 con.execute("UPDATE inbox SET receipt_json=?, state=CASE WHEN message_id IS NULL THEN 'settled' ELSE 'pending' END "
                             "WHERE seq=? AND state='receiving'", (canonical(receipt), seq))
