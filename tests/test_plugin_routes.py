@@ -233,8 +233,11 @@ class LiveServerRoutes(unittest.TestCase):
         self.assertEqual(self.call("POST", "/api/plugin/route-demo/echo", {"k": "v"}, cookie=False)[0], 403)
         st, body = self.call("GET", "/api/plugins/routes")
         self.assertEqual(st, 200)
-        self.assertIn({"method": "GET", "path": "/api/plugin/route-demo/hello", "stage": "page", "pageOnly": False,
-                       "owner": "plugin:route-demo", "summary": "say hello"}, body["routes"])
+        mounted = [(r["method"], r["path"]) for r in body["routes"] if r["owner"] == "plugin:route-demo"]
+        self.assertCountEqual(mounted, [("GET", "/api/plugin/route-demo/hello"), ("POST", "/api/plugin/route-demo/echo")])
+        self.assertEqual(self.call("POST", "/api/plugins/toggle", {"id": "route-demo", "enabled": False})[0], 200)
+        for method, path in mounted:
+            self.assertEqual(self.call(method, path)[0], 409)
         self.assertEqual(self.call("GET", "/api/plugin/route-demo/missing")[0], 404)
 
     def test_core_api_paths_next_to_the_plugin_routes_still_answer(self) -> None:
