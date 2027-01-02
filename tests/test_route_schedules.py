@@ -79,8 +79,18 @@ class Schedules(unittest.TestCase):
         self.assertEqual(routes.next_run(sunday, utc(2027, 1, 1, 0, 0)), utc(2027, 1, 3, 8, 0))
         self.assertEqual(routes.next_run(sunday, utc(2027, 1, 3, 8, 0)), utc(2027, 1, 3, 20, 0))
 
+    def test_cron_explicit_step_and_calendar_boundaries(self) -> None:
+        for step in range(1, 61):
+            self.assertEqual(routes.parse_cron(f"5/{step} * * * *")[0], frozenset(range(5, 60, step)))
+        self.assertEqual(routes.parse_cron("5 * * * *")[0], {5})
+        # The non-leap century makes this interval eight years long.
+        self.assertEqual(routes.next_run({"cron": "0 0 29 2 *"}, utc(2096, 2, 29)), utc(2104, 2, 29))
+        self.assertEqual(routes.next_run({"cron": "0 0 */2 * 1"}, utc(2027, 1, 1)), utc(2027, 1, 11))
+        self.assertEqual(routes.next_run({"cron": "0 0 13 * 1"}, utc(2027, 1, 11)), utc(2027, 1, 13))
+
     def test_bad_schedules_are_refused_with_a_reason(self) -> None:
-        for bad in ({"daily": "8am"}, {"daily": "24:00"}, {"cron": "0 8 * *"}, {"cron": "61 * * * *"},
+        for bad in ({"daily": "08:00\n"}, {"cron": "² * * * *"}, {"cron": "*/² * * * *"},
+                    {"cron": "1-² * * * *"}, {"cron": "9" * 5000 + " * * * *"}, {"daily": "8am"}, {"daily": "24:00"}, {"cron": "0 8 * *"}, {"cron": "61 * * * *"},
                     {"daily": "08:00", "cron": "0 8 * * *"}, {}, {"daily": "08:00", "tz": "mars"}, "daily", {"cron": "0 0 31 2 *"}):
             with self.subTest(bad=bad), self.assertRaises(routes.RouteError):
                 sch = routes.check_schedule(bad)
@@ -103,6 +113,23 @@ class LocalTime(unittest.TestCase):
         else:
             os.environ["TZ"] = self._tz
         time.tzset()
+
+    def test_nonexistent_wall_minutes_are_skipped(self) -> None:
+        for spec in ({"daily": "02:30"}, {"cron": "30 2 * * *"}):
+            self.assertEqual(routes.next_run(dict(spec, tz="local"), utc(2027, 3, 14, 6, 59)),
+                             utc(2027, 3, 15, 6, 30))
+        self.assertEqual(routes.next_run({"cron": "30 2,3 * * *", "tz": "local"}, utc(2027, 3, 14, 6)),
+                         utc(2027, 3, 14, 7, 30))
+
+    def test_repeated_wall_minutes_run_once_and_never_schedule_in_the_past(self) -> None:
+        for spec in ({"daily": "01:30"}, {"cron": "30 1 * * *"}):
+            local = dict(spec, tz="local")
+            first = routes.next_run(local, utc(2027, 11, 7, 5))
+            self.assertEqual(first, utc(2027, 11, 7, 5, 30))
+            for after in (first, utc(2027, 11, 7, 6, 10)):
+                self.assertEqual(routes.next_run(local, after), utc(2027, 11, 8, 6, 30))
+        self.assertEqual(routes.next_run({"cron": "* * * * *", "tz": "local"}, utc(2027, 11, 7, 6, 10)),
+                         utc(2027, 11, 7, 7))
 
     def test_daily_local_slot_keeps_its_hour_across_spring_and_fall_changes(self) -> None:
         sch = routes.check_schedule({"daily": "08:00", "tz": "local"})
@@ -128,7 +155,7 @@ class DeepLinks(unittest.TestCase):
         for kept in ("#app/settings/appearance", "#app/threads/need", "#app/boards"):
             self.assertEqual(routes.check_deep_link(kept), kept, "an app link other than the stats stays as it is")
         for bad in ("javascript:alert(1)", "#plugin/../x", "https://example.invalid/#plugin/stats",
-                    "#plugin/Stats/x", "#T12", "#plugin/stats/morning report", "#stats/morning-report", 7):
+                    "#plugin/stats/routes\n", "#app/stats/routes\n", "#plugin/Stats/x", "#T12", "#plugin/stats/morning report", "#stats/morning-report", 7):
             with self.subTest(bad=bad), self.assertRaises(routes.RouteError):
                 routes.check_deep_link(bad)
 
