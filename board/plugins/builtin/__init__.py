@@ -17,6 +17,7 @@ if TYPE_CHECKING:
 _LAZY = {
     "AgentRuntimePlugin": "agent_runtime_plugin",
     "FleetPlugin": "fleet",
+    "HistoryPlugin": "history",
     "MorningReportPlugin": "morning_report",
     "StorageBackend": "storage_manager",
     "StorageManagerPlugin": "storage_manager",
