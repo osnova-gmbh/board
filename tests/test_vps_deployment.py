@@ -271,20 +271,22 @@ def _unattended_upgrades_fragment():
     return found[0]
 
 
-def test_unattended_upgrades_never_reboot_the_server_mid_flight(tmp_path):
+@pytest.mark.parametrize("reinstall", [False, True], ids=["standalone", "reinstall"])
+def test_unattended_upgrades_never_reboot_the_server_mid_flight(tmp_path, reinstall):
     """apt itself parses the fragment: security updates must not reboot a server that is running agents."""
     name, body = _unattended_upgrades_fragment()
-    # Reinstall must replace the old file, even when the package defaults allow reboots.
     parts = tmp_path / "apt.conf.d"
     parts.mkdir()
-    (parts / "50unattended-upgrades").write_text(
-        'Unattended-Upgrade::Automatic-Reboot "true";\n'
-        'Unattended-Upgrade::Automatic-Reboot-WithUsers "true";\n'
-    )
-    (parts / "52board-unattended").write_text(
-        'Unattended-Upgrade::Automatic-Reboot "true";\n'
-        'Unattended-Upgrade::Automatic-Reboot-Time "04:00";\n'
-    )
+    if reinstall:
+        # Reinstall must replace the old file, even when the package defaults allow reboots.
+        (parts / "50unattended-upgrades").write_text(
+            'Unattended-Upgrade::Automatic-Reboot "true";\n'
+            'Unattended-Upgrade::Automatic-Reboot-WithUsers "true";\n'
+        )
+        (parts / "52board-unattended").write_text(
+            'Unattended-Upgrade::Automatic-Reboot "true";\n'
+            'Unattended-Upgrade::Automatic-Reboot-Time "04:00";\n'
+        )
     (parts / name).write_text(body)
     # Let apt load the fragments in order without inheriting the test host's settings.
     config = tmp_path / "apt.conf"
