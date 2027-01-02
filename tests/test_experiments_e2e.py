@@ -9,7 +9,7 @@ import pytest
 
 
 @pytest.mark.skipif(os.name != "posix", reason="executable shebang")
-@pytest.mark.parametrize("budget,expected", [(1, "confirmed"), (0.005, "invalid")])
+@pytest.mark.parametrize("budget,expected", [(1, "confirmed"), (0.005, "invalid"), (0.195, "inconclusive")])
 def test_model_comparison(tmp_path, budget, expected):
     cli = tmp_path / "arithmetic"
     cli.write_text(
@@ -32,6 +32,7 @@ print(json.dumps(dict(result=str(answer), modelUsage={model:{}}, total_cost_usd=
             "scripts/run_live_experiment_proof.py",
             "zero",
             "multiply",
+            "also-zero",
             "--cli",
             str(cli),
             "--out",
@@ -53,5 +54,15 @@ print(json.dumps(dict(result=str(answer), modelUsage={model:{}}, total_cost_usd=
         assert arm["tokens_total"] == 60
         assert arm["total_cost_usd"] == 0.06
         assert arm["mean_latency_s"] > 0
+        assert report["canary_usd"] == 0.03
+        assert report["spent"]["usd"] == 0.21
+        numbers = report["numbers"]
+        assert numbers["tasks_started"] == 18
+        assert numbers["control_cost_usd"] == numbers["variant_cost_usd"] == 0.06
+        assert numbers["comparisons"]["variant"]["variant_wins"] == 6
+        assert numbers["comparisons"]["variant_2"]["ties"] == 6
+        assert "variant_2: inconclusive (6 pairs)" in (out / "report.md").read_text()
+    elif expected == "inconclusive":
+        assert report["numbers"]["tasks_started"] == 17
     else:
         assert report["arms"]["variant"]["tasks_total"] == 0
