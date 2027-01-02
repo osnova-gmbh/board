@@ -17,7 +17,10 @@ from datetime import UTC, datetime, timedelta
 import http.client
 import ipaddress
 import json
+import sqlite3
 import ssl
+from contextlib import closing
+from collections.abc import Callable
 import time
 from typing import Any, Protocol
 from urllib.parse import quote, urlsplit
@@ -29,6 +32,34 @@ from .federation_crypto import HEADER, sign_envelope, sign_request, verify_recei
 MAX_RESPONSE_BYTES = 16 * 1024 * 1024
 PRIMARY_VPS_CARRIER = "cogit_gateway"
 DIRECT_CARRIER = "direct"
+
+
+class MasterLease:
+    """One trusted SQLite authority per fleet. Never cache a successful read."""
+
+    def __init__(self, path: str, clock: Callable[[], float] = time.time) -> None:
+        self.path = path
+        self.clock = clock
+
+    def current(self, candidate: str = "") -> tuple[str, int]:
+        with closing(sqlite3.connect(self.path, timeout=0, isolation_level=None)) as db:
+            if candidate:
+                db.execute("BEGIN IMMEDIATE")
+                db.execute("CREATE TABLE IF NOT EXISTS leader (slot INTEGER PRIMARY KEY, owner TEXT, "
+                           "epoch INTEGER, expires REAL)")
+            row = db.execute("SELECT owner, epoch, expires FROM leader WHERE slot=1").fetchone()
+            now = self.clock()
+            owner, epoch, expires = row or ("", 0, 0)
+            if expires <= now:
+                owner = ""
+            if candidate and owner in ("", candidate):
+                if not owner:
+                    epoch += 1
+                owner = candidate
+                db.execute("INSERT OR REPLACE INTO leader VALUES (1, ?, ?, ?)", (owner, epoch, now + 6))
+            if candidate:
+                db.commit()
+            return owner, epoch
 
 
 class TransportError(OSError):
@@ -62,6 +93,10 @@ class PeerTarget:
     client_key_file: str = ""
     max_inflight_threads: int = 8
     quota_budget_usd: float = 0.0
+    master_urls: tuple[tuple[str, str], ...] = ()
+    lease: MasterLease | None = None
+    candidate: str = ""
+    epoch: int = 0
 
     @property
     def effective_recipient_id(self) -> str:
@@ -275,7 +310,23 @@ class DirectHttpsTransport:
         path: str,
         payload: dict[str, Any] | None = None,
     ) -> tuple[int, dict[str, Any]]:
-        if not target.url:
+        url = target.url
+        if target.lease:
+            try:
+                owner, epoch = target.lease.current()
+            except sqlite3.Error as exc:
+                raise TransportError("lease unavailable") from exc
+            if target.master_urls:
+                url = dict(target.master_urls).get(owner, "")
+                if not url:
+                    raise TransportError("no configured leader")
+
+            if target.candidate:
+                if (owner, epoch) != (target.candidate, target.epoch):
+                    raise TransportError("leadership lost")
+                if payload is not None:
+                    payload = dict(payload, leader_epoch=epoch)
+        if not url:
             raise TransportError(f"peer {target.board_id} has no direct url configured", retryable=False)
         body = canonical(payload).encode("utf-8") if payload is not None else b""
         sig = sign_request(
@@ -286,7 +337,7 @@ class DirectHttpsTransport:
             path,
             body,
         )
-        return _http_json(target.url, method, path, body, {HEADER: sig}, target)
+        return _http_json(url, method, path, body, {HEADER: sig}, target)
 
     def deliver(self, target: PeerTarget, outbox_item: dict[str, Any]) -> TransportResult:
         cmd = _outbox_command_body(outbox_item)
