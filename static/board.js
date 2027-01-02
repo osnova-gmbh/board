@@ -1,5 +1,6 @@
 (function(){
   const $=id=>document.getElementById(id);
+  const bootHash=location.hash;   // syncView drops an app link that does not match the view it draws first; the link on load is opened from this copy
 
   // The head script applies the saved theme before paint; the dark-mode switch lives in the settings app (appearance tab).
   {
@@ -4317,6 +4318,6 @@ ${note}${d.scorecard?"</details>":""}
   let checkPageBusy=false;
   checkPage(); setInterval(checkPage,4000);
   const newsTimer=setInterval(()=>{ if(connected) showNews(); },3000);
-  if(deepLinkTarget(location.hash)) openDeepLink(location.hash);
+  if(deepLinkTarget(bootHash)) openDeepLink(bootHash);
   connect(); tick();
 })();
