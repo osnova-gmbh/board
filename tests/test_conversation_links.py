@@ -193,12 +193,35 @@ class ConversationLinks(unittest.TestCase):
 
     # who may read --------------------------------------------------------------------------------------------
     def test_agents_read_and_other_routes_stay_closed_to_them(self):
-        store.state["threads"]["T05"] = {"id": "T05", "title": "w", "status": "working", "run": "running"}
+        store.state["threads"]["T05"] = {"id": "T05", "title": "w", "status": "working", "run": "running",
+                                         "parent_orch_conversation_id": "orch-session-1"}
         code, got = _post.request("/api/context/conversation/ORCH", agent="T05")[:2]
         self.assertEqual(200, code, got)
         self.assertEqual("ORCH", got["thread_id"])
         self.assertEqual(403, _post.request("/api/state", agent="T05", cookie=True)[0])
         self.assertEqual(401, _post.request("/api/context/conversation/ORCH", cookie=False)[0])
+
+    def test_an_agent_never_reads_another_threads_conversation(self):
+        store.state["threads"]["T05"] = {"id": "T05", "title": "w", "status": "working", "run": "running",
+                                         "parent_orch_conversation_id": "orch-session-1"}
+        store.state["threads"]["T09"] = {"id": "T09", "title": "private", "status": "working", "run": "running",
+                                         "ccid": "t09-session"}
+        store.state["threads"]["T11"] = {"id": "T11", "title": "unlinked", "status": "working", "run": "running"}
+        store.state["messages"].append({"id": "t09msg", "thread": "T09", "at": "2026-12-02T10:00:00Z",
+                                        "state": "answered", "principal": "user", "text": "user private plan"})
+        for ident in ("T09", "t09-session"):
+            for cookie in (False, True):
+                with self.subTest(ident=ident, cookie=cookie):
+                    code, got = _post.request(f"/api/context/conversation/{ident}", agent="T05", cookie=cookie)[:2]
+                    self.assertEqual(403, code, got)
+                    self.assertNotIn("private plan", json.dumps(got))
+        self.assertEqual(403, _post.request("/api/context/conversation/ORCH", agent="T11")[0],
+                         "a thread no orchestrator conversation made reads none")
+        self.assertEqual(200, _post.request("/api/context/conversation/T05", agent="T05")[0], "its own thread")
+        self.assertEqual(200, _post.request("/api/context/conversation/T09", agent="ORCH")[0], "ORCH reads what it routes")
+        code, got = get("/api/context/conversation/T09")                    # the page
+        self.assertEqual(200, code, got)
+        self.assertIn("user private plan", json.dumps(got))
 
     def test_signed_relay_reads_and_a_bad_signature_is_refused(self):
         path = "/api/context/conversation/ORCH?limit=5"

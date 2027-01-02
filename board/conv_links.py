@@ -136,6 +136,25 @@ def resolve_conversation_target(conv_id: str) -> tuple[str, dict[str, Any]] | No
     return None
 
 
+def agent_may_read(who: str, conv_id: str) -> bool:
+    """An agent run reads only the orchestrator conversation its thread links to (parent_orch_conversation_id) or its
+    own thread; the orchestrators (ORCH, its intake run, a scoped orchestrator) read any conversation they route."""
+    from . import intake
+    with store.lock:
+        orchs = store.state.get("orchestrators") or {}
+        mine = store.state["threads"].get(who)
+        parent = str(mine.get("parent_orch_conversation_id") or "") if isinstance(mine, dict) else ""
+    if who in ("ORCH", intake.LANE) or isinstance(orchs.get(who), dict):
+        return True
+    wanted = resolve_conversation_target(conv_id)
+    if wanted is None:
+        return False
+    allowed = {who}
+    if parent and (linked := resolve_conversation_target(parent)) is not None:
+        allowed.add(linked[0])
+    return wanted[0] in allowed
+
+
 def _key(m: Mapping[str, Any]) -> tuple[str, str]:
     return str(m.get("at", "")), str(m["id"])
 

@@ -723,19 +723,23 @@ class H(BaseHTTPRequestHandler):
     def _conversation_context(self, url: Any, native: bool) -> None:
         """GET /api/context/conversation/<id> (or ?id=<id>), &turn=, &limit=, &before=: see board/conv_links.py."""
         from urllib.parse import parse_qs, unquote
-        if not native and not self._signed_in():
-            header = str(self.headers.get(relay.HEADER) or "")
+        query = parse_qs(url.query)
+        conv = unquote(url.path[len(CONTEXT_READ) + 1:]) if url.path.startswith(CONTEXT_READ + "/") else ""
+        conv = conv or (query.get("id") or [""])[0]
+        if not native:
+            header = "" if self._signed_in() else str(self.headers.get(relay.HEADER) or "")
             if header:
                 refused = self._relay_refusal(header, b"", "GET")
                 if refused:
                     return self._json(403, {"error": refused})
             else:
+                # an agent run (with or without a cookie it got hold of) reads only the conversation its thread links to
                 who = self._agent()
-                if not who or who == peers.UNKNOWN:
+                named = bool(who) and who != peers.UNKNOWN
+                if not named and not self._signed_in():
                     return self._json(401, {"error": "no board cookie: reload the board page"})
-        query = parse_qs(url.query)
-        conv = unquote(url.path[len(CONTEXT_READ) + 1:]) if url.path.startswith(CONTEXT_READ + "/") else ""
-        conv = conv or (query.get("id") or [""])[0]
+                if named and not conv_links.agent_may_read(str(who), conv):
+                    return self._json(403, {"error": "an agent reads only the orchestrator conversation its thread links to"})
         try:
             self._json(200, conv_links.fetch_conversation(
                 conv, turn_id=(query.get("turn") or [""])[0], limit=int((query.get("limit") or [conv_links.LIMIT_DEFAULT])[0]),
