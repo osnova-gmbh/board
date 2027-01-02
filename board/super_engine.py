@@ -10,7 +10,12 @@ from . import agents, config, continuity, engines, fence, store, super_playbook
 
 CONTROL_SECONDS = 900
 SUPER_MODEL = "qwen4-abliterated"
-_HOME_PATH = re.compile(r"(?i)(?:[a-z]:[\\/]+users[\\/]+|/(?:users|home)/)[^\s\\/]+")
+_HOME_PATH = re.compile(r"(?i)(?<![\w./-])(?:[a-z]:[\\/]+users[\\/]+|/(?:users|home)/)[^\s\\/]+")
+
+
+def mask_home(text: str) -> str:
+    """Replace local home prefixes while preserving report context and profile URLs."""
+    return _HOME_PATH.sub("~", text)
 
 
 def private_text(text: str) -> bool:
@@ -30,7 +35,7 @@ ROUTINE = {"tests": ("pytest", "uv run pytest", "python -m pytest", "npm test"),
 RESERVED = {"spend", "production", "history", "publishing", "credentials", "messages", "wording", "design"}
 
 
-def assumption(t: dict[str, Any], command: str) -> str:
+def assumption(t: dict[str, Any], command: str, cwd: str) -> str:
     """Called under store.lock only after refusal, secret and command policy checks."""
     from . import policy, taint
 
@@ -38,7 +43,10 @@ def assumption(t: dict[str, Any], command: str) -> str:
     box = store.state.get("superAgent") or {}
     if not kind or box.get("mode", "active") != "active" or taint.active_taint(t):
         return ""
-    repo = policy.repo_identity(str(t.get("cwd") or ""))
+    # Match the exact-folder rule for immediate decisions and resumed cards alike.
+    if not cwd or cwd != t.get("cwd"):
+        return ""
+    repo = policy.repo_identity(cwd)
     if not repo or repo.split("/")[0] not in {o.lower() for o in policy.load()["own_orgs"]}:
         return ""
     if policy.is_production_repo(repo) or box.get("delegations", {}).get(repo, {}).get(kind) is False:
@@ -157,7 +165,8 @@ def settle_waiting() -> list[dict[str, Any]]:
                     or any(policy.tier(c) == policy.U for c in pol.get("classes", []))):
                 continue
             inp = card.get("input")
-            if not isinstance(inp, dict) or not assumption(t, inp.get("command", "")):
+            cwd = str(card.get("cwd") or t.get("cwd") or "")
+            if not isinstance(inp, dict) or not assumption(t, inp.get("command", ""), cwd):
                 continue
             action, detail = permissions.route(t, card)
             why = str(detail.get("why", ""))

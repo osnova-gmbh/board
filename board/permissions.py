@@ -455,7 +455,7 @@ def _step_rule(t: dict[str, Any], req: dict[str, Any], command: str, cwd: str) -
         if _order_write(command, cwd):
             return "ORCH creating a Board send payload"
     from . import super_engine
-    if why := super_engine.assumption(t, command):
+    if why := super_engine.assumption(t, command, cwd):
         return why
     parts = re.split(r"&&|\||;(?=\s|$)", command)
     if all(part.strip(" ") and _simple_read(part.strip(" "), cwd) for part in parts):

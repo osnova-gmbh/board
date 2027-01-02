@@ -1010,8 +1010,10 @@ def ingest_orchestrator_message(
         raise PermissionError(INBOX_REFUSAL)
     if not isinstance(message, str) or not message.strip():
         raise ValueError("message must be a non-empty string")
-    if super_engine.private_text(message) or super_engine.private_text(str(refs)):
-        raise ValueError("Remove personal paths or credentials from the report.")
+    from .decision_models import SECRETS
+    if SECRETS.search(message) or SECRETS.search(str(refs)):
+        raise ValueError("Remove credentials from the report.")
+    message = super_engine.mask_home(message)
     clean_kind = str(kind or "report").strip().lower()
     if not _KIND_RE.match(clean_kind):
         raise ValueError("kind must be a short lowercase slug")
@@ -1023,7 +1025,7 @@ def ingest_orchestrator_message(
     clean_refs: dict[str, str] = {}
     for k, v in list((refs or {}).items())[:12]:
         if isinstance(k, str) and isinstance(v, (str, int, float, bool)):
-            clean_refs[textrules.short(k, 40)] = textrules.short(str(v), 120)
+            clean_refs[textrules.short(super_engine.mask_home(k), 40)] = textrules.short(super_engine.mask_home(str(v)), 120)
     text = textrules.short(" ".join(message.split()), 500)
     stamp = now or store.now()
     entry = {"id": f"oi_{uuid.uuid4().hex[:10]}", "at": stamp, "sender": sender, "kind": clean_kind,
@@ -1454,11 +1456,13 @@ def post_chat(text: str, *, actor: str = "user", fork: str = "") -> dict[str, An
     each reply names the message it answers (reply_to). KeyError for an unknown fork."""
     if not isinstance(text, str) or not text.strip():
         raise ValueError("text must be a non-empty string")
-    if super_engine.private_text(text):
-        raise ValueError("Remove personal paths or credentials before sending.")
+    from .decision_models import SECRETS
+    if SECRETS.search(text):
+        raise ValueError("Remove credentials before sending.")
     clean = text.strip()
     if len(clean) > 4000:
         raise ValueError("text is at most 4000 characters")
+    clean = super_engine.mask_home(clean)
     fork = str(fork or "").strip()
     with store.lock:
         _turns_locked(_box_locked(), fork)         # an unknown fork is refused before it takes a ticket

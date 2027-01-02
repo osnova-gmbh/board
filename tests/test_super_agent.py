@@ -95,6 +95,32 @@ class TestSuperAgent(unittest.TestCase):
             super_agent.set_mode("shadow")
             self.assertNotEqual(permissions.route(t, req)[0], "allow")
 
+    def test_delegation_stays_in_the_thread_repository(self):
+        from board import permissions, super_engine
+        super_agent.set_mode("active")
+        policy = TMP / "folder-policy.json"
+        policy.write_text(json.dumps({"preset": "hands-off", "own_orgs": ["example"],
+                                      "production_names": ["production"]}))
+        root = TMP / "owned"
+        nested = root / "production"
+        other = TMP / "other"
+        for folder in (root, nested, other):
+            (folder / ".git").mkdir(parents=True, exist_ok=True)
+            (folder / ".git" / "config").write_text(
+                f'[remote "origin"]\n url = https://github.com/example/{folder.name}.git\n')
+        t = store.state["threads"]["T01"]
+        t.update(cwd=str(root), run="running", runId="r1", status="need")
+        with patch.dict(os.environ, BOARD_POLICY=str(policy)):
+            for folder in (nested, other):
+                card = {"thread": "T01", "state": "waiting", "id": folder.name, "run": "r1",
+                        "proof_sha256": "a" * 64, "tool": "Bash", "input": {"command": "./start-agent.sh"},
+                        "cwd": str(folder)}
+                self.assertEqual(super_engine.assumption(t, "./start-agent.sh", str(folder)), "")
+                self.assertNotEqual(permissions.route(t, card)[0], "allow")
+                store.state["permissions"].append(card)
+            self.assertEqual(super_engine.settle_waiting(), [])
+            self.assertEqual([c["state"] for c in store.state["permissions"]], ["waiting", "waiting"])
+
     def test_model_process_reads_playbook_and_unchanged_control_round_is_quiet(self):
         from board import super_engine
         script = TMP / "super_driver.py"
@@ -183,11 +209,39 @@ print(json.dumps({'event': 'result', 'result': {'response': json.dumps(reply)}})
         for name, model in [("pi", ""), ("pi", "qwen4"), ("pi", "qwen4-abliterated-extra"),
                             ("other", "qwen4-abliterated")]:
             self.assertFalse(super_engine.model_allowed(name, model))
-        for value in ["token=" + "x" * 24, "/" + "home/" + "sample/project", "C:" + "/Users/" + "sample"]:
+        for value in ["token=" + "x" * 24, "password=" + "y" * 12]:
             self.assertEqual(_post("/api/super/chat", {"text": value})[0], 400)
             self.assertEqual(_post("/api/super/inbox", {"message": value}, agent="ORCH", cookie=False)[0], 400)
             self.assertEqual(super_engine.parse_reply(json.dumps({"tool": "answer", "text": value}), chat=True), ("", ""))
             self.assertNotIn(value, str(store.state["superAgent"]))
+
+    def test_home_paths_are_masked_and_profile_links_survive_in_chat_and_critical_reports(self):
+        from board import super_engine
+        link = "https://github.com/users/example"
+        self.assertEqual(super_engine.parse_reply(json.dumps({"tool": "answer", "text": link}), chat=True),
+                         ("answer", link))
+        home = "/" + "home/" + "sample"
+        for path in (home, "C:" + "/Users/" + "sample"):
+            self.assertEqual(super_engine.mask_home(path + "/report"), "~/report")
+            self.assertEqual(super_engine.parse_reply(json.dumps({"tool": "answer", "text": path}), chat=True), ("", ""))
+        message = f"Check {home}/report and {link}"
+        expected = f"Check ~/report and {link}"
+        code, out = _post("/api/super/chat", {"text": message})
+        self.assertEqual(code, 200, out)
+        code, out = _post("/api/super/inbox", {"message": message, "severity": "critical",
+                                              "refs": {"file": home + "/report", "link": link}},
+                          agent="ORCH", cookie=False)
+        self.assertEqual(code, 200, out)
+        self.assertTrue(out["escalated"])
+        box = store.board_store().read_state()["superAgent"]
+        self.assertNotIn(home, str(box))
+        self.assertEqual(box["chat"][0]["text"], expected)
+        self.assertEqual(box["orchInbox"][-1]["message"], expected)
+        alert = box["feed"][-1]
+        self.assertEqual(alert["kind"], "escalation")
+        self.assertEqual(alert["message"], expected)
+        self.assertEqual(alert["refs"]["file"], "~/report")
+        self.assertEqual(alert["refs"]["link"], link)
 
     def test_list_brief_is_returned_before_dispatch(self):
         code, result = _post("/api/super/chat", {"text": "task: 1. Audit coverage\n2. Add a parser"})

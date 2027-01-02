@@ -144,3 +144,9 @@ queue refill. Model failure leaves the mechanical sweep running. Only verified P
 Super selects signed loopback peers by load and falls back to local ORCH. Off-machine Super placement
 requires a hybrid end-to-end encrypted carrier, which the current direct transport does not provide.
 Running tasks stay where they are.
+
+## 9. Remaining work
+
+- Rename the `board-supervisor` process so its watchdog role is distinct from the Super conversation.
+- Test Super on a live remote board with short typed messages, queued steering, reply latency and screenshots.
+  The local multi-process and browser tests cover these behaviors separately.
