@@ -108,6 +108,8 @@ class RelaunchGently(unittest.TestCase):
         runs.start_run = lambda tid, m: self.started.append(tid)
         self.saved = {k: dict(v) for k, v in store.state["threads"].items()}
         self.addCleanup(self.restore)
+        for t in store.state["threads"].values():   # an earlier test's leftover marker would take this round's slots
+            t.pop("cutOff", None)
         for k in ("RELAUNCH_PER_ROUND", "RELAUNCH_GAP", "_relaunched_at"):
             self.addCleanup(setattr, app, k, getattr(app, k))
 

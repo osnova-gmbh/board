@@ -58,6 +58,12 @@ def test_view_report_button_opens_the_stats_morning_report_tab_in_place(tmp_path
         expect(page.locator("#dash")).to_be_hidden()
         assert not page.evaluate("location.hash").startswith(("#app/", "#plugin/stats/"))
 
+        page.goto(url + "/#plugin/stats")
+        expect(page.locator("#dash")).to_be_visible()
+        expect(page.locator('.stats-tabs [data-stab-go="overview"]')).to_have_attribute("aria-selected", "true")
+        page.locator("#dash-open").click()
+        expect(page.locator("#dash")).to_be_hidden()
+
         # the next run lands on the same thread, back under needs you; the address alone opens the tab too
         assert _run(page, url)["thread"] == tid
         expect(row.locator("button[data-act-opt]", has_text="view report")).to_be_visible(timeout=15000)

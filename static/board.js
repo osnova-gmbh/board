@@ -4120,6 +4120,7 @@ ${note}${d.scorecard?"</details>":""}
   function statsRoute(){
     const hash=location.hash;
     if(hash.startsWith("#app/stats")){ const tab=(deepLinkTarget(hash)||{}).tab||"overview"; return DASH_TABS.includes(tab)?tab:"overview"; }   // the app link names the same tabs
+    if(hash==="#plugin/stats") return "overview";
     if(!hash.startsWith(statsPrefix)) return "";
     const slug=hash.slice(statsPrefix.length);
     if(slug==="morning-report") return "morning";

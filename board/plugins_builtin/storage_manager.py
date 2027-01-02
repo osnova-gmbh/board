@@ -437,7 +437,7 @@ class StorageManagerPlugin(BasePlugin):
             return {"ok": True, "backend": self._backend.backend_name, "pressure": pressure, "growth": growth}
 
         if action == "inventory":
-            cats = _validate_categories(params.get("categories"))
+            cats = _validate_categories(params)
             pressure_arg = _validate_pressure(params.get("pressure"))
             return self._backend.inventory(categories=cats, pressure_override=pressure_arg)
 
@@ -445,7 +445,7 @@ class StorageManagerPlugin(BasePlugin):
             raw_dry = params.get("dry_run", True)
             if not isinstance(raw_dry, bool):
                 raise ValueError("dry_run must be a boolean")
-            cats = _validate_categories(params.get("categories"))
+            cats = _validate_categories(params)
             pressure_arg = _validate_pressure(params.get("pressure"))
             res = self._backend.prune(dry_run=raw_dry, categories=cats, pressure_override=pressure_arg)
             if not raw_dry:
@@ -472,16 +472,20 @@ class StorageManagerPlugin(BasePlugin):
         raise ValueError(f"unknown storage-manager action: {action}")
 
 
-def _validate_categories(raw_cats: Any) -> list[str] | None:
-    if raw_cats is None:
+def _validate_categories(params: Mapping[str, Any]) -> list[str] | None:
+    # Only an omitted filter means all categories, including for destructive cleanup.
+    if "categories" not in params:
         return None
+    raw_cats = params["categories"]
     if not isinstance(raw_cats, list) or not all(isinstance(c, str) for c in raw_cats):
         raise ValueError("categories must be a list of category names")
-    cats = [c.strip() for c in raw_cats if c.strip()]
+    cats = [c.strip() for c in raw_cats]
+    if not cats or not all(cats):
+        raise ValueError("categories must contain non-empty category names")
     invalid = [c for c in cats if c not in storage.CATEGORIES]
     if invalid:
         raise ValueError("unknown storage category: " + ", ".join(invalid))
-    return cats or None
+    return cats
 
 
 def _validate_pressure(raw_pressure: Any) -> str | None:
