@@ -1,24 +1,26 @@
 # Plugin host rebases
 
-Base `1e0bd1f3201006add10dbed91b8262a9b6e18f98` from dev/plugin-host-v2. Apply each patch separately to a clean checkout of this base with git apply --index. Each patch is independent.
+Base `bf6fd2504df0506c36fc44a9afdf34f411116a14` from dev/plugin-host-v2. Apply each patch separately to a clean checkout of this base with git apply --index. Each patch is independent.
 
 | PR | Published head | Local candidate |
 |---|---|---|
-| #1661 | `be24c034fb90e2ee97a4ee20762881d395c6b7b0` | `5919d366ba30448a41831943b67a5fd59c20d08c` |
-| #1687 | `ad389a512ae42b10050a52eeb67b4d82bbdaf87b` | `8fc6ebbf3373c114502ed6c47a99bde04b4d7e7b` |
-| #1689 | `77c40962acd2385effd46ad584d6febfba1a5e8b` | `0b284b99aadcfb6fb77a9e9fda7c4c3ec68e3112` |
-| #1728 | `9aeca7ff5dd5e448567c2251b63a9e6b9b7fea3f` | `676686103114147cc40eb33274465f32abf6598d` |
-| #1730 | `b48cd81bb7e4083d8019da75bddb8c3041d1824e` | `c646780df01ac96f8502da566e38411250f43ecb` |
-| #1733 | `3c70af304f543529c96b9b766080f8f28a237337` | `6fbe9164dddbb0a574ac812c6338deee4d557ea0` |
+| #1661 | `be24c034fb90e2ee97a4ee20762881d395c6b7b0` | `c5a90d6bad4ab80a4fa6fa4238cb46d9bfddb6dd` |
+| #1687 | `ad389a512ae42b10050a52eeb67b4d82bbdaf87b` | `6642dc2374e6edba422e58766eb9d06508e1d3e2` |
+| #1689 | `77c40962acd2385effd46ad584d6febfba1a5e8b` | `4f3aead9f0c4c1eb794702ea214c906886c7bc41` |
+| #1728 | `9aeca7ff5dd5e448567c2251b63a9e6b9b7fea3f` | `1074450290b4f5f6491306ede0d59f1ffd82c8b9` |
+| #1730 | `b48cd81bb7e4083d8019da75bddb8c3041d1824e` | `6269fa95ff6c6678438e6c9557ec0234b18df32b` |
+| #1733 | `3c70af304f543529c96b9b766080f8f28a237337` | `79485ab5ba6fc3678a89130cbccb6662318d054e` |
 
 ## Overlapping changes
 
 The lifecycle lock from #1741 (60c32054) and queue limit from #1701 (21faa797) cover parts of #1730 and #1733. The latter commit also centralizes the report reads. #1705 (a37675f0) supplies the orchestration plugin for #1661. #1777 (1e0bd1f3) supplies lazy fleet views for #1687 and #1728. The restart guard and secret handling in #1728 remain distinct.
 
 
+The base advanced with #1778. The only new file is a browser test. The six patches still match the rebased trees byte for byte.
+
 ## Verification
 
-Each row lists the pytest targets under tests/ for a separate candidate. Ruff passed on all six. GitHub reported conflicts on all six published heads. The affected unit job and Ubuntu gate failed on #1728. The other five had successful or skipped checks.
+Each row lists the pytest targets under tests/ for a separate candidate. Ruff passed on all six. GitHub reported conflicts on all six published heads. The first affected unit job and Ubuntu gate failed on #1728. The other five had successful or skipped checks.
 
 | PR | Targeted pytest results | Test modules |
 |---|---|---|
