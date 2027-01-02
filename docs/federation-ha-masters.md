@@ -5,6 +5,11 @@ keep its own board_id (for example board-1-1 and board-1-2). Use a distinct
 signing key per candidate, consistent across its peers. The lease uses
 that outbound key_id by default. An explicit candidate_id must match it.
 Nodes trust both candidate keys and both candidates trust the same nodes.
+On a node, list both candidate keys in trusted_keys under one issuer_board
+(the logical master name, for example board-1): steer and cancel only
+accept the principal that placed the thread, so after a failover the new
+leader controls the threads the old one placed. A node with lease_db
+refuses master keys under different issuers.
 Configure lease_db on every participant pointing at one durable SQLite
 file on a trusted volume supporting cross-process SQLite locks and synced
 clocks. Use one process per candidate. Never reset or copy the authority
