@@ -883,7 +883,7 @@ class QuotaDigestManager:
         for t in threads_map.values():
             if not isinstance(t, dict):
                 continue
-            eng = str(t.get("engine") or "claude")
+            eng = str(t.get("engine") or CLAUDE)
             e_stats = engines_load.setdefault(eng, {"active": 0, "limited": 0})
             if t.get("run") == "running":
                 active_runs += 1
