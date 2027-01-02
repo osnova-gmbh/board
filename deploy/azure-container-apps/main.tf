@@ -6,10 +6,6 @@ locals {
   vault     = var.key_vault_name != ""
   suffix    = substr(md5("${data.azurerm_resource_group.this.id}/${var.name_prefix}"), 0, 10)
   storage   = "${var.name_prefix}${local.suffix}"
-  probe_host = {
-    name  = "Host"
-    value = "127.0.0.1:7820"
-  }
 }
 
 data "azurerm_resource_group" "this" {
@@ -154,47 +150,46 @@ resource "azurerm_container_app" "board" {
       }
     }
 
-    # The board answers on 127.0.0.1 only, which the platform's probes and ingress cannot reach; this container
-    # shares the replica's network and carries the probes.
+    # The board answers on 127.0.0.1 only, which the platform's ingress cannot reach: this container shares the
+    # replica's network and forwards 8080 to it.
     container {
       name   = "relay"
       image  = var.relay_image
       args   = ["TCP-LISTEN:8080,fork,reuseaddr", "TCP:127.0.0.1:7820"]
       cpu    = 0.25
       memory = "0.5Gi"
+    }
+
+    # GET /healthz on 8081 answers 200 only while the board answers /api/health (healthz.py, run by the board
+    # image's own Python), and 503 when it does not; the three probes call it.
+    container {
+      name    = "health"
+      image   = var.board_image
+      command = ["python3", "-c"]
+      args    = [file("${path.module}/healthz.py")]
+      cpu     = 0.25
+      memory  = "0.5Gi"
 
       startup_probe {
         transport               = "HTTP"
-        port                    = 8080
+        port                    = 8081
         path                    = var.health_path
         interval_seconds        = 5
         failure_count_threshold = 30
-        header {
-          name  = local.probe_host.name
-          value = local.probe_host.value
-        }
       }
       readiness_probe {
         transport               = "HTTP"
-        port                    = 8080
+        port                    = 8081
         path                    = var.health_path
         interval_seconds        = 10
         failure_count_threshold = 3
-        header {
-          name  = local.probe_host.name
-          value = local.probe_host.value
-        }
       }
       liveness_probe {
         transport               = "HTTP"
-        port                    = 8080
+        port                    = 8081
         path                    = var.health_path
         interval_seconds        = 30
         failure_count_threshold = 5
-        header {
-          name  = local.probe_host.name
-          value = local.probe_host.value
-        }
       }
     }
 

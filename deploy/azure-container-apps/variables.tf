@@ -21,7 +21,7 @@ variable "board_image" {
 }
 
 variable "relay_image" {
-  description = "Forwards the replica's 0.0.0.0:8080 to the board on 127.0.0.1:7820; the probes reach the board through it."
+  description = "Forwards the replica's 0.0.0.0:8080 to the board on 127.0.0.1:7820."
   type        = string
   default     = "docker.io/alpine/socat:1.8.0.0"
 }
@@ -44,9 +44,9 @@ variable "ingress_mode" {
 }
 
 variable "health_path" {
-  description = "Route the probes call. The board answers /api/health; it has no /healthz."
+  description = "Route the probes call on the health container (healthz.py), which asks the board's /api/health."
   type        = string
-  default     = "/api/health"
+  default     = "/healthz"
 }
 
 variable "key_vault_name" {

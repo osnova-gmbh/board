@@ -44,9 +44,11 @@ requests whose Host the board accepts; use `tailscale` for the browser.
 
 ## Health probes
 
-The board has no `/healthz`; `GET /api/health` is its health route (`health_path` parameter). Startup, readiness and
-liveness probes run on the `relay` container (`0.0.0.0:8080` forwarded to the board), because the platform cannot reach
-a loopback listener. They send `Host: 127.0.0.1:7820`.
+`GET /healthz` is answered by the `health` container (`healthz.py`, run with the board image's `python3`, port 8081). It
+asks the board's `/api/health` on `127.0.0.1:7820` and returns 200 only when the board answers 200, otherwise 503. The
+startup, readiness and liveness probes call it (`health_path`), because the platform cannot reach the board's loopback
+listener. A failing liveness probe restarts the `health` container; the readiness probe takes the replica out of rotation
+while the board is down.
 
 ## State and scale
 

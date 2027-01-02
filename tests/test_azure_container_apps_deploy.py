@@ -1,8 +1,16 @@
 """The Azure Container Apps OpenTofu package: HCL structure, scripts and the absence of secrets, without an Azure account."""
+import http.server
+import os
 import re
 import shutil
+import socket
 import subprocess
+import sys
 import tempfile
+import threading
+import time
+import urllib.error
+import urllib.request
 from pathlib import Path
 
 import pytest
@@ -46,7 +54,9 @@ def test_ingress_modes_and_probes():
     for kind in ("startup_probe", "readiness_probe", "liveness_probe"):
         assert f"{kind} {{" in ALL
     assert ALL.count("path                    = var.health_path") == 3
-    assert 'default     = "/api/health"' in ALL
+    assert ALL.count("port                    = 8081") == 3
+    assert 'default     = "/healthz"' in ALL
+    assert 'file("${path.module}/healthz.py")' in ALL
     assert "min_replicas = 1" in ALL and "max_replicas = 1" in ALL
 
 
@@ -117,10 +127,59 @@ def test_tofu_fmt_and_validate_when_the_cli_is_present():
     fmt = subprocess.run([tofu, "fmt", "-check", "-diff", str(PKG)], capture_output=True, text=True, timeout=60)
     assert fmt.returncode == 0, fmt.stdout
     with tempfile.TemporaryDirectory() as tmp:
-        for name in TF:
+        for name in (*TF, "healthz.py"):
             shutil.copy(PKG / name, tmp)
         init = subprocess.run([tofu, "init", "-backend=false", "-input=false"], cwd=tmp, capture_output=True, text=True, timeout=300)
         if init.returncode != 0:
             pytest.skip("the azurerm provider cannot be installed here")
         done = subprocess.run([tofu, "validate"], cwd=tmp, capture_output=True, text=True, timeout=120)
         assert done.returncode == 0, done.stdout + done.stderr
+
+
+def _free_port():
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1", 0))
+        return sock.getsockname()[1]
+
+
+class _FakeBoard(http.server.BaseHTTPRequestHandler):
+    def do_GET(self):
+        ok = self.path == "/api/health" and self.headers.get("Host") == "127.0.0.1:7820"
+        self.send_response(200 if ok else 403)
+        self.send_header("Content-Length", "2")
+        self.end_headers()
+        self.wfile.write(b"{}")
+
+    def log_message(self, *args):
+        pass
+
+
+def _get(port, path):
+    try:
+        with urllib.request.urlopen(f"http://127.0.0.1:{port}{path}", timeout=5) as answer:
+            return answer.status
+    except urllib.error.HTTPError as exc:
+        return exc.code
+
+
+def test_healthz_follows_the_board_and_fails_when_it_is_unavailable():
+    board_port, health_port = _free_port(), _free_port()
+    board = http.server.ThreadingHTTPServer(("127.0.0.1", board_port), _FakeBoard)
+    threading.Thread(target=board.serve_forever, daemon=True).start()
+    env = {**os.environ, "HEALTH_PORT": str(health_port), "BOARD_HEALTH_URL": f"http://127.0.0.1:{board_port}/api/health"}
+    proc = subprocess.Popen([sys.executable, "-I", str(PKG / "healthz.py")], env=env)
+    try:
+        for _ in range(100):
+            try:
+                socket.create_connection(("127.0.0.1", health_port), timeout=0.2).close()
+                break
+            except OSError:
+                time.sleep(0.1)
+        assert _get(health_port, "/healthz") == 200
+        assert _get(health_port, "/other") == 404
+        board.shutdown()
+        board.server_close()
+        assert _get(health_port, "/healthz") == 503      # the board is gone: the probes fail
+    finally:
+        proc.terminate()
+        proc.wait(timeout=10)
