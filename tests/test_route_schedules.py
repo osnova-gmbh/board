@@ -185,12 +185,22 @@ class Route(Isolated):
             "enabled": True, "schedule": {"daily": "08:00", "tz": "utc"}, "deepLink": "#app/stats/morning-report",
             "thread": "T77", "runs": [{"n": 4, "at": "2026-12-31T08:00:00Z", "trigger": "schedule", "summary": "x"}],
             "runCount": 4, "nextRunAt": "2027-01-01T08:00:00Z", "lastSlot": ""}}, "snapshots": {}}), encoding="utf-8")
+        with store.lock:
+            store.state["threads"]["T77"] = {"id": "T77", "title": "morning report", "status": "done", "kind": "process",
+                                             "driver": "process", "processId": "morning-report"}
+            self.assertEqual(settle.classify("T77", store.state["threads"]["T77"], [], [], tab="need"), "")
         view = routes.get_route(routes.MORNING)
         self.assertEqual((view["routeId"], view["thread"], view["runCount"], view["deepLink"]),
                          ("R-morning-report", "T77", 4, "#plugin/stats/morning-report"))
         routes.update_route(routes.MORNING, {"title": "morning report"})
         self.assertTrue((self.dir / "routes.json").is_file(), "the next write keeps it under routes.json")
         self.assertIn("morning-report", json.loads((self.dir / "routes.json").read_text(encoding="utf-8"))["routes"])
+        self.assertEqual(routes.run_route(routes.MORNING, "manual", now_s=utc(2027, 1, 1, 9))["thread"], "T77")
+        with store.lock:
+            t = dict(store.state["threads"]["T77"])
+        self.assertEqual((t["kind"], t["driver"], t["routeKey"], t["routeId"], "processId" in t),
+                         ("route", "route", "morning-report", "R-morning-report", False))
+        self.assertEqual(self.route_threads(), ["T77"], "the same thread, not a new one")
 
     def test_a_run_records_every_station_in_order_and_the_open_closes_delivery(self) -> None:
         rec = routes.run_route(routes.MORNING, "manual", now_s=utc(2027, 1, 1, 8))

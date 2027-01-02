@@ -436,6 +436,10 @@ def _ensure_thread(p: dict[str, Any]) -> str:
     store.lock."""
     tid = p.get("thread") or ""
     if tid and tid in store.state["threads"]:
+        t = store.state["threads"][tid]
+        if t.get("kind") == "process":           # a thread from before routes were called routes
+            t.update(kind="route", driver="route", routeKey=p["id"], routeId=p["routeId"])
+            t.pop("processId", None)
         return tid
     if tid:
         _adapt(p, "thread-recreated", f"{tid} was removed: the route gets a new thread")
