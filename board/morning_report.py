@@ -28,7 +28,6 @@ import os
 import pathlib
 import re
 import shutil
-import sqlite3
 import subprocess
 import tempfile
 import threading
@@ -165,20 +164,8 @@ def _thread_snapshot() -> dict[str, dict[str, Any]]:
 
 def _recovery_rows() -> dict[tuple[str, int], dict[str, Any]]:
     """PR recovery history by (repo, number), read-only; {} when the table does not exist yet."""
-    path = config.DATA / "pr-recovery.sqlite3"
-    if not path.is_file():
-        return {}
-    out: dict[tuple[str, int], dict[str, Any]] = {}
-    try:
-        with contextlib.closing(sqlite3.connect(f"file:{path.as_posix()}?mode=ro", uri=True, timeout=2)) as db:
-            db.row_factory = sqlite3.Row
-            for row in db.execute("SELECT repo, pr, tid, attempts, ejected, escalated FROM prs"):
-                out[(str(row["repo"]).lower(), int(row["pr"]))] = {
-                    "tid": row["tid"] or "", "attempts": int(row["attempts"] or 0),
-                    "ejected": bool(row["ejected"]), "escalated": bool(row["escalated"])}
-    except sqlite3.Error:
-        return {}
-    return out
+    from .db import SqliteBoardStore
+    return SqliteBoardStore.recovery_history(config.DATA)
 
 
 def _receipts() -> dict[tuple[str, int], dict[str, Any]]:
@@ -943,8 +930,7 @@ def execute_action(item_id: str, action: str, *, actor: str = "user", params: Ma
             result["recoveryTrigger"] = True
             if not dry:
                 from .db import SqliteBoardStore
-                with contextlib.suppress(sqlite3.Error, OSError):
-                    SqliteBoardStore.signal_prs(config.DATA, repo, {number}, now)
+                SqliteBoardStore.try_signal_prs(config.DATA, repo, {number}, now)
         if "via" not in result and not is_pr:
             raise ValueError("nothing to retry: no owning thread and no PR")
     elif action == "close":

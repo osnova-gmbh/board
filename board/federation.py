@@ -25,6 +25,7 @@ import uuid
 
 from . import config, drivers, federation_guard, store, tailnet
 from .db import IdempotencyConflict, SqliteBoardStore, parse_strict_utc, utc_stamp
+from .engines.caps import CLAUDE
 from .federation_crypto import BOARD_ID_RE, DEFAULT_ROLE, FederationKeyStore
 from .federation_transport import CompositeTransport, PeerTarget, RemoteTransport, TransportError
 
@@ -802,7 +803,7 @@ class FleetMirror:
 # ---- Opt-In 1-Minute Fleet Quota Digests & Dispatch Throttling / Rebalancing --------------------------------------
 
 def _needs_claude(payload: dict[str, Any]) -> bool:
-    return bool(payload.get("cloud")) and (payload.get("cloudProvider") or payload.get("engine") or "claude") == "claude"
+    return bool(payload.get("cloud")) and (payload.get("cloudProvider") or payload.get("engine") or CLAUDE) == CLAUDE
 
 
 def _probe_failed(digest: dict[str, Any]) -> bool:

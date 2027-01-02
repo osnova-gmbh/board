@@ -23,7 +23,6 @@ import json
 import math
 import pathlib
 import re
-import sqlite3
 import statistics
 import subprocess
 import threading
@@ -33,7 +32,7 @@ from collections import Counter, defaultdict
 from collections.abc import Callable, Iterable
 from typing import Any, Protocol
 
-from . import config, fence, measurements, scorecard, stats, store, textrules, usage
+from . import config, db as database, fence, measurements, scorecard, stats, store, textrules, usage
 
 Row = dict[str, Any]
 
@@ -311,22 +310,6 @@ def _quality(folder: pathlib.Path) -> list[Row]:
     return measurements.unique(rows)
 
 
-def _ro_db(folder: pathlib.Path) -> sqlite3.Connection | None:
-    path = folder / "board.db"
-    if not path.is_file():
-        return None
-    # mode=ro still makes the -wal and -shm side files of a WAL database when they are missing. They are there while
-    # the board has the database open (a writer may be at work: read through them); without them nobody writes, and
-    # the file is read as immutable, so nothing at all appears beside it.
-    live = path.with_name(path.name + "-wal").exists()
-    try:
-        con = sqlite3.connect(path.resolve().as_uri() + ("?mode=ro" if live else "?mode=ro&immutable=1"), uri=True, timeout=5)
-        con.execute("SELECT 1 FROM sqlite_master LIMIT 1")
-        return con
-    except sqlite3.Error:
-        return None
-
-
 def _state_json(folder: pathlib.Path) -> Row:
     try:
         data = json.loads((folder / "state.json").read_text(encoding="utf-8"))
@@ -356,27 +339,8 @@ class Traces:
         return self._state
 
     def _permissions(self) -> list[Row]:
-        bodies: list[Row] = []
-        con = _ro_db(self.folder)
-        if con is not None:
-            try:
-                cols = {r[1] for r in con.execute("PRAGMA table_info(threads)")}
-                join = "t.display_id" if "display_id" in cols else "t.id"
-                for body, code in con.execute(
-                        f"SELECT p.body_json, {join} FROM permissions p LEFT JOIN threads t ON t.id = p.thread_id"):  # noqa: S608
-                    try:
-                        b = json.loads(body)
-                    except ValueError:
-                        continue
-                    if isinstance(b, dict):
-                        if code and not str(b.get("thread") or "").startswith("T"):
-                            b["thread"] = code
-                        bodies.append(b)
-            except sqlite3.Error:
-                bodies = []
-            finally:
-                con.close()
-        if not bodies and con is None:
+        bodies = database.feedback_permissions(self.folder)
+        if bodies is None:
             self.source = "state.json"
             bodies = [p for p in self._state_cached().get("permissions") or [] if isinstance(p, dict)]
         out = []
@@ -390,24 +354,7 @@ class Traces:
         """title, repo, engine, model, size of these threads (board.db by display code, else state.json)."""
         want = [t for t in {str(t) for t in tids} if t and t not in self._meta]
         if want:
-            found: dict[str, Row] = {}
-            con = _ro_db(self.folder)
-            if con is not None:
-                try:
-                    cols = {r[1] for r in con.execute("PRAGMA table_info(threads)")}
-                    key = "display_id" if "display_id" in cols else "id"
-                    for i in range(0, len(want), 500):
-                        chunk = want[i:i + 500]
-                        marks = ",".join("?" * len(chunk))
-                        for code, body in con.execute(f"SELECT {key}, body_json FROM threads WHERE {key} IN ({marks})", chunk):  # noqa: S608
-                            try:
-                                found[str(code)] = json.loads(body)
-                            except ValueError:
-                                continue
-                except sqlite3.Error:
-                    pass
-                finally:
-                    con.close()
+            found = database.feedback_threads(self.folder, want)
             missing = [t for t in want if t not in found]
             if missing:
                 threads = self._state_cached().get("threads") or {}

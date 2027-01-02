@@ -337,6 +337,68 @@ class SnapshotRows(list):
         return positions, removed
 
 
+def _ro_db(folder: Path) -> sqlite3.Connection | None:
+    path = folder / "board.db"
+    if not path.is_file():
+        return None
+    # mode=ro still makes the -wal and -shm side files of a WAL database when they are missing. They are there while
+    # the board has the database open (a writer may be at work: read through them); without them nobody writes, and
+    # the file is read as immutable, so nothing at all appears beside it.
+    live = path.with_name(path.name + "-wal").exists()
+    try:
+        con = sqlite3.connect(path.resolve().as_uri() + ("?mode=ro" if live else "?mode=ro&immutable=1"), uri=True, timeout=5)
+        con.execute("SELECT 1 FROM sqlite_master LIMIT 1")
+        return con
+    except sqlite3.Error:
+        return None
+
+
+def feedback_permissions(folder: Path) -> list[dict[str, Any]] | None:
+    bodies: list[dict[str, Any]] = []
+    con = _ro_db(folder)
+    if con is not None:
+        try:
+            cols = {r[1] for r in con.execute("PRAGMA table_info(threads)")}
+            join = "t.display_id" if "display_id" in cols else "t.id"
+            for body, code in con.execute(
+                    f"SELECT p.body_json, {join} FROM permissions p LEFT JOIN threads t ON t.id = p.thread_id"):  # noqa: S608
+                try:
+                    b = json.loads(body)
+                except ValueError:
+                    continue
+                if isinstance(b, dict):
+                    if code and not str(b.get("thread") or "").startswith("T"):
+                        b["thread"] = code
+                    bodies.append(b)
+        except sqlite3.Error:
+            bodies = []
+        finally:
+            con.close()
+    return bodies if con is not None else None
+
+
+def feedback_threads(folder: Path, want: list[str]) -> dict[str, dict[str, Any]]:
+    found: dict[str, dict[str, Any]] = {}
+    con = _ro_db(folder)
+    if con is not None:
+        try:
+            cols = {r[1] for r in con.execute("PRAGMA table_info(threads)")}
+            key = "display_id" if "display_id" in cols else "id"
+            for i in range(0, len(want), 500):
+                chunk = want[i:i + 500]
+                marks = ",".join("?" * len(chunk))
+                for code, body in con.execute(f"SELECT {key}, body_json FROM threads WHERE {key} IN ({marks})", chunk):  # noqa: S608
+                    try:
+                        found[str(code)] = json.loads(body)
+                    except ValueError:
+                        continue
+        except sqlite3.Error:
+            pass
+        finally:
+            con.close()
+    return found
+
+
 class SqliteBoardStore:
     """All SQL, connection setup and migrations stay inside this adapter.
 
@@ -1945,6 +2007,30 @@ class SqliteBoardStore:
                 return threads, events, rows
         except sqlite3.Error:
             return None
+
+    @staticmethod
+    def recovery_history(root: Path) -> dict[tuple[str, int], dict[str, Any]]:
+        path = root / "pr-recovery.sqlite3"
+        if not path.is_file():
+            return {}
+        out: dict[tuple[str, int], dict[str, Any]] = {}
+        try:
+            with closing(sqlite3.connect(f"file:{path.as_posix()}?mode=ro", uri=True, timeout=2)) as db:
+                db.row_factory = sqlite3.Row
+                for row in db.execute("SELECT repo, pr, tid, attempts, ejected, escalated FROM prs"):
+                    out[(str(row["repo"]).lower(), int(row["pr"]))] = {
+                        "tid": row["tid"] or "", "attempts": int(row["attempts"] or 0),
+                        "ejected": bool(row["ejected"]), "escalated": bool(row["escalated"])}
+        except sqlite3.Error:
+            return {}
+        return out
+
+    @staticmethod
+    def try_signal_prs(root: Path, repo: str, numbers: set[int], now: float) -> None:
+        try:
+            SqliteBoardStore.signal_prs(root, repo, numbers, now)
+        except (sqlite3.Error, OSError):
+            return
 
     @staticmethod
     @contextmanager
