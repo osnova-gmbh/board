@@ -58,6 +58,9 @@ The publisher attests the variant. A model name alone cannot establish its train
 history. Board verifies the manifest again in an isolated inference process and hashes
 a private copy before loading it. Allow temporary disk space for one copy per run.
 This adapter provides text inference only. The Master rejects cloud,
-provider, engine and model overrides on dispatch. The Peer holds incoming dispatches
+provider, engine and model overrides for both dispatch and page placement.
+Page placement creates a local thread and queues its first message for the
+Peer owner's approval. Both acknowledgements confirm delivery only.
+The Peer holds incoming dispatches
 until its owner selects “run it here”. That action switches the thread to local
 execution and ends remote steering and cancellation. No provider fallback is permitted.

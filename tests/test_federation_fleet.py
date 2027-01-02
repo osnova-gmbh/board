@@ -203,6 +203,23 @@ def test_federation_is_off_by_default_and_then_sends_nothing(fleet):
     assert json.loads(config.SETTINGS_FILE.read_text())["federation"]["mode"] == "off"
 
 
+def test_placement_refuses_execution_overrides_before_delivery(fleet):
+    post, node_data = fleet
+    _switch(post, "master")
+    runtime = federation.active_runtime()
+    assert runtime is not None
+    before = _node_db(node_data).read_state()["threads"]
+    task = {"board": NODE, "first_message": "write a report"}
+    for override in ({"engine": "claude"}, {"engine": "codex"}, {"cloud": True},
+                     {"provider": "external"}, {"cloudProvider": "external"}, {"model": "other"}):
+        code, reply = post("/api/threads/place", {**task, **override})
+        assert code == 409 and "local inference" in reply["error"]
+    with pytest.raises(federation.PlacementError, match="local inference"):
+        federation.place_on_node(NODE, "report", task["first_message"], engine="claude")
+    assert runtime.repository.list_outbox() == []
+    assert _node_db(node_data).read_state()["threads"] == before
+
+
 def test_master_places_a_thread_on_its_node_and_lists_it_with_its_place_and_mirror_age(fleet):
     post, node_data = fleet
     _switch(post, "master")
@@ -226,7 +243,7 @@ def test_master_places_a_thread_on_its_node_and_lists_it_with_its_place_and_mirr
     tid = placed["thread"]
     assert tid.startswith("main-")
 
-    # made on the node: in its cloud, its first message queued and marked as another board's
+    # Receipt confirms delivery. The peer must still wait for its owner.
     def on_node():
         state = _node_db(node_data).read_state()
         msgs = [m for m in state["messages"] if m.get("thread") == tid]
@@ -234,7 +251,10 @@ def test_master_places_a_thread_on_its_node_and_lists_it_with_its_place_and_mirr
     got = _wait(on_node, 15)
     assert got, "the placed thread never reached the node"
     thread, msgs = got
-    assert thread["cloud"] is True and thread["createdByFederation"]
+    assert thread["cloud"] is False and thread["createdByFederation"]
+    assert thread["federationHeld"] is True
+    assert len(msgs) == 1 and msgs[0]["federationHeld"] is True
+    assert not msgs[0].get("federationReleasedBy")
     # the node drives it in a folder of its own, so its run can start there (the master's paths mean nothing there)
     assert thread["driver"] == "board" and thread["cwd"] and Path(thread["cwd"]).is_dir()
     assert msgs[0]["text"] == "write the quarterly report"
@@ -502,7 +522,7 @@ def test_explicit_peer_dispatch_retry_and_force_stop(fleet, tmp_path):
     assert target.read_state()["threads"][tid]["hold"]["stop"]
 
 
-def test_failed_cloud_probe_is_visible_and_blocks_placement(fleet):
+def test_failed_cloud_probe_is_visible_and_does_not_block_local_placement(fleet):
     post, _ = fleet
     _switch(post, "master")
     runtime = federation.active_runtime()
@@ -516,8 +536,8 @@ def test_failed_cloud_probe_is_visible_and_blocks_placement(fleet):
     assert isinstance(local["diagnostic"], str)
     node = next(n for n in body["fleet"]["nodes"] if n["board"] == NODE)
     assert node["quota"]["cloud_claude"] == probe
-    with pytest.raises(federation.PlacementError, match="Cloud Claude"):
-        federation.place_on_node(NODE, "report", "write a report")
+    placed = federation.place_on_node(NODE, "report", "write a report")
+    assert placed["delivered"] is True
 
 
 def _accept_on_peer(port, tid, path="/api/status"):

@@ -1500,11 +1500,12 @@ def fleet_view(*, now: datetime | None = None) -> dict[str, Any]:
 
 
 def place_on_node(node: str, title: str, text: str, *, engine: str = "") -> dict[str, Any]:
-    """Make a thread on one of the master's nodes and hand it its first message, through the outbox.
+    """Queue a local thread and first message for the receiving owner's approval.
 
-    The thread runs in that board's cloud (thread.create carries cloud: true), and the node's own guard still holds
-    any local run for its owner's click. Delivery is tried at once; a node that can't be reached gets the commands
-    from the outbox loop later. Raises PlacementError when this board is not a master or the node is unknown."""
+    Try both deliveries immediately. The outbox retries unreachable peers. An
+    acknowledgement records delivery only, and the receiving owner must release the run.
+    """
+    require_local_dispatch({"engine": engine})
     rt = active_runtime()
     if rt is None or not rt.cfg.runs_master:
         raise PlacementError("federation is off on this board: set it to master in Settings first")
@@ -1515,11 +1516,7 @@ def place_on_node(node: str, title: str, text: str, *, engine: str = "") -> dict
     if not text:
         raise PlacementError("the thread needs a first message")
     tid = f"{rt.cfg.board_id[:40]}-{uuid.uuid4().hex[:8]}"   # its name says which board placed it
-    payload: dict[str, Any] = {"title": " ".join(str(title or "").split())[:200], "cloud": True}
-    if engine:
-        payload["engine"] = engine
-    if _needs_claude(payload) and _probe_failed(rt.quota.fleet_quota_digests().get(node, {})):
-        raise PlacementError("Cloud Claude unavailable: check fleet health and refresh OAuth or update the CLI")
+    payload = {"title": " ".join(str(title or "").split())[:200], "cloud": False}
     made = rt.outbox.enqueue(node, tid, "thread.create", payload, expected_rev=0, request_id=f"place-{tid}")
     sent = rt.outbox.enqueue(node, tid, "thread.send", {"text": text}, expected_rev=1, request_id=f"place-{tid}-first")
     rt.outbox.drain_target(node)
