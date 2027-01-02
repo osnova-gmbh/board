@@ -499,7 +499,7 @@ def main() -> None:
         orch.WATCHES.append(cleanup.disk_pressure_tick)
         orch.WATCHES.append(plugins.tick)
         orch.WATCHES.append(super_agent.retire_watch)  # auto-retire completed scoped batch orchestrators (not in shadow mode)
-        orch.WATCHES.append(super_agent.periodic_tick) # calm executive supervisor tick (shadow by default)
+        orch.WATCHES.append(super_agent.periodic_tick) # Super watchdog, every five minutes
     from .daemons.watchdog import split_daemons_enabled
     if split_daemons_enabled():
         orch.WATCHES.append(sync_watchdog_runs)     # BOARD_SPLIT_DAEMONS=1: board-watchdog's runs reach the page

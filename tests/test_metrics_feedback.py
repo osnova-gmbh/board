@@ -571,6 +571,17 @@ class OwnerBurden(unittest.TestCase):
                          [("T1", "escalation"), ("T1", "escalation"), ("T1", "owner"), ("T1", "owner"), ("T2", "escalation")])
         self.assertEqual(automated, 0)
 
+    def test_one_answer_clears_one_question_and_chat_never_clears_an_ask(self):
+        ds = [{"thread": "BOARD", "decision": "super-escalation", "_at": 1.0},
+              {"thread": "BOARD", "decision": "super-chat", "source": "user", "_at": 2.0},
+              {"thread": "T1", "decision": "ask-user", "_at": 3.0},
+              {"thread": "T1", "decision": "super-inbox", "escalated": True, "_at": 4.0},
+              {"thread": "T1", "decision": "continue", "source": "owner", "_at": 5.0}]
+        perms = [{"thread": "T1", "state": "allowed", "decidedAt": "1970-01-01T00:00:06Z"}]
+        events, _ = mf._owner_burden(list(reversed(ds)), perms)
+        self.assertEqual([row for _, why, row in events if why == "escalation"], [ds[0], ds[3]])
+        self.assertCountEqual([row for _, why, row in events if why == "owner"], [ds[4], perms[0]])
+
     def test_items_super_raised_to_the_owner_are_escalations(self):
         ds = [{"thread": "T1", "decision": "super-escalation", "source": "super", "_at": 100.0},
               {"thread": "T2", "decision": "super-escalation", "source": "super", "_at": 100.0},

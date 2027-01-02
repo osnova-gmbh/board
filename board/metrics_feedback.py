@@ -455,6 +455,12 @@ def _card_reaches_owner(p: Row) -> bool:
     return not p.get("auto") or p.get("by") == "no answer"
 
 
+def _owner_action(d: Row) -> bool:
+    kind = str(d.get("decision") or "")
+    return (str(d.get("source") or "") in HUMAN_SOURCES and kind != "relayed"
+            and not kind.startswith("super-chat"))
+
+
 def _owner_burden(decisions: list[Row], perms: list[Row]) -> tuple[list[tuple[str, str, Row]], int]:
     """What "decisions reaching you" counts (the same rule as board/stats.py): what the owner did (an answer the log
     attributes to them, a permission card they decided) plus the questions and cards still waiting on them. An ask the
@@ -465,22 +471,28 @@ def _owner_burden(decisions: list[Row], perms: list[Row]) -> tuple[list[tuple[st
     acted: dict[str, list[float]] = defaultdict(list)
     for d in decisions:
         tid = str(d.get("thread") or "")
-        if tid and str(d.get("source") or "") in HUMAN_SOURCES and d.get("decision") != "relayed":
+        if tid and _owner_action(d):
             events.append((tid, "owner", d))
             acted[tid].append(d["_at"])
     for p in perms:
         if p.get("thread") and not p.get("auto") and store.ts(p.get("decidedAt")):
             events.append((str(p["thread"]), "owner", p))
-            acted[str(p["thread"])].append(store.ts(p["decidedAt"]))
-    automated = 0
-    for d in _owner_facing(decisions):
-        if d.get("decision") != "ask-user":
-            automated += 1
-        elif not any(t >= d["_at"] for t in acted.get(str(d["thread"]), ())):
-            events.append((str(d["thread"]), "escalation", d))
-    for d in decisions:         # what Super put in front of the owner is an escalation too (board/stats.py)
-        tid = str(d.get("thread") or "")
-        if tid and stats.super_surfaced(d) and not any(t >= d["_at"] for t in acted.get(tid, ())):
+    # As in stats.gather, a permission click answers only its own card. Match each
+    # other answer to the oldest outstanding question on that thread.
+    for times in acted.values():
+        times.sort(reverse=True)
+    facing = _owner_facing(decisions)
+    asks = [d for d in facing if d.get("decision") == "ask-user"]
+    automated = len(facing) - len(asks)
+    asks.extend(d for d in decisions if d.get("thread") and stats.super_surfaced(d))
+    for d in sorted(asks, key=lambda row: row["_at"]):
+        tid = str(d["thread"])
+        answers = acted[tid]
+        while answers and answers[-1] < d["_at"]:
+            answers.pop()
+        if answers:
+            answers.pop()
+        else:
             events.append((tid, "escalation", d))
     for p in perms:
         if not p.get("thread") or not _card_reaches_owner(p) or store.ts(p.get("decidedAt")):
@@ -527,7 +539,7 @@ def span_counts(tr: Traces, lo: float, hi: float) -> Row:
         decider["engine"] += engine
         decider["supervisor"] += supervisor
         decider["orchestrator"] += orchestrator
-        if str(d.get("source") or "") in HUMAN_SOURCES and d.get("decision") not in ("relayed",):
+        if _owner_action(d):
             decider["owner"] += 1
     decider["owner"] += sum(1 for p in perms if not p.get("auto") and store.ts(p.get("decidedAt")))
     # reviews, rework, failovers
@@ -902,7 +914,7 @@ def _automation_shift(tr: Traces, cur_span: tuple[float, float], prior_span: tup
             if lo <= d["_at"] < hi:
                 engine, supervisor, orchestrator, _ = scorecard._split_kind(d)
                 who = "engine" if engine else "supervisor" if supervisor else "orchestrator" if orchestrator else (
-                    "owner" if str(d.get("source") or "") in HUMAN_SOURCES else "")
+                    "owner" if _owner_action(d) else "")
                 if who:
                     c[(who, str(d.get("decision") or "?"))] += 1
         for p in tr.permissions:

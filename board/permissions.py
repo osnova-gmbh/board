@@ -11,7 +11,7 @@ import subprocess
 import time
 import uuid
 from typing import Any
-from . import config, fence, grants, intake, ownbranches, policy, stops, store, taint, textrules
+from . import config, engines, fence, grants, intake, ownbranches, policy, stops, store, taint, textrules
 
 # Tools that never need a question.
 # Agent (once called Task) starts a sub-agent: each step the sub-agent takes reaches the board on its own, like the thread's.
@@ -454,6 +454,9 @@ def _step_rule(t: dict[str, Any], req: dict[str, Any], command: str, cwd: str) -
             return "ORCH calling this Board’s local API"
         if _order_write(command, cwd):
             return "ORCH creating a Board send payload"
+    from . import super_engine
+    if why := super_engine.assumption(t, command, cwd):
+        return why
     parts = re.split(r"&&|\||;(?=\s|$)", command)
     if all(part.strip(" ") and _simple_read(part.strip(" "), cwd) for part in parts):
         return "read-only commands or directory creation with mkdir -p"
@@ -947,7 +950,7 @@ def _route(t: dict[str, Any] | None, req: dict[str, Any], *, guard_only: bool = 
             return "deny", {"message": v.why, "by": "file policy", "classes": v.classes}
         if v.action == "allow":
             return "allow", {"by": "policy", "classes": v.classes, "why": v.why}
-        if t.get("engine") == "codex" and v.action == "user" and not secret_request(tool, inp):
+        if t.get("engine") == engines.CODEX and v.action == "user" and not secret_request(tool, inp):
             return "card", {"policy": {"classes": v.classes, "why": v.why}}
     if secret_request(tool, inp) and not keys_read_by_policy(tool, inp):
         return keys_file(t, req)

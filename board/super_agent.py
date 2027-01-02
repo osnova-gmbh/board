@@ -7,7 +7,7 @@ raw agent transcripts), filters out high-frequency ORCH chatter, and emits few
 calm human-readable executive digest and Tier 2 escalation items.
 
 Modes:
-- `"shadow"` (default Day 1): evaluates every candidate Tier 0/1/2 decision and
+- `"shadow"`: evaluates every candidate Tier 0/1/2 decision and
   logs structured counterfactual decisions without mutating Board state.
 - `"active"`: executes safe Tier 0 auto-resolve actions (auto-retiring finished
   scoped orchestrators, settling open turn_result cards on closed threads) while
@@ -25,7 +25,7 @@ import time
 import uuid
 from typing import Any, Literal
 
-from . import config, federation, fleet, holds, multi_orch, quota, result_cards, status, store, super_playbook, textrules
+from . import config, federation, fleet, holds, multi_orch, quota, result_cards, status, store, super_engine, super_playbook, textrules
 
 MODES = ("shadow", "active")
 SuperMode = Literal["shadow", "active"]
@@ -62,7 +62,7 @@ def _box_locked() -> dict[str, Any]:
         box = {}
         store.state["superAgent"] = box
     if box.get("mode") not in MODES:
-        box["mode"] = "shadow"
+        box["mode"] = "active" if "mode" not in box else "shadow"
     box.setdefault("modeChangedAt", store.now())
     box.setdefault("modeChangedBy", "board")
     box.setdefault("lastTickAt", "")
@@ -178,13 +178,14 @@ def _safe_fleet_rollup() -> dict[str, Any]:
 OPEN_CARD_LIMIT = 200
 
 
-def _safe_open_cards() -> list[dict[str, Any]]:
+def _safe_open_cards() -> list[dict[str, Any]] | None:
     """Open cards for the rollup: what needs a human (escalation, failure, paused) comes before turn results,
     so a flood of the latter never pushes an escalation past the limit."""
     try:
         cards = result_cards.list_cards(status="open", limit=500)
-    except Exception:
-        return []
+    except Exception as exc:
+        logging.warning("Super card read unavailable: %s", type(exc).__name__)
+        return None
     urgent = {"escalation": 0, "failure": 1, "paused": 2}
     cards = sorted(cards, key=lambda c: urgent.get(str(c.get("kind")), 3))     # stable: newest first within a kind
     return cards[:OPEN_CARD_LIMIT]
@@ -221,9 +222,10 @@ def _count_orch_noise() -> int:
 URGENT_CARD_KINDS = ("escalation", "failure", "paused")
 
 
-def _urgent_card_tids(open_cards: list[dict[str, Any]] | None = None) -> set[str]:
+def _urgent_card_tids(cards: list[dict[str, Any]] | None) -> set[str] | None:
     """Threads with an open escalation, failure or paused Result Card: those stay the user's."""
-    cards = _safe_open_cards() if open_cards is None else open_cards
+    if cards is None:
+        return None
     return {str(c.get("thread_id") or "") for c in cards if c.get("kind") in URGENT_CARD_KINDS}
 
 
@@ -241,7 +243,7 @@ def _own_messages_locked() -> dict[str, list[dict[str, Any]]]:
 
 
 def _routine_settleable_locked(tid: str, t: Any, msgs: list[dict[str, Any]], waiting_perm_tids: set[str],
-                               urgent_card_tids: set[str]) -> bool:
+                               urgent_card_tids: set[str] | None) -> bool:
     """A "Needs You" thread Super may settle: finished and idle, no permission card, the bulk accept's own rule holds
     (so a question to the user, a review or probe and an open need are never touched), no blocked start, no hard hold
     and no open escalation/failure/paused card. Called under store.lock."""
@@ -249,7 +251,7 @@ def _routine_settleable_locked(tid: str, t: Any, msgs: list[dict[str, Any]], wai
         return False
     if t.get("complete") is not True or t.get("run") == "running":
         return False
-    if tid in waiting_perm_tids or tid in urgent_card_tids:
+    if urgent_card_tids is None or tid in waiting_perm_tids or tid in urgent_card_tids:
         return False
     start_when = t.get("startWhen")
     if isinstance(start_when, dict) and start_when.get("blocked"):
@@ -264,7 +266,7 @@ def _routine_settleable_locked(tid: str, t: Any, msgs: list[dict[str, Any]], wai
         return False
 
 
-def _needs_you_triage_locked(urgent_card_tids: set[str]) -> dict[str, Any]:
+def _needs_you_triage_locked(urgent_card_tids: set[str] | None) -> dict[str, Any]:
     waiting = _waiting_perm_tids_locked()
     own = _own_messages_locked()
     box = _box_locked()
@@ -287,19 +289,29 @@ def _needs_you_triage_locked(urgent_card_tids: set[str]) -> dict[str, Any]:
 def aggregate_state() -> dict[str, Any]:
     """Build a compact executive rollup across orchestrators, threads, open cards, quota, and fleet.
     Strict upward isolation: reads only structured metadata/rollups, never raw thread transcripts."""
+    from . import decisions, rounds
     orchs = multi_orch.list_orchestrators(include_retired=True)
     retire_ready = multi_orch.candidates_to_retire()
-    open_cards = _safe_open_cards()
+    card_read = _safe_open_cards()
+    open_cards = card_read or []
     quota_rollup = _safe_quota_rollup()
     fleet_rollup = _safe_fleet_rollup()
     noise_filtered = _count_orch_noise()
-    urgent_card_tids = _urgent_card_tids(open_cards)
+    urgent_card_tids = _urgent_card_tids(card_read)
 
     with store.lock:
         triage = _needs_you_triage_locked(urgent_card_tids)
         threads_map = store.state.get("threads") or {}
+        with rounds.indexed():
+            now = time.time()
+            stalled = [tid for tid, t in threads_map.items() if isinstance(t, dict) and t.get("status") == "working"
+                       and rounds.idle_working(tid, t, now)]
+        merged = sorted({str(p.get("ref") or f"{p.get('repo')}#{p.get('number')}")
+                         for t in threads_map.values() if isinstance(t, dict) and decisions.pr_merged_verified(t)
+                         and isinstance(p := t.get("pr"), dict) and (p.get("ref") or p.get("number"))})
         perms = store.state.get("permissions") or []
         counts = {"total": 0, "working": 0, "need": 0, "done": 0, "complete": 0, "held": 0}
+        working_ids: list[str] = []
         closed_tids: set[str] = set()
         for tid, t in threads_map.items():
             if tid == multi_orch.BASE_THREAD or not isinstance(t, dict):
@@ -311,6 +323,7 @@ def aggregate_state() -> dict[str, Any]:
                 closed_tids.add(tid)
             elif t.get("run") == "running" or st == "working":
                 counts["working"] += 1
+                working_ids.append(tid)
             elif st == "need":
                 counts["need"] += 1
             if t.get("complete") and st != "done":
@@ -322,7 +335,6 @@ def aggregate_state() -> dict[str, Any]:
                 "id": str(p.get("id") or ""),
                 "thread": str(p.get("thread") or ""),
                 "tool": str(p.get("tool") or ""),
-                "rule": textrules.short(str(p.get("rule") or ""), 120),
             }
             for p in perms
             if isinstance(p, dict) and p.get("state") == "waiting"
@@ -343,25 +355,26 @@ def aggregate_state() -> dict[str, Any]:
             "retired_scoped": len(retired_scoped),
             "retire_ready": [str(o["orch_id"]) for o in retire_ready],
         },
-        "threads": counts,
+        "threads": counts, "working_ids": sorted(working_ids), "stalled": sorted(stalled), "merged": merged,
         "cards": {
+            "available": card_read is not None,
             "open_total": len(open_cards),
             "escalations": len(escalation_cards),
             "closable_done": len(stale_closed_cards),
             "escalation_items": [
                 {
                     "card_id": str(c["card_id"]),
+                    "turn_id": str(c.get("turn_id") or ""),
                     "thread_id": str(c["thread_id"]),
                     "kind": str(c["kind"]),
-                    "title": textrules.short(str(c.get("title") or ""), 100),
                 }
-                for c in escalation_cards[:12]
+                for c in escalation_cards
             ],
             "closable_ids": [str(c["card_id"]) for c in stale_closed_cards],
         },
         "permissions": {
             "waiting_count": len(waiting_perms),
-            "waiting": waiting_perms[:12],
+            "waiting": waiting_perms,
         },
         "quota": quota_rollup,
         "fleet": fleet_rollup,
@@ -469,14 +482,14 @@ def evaluate_candidates(snapshot: dict[str, Any]) -> list[dict[str, Any]]:
             "target": card["card_id"],
             "would_execute": False,
             "would_suppress_from_needs_you": False,
-            "reason": f"{card['thread_id']} ({card['kind']}): {card['title']}",
+            "reason": f"{card['thread_id']} ({card['kind']})",
             "refs": {"card_id": card["card_id"], "thread_id": card["thread_id"], "kind": card["kind"]},
         })
 
     return decisions
 
 
-def _digest_fingerprint(mode: str, snapshot: dict[str, Any], executed_count: int) -> str:
+def _digest_fingerprint(mode: str, snapshot: dict[str, Any]) -> str:
     basis = {
         "mode": mode,
         "threads": snapshot["threads"],
@@ -486,7 +499,6 @@ def _digest_fingerprint(mode: str, snapshot: dict[str, Any], executed_count: int
         "waiting_perms": snapshot["permissions"]["waiting_count"],
         "quota_worst": snapshot["quota"]["worst_level"],
         "fleet_unhealthy": snapshot["fleet"]["unhealthy"],
-        "executed": executed_count,
     }
     return hashlib.sha256(json.dumps(basis, sort_keys=True, separators=(",", ":")).encode()).hexdigest()[:16]
 
@@ -546,7 +558,7 @@ def _still_due(cand: dict[str, Any]) -> bool:
             t = store.state["threads"].get(card["thread_id"]) or {}
             return t.get("status") == "done"
     if cand["action"] == "settle_routine_needs_you":
-        urgent = _urgent_card_tids()
+        urgent = _urgent_card_tids(_safe_open_cards())
         tid = str(cand["target"])
         with store.lock:
             t = store.state["threads"].get(tid)
@@ -559,7 +571,7 @@ def _settle_needs_you_thread(tid: str, *, actor: str = "super", stamp: str = "")
     """Close one routine "Needs You" thread as accepted, the way the page's bulk accept does, and settle its open
     turn_result cards. Re-checks every safety rule under the lock first. True when it closed the thread."""
     from . import cloudend, cycle, grants          # late: they import modules that import this one
-    urgent = _urgent_card_tids()
+    urgent = _urgent_card_tids(_safe_open_cards())
     with store.lock:
         t = store.state["threads"].get(tid)
         msgs = [m for m in store.state.get("messages") or [] if isinstance(m, dict) and m.get("thread") == tid]
@@ -612,13 +624,25 @@ def settle_routine_needs_you(*, actor: str = "super") -> list[str]:
     return done
 
 
+def _already_asked(tid: str, turn: str) -> bool:
+    """A card and the decision made from the same message describe one owner question."""
+    for row in reversed(store.recent_decisions(tid, store.INDEX_KEEP)):
+        if row.get("decision") != "ask-user":
+            continue
+        inputs = row.get("inputs")
+        run = inputs.get("run") if isinstance(inputs, dict) else None
+        if (run or row.get("messageId")) == turn:
+            return True
+    return False
+
+
 def _tick(*, now: str | None = None, force_digest: bool = False) -> dict[str, Any]:
     stamp = now or store.now()
     mode = get_mode()
+    executed = super_engine.settle_waiting() if mode == "active" else []
     snapshot = aggregate_state()
     candidates = evaluate_candidates(snapshot)
 
-    executed: list[dict[str, Any]] = []
     counterfactuals_added: list[dict[str, Any]] = []
     new_feed_items: list[dict[str, Any]] = []
 
@@ -660,8 +684,9 @@ def _tick(*, now: str | None = None, force_digest: bool = False) -> dict[str, An
             # Refresh rollup after active Tier 0 actions so the calm digest reflects post-action state.
             snapshot = aggregate_state()
 
-    tier2 = [c for c in candidates if c["tier"] == 2]
-    digest_fp = _digest_fingerprint(mode, snapshot, len(executed))
+    tier2 = [c for c in candidates if c["tier"] == 2 and
+             (mode == "shadow" or c["action"] not in ("escalate_quota_pressure", "escalate_fleet_unhealthy"))]
+    digest_fp = _digest_fingerprint(mode, snapshot)
     digest_title, digest_msg = _compose_digest(mode, snapshot, executed, len(tier2))
 
     noise_keys = _orch_noise_keys()
@@ -698,11 +723,22 @@ def _tick(*, now: str | None = None, force_digest: bool = False) -> dict[str, An
                 del cf_list[:-MAX_COUNTERFACTUALS]
 
         feed_list: list[dict[str, Any]] = box["feed"]
-        existing_fps = {str(item.get("fingerprint") or "") for item in feed_list[-25:]}
+        # Only the previous tick defines standing alerts. A cleared blocker can recur.
+        existing_fps = set(box.get("standingAlerts", [item.get("fingerprint") for item in feed_list]))
+        # Before standingAlerts, card fingerprints included the now-omitted title.
+        previous_cards = {item["refs"]["card_id"] for item in feed_list
+                          if item.get("fingerprint") in existing_fps and (item.get("refs") or {}).get("card_id")}
+        standing = []
+        card_fps = []
 
         # Surface Tier 2 escalations calmly (deduplicated so repeated ticks stay quiet).
         for esc in tier2:
             efp = hashlib.sha256(f"esc:{esc['action']}:{esc['target']}:{esc['reason']}".encode()).hexdigest()[:16]
+            standing.append(efp)
+            if esc["action"] == "escalate_result_card":
+                card_fps.append(efp)
+                if esc["target"] in previous_cards:
+                    continue
             if efp not in existing_fps:
                 item = {
                     "id": f"sf_{uuid.uuid4().hex[:10]}",
@@ -719,8 +755,21 @@ def _tick(*, now: str | None = None, force_digest: bool = False) -> dict[str, An
                 new_feed_items.append(item)
                 existing_fps.add(efp)
 
+        if snapshot["cards"]["available"]:
+            box["standingCardAlerts"] = card_fps
+        else:
+            # Only a successful read can clear a card. Older state has one combined list.
+            retained = box.get("standingCardAlerts", existing_fps)
+            standing.extend(sorted(set(retained).difference(standing, {None})))
+        box["standingAlerts"] = standing
         # Emit one calm digest when state materially changed (or explicitly forced).
-        if force_digest or box.get("lastDigestFingerprint") != digest_fp:
+        changed = box.get("lastDigestFingerprint") != digest_fp
+        if mode == "active":
+            facts, changes = super_engine.delta(snapshot, box.get("reported", {}), executed, len(new_feed_items))
+            box["reported"] = facts
+            changed = bool(changes)
+            digest_title, digest_msg = "Board changes", " · ".join(changes) or "No changes."
+        if force_digest or changed:
             digest_item = {
                 "id": f"sf_{uuid.uuid4().hex[:10]}",
                 "at": stamp,
@@ -748,6 +797,20 @@ def _tick(*, now: str | None = None, force_digest: bool = False) -> dict[str, An
         if len(feed_list) > MAX_FEED_ITEMS:
             del feed_list[:-MAX_FEED_ITEMS]
 
+    # Permissions already count directly. A result card may mirror an ask-user
+    # decision, but an unattended failure or pause alone is an automated event.
+    if mode == "active":
+        turns = {c["card_id"]: c["turn_id"] for c in snapshot["cards"]["escalation_items"]}
+        for item in new_feed_items:
+            refs = item["refs"]
+            if item["kind"] != "escalation" or "permission_id" in refs:
+                continue
+            tid = refs.get("thread_id") or "BOARD"
+            turn = turns.get(refs.get("card_id"))
+            if turn and _already_asked(tid, turn):
+                continue
+            store.log_decision({"thread": tid, "decision": "super-escalation",
+                                "kind": "super", "source": "super", "id": item["id"]})
     if mode == "shadow" and counterfactuals_added:
         store.log_decision({
             "thread": "BOARD",
@@ -788,6 +851,10 @@ def record_escalation(thread_id: str, title: str, summary: str, reason: str, fin
     executive feed. Deduplicated by fingerprint for good (not only within the recent feed), so a blocker that stays is
     reported once. Works the same in shadow and active mode and changes nothing but the feed. Returns whether it was
     new."""
+    from .decision_models import redact
+    title = super_engine.mask_home(redact(str(title or thread_id)))
+    summary = super_engine.mask_home(redact(str(summary or "")))
+    reason = super_engine.mask_home(redact(str(reason or "")))
     fp = hashlib.sha256(f"ext:{fingerprint}".encode()).hexdigest()[:16]
     with store.lock:
         box = _box_locked()
@@ -800,9 +867,9 @@ def record_escalation(thread_id: str, title: str, summary: str, reason: str, fin
             "kind": "escalation",
             "tier": 2,
             "mode": str(box["mode"]),
-            "title": textrules.short(str(title or thread_id), 80),
-            "message": textrules.short(str(summary or ""), 240),
-            "refs": {"thread_id": str(thread_id), "reason": str(reason or "")},
+            "title": textrules.short(title, 80),
+            "message": textrules.short(summary, 240),
+            "refs": {"thread_id": str(thread_id), "reason": reason},
             "fingerprint": fp,
         })
         if len(box["feed"]) > MAX_FEED_ITEMS:
@@ -812,8 +879,7 @@ def record_escalation(thread_id: str, title: str, summary: str, reason: str, fin
         "thread": str(thread_id),
         "decision": "super-escalation",
         "source": "super",
-        "reason": textrules.short(str(summary or ""), 240),
-        "kind": str(reason or ""),
+        "kind": "super", "category": reason,
     })
     return True
 
@@ -874,7 +940,39 @@ def periodic_tick() -> dict[str, Any] | None:
     if now_mono - _last_periodic_mono < PERIODIC_INTERVAL_S:
         return None
     _last_periodic_mono = now_mono
-    return tick()
+    result = tick()
+    if result["mode"] == "active":
+        threading.Thread(target=_control_round, args=(result["summary"],), daemon=True).start()
+    return result
+
+
+_control_lock = threading.Lock()
+
+
+def _control_round(snapshot: dict[str, Any]) -> None:
+    if not _control_lock.acquire(False):
+        return
+    try:
+        now = time.time()
+        with store.lock:
+            box = _box_locked()
+            if box["mode"] != "active" or now - box.get("controlAt", 0) < super_engine.CONTROL_SECONDS:
+                return
+            previous = box.get("controlState")
+            state = super_engine.compact(snapshot)
+            box["controlAt"] = now
+            box["controlState"] = state
+            memory = copy.deepcopy(box.get("delegations", {}))
+        receipts = {}
+        if state != previous:
+            choice, _ = super_engine.ENGINE.think(state, memory=memory)
+            receipts = super_engine.sweep(choice)
+        if receipts:
+            store.log_decision({"thread": "BOARD", "decision": "super-recovery", "source": "super",
+                                "receipts": receipts})
+        store.save_and_push()
+    finally:
+        _control_lock.release()
 
 
 def _is_critical_item(item: dict[str, Any]) -> bool:
@@ -962,6 +1060,10 @@ def ingest_orchestrator_message(
         raise PermissionError(INBOX_REFUSAL)
     if not isinstance(message, str) or not message.strip():
         raise ValueError("message must be a non-empty string")
+    from .decision_models import SECRETS
+    if SECRETS.search(message) or SECRETS.search(str(refs)):
+        raise ValueError("Remove credentials from the report.")
+    message = super_engine.mask_home(message)
     clean_kind = str(kind or "report").strip().lower()
     if not _KIND_RE.match(clean_kind):
         raise ValueError("kind must be a short lowercase slug")
@@ -973,7 +1075,7 @@ def ingest_orchestrator_message(
     clean_refs: dict[str, str] = {}
     for k, v in list((refs or {}).items())[:12]:
         if isinstance(k, str) and isinstance(v, (str, int, float, bool)):
-            clean_refs[textrules.short(k, 40)] = textrules.short(str(v), 120)
+            clean_refs[textrules.short(super_engine.mask_home(k), 40)] = textrules.short(super_engine.mask_home(str(v)), 120)
     text = textrules.short(" ".join(message.split()), 500)
     stamp = now or store.now()
     entry = {"id": f"oi_{uuid.uuid4().hex[:10]}", "at": stamp, "sender": sender, "kind": clean_kind,
@@ -986,8 +1088,8 @@ def ingest_orchestrator_message(
         if len(inbox) > MAX_ORCH_INBOX:
             del inbox[:-MAX_ORCH_INBOX]
         if clean_sev == "critical":
-            fp = hashlib.sha256(f"inbox:{sender}:{clean_kind}:{text}".encode()).hexdigest()[:16]
-            if not any(str(item.get("fingerprint") or "") == fp for item in box["feed"][-25:]):
+            fp = hashlib.sha256(f"inbox:{sender}:{clean_kind}:{clean_refs.get('thread_id', '')}:{text}".encode()).hexdigest()[:16]
+            if not any(str(item.get("fingerprint") or "") == fp for item in box["feed"]):
                 box["feed"].append({
                     "id": f"sf_{uuid.uuid4().hex[:10]}",
                     "at": stamp,
@@ -1001,12 +1103,13 @@ def ingest_orchestrator_message(
                 })
                 if len(box["feed"]) > MAX_FEED_ITEMS:
                     del box["feed"][:-MAX_FEED_ITEMS]
-            escalated = True
+                escalated = True
         else:
             box["noiseFilteredTotal"] = int(box.get("noiseFilteredTotal") or 0) + 1
         noise_total = int(box.get("noiseFilteredTotal") or 0)
-    store.log_decision({"thread": "BOARD", "decision": "super-inbox", "source": sender, "kind": clean_kind,
-                        "severity": clean_sev, "escalated": escalated, "message": textrules.short(text, 200)})
+    store.log_decision({"thread": clean_refs.get("thread_id") or "BOARD", "decision": "super-inbox",
+                        "source": sender, "kind": "super" if escalated else clean_kind, "category": clean_kind,
+                        "severity": clean_sev, "escalated": escalated})
     store.save_and_push()
     return {"accepted": True, "id": entry["id"], "sender": sender, "severity": clean_sev, "escalated": escalated,
             "noise_filtered": noise_total}
@@ -1221,7 +1324,18 @@ def _status_line() -> str:
 
 def _route(task: str, *, steer: bool = False) -> tuple[str, str]:
     from . import threads                          # late: threads imports modules that import this one
+    from .decision_models import proposed_splits
+    if not steer and proposed_splits(task):
+        return "Send one goal per task, or use wave: to plan the list first.", "split"
     task = textrules.short(task.strip(), 4000)
+    rt = federation.active_runtime()
+    if not steer and rt and rt.cfg.runs_master and get_mode() == "active":
+        try:
+            placed = federation.queue_remote("thread.dispatch", "super-" + uuid.uuid4().hex, "auto", "",
+                                             {"text": task, "title": threads.title_from(task)[:200]}, local_only=True)
+            return f"Queued {placed['thread']} on {placed['board']}.", "route"
+        except federation.PlacementError:
+            pass  # No eligible peer. Keep work on the local orchestrator.
     text = (f"Steer from the user, via Super (a correction to the task you are on): {task}" if steer
             else f"From the user, via Super: {task}")
     intent = "steer" if steer else "route"
@@ -1243,7 +1357,31 @@ def _respond(text: str, actor: str, *, fork: str = "") -> tuple[str, str]:
 
 def _respond_raw(text: str, actor: str, *, fork: str) -> tuple[str, str]:
     low = text.lower().strip()
+    delegation = re.fullmatch(r"(delegate|reserve) (tests|builds|starts) in ([a-z0-9_.-]+/[a-z0-9_.-]+)", low)
+    if delegation:
+        if fork or actor != "user":
+            return "Only the owner in the main chat can change delegations.", "fork-plan"
+        verb, kind, repo = delegation.groups()
+        with store.lock:
+            _box_locked().setdefault("delegations", {}).setdefault(repo, {})[kind] = verb == "delegate"
+        return f"Recorded: {verb} {kind} in {repo}.", "delegation"
     intent = _intent_of(text, low)
+    if intent == "other" and actor == "user":
+        with store.lock:
+            box = _box_locked()
+            history = copy.deepcopy(_turns_locked(box, fork)[-7:-1])
+            memory = copy.deepcopy(box.get("delegations", {}))
+        tool, answer = super_engine.ENGINE.think(super_engine.compact(aggregate_state()), message=text, history=history, memory=memory)
+        if not tool:
+            return "Super could not get a model reply. " + _status_line(), "status"
+        if tool == "answer":
+            return answer, "answer"
+        if tool == "ask":
+            store.log_decision({"thread": "BOARD", "decision": "super-escalation", "kind": "super",
+                                "source": "super"})
+            return answer, "ask"
+        if tool in ("delegate", "steer"):
+            intent = tool
     if fork and intent in FORK_ACTS:
         return (f"In this fork I only plan ({intent}): say it in the main channel to act on it."), "fork-plan"
     if intent == "route":
@@ -1372,9 +1510,13 @@ def post_chat(text: str, *, actor: str = "user", fork: str = "") -> dict[str, An
     each reply names the message it answers (reply_to). KeyError for an unknown fork."""
     if not isinstance(text, str) or not text.strip():
         raise ValueError("text must be a non-empty string")
+    from .decision_models import SECRETS
+    if SECRETS.search(text):
+        raise ValueError("Remove credentials before sending.")
     clean = text.strip()
     if len(clean) > 4000:
         raise ValueError("text is at most 4000 characters")
+    clean = super_engine.mask_home(clean)
     fork = str(fork or "").strip()
     with store.lock:
         _turns_locked(_box_locked(), fork)         # an unknown fork is refused before it takes a ticket
@@ -1400,7 +1542,7 @@ def post_chat(text: str, *, actor: str = "user", fork: str = "") -> dict[str, An
     finally:
         _done_turn(ticket)
     store.log_decision({"thread": "BOARD", "decision": "super-chat", "source": actor, "intent": intent,
-                        **({"fork": fork} if fork else {}), "message": textrules.short(reply, 200)})
+                        **({"fork": fork} if fork else {})})
     store.save_and_push()
     return {"ok": True, "reply": reply, "intent": intent, "reply_to": user_turn["id"], "seq": ticket,
             "queued_ms": meta["queued_ms"], "ms": meta["ms"], "chat": get_chat(limit=CHAT_VIEW_TURNS, fork=fork)}

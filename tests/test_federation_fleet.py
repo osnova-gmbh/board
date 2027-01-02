@@ -419,6 +419,28 @@ def test_role_rejects_bad_port_without_replacing_master(fleet):
     assert federation.active_runtime() is rt
     assert federation.load_config().runs_master
 
+
+def test_super_excludes_signed_only_remote_carriers():
+    from board.federation_transport import PeerTarget
+    for host, local in [("127.0.0.1", True), ("[::1]", True), ("100.64.0.2", False)]:
+        peer = PeerTarget("peer", url="https://" + host, key_id="test", private_key_b64="test", peer_public_key_b64="test")
+        assert federation._signed_direct(peer)
+        assert federation._signed_direct(peer, local_only=True) is local
+
+
+@pytest.mark.parametrize("fleet", [[NODE, "node-b"]], indirect=True)
+def test_super_distributes_owner_tasks_across_healthy_peers(fleet, tmp_path):
+    post, first = fleet
+    _switch(post, "master")
+    assert _wait(lambda: _fleet_view(post)["summary"]["boards_healthy"] == 3)
+    for node, folder in [(NODE, first), ("node-b", tmp_path / "node-b")]:
+        code, result = post("/api/super/chat", {"text": f"task: check report for {node}"})
+        assert code == 200 and result["intent"] == "route", result
+        assert result["reply"].endswith(f"on {node}.")
+        tid = result["reply"].split()[1]
+        assert _wait(lambda tid=tid, folder=folder: tid in _node_db(folder).read_state()["threads"])
+
+
 @pytest.mark.parametrize("fleet", [[NODE, "node-b"]], indirect=True)
 def test_signed_dispatch_retry_load_steer_and_cancel(fleet, tmp_path):
     post, first = fleet

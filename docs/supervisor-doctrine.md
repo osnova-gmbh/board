@@ -12,7 +12,7 @@ Super; the daemon is not a supervisor and is never called one.
 
 Super is measured by one number: how few decisions reach the owner. Everything else serves that number.
 
-## 2. Why the current Super feels invisible
+## 2. Findings before the rebuild
 
 | Finding | Where | Effect |
 |---|---|---|
@@ -33,8 +33,8 @@ Super is measured by one number: how few decisions reach the owner. Everything e
 - Heavy work (implementation, research, debugging, audits) is always delegated. When a skill keeps producing the same
   mistake, Super fixes the skill and redispatches; it does not steer each agent by hand.
 
-The behavioral loop: wake (watchdog) â†’ read the compact snapshot â†’ settle what is delegated â†’ recover what is stuck â†’
-refill capacity â†’ report the delta, or nothing.
+The behavioral loop: wake (watchdog) → read the compact snapshot → settle what is delegated → recover what is stuck →
+refill capacity → report the delta, or nothing.
 
 ## 4. Steering and relentless recovery
 
@@ -122,16 +122,42 @@ Each counts once: as an open escalation, or as the owner's answer when the owner
 Routine inbox reports Super only counted, and Super chat lines, stay out. Both the stats page (`board/stats.py`,
 `board/statscache.py`) and the morning report and federation counts (`board/metrics_feedback.py`) use the same rule.
 
-## 8. Follow-ups
+## 8. Operating the built-in engine
 
-1. A Super with a model: the watchdog wakes it every 15 minutes with a compact snapshot and it acts through
-   orchestrators, replacing the keyword router as the main path.
-2. Start Super in `active` mode on new boards (a product default).
-3. A question ledger for a supervisor outside the board, so every question it puts to the owner lands as a
-   `super-escalation` and counts.
-4. A delegated-classes check in the decision engine, so a matching card is settled with an assumption line and never
-   reaches Needs You.
-5. A size check at dispatch: a brief with two independent goals is sent back to be split.
-6. One name per role: rename the process-health daemon so it is not a second "supervisor".
-7. A live test of Super on a remote board: a simulated user typing short messages, with reply latency, queue steering
-   and screenshots measured.
+Fresh boards start active. An existing shadow setting survives restarts. Use `go shadow` to suspend Super’s
+automatic actions. Independent Board watches keep their existing settings.
+
+For model calls, configure `engines.super` as `pi` and `models.super` as `qwen4-abliterated`.
+This exact selector is a local configuration convention. Verify the served weights independently.
+An absent, different or exhausted driver leaves explicit commands and mechanical recovery available.
+The playbook is part of the driver prompt. Board fences the snapshot and recent chat history.
+Dispatch uses the owner's original request. A multi-item list is returned for splitting before dispatch.
+
+Use `reserve starts in example/project` or `delegate starts in example/project` in the main chat. The same
+syntax works for `tests` and `builds`. Reservations disable Super’s shortcut. The normal permission policy still
+applies. Super checks exact commands in the thread folder, ownership via `own_orgs`, taint, production exclusions,
+prior refusals and policy tiers. A user-only tier always wins. Commits and feature pushes retain Board’s existing
+branch and command checks.
+
+The five-minute watch updates the feed. Board independently checks recovery, pull requests and queued work.
+Every fifteen minutes, a changed compact snapshot lets the model request one extra pass of one of those
+checks. A quiet choice, an unchanged snapshot or an unavailable model adds no pass. A merge check only
+schedules work. Only verified PR bindings produce merge deltas.
+
+Without an eligible model, an unrecognized chat request returns status and command help. A failed
+model reply is reported only after an attempted call. Shadow tick previews do not enter the decision
+count. In active mode a question and its result card share one count when the thread and turn match.
+Permission cards count directly. A newly surfaced failure or pause can still count when no question
+represents it. A failed card read keeps earlier alerts open and prevents routine acceptance until recovery.
+
+Super selects signed loopback peers by load and falls back to local ORCH. Off-machine Super placement
+requires a hybrid end-to-end encrypted carrier, which the current direct transport does not provide.
+Running tasks stay where they are.
+
+## 9. Remaining work
+
+- Rename the `board-supervisor` process so its watchdog role is distinct from the Super conversation.
+- Test Super on a live remote board with short typed messages, queued steering, reply latency and screenshots.
+  The local multi-process and browser tests cover these behaviors separately.
+- Verify Super's judgment with real `qwen4-abliterated` inference once an approved endpoint serves verified weights.
+  Known gap: Pi reports `Model "qwen4-abliterated" not found`, so only subprocess fixtures exercise replies.

@@ -1525,7 +1525,7 @@ def place_on_node(node: str, title: str, text: str, *, engine: str = "") -> dict
             "mirrored": mirrored}
 
 
-def _signed_direct(peer: PeerTarget) -> bool:
+def _signed_direct(peer: PeerTarget, *, local_only: bool = False) -> bool:
     if peer.carrier != "direct" or not (peer.key_id and peer.private_key_b64 and peer.peer_public_key_b64):
         return False
     try:
@@ -1533,6 +1533,9 @@ def _signed_direct(peer: PeerTarget) -> bool:
         host = url.hostname or ""
         if url.scheme not in ("http", "https") or url.username is not None:
             return False
+        if local_only:
+            # The signed direct carrier has no hybrid end-to-end encryption.
+            return host in ("127.0.0.1", "::1")
         if host.endswith(".ts.net") or host == "localhost":
             return True
         ip = ipaddress.ip_address(host)
@@ -1544,7 +1547,8 @@ def _signed_direct(peer: PeerTarget) -> bool:
 _dispatch_lock = threading.Lock()
 
 
-def queue_remote(op: str, request_id: str, node: str, tid: str, payload: dict[str, Any]) -> dict[str, Any]:
+def queue_remote(op: str, request_id: str, node: str, tid: str, payload: dict[str, Any],
+                 *, local_only: bool = False) -> dict[str, Any]:
     """Only local database work here. The runtime delivers in peer order and polls changes independently."""
     rt = active_runtime()
     if not rt or not rt.cfg.runs_master:
@@ -1557,7 +1561,7 @@ def queue_remote(op: str, request_id: str, node: str, tid: str, payload: dict[st
     elif not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.:-]{0,63}", tid) or tid == "ORCH":
         raise ValueError("invalid remote thread")
     with _dispatch_lock:
-        peers = {k: v for k, v in rt.cfg.peers.items() if _signed_direct(v)}
+        peers = {k: v for k, v in rt.cfg.peers.items() if _signed_direct(v, local_only=local_only)}
         previous = rt.repository.federation_target(rid)
         needs_claude = op == "thread.dispatch" and _needs_claude({**payload, "cloud": True})
         if node in ("", "auto") and op == "thread.dispatch":
