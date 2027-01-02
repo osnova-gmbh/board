@@ -1215,7 +1215,8 @@ def health_info(*, max_age: float = 0.0) -> dict[str, Any]:
 
 def view() -> dict[str, Any]:
     """GET /api/update: the commit the board runs, the folder's, and what the next update waits for."""
-    from . import orch, watchdog
+    from . import watchdog
+    from .plugins.core.orchestration import orch
     folder, effective_mode = _rev("HEAD"), mode()
     off = effective_mode == "off"
     why = "turned off" if off else _s["why"]

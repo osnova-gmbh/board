@@ -15,15 +15,14 @@ import threading
 import time
 from collections.abc import Callable
 from typing import Any
-from . import fence
-from . import holds, status, store, textrules, threads, useronly
+from .... import ciwatch, fence
+from .... import holds, status, store, textrules, threads, useronly
 
 EVERY_MIN = 15                  # the default interval, minutes
 MIN_EVERY, MAX_EVERY = 5, 24 * 60
 WAITED_MIN = 15                 # a thread waiting or parked longer than this is listed
 PR_URL = re.compile(r"https://github\.com/([\w.-]+/[\w.-]+)/pull/(\d+)")
 PRS_PER_ROUND = 8               # pull requests looked up with gh in one round, at most
-RED = {"FAILURE", "ERROR", "CANCELLED", "TIMED_OUT", "ACTION_REQUIRED", "STARTUP_FAILURE"}
 HEAD = "Review round (board, {hm}): "
 
 
@@ -291,7 +290,7 @@ def prs_of(tid: str, t: dict[str, Any]) -> list[str]:
     """The pull requests the thread's latest answer and closing lines name ("owner/repo#12"). Under the lock."""
     last = next((m for m in reversed(_thread_msgs(tid)) if m.get("answer") and not m.get("review")), None)
     text = " ".join([str((last or {}).get("answer") or ""), str(t.get("done") or ""), str(t.get("left") or "")])
-    from . import pr_scope
+    from .... import pr_scope
     excluded = pr_scope.cached_exclusions(tid, t, text)
     return list(dict.fromkeys(f"{r}#{n}" for r, n in PR_URL.findall(text) if f"{r.lower()}#{n}" not in excluded))
 
@@ -300,7 +299,7 @@ def pr_problem(pr: str) -> str | None:
     """'' when the pull request is fine, merged or closed; otherwise "red checks: ..." and/or "merge conflicts". None
     when gh could not say (not signed in, offline, a timeout): unknown, not fine."""
     repo, num = pr.rsplit("#", 1)
-    from . import ghcalls                            # a merged pull request is asked once, never again
+    from .... import ghcalls                            # a merged pull request is asked once, never again
     data = ghcalls.json_call("rounds", ["pr", "view", num, "--repo", repo, "--json",
                                         "state,mergeable,statusCheckRollup,isDraft,title,headRefName"], timeout=25,
                              ttl=60, final=lambda j: isinstance(j, dict) and j.get("state") == "MERGED")
@@ -312,13 +311,13 @@ def pr_problem(pr: str) -> str | None:
                                 or str(data.get("headRefName") or "").startswith("exp/")):
         return ""                                    # the user's experiment (ciwatch.experiment): nobody fixes it
     red = [str(c.get("name") or c.get("context") or "?") for c in data.get("statusCheckRollup") or []
-           if isinstance(c, dict) and (c.get("conclusion") in RED or c.get("state") in RED)]
+           if isinstance(c, dict) and (c.get("conclusion") in ciwatch.RED or c.get("state") in ciwatch.RED)]
     bad = ([f"red checks: {', '.join(red[:4])}"] if red else []) + (["merge conflicts"] if data.get("mergeable") == "CONFLICTING" else [])
     return " and ".join(bad)
 
 
 PR_CHECK: Callable[[str], str | None] = pr_problem      # tests replace it
-CI_OPEN: Callable[[], list[dict[str, Any]]] = list               # ciwatch.open_items, set when ciwatch is loaded
+CI_OPEN: Callable[[], list[dict[str, Any]]] = ciwatch.open_items
 
 
 def pr_memory(current: set[str]) -> dict[str, dict[str, Any]]:
@@ -405,7 +404,7 @@ def answered(entry: Any) -> bool:
         return True                                  # pruned from the list, or ORCH has not answered yet
     if m.get("state") != "answered":
         return False
-    from . import limits                             # (here: limits imports modules that import this one)
+    from .... import limits                             # (here: limits imports modules that import this one)
     ans = str(m.get("answer") or "").strip()
     return bool(ans) and not limits.notice(ans) and not ans.startswith("the run ended with an error:")
 
@@ -451,7 +450,7 @@ def _handoff_blocked(tid: str, t: dict[str, Any]) -> str:
 
 def _orphan_untouchable(tid: str, t: Any, now_s: float, busy: set[str]) -> bool:
     """The orphaned-handoff scan leaves this thread alone. Under the lock."""
-    from . import runs
+    from .... import runs
     if tid == "ORCH" or not isinstance(t, dict) or not t.get("handoff") or t.get("complete"):
         return True
     if t.get("status") == "done" or t.get("kind") in ("review", "probe"):
@@ -487,7 +486,7 @@ def _orphan_handoffs(now_s: float, listed: set[str], continues: list[dict[str, A
     restart) used to rot in "waiting" for good. A stale one is continued by the decision engine (at most
     MAX_ORPHAN_HANDOFF_CONTINUES times; only when the caller takes continuations, `continues`), and a blocked or
     capped one is moved to "needs you" with recovery options and escalated to Super. Under the lock."""
-    from . import super_agent
+    from . import supervisor
     busy = {str(m.get("thread")) for m in store.state["messages"]
             if isinstance(m, dict) and m.get("state") in _BUSY_MSG_STATES}
     busy.update(str(p.get("thread")) for p in store.state.get("permissions") or []
@@ -524,7 +523,7 @@ def _orphan_handoffs(now_s: float, listed: set[str], continues: list[dict[str, A
         t["lastDecision"] = {"kind": "ask-user", "source": "rule", "at": store.now(), "reason": t["needs"]}
         t["updated"] = store.now()
         store.log_decision({"thread": tid, "decision": "ask-user", "source": "rule", "reason": t["needs"]})
-        super_agent.record_escalation(tid, textrules.short(str(t.get("title") or tid), 100), reason, "handoff",
+        supervisor.record_escalation(tid, textrules.short(str(t.get("title") or tid), 100), reason, "handoff",
                                       f"handoff:{tid}:{n}:{item}")
         changed = True
     return changed
@@ -612,7 +611,7 @@ def _fall_back(tid: str, t: dict[str, Any], messages: dict[Any, dict[str, Any]],
     hand-over and the handoff's message (19 Dec: 73 threads went to needs-you this way without a switch). False when
     continuity is off, the thread is the orchestrator's own, a cloud thread has no provider probe, or no engine is left.
     Under the lock."""
-    from . import cloud, continuity
+    from .... import cloud, continuity
     msg = messages.get((t.get("handoff") or {}).get("msg"))
     if not msg or tid == "ORCH" or t.get("kind") in ("probe", "review") or (t.get("cloud") and available_cloud is None):
         return False
@@ -660,7 +659,7 @@ def run_round(now_s: float | None = None, force: bool = False) -> str | None:
     if held_skip:
         store.save_and_push()
         return None
-    from . import cloud
+    from .... import cloud
     ready = cloud.available_providers()          # probed outside the lock (CLI checks)
     # Orphaned handoffs are not touched here: this round lists them itself; the watchdog's pass takes those it never does.
     with store.lock:

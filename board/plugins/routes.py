@@ -230,6 +230,36 @@ def _post_install(req: RouteRequest) -> RouteResult:
                  "card": res["plugin"].get("card")}
 
 
+def _post_uninstall(req: RouteRequest) -> RouteResult:
+    pid = req.body.get("id")
+    if not isinstance(pid, str) or not pid.strip():
+        return 400, {"error": "id must be a non-empty plugin id"}
+    try:
+        return 200, {"ok": True, **_plugins().uninstall_plugin(pid.strip())}
+    except KeyError:
+        return 404, {"error": f"unknown plugin: {pid.strip()}"}
+    except ValueError as e:
+        return 400, {"error": str(e)}
+    except Exception as e:
+        return 500, {"error": f"plugin uninstall failed: {type(e).__name__}"}
+
+
+def _post_config(req: RouteRequest) -> RouteResult:
+    pid = req.body.get("id")
+    if not isinstance(pid, str) or not pid.strip():
+        return 400, {"error": "id must be a non-empty plugin id"}
+    try:
+        return 200, {"ok": True, "plugin": _plugins().configure_plugin(pid.strip(), req.body.get("settings"))}
+    except KeyError:
+        return 404, {"error": f"unknown plugin: {pid.strip()}"}
+    except ValueError as e:
+        return 400, {"error": str(e)}
+    except RuntimeError as e:
+        return 409, {"error": str(e)}
+    except Exception as e:
+        return 500, {"error": f"plugin config failed: {type(e).__name__}"}
+
+
 def _post_action(req: RouteRequest) -> RouteResult:
     pid, action, params = req.body.get("id"), req.body.get("action"), req.body.get("params")
     if not isinstance(pid, str) or not pid.strip():
@@ -396,6 +426,10 @@ def _register_host_routes(router: Router) -> None:
     router.add("POST", "/api/plugins/reload", _post_reload, page_only=True, summary="rediscover external plugins")
     router.add("POST", "/api/plugins/install", _post_install, page_only=True,
                summary="install a local plugin directory or .zip {source, force}")
+    router.add("POST", "/api/plugins/uninstall", _post_uninstall, page_only=True,
+               summary="uninstall a drop-in plugin {id}")
+    router.add("POST", "/api/plugins/config", _post_config, page_only=True,
+               summary="save a plugin's settings {id, settings}")
     router.add("POST", "/api/plugins/action", _post_action, summary="run a plugin action {id, action, params}")
     router.add("POST", "/api/plugins/webhook/", _post_webhook, prefix=True, stage="public",
                summary="signed inbound webhook for a plugin")

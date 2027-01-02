@@ -7,7 +7,7 @@ import threading
 import time
 from .db import SqliteBoardStore
 
-from . import claims, config, events, ghcalls, ownbranches, policy, production, reviewgate, status, store, threads
+from . import claims, config, events, ghcalls, ownbranches, policy, production, status, store, threads
 
 BATCH = 16
 LIMIT = 3
@@ -66,6 +66,7 @@ def due(now):
 
 
 def reconcile(row, now):
+    from .plugins.core.orchestration import reviewgate
     from . import limits, retries
     repo, pr, tid = row["repo"], row["pr"], row["tid"]
     with store.lock:
@@ -124,7 +125,7 @@ def reconcile(row, now):
         startwhen.due(now)
         waits.due(now)
         if pr_state == "MERGED":
-            from . import decisions
+            from .plugins.core.orchestration import decisions
             decisions.mark_complete_if_ready(
                 tid,
                 reason=f"PR {repo}#{pr} merged",

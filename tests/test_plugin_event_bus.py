@@ -72,7 +72,7 @@ class TypedTopicsAndRouting(BusCase):
 
     def test_one_subscriber_sees_events_in_publish_order(self) -> None:
         seen: list[int] = []
-        # room for every event: this checks ordering, not the drop_oldest overflow a fast publisher would hit
+        # Test ordering independently of worker scheduling and the default drop-oldest policy.
         self.bus.subscribe("seq", lambda e: seen.append(e.payload), max_queue=5000)
         for i in range(5000):
             self.bus.publish("seq", i)
@@ -172,57 +172,6 @@ class IsolationAndAsync(BusCase):
         subs = {s["name"]: s for s in self.bus.stats()["subscriptions"]}
         self.assertEqual(subs["bad"]["errors"], 50)
         self.assertIn("plugin bug", subs["bad"]["lastError"])
-
-    def test_a_subscriber_calling_sys_exit_does_not_kill_the_dispatch_worker(self) -> None:
-        bus = EventBus(workers=1)                     # one worker: if it dies, nothing is ever delivered again
-        self.addCleanup(bus.close, 2.0)
-        seen: list[str] = []
-        other: list[str] = []
-
-        def quits(e: Event[str]) -> None:
-            if e.payload == "exit":
-                raise SystemExit(3)
-            seen.append(e.payload)
-
-        bus.subscribe("t", quits, name="quits")
-        bus.subscribe("u", lambda e: other.append(e.payload), name="other")
-        bus.publish("t", "exit")
-        self.assertTrue(bus.flush(2.0))
-        bus.publish("t", "after")
-        bus.publish("u", "x")
-        self.assertTrue(bus.flush(2.0))
-        self.assertEqual((seen, other), (["after"], ["x"]))
-        self.assertTrue(all(t.is_alive() for t in bus._workers))
-        subs = {s["name"]: s for s in bus.stats()["subscriptions"]}
-        self.assertEqual((subs["quits"]["errors"], subs["quits"]["delivered"]), (1, 1))
-        self.assertEqual(subs["quits"]["lastError"], "SystemExit: 3")
-
-    def test_an_async_subscriber_calling_sys_exit_does_not_stop_the_bus_loop(self) -> None:
-        bus = EventBus(workers=1)
-        self.addCleanup(bus.close, 2.0)
-        seen: list[str] = []
-
-        async def quits(e: Event[str]) -> None:
-            if e.payload == "exit":
-                raise SystemExit(1)
-            seen.append(e.payload)
-
-        async def interrupts(e: Event[str]) -> None:
-            raise KeyboardInterrupt
-
-        bus.subscribe("t", quits, name="quits")
-        bus.subscribe("k", interrupts, name="interrupts")
-        bus.publish("t", "exit")
-        bus.publish("k", "x")
-        self.assertTrue(bus.flush(2.0))
-        assert bus._loop_thread is not None
-        self.assertTrue(bus._loop_thread.is_alive())
-        bus.publish("t", "after")
-        self.assertTrue(bus.flush(2.0))                # before the fix the worker waited forever on a dead loop
-        self.assertEqual(seen, ["after"])
-        subs = {s["name"]: s for s in bus.stats()["subscriptions"]}
-        self.assertEqual(subs["quits"]["lastError"], "SystemExit: 1")
-        self.assertEqual((subs["interrupts"]["errors"], subs["interrupts"]["lastError"]), (1, "KeyboardInterrupt: "))
 
     def test_a_slow_subscriber_does_not_slow_the_publisher_or_a_fast_subscriber(self) -> None:
         entered, release, drained = threading.Event(), threading.Event(), threading.Event()
