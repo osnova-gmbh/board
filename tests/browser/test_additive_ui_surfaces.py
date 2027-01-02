@@ -26,7 +26,6 @@ sys.path.insert(0, str(ROOT / "tests" / "fixtures"))
 
 from board.db import SqliteBoardStore
 from test_ui_e2e import OUT, capture, server
-from board.plugins.builtin.manifests import BUILTIN_SPECS
 
 CLAUDE_SID = "11111111-2222-4333-8444-555555555555"
 CODEX_SID = "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee"
@@ -618,6 +617,7 @@ def test_plugin_install_draft_survives_reload_and_clears_on_install(tmp_path, wi
                 page.locator('#who [data-settings-tab="Plugins"]').click()
             assert response.value.ok
             rows = response.value.json()["plugins"]
+            from board.plugins.builtin.manifests import BUILTIN_SPECS   # here: importing it loads board.store
             assert BUILTIN_SPECS.keys() <= {row["id"] for row in rows}
             panel = page.locator("#settings-plugins")
             expect(panel.locator("[data-plugin-id]")).to_have_count(len(rows))
