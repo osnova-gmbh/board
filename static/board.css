@@ -1228,9 +1228,9 @@ a.mr-ref:hover{text-decoration:underline}
    bottom hairlines sit exactly on the panel's top and bottom borders; its four icons (boards, threads, stats, settings)
    rest invisible and appear on hover or keyboard focus with dark-ink pill tooltips; the active view keeps a small green
    dot, the same dot as the board's live light and send orb */
-.frame{grid-template-columns:342px 52px minmax(0,1fr);column-gap:0}
+.frame{grid-template-columns:342px 56px minmax(0,1fr);column-gap:0}
 /* a chat opened from the right side takes a column of its own next to the bridge; the workspace moves right */
-.frame.rchat-open{grid-template-columns:342px 52px minmax(300px,360px) minmax(0,1fr)}
+.frame.rchat-open{grid-template-columns:342px 56px minmax(300px,360px) minmax(0,1fr)}
 .bridge{position:sticky;top:23px;height:calc(100dvh - 46px);z-index:30;display:flex;flex-direction:column;justify-content:space-between;align-items:center;padding:14px 0 16px;min-width:0}
 .bridge-views,.bridge-settings{display:flex;flex-direction:column;align-items:center;gap:12px;position:relative}
 .bridge-btn{position:relative;display:grid;place-items:center;width:36px;height:36px;padding:0;border-radius:7px;color:var(--ink);background:none}
@@ -1251,7 +1251,7 @@ html.dark .bridge-btn::after{background:#f3f2ec;color:#0d0f0d;border-color:#8a82
 .bridge-btn[aria-expanded="true"]::after{opacity:0}
 /* settings opens its menu to the right of the bar's bottom */
 .workspace{padding-left:0;min-width:0}
-@media (max-width:1120px){.frame{grid-template-columns:284px 40px minmax(0,1fr);column-gap:0}}
+@media (max-width:1120px){.frame{grid-template-columns:284px 56px minmax(0,1fr);column-gap:0}}
 
 /* views: boards shows the boards row in place of the list; threads is the list; stats replaces the list (body.in-dash) */
 body[data-main-view="boards"] :is(.threads-tabs,#finder,#new-thread,#accept-done,#stop-confirm,#tab-note,#waiting-bar,.table-container,.table-footer,#fleet-canvas){display:none!important}
@@ -1351,3 +1351,24 @@ body:not([data-main-view="boards"]) :is(.boards-tabs,#boards-view,#new-board){di
 .plugin-canvas :is(form,details) {margin:16px 0}
 .plugin-canvas summary {cursor:pointer}
 @media(max-width:820px){.plugin-canvas section {grid-template-columns:minmax(0,1fr)}}
+/* stats tabs: performance and latency (static/board.js "performance and latency tabs"); the page's own variables, so light and dark follow */
+.pf{position:relative;margin:0 0 14px}
+.pf[hidden]{display:none}
+#dash[data-tab="morning"] .pf{display:none}
+.pf .st-label{margin:14px 0 6px}
+.pf-tiles{display:grid;grid-template-columns:repeat(auto-fit,minmax(140px,1fr));gap:10px;margin:0 0 12px}
+.pf-svg{max-height:none}
+.pf-ok{fill:var(--chart-1,#3b5948)}
+.pf-bad{fill:var(--chart-2,#ad5c3a)}
+.pf-k-ok,.pf-k-bad{width:11px;height:11px;border-radius:2px;display:inline-block}
+.pf-k-ok{background:var(--chart-1,#3b5948)}
+.pf-k-bad{background:var(--chart-2,#ad5c3a)}
+.pf-p50,.pf-p95{fill:none;stroke-width:2}
+.pf-p50{stroke:var(--green)}
+.pf-p95{stroke:var(--orange)}
+.pf-p50-dot{fill:var(--green)}
+.pf-p95-dot{fill:var(--orange)}
+.pf-hit{fill:transparent;cursor:crosshair;outline:none}
+.pf-hit:hover,.pf-hit:focus-visible{fill:var(--wash);fill-opacity:.55;stroke:var(--line)}
+.pf-tip{position:absolute;z-index:5;max-width:min(360px,90%);padding:6px 9px;border:1px solid var(--line);border-radius:5px;background:var(--paper);color:var(--ink);font:12px var(--mono);pointer-events:none;box-shadow:0 2px 8px #0002;text-transform:none}
+.pf-tip[hidden]{display:none}

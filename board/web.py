@@ -26,7 +26,7 @@ from . import cloudend
 from . import federation_guard
 from . import provisioner
 from . import cycle, measurements, scorecard, statscache, threadcontrol
-from . import agents, batches, brief, cleanup, cloud, config, conv_links, decisions, discard, events, followups, grants, holds, intake, multi_orch, openwork, orch, orders, payload, peers, periods, relay, result_cards, runsettings, permissions, policy, probes, reviewgate, rounds, runs, scratch, selfupdate, startwhen, status, steer, stats, store, super_agent, tags, tailnet, taint, textrules, threads, trunk_webhooks, usage, waits
+from . import agents, batches, brief, cleanup, cloud, config, conv_links, decision_models, decisions, discard, events, followups, grants, holds, intake, multi_orch, openwork, orch, orders, payload, peers, periods, relay, result_cards, runsettings, permissions, policy, probes, reviewgate, rounds, runs, scratch, selfupdate, startwhen, status, steer, stats, store, super_agent, tags, tailnet, taint, textrules, threads, trunk_webhooks, usage, waits
 from .engines.caps import ANTIGRAVITY, CLAUDE, CODEX, FIXTURE, PI
 
 SENDER_LIMIT = 64
@@ -1282,6 +1282,17 @@ class H(BaseHTTPRequestHandler):
                 return self._json(200, tokenstats.report(filters={d: pq[d] for d in usage.DIMS if d in pq}))
             except Exception as e:
                 return self._json(500, {"error": f"couldn't count the tokens: {type(e).__name__}"})
+        elif url.path == "/api/stats/performance":
+            # the stats page's performance and latency tabs (board/perfstats.py): counts and seconds only
+            from . import perfstats
+            try:
+                period = (parse_qs(url.query).get("period") or ["week"])[0]
+                facts = statscache.ensure(wait=1.5)
+                if not facts:
+                    return self._json(200, {"building": True, "progress": statscache.progress()})
+                return self._json(200, perfstats.report(facts["runs"], facts["splitLines"], period, facts["at"]))
+            except Exception as e:
+                return self._json(500, {"error": f"couldn't measure the performance: {type(e).__name__}"})
         elif url.path in ("/api/stats", "/api/stats/quality"):
             # the stats page: runs and threads by dimension (board/usage.py) and the 7-day metrics (board/stats.py),
             # counts only, never what a run said. ?period=day|week|month&by=<dimension>&engine=claude&repo=...
@@ -3832,6 +3843,12 @@ class H(BaseHTTPRequestHandler):
                     verify_dependencies()
                 if dependency_refusal:
                     return (409, self._dispatch_refused("BOARD", dependency_refusal, self._creator()))
+            # scope gate: a brief the decision model judges oversized or multi-deliverable is challenged once; the agent
+            # splits it or resubmits with confirm_bundled. Not the page's own form. Fails open; no lock held (network)
+            if not self._authed and body.get("confirm_bundled") is not True:
+                challenge = decision_models.scope_check(title, first)
+                if challenge:
+                    return (409, {"error": challenge["prompt"], **challenge})
             # the threads the orchestrator makes in one run are one batch: they share its message's id and words (the
             # plan), see each other in their prompts, and the orchestrator hears when all of them have finished
             batch = ""

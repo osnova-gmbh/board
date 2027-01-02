@@ -1965,6 +1965,22 @@ class CompareView(unittest.TestCase):
 
 
 @unittest.skipUnless(NODE, "node is not installed")
+class DeepAppLinks(unittest.TestCase):
+    """A deep link (#app/<app>/<tab>, or #<app>/<tab> for the four apps) names a canvas app and its tab; a thread's
+    address (#T42, a uuid) is no app link; tab aliases resolve to the app's own tab names."""
+
+    def test_links_name_an_app_and_a_tab(self):
+        body = const("APP_TAB_ALIAS") + const("DEEP_APPS") + func("deepLinkTarget") + (
+            "console.log(JSON.stringify(['#app/stats/morning-report','#settings/appearance','#app/boards/all','#app/threads/needs',"
+            "'#threads/needs-you','#APP/Stats','#app/stats/','#T42','#00000000-0000-4000-8000-000000000042','#app/nope/x','','#app/settings/a/b']"
+            ".map(h=>{ const d=deepLinkTarget(h); return d&&[d.app,d.tab,d.href]; })));")
+        self.assertEqual(run(body), [["stats", "morning", "#app/stats/morning-report"], ["settings", "appearance", "#app/settings/appearance"],
+                                     ["boards", "all", "#app/boards/all"], ["threads", "need", "#app/threads/needs"],
+                                     ["threads", "need", "#app/threads/needs-you"], ["stats", "", "#app/stats"], ["stats", "", "#app/stats"],
+                                     None, None, ["nope", "x", "#app/nope/x"], None, None])
+
+
+@unittest.skipUnless(NODE, "node is not installed")
 class Dashboard(unittest.TestCase):
     """The stats page: 7-day metrics on top, then agent runs as stacked bars per hour or day with filters, read from
     GET /api/stats."""
