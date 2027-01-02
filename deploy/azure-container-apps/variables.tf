@@ -77,3 +77,20 @@ variable "tailnet_users" {
   type        = string
   default     = ""
 }
+
+variable "expected_location" {
+  description = "When supplied, refuse to deploy into a group in any other location."
+  type        = string
+  default     = ""
+}
+
+variable "federation_peer" {
+  description = "Optional peer name. Serve only the signed federation listener on the tailnet."
+  type        = string
+  default     = ""
+
+  validation {
+    condition     = var.federation_peer == "" || (var.ingress_mode == "tailscale" && can(regex("^[a-z][a-z0-9-]*[a-z0-9]$", var.federation_peer)))
+    error_message = "A federation peer needs a valid tailnet hostname and tailscale ingress."
+  }
+}

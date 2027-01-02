@@ -54,7 +54,7 @@ class ContainerFiles(unittest.TestCase):
         self.assertEqual(env["BOARD_SELF_UPDATE"], "0")
 
     def test_compose_keeps_the_data_volume_and_refuses_to_start_without_credentials(self):
-        text = (ROOT / "docker-compose.yml").read_text(encoding="utf-8")
+        text = (ROOT / "compose.yaml").read_text(encoding="utf-8")
         self.assertIn("board-data:/data", text)
         self.assertIn("BOARD_MOBILE_BEARER_TOKEN: ${BOARD_MOBILE_BEARER_TOKEN:?", text)
         self.assertIn("127.0.0.1:7820", text)          # published on loopback unless the owner widens it
