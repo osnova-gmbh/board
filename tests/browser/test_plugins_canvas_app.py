@@ -67,12 +67,16 @@ def test_plugins_canvas_app_desktop_and_mobile(tmp_path):
             row.locator("[data-cvp-details]").click()
             expect(row.locator(".cv-dl")).to_contain_text("0.1.0")
             cfg = row.locator("[data-cvp-config]")
-            cfg.locator('input[name="label"]').fill("hello")
-            with page.expect_response(lambda r: r.url.endswith("/api/plugins/config") and r.ok):
-                cfg.locator('button[type="submit"]').click()
-            expect(page.locator("#cvp-status")).to_contain_text("Saved settings")
-            saved = json.loads(page.evaluate("fetch('/api/plugins?id=my-plugin').then(r=>r.text())"))
-            assert saved["plugin"]["settings"]["label"] == "hello", saved
+            for typed in ("hello", "0012", "false"):        # a string setting round-trips exactly: no number, no boolean
+                cfg = app.locator('.cv-row[data-plugin-id="my-plugin"] [data-cvp-config]')
+                cfg.locator('input[name="label"]').fill(typed)
+                with page.expect_response(lambda r: r.url.endswith("/api/plugins/config") and r.ok):
+                    cfg.locator('button[type="submit"]').click()
+                expect(page.locator("#cvp-status")).to_contain_text("Saved settings")
+                saved = json.loads(page.evaluate("fetch('/api/plugins?id=my-plugin').then(r=>r.text())"))
+                assert saved["plugin"]["settings"]["label"] == typed, saved
+                assert json.loads((tmp_path / "settings.json").read_text(encoding="utf-8"))["plugins"]["my-plugin"]["label"] == typed
+                expect(app.locator('.cv-row[data-plugin-id="my-plugin"] input[name="label"]')).to_have_value(typed)
             capture(page, shots, "plugins-app-installed.png", "plugins installed")
             assert _overflow(page) == 0
             row.locator("[data-cvp-toggle]").click()
@@ -87,6 +91,9 @@ def test_plugins_canvas_app_desktop_and_mobile(tmp_path):
             # available: a built-in that is off; then uninstall the drop-in and install it back from its path
             app.locator('[data-cv-tab="available"]').click()
             expect(app.locator("#cvp-install-form")).to_be_visible()
+            expect(app.locator('[data-cv-tab="available"]')).to_have_attribute("aria-selected", "true")
+            capture(page, shots, "plugins-app-available.png", "plugins available")     # the Available tab, selected
+            assert _overflow(page) == 0
             app.locator('[data-cv-tab="installed"]').click()
             app.locator('.cv-row[data-plugin-id="my-plugin"] [data-cvp-uninstall]').click()
             with page.expect_response(lambda r: r.url.endswith("/api/plugins/uninstall") and r.ok):
@@ -99,7 +106,7 @@ def test_plugins_canvas_app_desktop_and_mobile(tmp_path):
                 app.locator("#cvp-install-btn").click()
             app.locator('[data-cv-tab="installed"]').click()
             expect(app.locator('.cv-row[data-plugin-id="my-plugin"]')).to_be_visible()
-            capture(page, shots, "plugins-app-available.png", "plugins available")
+            capture(page, shots, "plugins-app-installed-again.png", "plugins installed again")
             assert _overflow(page) == 0
 
             # leaving and the shortcut
