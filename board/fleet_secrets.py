@@ -22,6 +22,7 @@ from collections.abc import Callable, Sequence
 from typing import Any, Protocol
 
 from board import config, engines
+from datetime import UTC
 
 # A tailnet host name: DNS labels only. Refusing anything else keeps a host from passing as an ssh option ("-o...")
 # or from carrying shell text into the remote command.
@@ -103,10 +104,17 @@ class KeyVaultSource:
         self.runner = runner
 
     def get(self, secret_name: str) -> Secret:
+        return self._read(secret_name, active_only=False)
+
+    def get_active(self, secret_name: str) -> Secret:
+        return self._read(secret_name, active_only=True)
+
+    def _read(self, secret_name: str, *, active_only: bool) -> Secret:
         if not SECRET_NAME_RE.fullmatch(secret_name):
             raise FleetSecretsError(f"{secret_name!r} is not a Key Vault secret name")
+        query = "[value,attributes.enabled,attributes.expires,attributes.notBefore]" if active_only else "value"
         argv = [*self.az, "keyvault", "secret", "show", "--vault-name", self.vault, "--name", secret_name,
-                "--query", "value", "--output", "tsv", "--only-show-errors"]
+                "--query", query, "--output", "json" if active_only else "tsv", "--only-show-errors"]
         try:
             done = self.runner(argv)
         except (OSError, subprocess.SubprocessError) as e:
@@ -115,10 +123,24 @@ class KeyVaultSource:
             err = _text(done.stderr)
             if "SecretNotFound" in err or "was not found" in err:
                 raise SecretNotFound(f"{secret_name} is not in {self.name}")
-            # az's error text names the problem (no sign-in, no access), never a secret's value
-            hint = err.strip().splitlines()[-1][:300] if err.strip() else f"exit {done.returncode}"
-            raise FleetSecretsError(f"az could not read {secret_name} from {self.name}: {hint}")
+            if "az login" in err:
+                raise FleetSecretsError("Please run 'az login'")
+            raise FleetSecretsError(f"az could not read {secret_name} from {self.name}: exit {done.returncode}")
         value = _text(done.stdout).rstrip("\r\n")
+        if active_only:
+            from datetime import datetime
+
+            now = datetime.now(UTC)
+            try:
+                value, enabled, expires, start = json.loads(value)
+                if enabled is not True or not isinstance(value, str):
+                    raise ValueError
+                if expires is not None and datetime.fromisoformat(expires) <= now:
+                    raise ValueError
+                if start is not None and datetime.fromisoformat(start) > now:
+                    raise ValueError
+            except (TypeError, ValueError):
+                raise FleetSecretsError("invalid or inactive vault secret") from None
         if not value:
             raise FleetSecretsError(f"{secret_name} in {self.name} is empty")
         return Secret(value)

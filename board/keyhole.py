@@ -15,6 +15,7 @@ from collections.abc import Callable, Mapping
 import dataclasses
 import datetime
 import errno
+import hmac
 import http.client
 from http.server import BaseHTTPRequestHandler, HTTPServer
 import ipaddress
@@ -67,6 +68,8 @@ _STRIP_REQUEST_HEADERS = _HOP_BY_HOP_HEADERS | frozenset({
     "authorization",
     "host",
     "x-keyhole-lease",
+    "x-keyhole-thread",
+    "x-keyhole-proof",
     "x-keyhole-target",
 })
 _STRIP_RESPONSE_HEADERS = _HOP_BY_HOP_HEADERS | frozenset({
@@ -432,7 +435,7 @@ class SecretResolver:
     """Resolve ``akv://``, ``openbao://``, ``env://``, and ``file://`` references into ``fleet_secrets.Secret`` objects.
 
     ``akv://`` delegates to ``board.fleet_secrets.KeyVaultSource`` (or an injected ``VaultSource``
-    factory) with a RAM-only TTL cache (default 300s).
+    factory). Live vault reads always recheck validity. Custom sources may use the RAM-only TTL cache.
     """
 
     def __init__(
@@ -470,7 +473,7 @@ class SecretResolver:
             return self._resolve_cached(normalized, lambda: self._extra_handlers[scheme](rest))
         if scheme == "akv":
             vault_name, secret_name = rest.split("/", 1)
-            return self._resolve_cached(normalized, lambda: self._get_akv(vault_name, secret_name))
+            return self._get_akv(vault_name, secret_name)
         if scheme == "openbao":
             mount, secret_name = rest.split("/", 1)
             return self._resolve_cached(normalized, lambda: self._get_openbao(mount, secret_name))
@@ -503,7 +506,9 @@ class SecretResolver:
                 source = self._vault_factory(vault_name)
                 self._vaults[vault_name] = source
         try:
-            return source.get(secret_name)
+            if isinstance(source, fleet_secrets.KeyVaultSource):
+                return source.get_active(secret_name)
+            return self._resolve_cached(f"akv://{vault_name}/{secret_name}", lambda: source.get(secret_name))
         except fleet_secrets.FleetSecretsError as exc:
             raise SecretResolutionError(f"vault resolution failed for akv://{vault_name}/{secret_name}: {exc}") from None
         except Exception as exc:
@@ -759,7 +764,7 @@ class KeyholeProxy:
         host_resolver: HostResolver | None = None,
     ) -> None:
         self.store = store
-        self.resolver = resolver or SecretResolver()
+        self.resolver = resolver or SecretResolver(cache_ttl_s=0)
         self.audit_log_path = audit_log_path
         self.upstream_timeout_s = max(0.5, float(upstream_timeout_s))
         self.ssl_context = ssl_context
@@ -905,6 +910,10 @@ class KeyholeProxy:
         grant_id = str(grant["grant_id"])
         resource_id = str(grant["resource_id"])
 
+        claimed = lowered_headers.get("x-keyhole-thread")
+        if claimed is not None and claimed != principal_id:
+            return self._json_error(403, "thread_mismatch", "lease belongs to another thread")
+
         if grant.get("status") != "active" or grant.get("revoked_at"):
             self._audit(
                 req_id=req_id,
@@ -989,6 +998,14 @@ class KeyholeProxy:
                 latency_ms=(time.perf_counter() - started) * 1000,
             )
             return self._json_error(403, "resource_inactive", "target resource is missing or inactive")
+
+        # A caller-supplied thread name alone cannot authenticate a copied lease.
+        digest = (grant.get("meta") or {}).get("thread_proof_hash")
+        if digest or str(resource.get("secret_ref") or "").startswith("akv://"):
+            proof = lowered_headers.get("x-keyhole-proof", "")
+            if (claimed != principal_id or not proof or not isinstance(digest, str)
+                    or not hmac.compare_digest(resources.hash_lease_token(proof), digest)):
+                return self._json_error(403, "thread_mismatch", "thread proof required")
 
         if not resource.get("secret_ref"):
             self._audit(
@@ -1261,7 +1278,7 @@ class KeyholeProxy:
         # 7. Resolve secret ONLY after all authorization & allowlist gates pass.
         try:
             secret = self.resolver.resolve(str(resource["secret_ref"]))
-        except (SecretResolutionError, resources.ResourceValidationError) as exc:
+        except (SecretResolutionError, resources.ResourceValidationError):
             self._audit(
                 req_id=req_id,
                 principal_id=principal_id,
@@ -1271,7 +1288,7 @@ class KeyholeProxy:
                 method=upper_method,
                 path_template=target_path,
                 decision="error",
-                deny_reason=f"secret_resolution_failed: {exc}",
+                deny_reason="secret_resolution_failed",
                 policy_rule_id=decision.rule_id,
                 latency_ms=(time.perf_counter() - started) * 1000,
             )
@@ -1736,7 +1753,7 @@ def start_if_enabled() -> KeyholeServer | None:
             port = cfg.get("port")
             port = port if isinstance(port, int) and not isinstance(port, bool) and 0 < port < 65536 else 0
             audit = config.DATA / "runtime" / "keyhole-audit.jsonl"
-            proxy = KeyholeProxy(repo, SecretResolver(), audit_log_path=audit)
+            proxy = KeyholeProxy(repo, audit_log_path=audit)
             if port or _ThreadingUnixKeyholeServer is None:
                 host = str(cfg.get("host") or "127.0.0.1")
                 server = KeyholeServer(proxy, host=host, port=port)

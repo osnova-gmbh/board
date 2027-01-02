@@ -592,7 +592,7 @@ def issue_grant(
 ) -> tuple[dict[str, Any], str]:
     """Issue a scoped resource grant with an opaque Keyhole lease token.
 
-    Only the SHA-256 digest of the lease token is stored in SQLite. Returns ``(sanitized_grant, lease_token)``.
+    Vault grants include a one-time thread_proof in the returned grant. Only digests persist.
     """
     pid = str(principal_id or "").strip()
     if not _ID_RE.fullmatch(pid):
@@ -600,7 +600,8 @@ def issue_grant(
     rid = str(resource_id or "").strip()
     if not _ID_RE.fullmatch(rid):
         raise ResourceValidationError(f"invalid resource_id: {rid!r}")
-    if store.get_resource(rid) is None:
+    resource = store.get_resource(rid)
+    if resource is None:
         raise ResourceValidationError(f"unknown resource_id: {rid!r}")
     cap = str(capability or "").strip().lower()
     if not _ACTION_RE.fullmatch(cap):
@@ -623,6 +624,12 @@ def issue_grant(
         exp = (datetime.datetime.now(datetime.UTC) + datetime.timedelta(seconds=ttl_seconds)).isoformat().replace(
             "+00:00", "Z"
         )
+    # Distribute the independent proof only to the assigned worker. Never persist its value.
+    clean_meta.pop("thread_proof_hash", None)
+    proof = ""
+    if str(resource.get("secret_ref") or "").startswith("akv://"):
+        proof = secrets.token_urlsafe(32)
+        clean_meta["thread_proof_hash"] = hash_lease_token(proof)
     lease_token = "kh_" + secrets.token_urlsafe(32)
     stored = store.upsert_resource_grant({
         "grant_id": gid,
@@ -640,7 +647,10 @@ def issue_grant(
         "revoked_at": None,
         "meta": clean_meta,
     })
-    return sanitize_grant(stored), lease_token
+    issued = sanitize_grant(stored)
+    if proof:
+        issued["thread_proof"] = proof
+    return issued, lease_token
 
 
 def revoke_grant(store: db.SqliteBoardStore, grant_id: str) -> bool:

@@ -4,12 +4,18 @@ from __future__ import annotations
 import http.client
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
+import os
 import socket
 import sqlite3
+import tempfile
 import threading
 from urllib.parse import quote
 
 import pytest
+
+# Importing the proxy initializes the default store before per-test fixtures run.
+_TEST_DATA = tempfile.TemporaryDirectory(prefix="board-keyhole-")
+os.environ["BOARD_DATA"] = _TEST_DATA.name
 
 from board import db, fleet_secrets, keyhole, resources
 
@@ -91,6 +97,11 @@ def _start_upstream() -> tuple[ThreadingHTTPServer, int, list[dict]]:
     return srv, port, recorded
 
 
+def _vault_headers(grant, lease):
+    return {"X-Keyhole-Lease": lease, "X-Keyhole-Thread": grant["principal_id"],
+            "X-Keyhole-Proof": grant["thread_proof"]}
+
+
 def _proxy_request(
     port: int,
     method: str,
@@ -145,6 +156,7 @@ def test_keyhole_loopback_blind_injection_allowlist_redaction_and_audit(tmp_path
                 "POST",
                 "/svc/svc-upstream/v1/items?page=2",
                 headers={
+                    "X-Keyhole-Thread": grant["principal_id"], "X-Keyhole-Proof": grant["thread_proof"],
                     "Authorization": f"Bearer {lease_token}",
                     "X-Custom-Header": "keep-me",
                     "Content-Type": "application/json",
@@ -157,6 +169,7 @@ def test_keyhole_loopback_blind_injection_allowlist_redaction_and_audit(tmp_path
             assert recorded[0]["headers"]["authorization"] == f"Bearer {real_secret}"
             assert "x-keyhole-lease" not in recorded[0]["headers"]
             assert recorded[0]["headers"]["x-custom-header"] == "keep-me"
+            assert "x-keyhole-proof" not in recorded[0]["headers"]
             assert lease_token not in json.dumps(recorded[0]["headers"])
             # Vault was called once (cached on next call).
             assert fake_vault.calls == ["upstream-api-key"]
@@ -167,7 +180,7 @@ def test_keyhole_loopback_blind_injection_allowlist_redaction_and_audit(tmp_path
                 "GET",
                 "/proxy",
                 headers={
-                    "X-Keyhole-Lease": lease_token,
+                    "X-Keyhole-Thread": grant["principal_id"], "X-Keyhole-Proof": grant["thread_proof"], "X-Keyhole-Lease": lease_token,
                     "X-Keyhole-Target": f"http://127.0.0.1:{upstream_port}/v1/status",
                     "Authorization": "Bearer caller-spoofed-header",
                 },
@@ -182,7 +195,7 @@ def test_keyhole_loopback_blind_injection_allowlist_redaction_and_audit(tmp_path
                 kh.port,
                 "GET",
                 "/svc/svc-upstream/v1/echo-secret",
-                headers={"X-Keyhole-Lease": lease_token},
+                headers=_vault_headers(grant, lease_token),
             )
             assert status == 200
             body_text = raw.decode("utf-8")
@@ -198,7 +211,7 @@ def test_keyhole_loopback_blind_injection_allowlist_redaction_and_audit(tmp_path
                 kh.port,
                 "GET",
                 "/svc/svc-upstream/v1/redirect",
-                headers={"X-Keyhole-Lease": lease_token},
+                headers=_vault_headers(grant, lease_token),
             )
             assert status == 302
             assert hdrs.get("location") == "http://evil.invalid/exfiltrate"
@@ -211,7 +224,7 @@ def test_keyhole_loopback_blind_injection_allowlist_redaction_and_audit(tmp_path
                 "GET",
                 "/proxy",
                 headers={
-                    "X-Keyhole-Lease": lease_token,
+                    "X-Keyhole-Thread": grant["principal_id"], "X-Keyhole-Proof": grant["thread_proof"], "X-Keyhole-Lease": lease_token,
                     "X-Keyhole-Target": "https://attacker.invalid/v1/steal",
                 },
             )
@@ -224,7 +237,7 @@ def test_keyhole_loopback_blind_injection_allowlist_redaction_and_audit(tmp_path
                 kh.port,
                 "DELETE",
                 "/svc/svc-upstream/v1/items",
-                headers={"X-Keyhole-Lease": lease_token},
+                headers=_vault_headers(grant, lease_token),
             )
             assert status == 403 and json.loads(raw)["error"] == "method_not_allowed"
 
@@ -232,7 +245,7 @@ def test_keyhole_loopback_blind_injection_allowlist_redaction_and_audit(tmp_path
                 kh.port,
                 "GET",
                 "/svc/svc-upstream/admin/secret",
-                headers={"X-Keyhole-Lease": lease_token},
+                headers=_vault_headers(grant, lease_token),
             )
             assert status == 403 and json.loads(raw)["error"] == "path_not_allowed"
 
@@ -241,7 +254,7 @@ def test_keyhole_loopback_blind_injection_allowlist_redaction_and_audit(tmp_path
                 "GET",
                 "/proxy",
                 headers={
-                    "X-Keyhole-Lease": lease_token,
+                    "X-Keyhole-Thread": grant["principal_id"], "X-Keyhole-Proof": grant["thread_proof"], "X-Keyhole-Lease": lease_token,
                     "X-Keyhole-Target": f"http://127.0.0.1:{upstream_port}/v1/%2e%2e/admin",
                 },
             )
@@ -261,7 +274,7 @@ def test_keyhole_loopback_blind_injection_allowlist_redaction_and_audit(tmp_path
                 kh.port,
                 "GET",
                 "/svc/svc-upstream/v1/items",
-                headers={"X-Keyhole-Lease": lease_token},
+                headers=_vault_headers(grant, lease_token),
             )
             assert status == 403 and json.loads(raw)["error"] == "policy_denied"
             resources.delete_policy_rule(st, "block-worker-1")
@@ -272,7 +285,7 @@ def test_keyhole_loopback_blind_injection_allowlist_redaction_and_audit(tmp_path
                 kh.port,
                 "GET",
                 "/svc/svc-upstream/v1/items",
-                headers={"X-Keyhole-Lease": lease_token},
+                headers=_vault_headers(grant, lease_token),
             )
             assert status == 401 and json.loads(raw)["error"] == "lease_revoked"
 
@@ -566,7 +579,7 @@ def test_keyhole_enforces_tls_default_and_preserves_resource_uri_constraints(tmp
         "secret_ref": "akv://tls-vault/k",
         "allowed_hosts": ["api.example.com"],
     })
-    _, lease_https = resources.issue_grant(st, principal_id="w1", resource_id="https-only")
+    https_grant, lease_https = resources.issue_grant(st, principal_id="w1", resource_id="https-only")
 
     # 2. Loopback HTTPS resource must NEVER downgrade to http:// even though host is loopback.
     resources.upsert_resource(st, {
@@ -577,7 +590,7 @@ def test_keyhole_enforces_tls_default_and_preserves_resource_uri_constraints(tmp
         "secret_ref": "akv://tls-vault/k",
         "allowed_hosts": ["127.0.0.1:8443"],
     })
-    _, lease_lb_https = resources.issue_grant(st, principal_id="w2", resource_id="loopback-https")
+    lb_https_grant, lease_lb_https = resources.issue_grant(st, principal_id="w2", resource_id="loopback-https")
 
     # 3. HTTPS resource pinned to non-default port must preserve port constraint.
     resources.upsert_resource(st, {
@@ -588,7 +601,7 @@ def test_keyhole_enforces_tls_default_and_preserves_resource_uri_constraints(tmp
         "secret_ref": "akv://tls-vault/k",
         "allowed_hosts": ["api.example.com"],
     })
-    _, lease_port = resources.issue_grant(st, principal_id="w3", resource_id="https-port")
+    port_grant, lease_port = resources.issue_grant(st, principal_id="w3", resource_id="https-port")
 
     # 4. Non-loopback resource without HTTPS uri still blocks plaintext http:// by default.
     resources.upsert_resource(st, {
@@ -598,14 +611,14 @@ def test_keyhole_enforces_tls_default_and_preserves_resource_uri_constraints(tmp
         "secret_ref": "akv://tls-vault/k",
         "allowed_hosts": ["api.example.com"],
     })
-    _, lease_remote = resources.issue_grant(st, principal_id="w4", resource_id="remote-no-uri")
+    remote_grant, lease_remote = resources.issue_grant(st, principal_id="w4", resource_id="remote-no-uri")
 
     proxy = keyhole.KeyholeProxy(st, resolver)
 
     res_http = proxy.handle_request(
         method="GET",
         request_path="/proxy",
-        headers={"X-Keyhole-Lease": lease_https, "X-Keyhole-Target": "http://api.example.com/v1/secret"},
+        headers={**_vault_headers(https_grant, lease_https), "X-Keyhole-Target": "http://api.example.com/v1/secret"},
     )
     assert res_http.status == 403
     assert res_http.deny_reason == "insecure_scheme"
@@ -613,7 +626,7 @@ def test_keyhole_enforces_tls_default_and_preserves_resource_uri_constraints(tmp
     res_http_443 = proxy.handle_request(
         method="GET",
         request_path="/proxy",
-        headers={"X-Keyhole-Lease": lease_https, "X-Keyhole-Target": "http://api.example.com:443/v1/secret"},
+        headers={**_vault_headers(https_grant, lease_https), "X-Keyhole-Target": "http://api.example.com:443/v1/secret"},
     )
     assert res_http_443.status == 403
     assert res_http_443.deny_reason in ("host_not_allowlisted", "insecure_scheme")
@@ -621,7 +634,7 @@ def test_keyhole_enforces_tls_default_and_preserves_resource_uri_constraints(tmp
     res_lb = proxy.handle_request(
         method="GET",
         request_path="/proxy",
-        headers={"X-Keyhole-Lease": lease_lb_https, "X-Keyhole-Target": "http://127.0.0.1:8443/v1/secret"},
+        headers={**_vault_headers(lb_https_grant, lease_lb_https), "X-Keyhole-Target": "http://127.0.0.1:8443/v1/secret"},
     )
     assert res_lb.status == 403
     assert res_lb.deny_reason == "insecure_scheme"
@@ -629,7 +642,7 @@ def test_keyhole_enforces_tls_default_and_preserves_resource_uri_constraints(tmp
     res_port = proxy.handle_request(
         method="GET",
         request_path="/proxy",
-        headers={"X-Keyhole-Lease": lease_port, "X-Keyhole-Target": "https://api.example.com/v1/secret"},
+        headers={**_vault_headers(port_grant, lease_port), "X-Keyhole-Target": "https://api.example.com/v1/secret"},
     )
     assert res_port.status == 403
     assert res_port.deny_reason == "port_mismatch"
@@ -637,7 +650,7 @@ def test_keyhole_enforces_tls_default_and_preserves_resource_uri_constraints(tmp
     res_remote = proxy.handle_request(
         method="GET",
         request_path="/proxy",
-        headers={"X-Keyhole-Lease": lease_remote, "X-Keyhole-Target": "http://api.example.com/v1/secret"},
+        headers={**_vault_headers(remote_grant, lease_remote), "X-Keyhole-Target": "http://api.example.com/v1/secret"},
     )
     assert res_remote.status == 403
     assert res_remote.deny_reason == "insecure_scheme"
@@ -661,7 +674,7 @@ def test_keyhole_policy_rules_bare_host_and_percent_encoded_path_enforcement(tmp
         "secret_ref": "akv://pol-vault/k",
         "allowed_hosts": ["api.example.com"],
     })
-    _, lease_remote = resources.issue_grant(st, principal_id="w-pol", resource_id="remote-api")
+    remote_grant, lease_remote = resources.issue_grant(st, principal_id="w-pol", resource_id="remote-api")
     resources.upsert_policy_rule(st, {
         "rule_id": "deny-bare-host",
         "name": "Deny bare host",
@@ -677,7 +690,7 @@ def test_keyhole_policy_rules_bare_host_and_percent_encoded_path_enforcement(tmp
     res_deny = proxy.handle_request(
         method="GET",
         request_path="/proxy",
-        headers={"X-Keyhole-Lease": lease_remote, "X-Keyhole-Target": "https://api.example.com/v1/items"},
+        headers={**_vault_headers(remote_grant, lease_remote), "X-Keyhole-Target": "https://api.example.com/v1/items"},
     )
     assert res_deny.status == 403
     assert res_deny.deny_reason == "policy_denied"
@@ -698,7 +711,7 @@ def test_keyhole_policy_rules_bare_host_and_percent_encoded_path_enforcement(tmp
     res_esc = proxy.handle_request(
         method="GET",
         request_path="/proxy",
-        headers={"X-Keyhole-Lease": lease_remote, "X-Keyhole-Target": "https://api.example.com/v1/items"},
+        headers={**_vault_headers(remote_grant, lease_remote), "X-Keyhole-Target": "https://api.example.com/v1/items"},
     )
     assert res_esc.status == 403
     assert res_esc.deny_reason == "policy_denied"
@@ -713,7 +726,7 @@ def test_keyhole_policy_rules_bare_host_and_percent_encoded_path_enforcement(tmp
         "secret_ref": "akv://pol-vault/k",
         "allowed_hosts": [f"127.0.0.1:{upstream_port}"],
     })
-    _, lease_local = resources.issue_grant(st, principal_id="w-path", resource_id="local-api")
+    local_grant, lease_local = resources.issue_grant(st, principal_id="w-path", resource_id="local-api")
     resources.upsert_policy_rule(st, {
         "rule_id": "deny-admin-paths",
         "name": "Deny admin endpoints",
@@ -735,7 +748,8 @@ def test_keyhole_policy_rules_bare_host_and_percent_encoded_path_enforcement(tmp
             "/svc/local-api/admin;x/keys",
             "/svc/local-api/admin%3bx/keys",
         ):
-            r = proxy.handle_request(method="GET", request_path=bypass_path, headers={"X-Keyhole-Lease": lease_local})
+            r = proxy.handle_request(method="GET", request_path=bypass_path, headers={"X-Keyhole-Lease": lease_local, "X-Keyhole-Thread": "w-path",
+                         "X-Keyhole-Proof": local_grant["thread_proof"]})
             assert r.status == 403, f"expected 403 for {bypass_path}, got {r.status} ({r.deny_reason})"
             assert r.deny_reason == "policy_denied"
 
@@ -746,7 +760,8 @@ def test_keyhole_policy_rules_bare_host_and_percent_encoded_path_enforcement(tmp
             "/svc/local-api/admin%00/keys",
             "/svc/local-api/admin%5ckeys",
         ):
-            r = proxy.handle_request(method="GET", request_path=bad_path, headers={"X-Keyhole-Lease": lease_local})
+            r = proxy.handle_request(method="GET", request_path=bad_path, headers={"X-Keyhole-Lease": lease_local, "X-Keyhole-Thread": "w-path",
+                         "X-Keyhole-Proof": local_grant["thread_proof"]})
             assert r.status == 400, f"expected 400 for {bad_path}, got {r.status}"
             assert r.deny_reason == "invalid_target"
 
@@ -756,7 +771,8 @@ def test_keyhole_policy_rules_bare_host_and_percent_encoded_path_enforcement(tmp
         ok = proxy.handle_request(
             method="GET",
             request_path="/svc/local-api/v1/%69tems/list",
-            headers={"X-Keyhole-Lease": lease_local},
+            headers={"X-Keyhole-Lease": lease_local, "X-Keyhole-Thread": "w-path",
+                         "X-Keyhole-Proof": local_grant["thread_proof"]},
         )
         assert ok.status == 200
         assert recorded[-1]["path"] == "/v1/items/list"
