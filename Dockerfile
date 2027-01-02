@@ -16,12 +16,12 @@ RUN uv export --frozen --no-dev --no-emit-project --no-hashes -o requirements.tx
     && /opt/venv/bin/pip install -r requirements.txt
 
 FROM python:3.12-slim
-ARG BOARD_USER=board
+ARG HOME_ROOT=/home
 # tini: PID 1 that hands SIGTERM on and reaps children (Azure Container Apps has no `init: true`); git: the board drives it
 RUN apt-get update && apt-get install -y --no-install-recommends git tini ca-certificates \
     && rm -rf /var/lib/apt/lists/* \
-    && useradd --system --uid 10001 --create-home --home-dir /home/${BOARD_USER} --shell /usr/sbin/nologin "${BOARD_USER}" \
-    && mkdir /data && chown "${BOARD_USER}:${BOARD_USER}" /data
+    && useradd --system --uid 10001 --create-home --home-dir "${HOME_ROOT}/board" --shell /usr/sbin/nologin board \
+    && mkdir /data && chown board:board /data
 COPY --from=build /opt/venv /opt/venv
 WORKDIR /app
 COPY --chown=root:root server.py board-settings.example.json authority.example.md policy.example.json ./
@@ -34,14 +34,14 @@ COPY --chown=root:root deploy/vps ./deploy/vps
 ENV PATH=/opt/venv/bin:$PATH \
     PYTHONUNBUFFERED=1 \
     PYTHONDONTWRITEBYTECODE=1 \
-    HOME=/home/${BOARD_USER} \
+    HOME=${HOME_ROOT}/board \
     BOARD_DATA_DIR=/data \
     BOARD_BIND_HOST=0.0.0.0 \
     BOARD_PORT=7820 \
     BOARD_NO_BROWSER=1 \
     BOARD_SELF_UPDATE=0 \
     BOARD_DOTENV=0
-USER ${BOARD_USER}
+USER board
 VOLUME /data
 EXPOSE 7820
 HEALTHCHECK --interval=30s --timeout=5s --start-period=40s --retries=3 \
