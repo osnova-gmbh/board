@@ -31,6 +31,7 @@ FAKE.write_text(
     "print(json.dumps({'type': 'result', 'subtype': 'success', 'result': 'Nothing needs you.',"
     " 'session_id': 'sess-super', 'user_message_uuids': [message['uuid']]}), flush=True)\n",
     encoding="utf-8")
+_CLAUDE_BEFORE = os.environ.get("BOARD_CLAUDE")
 os.environ["BOARD_CLAUDE"] = make_python_cli(TMP / "bin", FAKE, name="claude")
 CALLS = FAKE.with_suffix(".calls")
 for _name in [n for n in sys.modules if n == "board" or n.startswith("board.")]:
@@ -224,6 +225,14 @@ class SuperChatOverHttp(SuperBase):
         store.save_and_push()
         reloaded = store.board_store().read_state()
         self.assertEqual([i["kind"] for i in reloaded["superAgent"]["feed"]], ["escalation"])
+
+
+def tearDownModule():
+    """The stand-in CLI is this module's only: later test files in the same process find the environment as it was."""
+    if _CLAUDE_BEFORE is None:
+        os.environ.pop("BOARD_CLAUDE", None)
+    else:
+        os.environ["BOARD_CLAUDE"] = _CLAUDE_BEFORE
 
 
 if __name__ == "__main__":
