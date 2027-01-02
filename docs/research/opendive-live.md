@@ -80,3 +80,41 @@ pw 59.37 20.28 50.66 139.58 269.89
 pw 85.55 20.54 54.86 146.59 307.54
 dive 151.52 27.23 40.99 117.58 337.32
  ```
+
+## Live bridge compatibility check
+
+Checked out osnova-gmbh/fatt#16 at db6a94d3c30f370728980f5e7a000fc5d70a3eee.
+Cargo install --path crates/fatt-plugin found no binaries or examples. The
+locked library build succeeded with Rust 1.101.0. In a disposable checkout,
+adapt tests/host_e2e.rs in that crate to replace the mock child with Node
+running bin/opendive.cjs mcp from the pinned checkout above. Pass DISPLAY,
+HOME and PATH to the child. Keep McpComputerUse, allow only Notes, disable
+dry run and print the registered tools before calling click("Notes", 10, 20).
+The temporary probe used inherited stderr for diagnostics and recorded stdio
+with tee. Only registration and a refused call were exercised on this display.
+
+After npm ci, the Electron installer failed with fetch failed. Downloaded
+Electron 45.8.2 for Linux x64 separately and verified its SHA-256 against the
+locked package checksums. On Xvfb the real stdio exchange returned OpenDive
+1.11.6 for initialize (ID 1, protocol 2025-06-18), followed by
+notifications/initialized and tools/list (ID 2). The server advertised
+desktop_observe, desktop_act, session_status, stop and resume. The bridge
+registered zero matching tools and returned UnknownTool("click") locally.
+No tools/call crossed stdio. No click latency exists for this pairing.
+A separate direct legacy driver registration attempt returned Crashed("computer")
+with child stderr suppressed. The reason remains undetermined.
+
+The public path needs an adapter that binds an approved desktop_observe ID
+to a single reviewed desktop_act and checks the target before dispatch.
+The driver timings above cannot establish this path's performance.
+
+Exact-name lookup for cogit-tool-computer-use returned HTTP 404 from npm,
+PyPI, the Cargo sparse index and the organization repository endpoint.
+The crates.io API returned 403. Repository search found no exact match.
+Accessible code search returned only the bridge documentation, source comment
+and mock test. Recursive tree searches for computer-use or computer_use in
+cogit-core, cogit-core-legacy, cogit-runtime and cogit-cli yielded no matching
+path. No installable artifact was identified. A private distribution may exist.
+
+Published Claude and Codex computer-use latency figures were not measured
+here. This run had no authenticated model benchmark session for either.
