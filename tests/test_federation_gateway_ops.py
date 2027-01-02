@@ -27,6 +27,7 @@ sys.path.insert(0, str(ROOT))
 for _mod in [k for k in sys.modules if k == "board" or k.startswith("board.")]:
     del sys.modules[_mod]
 
+from board import federation_hpke as hpke
 from board import config, federation, federation_http, store, super_agent, threadcontrol
 from board.db import SqliteBoardStore, canonical
 from board.federation_crypto import FederationKeyStore, generate_keypair, sign_envelope
@@ -35,6 +36,8 @@ from board.federation_transport import (
     PRIMARY_VPS_CARRIER,
     PeerTarget,
 )
+
+_HPKE_PRIVATE, _HPKE_PUBLIC = hpke.generate_keys()
 
 
 class _RelayServer(ThreadingHTTPServer):
@@ -211,7 +214,7 @@ def gateway_harness(tmp_path):
 
     srv = federation_http.start_server(
         "127.0.0.1",
-        0,
+        0, hpke_private_key=_HPKE_PRIVATE,
         board_id="vps-android",
         repository=repo,
         key_store=ks,
@@ -232,6 +235,7 @@ def gateway_harness(tmp_path):
     def target_for(role: str) -> PeerTarget:
         kid, priv, _ = role_keys[role]
         return PeerTarget(
+            hpke_public_key=_HPKE_PUBLIC,
             board_id="vps-android",
             carrier="cogit_gateway",
             gateway_url=gw_url,
@@ -568,7 +572,7 @@ def test_gateway_new_ops_preserve_operation_binding_and_replay_protection(gatewa
         priv,
         kid,
         "vps-android",
-        {"op": "engines.list"},
+        hpke.request(_HPKE_PUBLIC, priv, "vps-android", {"op": "engines.list"}),
         operation="board.engines.list",
         recipient_id="board:vps-android",
         idempotency_key="eng-replay-1",
@@ -581,7 +585,8 @@ def test_gateway_new_ops_preserve_operation_binding_and_replay_protection(gatewa
     }
     # First delivery succeeds
     code1, data1 = _deliver(gw_body)
-    assert code1 == 200 and data1["status"] == "delivered"
+    context = canonical(["gateway", "board:vps-android", "board.engines.list", "eng-replay-1"])
+    assert code1 == 200 and hpke.unseal(hpke.reply_key(priv), data1, context)["status"] == "delivered"
 
     # Replaying exact same signed packet fails closed with 401
     code2, data2 = _deliver(gw_body)
@@ -597,7 +602,7 @@ def test_gateway_new_ops_preserve_operation_binding_and_replay_protection(gatewa
         priv,
         kid,
         "vps-android",
-        {"op": "folders.list"},
+        hpke.request(_HPKE_PUBLIC, priv, "vps-android", {"op": "folders.list"}),
         operation="board.engines.list",
         recipient_id="board:vps-android",
         idempotency_key="eng-mismatch-1",

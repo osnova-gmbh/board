@@ -31,6 +31,7 @@ D = Path(tempfile.mkdtemp(prefix="fed-fleet5-"))
 os.environ["BOARD_DATA"] = str(D / "master-data")
 from board import federation  # noqa: E402
 from board.db import SqliteBoardStore  # noqa: E402
+from board import federation_hpke as hpke  # noqa: E402
 from board.federation_crypto import generate_keypair  # noqa: E402
 sys.path.insert(0, str(Path(__file__).resolve().parent))      # python -I leaves the script's own folder off sys.path
 from verdict import exit_code, summary  # noqa: E402
@@ -82,6 +83,7 @@ def free_port():
 
 BOARDS = [f"vps-{i}" for i in range(1, 6)]
 GW = {"vps-4", "vps-5"}
+hybrid = {b: hpke.generate_keys() for b in BOARDS}
 mk, mpriv, mpub = generate_keypair(issuer="master")
 keys = {b: generate_keypair(issuer=b) for b in BOARDS}
 ports = {b: free_port() for b in BOARDS}
@@ -97,7 +99,7 @@ def start_node(b):
         "board_id": b,
         "port": ports[b],
         "trusted_keys": trusted,
-        "node_private_key_b64": keys[b][1],
+        "hpke_private_key": hybrid[b][0], "node_private_key_b64": keys[b][1],
         "crash_after_commit_flag": str(flags[b]),
     }
     if b in GW:
@@ -237,7 +239,7 @@ federation.save_runtime_credentials(
 )
 peers = {}
 for b in BOARDS:
-    base = {"key_id": mk, "peer_public_key_b64": keys[b][2], "timeout_s": 4}
+    base = {"hpke_public_key": hybrid[b][1], "key_id": mk, "peer_public_key_b64": keys[b][2], "timeout_s": 4}
     peers[b] = (
         {**base, "carrier": "cogit_gateway", "gateway_url": f"http://127.0.0.1:{gw_ports[b]}", "recipient_id": f"board:{b}"}
         if b in GW

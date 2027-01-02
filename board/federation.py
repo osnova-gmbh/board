@@ -140,6 +140,7 @@ class FederationConfig:
     board_id: str = ""
     remote_host: str = "127.0.0.1"
     remote_port: int = 0
+    hpke_private_key: str = field(default="", repr=False)
     node_private_key_b64: str = ""
     gateway_auth_token: str = ""
     max_concurrent_requests: int = 32
@@ -274,6 +275,7 @@ def load_config(
             url=str(item.get("url") or "").strip(),
             key_id=str(item.get("key_id") or pcreds.get("key_id") or "").strip(),
             private_key_b64=priv_key,
+            hpke_public_key=str(item.get("hpke_public_key") or pcreds.get("hpke_public_key") or ""),
             peer_public_key_b64=peer_pub,
             require_signed_receipts=require_signed,
             allow_insecure_http=bool(item.get("allow_insecure_http", False)),
@@ -351,6 +353,7 @@ def load_config(
         board_id=board_id,
         remote_host=remote_host,
         remote_port=remote_port,
+        hpke_private_key=str(rt_creds.get("hpke_private_key") or ""),
         node_private_key_b64=node_priv,
         gateway_auth_token=gw_auth_tok,
         max_concurrent_requests=max(1, int(cfg.get("max_concurrent_requests") or 32)),
@@ -1264,6 +1267,7 @@ class FederationRuntime:
                 key_store=self.keys,
                 lease=self.cfg.lease,
                 quota_manager=self.quota if self.cfg.quota_digest.enabled else None,
+                hpke_private_key=self.cfg.hpke_private_key,
                 node_private_key_b64=self.cfg.node_private_key_b64,
                 gateway_auth_token=self.cfg.gateway_auth_token,
                 max_concurrent=self.cfg.max_concurrent_requests,

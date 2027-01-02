@@ -25,12 +25,15 @@ for _mod in [k for k in sys.modules if k == "board" or k.startswith("board.")]:
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
+from board import federation_hpke as hpke
 from board import config, federation, federation_http, runs, store, web
 from board.db import SqliteBoardStore
 from board.federation import OutboxWorker
 from board.federation_crypto import FederationKeyStore, generate_keypair
 from board.federation_transport import PeerTarget
 import real_post
+
+_HPKE_PRIVATE, _HPKE_PUBLIC = hpke.generate_keys()
 
 
 _real_start = runs._start_run
@@ -54,9 +57,9 @@ def node(tmp_path, monkeypatch, request):
     repo.write_state(store.state)
     ks = FederationKeyStore(repo)
     ks.register(kid, "master", pub, role=getattr(request, "param", "manager"))
-    srv = federation_http.start_server("127.0.0.1", 0, board_id="vps-run", repository=repo, key_store=ks,
+    srv = federation_http.start_server("127.0.0.1", 0, hpke_private_key=_HPKE_PRIVATE, board_id="vps-run", repository=repo, key_store=ks,
                                        enforce_start_time=False, mutation_hook=federation.reconcile_live_mutation)
-    peer = PeerTarget(board_id="vps-run", carrier="direct", url=f"http://127.0.0.1:{srv.server_address[1]}",
+    peer = PeerTarget(hpke_public_key=_HPKE_PUBLIC, board_id="vps-run", carrier="direct", url=f"http://127.0.0.1:{srv.server_address[1]}",
                       key_id=kid, private_key_b64=priv)
     worker = OutboxWorker(SqliteBoardStore(tmp_path / "master.db"), {"vps-run": peer})
     try:

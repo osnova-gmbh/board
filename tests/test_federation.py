@@ -26,6 +26,7 @@ for _mod in [k for k in sys.modules if k == "board" or k.startswith("board.")]:
     del sys.modules[_mod]
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
+from board import federation_hpke as hpke
 from board import config, federation, federation_http, peers as board_peers, store
 from board.db import IdempotencyConflict, SqliteBoardStore, canonical
 from board.federation import (
@@ -53,6 +54,8 @@ from board.federation_transport import (
     PeerTarget,
     TransportError,
 )
+
+_HPKE_PRIVATE, _HPKE_PUBLIC = hpke.generate_keys()
 
 
 # ---- Fault-injecting A2A relay (real ThreadingHTTPServer) ------------------------------
@@ -170,8 +173,8 @@ class _GatewayRelayHandler(BaseHTTPRequestHandler):
             gw_msg["recipient_id"] = self.server.swap_recipient
         if self.server.tamper_payload and isinstance(gw_msg.get("payload"), dict):
             env = gw_msg["payload"].get("envelope")
-            if isinstance(env, dict) and isinstance(env.get("payload"), dict):
-                env["payload"]["text"] = "TAMPERED BY HOSTILE GATEWAY"
+            if isinstance(env, dict):
+                env["board_hpke_v1"] = "modified"
         if self.server.async_mode:
             self.server.messages[mid] = {"message_id": mid, "status": "queued"}
 
@@ -180,7 +183,7 @@ class _GatewayRelayHandler(BaseHTTPRequestHandler):
                     self.server.hold_delivery.wait(30)
                 code, data = self._forward_to_vps(recipient_url, gw_msg)
                 if code == 200:
-                    self.server.messages[mid] = {"message_id": mid, **data}
+                    self.server.messages[mid] = data
                 else:
                     self.server.messages[mid] = {
                         "message_id": mid,
@@ -228,7 +231,7 @@ def _start_vps_node(
     ) if enable_quota else None
     srv = federation_http.start_server(
         "127.0.0.1",
-        0,
+        0, hpke_private_key=_HPKE_PRIVATE,
         board_id=board_id,
         repository=repo,
         key_store=ks,
@@ -350,6 +353,10 @@ def test_remote_http_auth_fail_closed_and_key_revocation(tmp_path):
 
         # Read-only peer role cannot execute write commands (403)
         cmd_body = canonical({"op": "thread.create", "thread_id": "T1", "request_id": "r1", "payload": {"title": "x"}}).encode()
+        signed_plain = sign_request(priv, kid, "vps-auth", "POST", "/remote/v1/commands", cmd_body)
+        assert _req("POST", "/remote/v1/commands", cmd_body, headers={HEADER: signed_plain})[0] == 403
+        assert repo.get_thread("T1") is None
+        cmd_body = canonical(hpke.request(_HPKE_PUBLIC, peer_priv, "vps-auth", json.loads(cmd_body))).encode()
         peer_sig = sign_request(peer_priv, peer_kid, "vps-auth", "POST", "/remote/v1/commands", cmd_body)
         assert _req("POST", "/remote/v1/commands", cmd_body, headers={HEADER: peer_sig})[0] == 403
 
@@ -387,9 +394,11 @@ def test_dual_carrier_direct_and_cogit_gateway_plus_tamper_rejection(tmp_path):
     try:
         peers = {
             "vps-direct": PeerTarget(
+                hpke_public_key=_HPKE_PUBLIC,
                 board_id="vps-direct", carrier="direct", url=direct_url, key_id=kid, private_key_b64=priv,
             ),
             "vps-gw": PeerTarget(
+                hpke_public_key=_HPKE_PUBLIC,
                 board_id="vps-gw",
                 carrier="cogit_gateway",
                 gateway_url=gw_url,
@@ -477,6 +486,7 @@ def test_gateway_receipt_slower_than_poll_window_retries_then_acks_exactly_once(
     threading.Thread(target=gw_srv.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True).start()
     try:
         peers = {"vps-slow": PeerTarget(
+            hpke_public_key=_HPKE_PUBLIC,
             board_id="vps-slow", carrier="cogit_gateway", gateway_url=f"http://127.0.0.1:{gw_srv.server_address[1]}",
             gateway_token="master-gw-token", tenant_id="osnova", caller_id="master-board",
             recipient_id="board:vps-slow", peer_public_key_b64=node_pub, key_id=kid, private_key_b64=priv,
@@ -494,10 +504,10 @@ def test_gateway_receipt_slower_than_poll_window_retries_then_acks_exactly_once(
         hold.set()
         deadline = time.monotonic() + 20
         while time.monotonic() < deadline and not any(
-            m.get("status") not in (None, "queued") for m in gw_srv.messages.values()
+            "board_hpke_v1" in m for m in gw_srv.messages.values()
         ):
             time.sleep(0.02)
-        assert any(m.get("status") not in (None, "queued") for m in gw_srv.messages.values()), "gateway never delivered"
+        assert any("board_hpke_v1" in m for m in gw_srv.messages.values()), "gateway never delivered"
 
         # Poll generously now that the gateway is no longer holding the message, and run past the retry backoff.
         worker.transport = CompositeTransport({"cogit_gateway": CogitGatewayTransport(async_poll_attempts=500, async_poll_interval_s=0.02)})
@@ -540,6 +550,7 @@ def test_five_vps_coalesced_mirror_no_stdout_and_quota_rebalancing(tmp_path):
         assert qm is not None
         nodes[bid] = (repo, srv, qm, url)
         peers[bid] = PeerTarget(
+            hpke_public_key=_HPKE_PUBLIC,
             board_id=bid,
             carrier="direct",
             url=url,
@@ -646,7 +657,7 @@ def test_fault_injection_disconnect_one_vps_zero_stall_to_healthy_and_ordered_re
         bid = f"vps-{idx}"
         repo, srv, _, url = _start_vps_node(tmp_path, bid, kid, pub)
         nodes[bid] = (repo, srv, url)
-        peers[bid] = PeerTarget(board_id=bid, carrier="direct", url=url, key_id=kid, private_key_b64=priv, timeout_s=1.0)
+        peers[bid] = PeerTarget(hpke_public_key=_HPKE_PUBLIC, board_id=bid, carrier="direct", url=url, key_id=kid, private_key_b64=priv, timeout_s=1.0)
 
     restarted_srv: federation_http.RemoteFederationServer | None = None
     try:
@@ -702,7 +713,7 @@ def test_fault_injection_disconnect_one_vps_zero_stall_to_healthy_and_ordered_re
         # Reconnect vps-2 on the same database and advance past exponential backoff (t0 + 7s).
         restarted_srv = federation_http.start_server(
             "127.0.0.1",
-            vps2_port,
+            vps2_port, hpke_private_key=_HPKE_PRIVATE,
             board_id="vps-2",
             repository=vps2_repo,
             key_store=FederationKeyStore(vps2_repo),
@@ -740,7 +751,7 @@ def test_fault_injection_crash_after_commit_before_ack_replays_idempotently(tmp_
 
     vps_db, vps_srv, _, url = _start_vps_node(tmp_path, "vps-crash", kid, pub, post_commit_hook=crash_before_ack)
     try:
-        peers = {"vps-crash": PeerTarget(board_id="vps-crash", carrier="direct", url=url, key_id=kid, private_key_b64=priv)}
+        peers = {"vps-crash": PeerTarget(hpke_public_key=_HPKE_PUBLIC, board_id="vps-crash", carrier="direct", url=url, key_id=kid, private_key_b64=priv)}
         worker = OutboxWorker(master_db, peers, base_backoff_s=1.0)
         t0 = datetime.now(UTC)
 
@@ -780,7 +791,7 @@ def test_fault_injection_stale_expected_rev_rejected_and_expired_command_dropped
     master_db = SqliteBoardStore(tmp_path / "master.db")
     vps_db, vps_srv, _, url = _start_vps_node(tmp_path, "vps-cas", kid, pub)
     try:
-        peers = {"vps-cas": PeerTarget(board_id="vps-cas", carrier="direct", url=url, key_id=kid, private_key_b64=priv)}
+        peers = {"vps-cas": PeerTarget(hpke_public_key=_HPKE_PUBLIC, board_id="vps-cas", carrier="direct", url=url, key_id=kid, private_key_b64=priv)}
         worker = OutboxWorker(master_db, peers)
         t0 = datetime.now(UTC)
 
@@ -839,15 +850,15 @@ def test_federation_runtime_lifecycle_and_deletion_propagation(tmp_path):
     ks = FederationKeyStore(node_db)
     ks.sync_trusted_keys(node_cfg.trusted_keys)
     srv = federation_http.start_server(
-        "127.0.0.1", 0, board_id="vps-del", repository=node_db,
+        "127.0.0.1", 0, hpke_private_key=_HPKE_PRIVATE, board_id="vps-del", repository=node_db,
         key_store=ks, enforce_start_time=False,
     )
     url = f"http://127.0.0.1:{srv.server_address[1]}"
     rt = federation.FederationRuntime(node_cfg, node_db, reconcile_live_state=False)
     rt.start()
     try:
-        mgr_peers = {"vps-del": PeerTarget(board_id="vps-del", carrier="direct", url=url, key_id=mgr_kid, private_key_b64=mgr_priv)}
-        owner_peers = {"vps-del": PeerTarget(board_id="vps-del", carrier="direct", url=url, key_id=owner_kid, private_key_b64=owner_priv)}
+        mgr_peers = {"vps-del": PeerTarget(hpke_public_key=_HPKE_PUBLIC, board_id="vps-del", carrier="direct", url=url, key_id=mgr_kid, private_key_b64=mgr_priv)}
+        owner_peers = {"vps-del": PeerTarget(hpke_public_key=_HPKE_PUBLIC, board_id="vps-del", carrier="direct", url=url, key_id=owner_kid, private_key_b64=owner_priv)}
         mgr_worker = OutboxWorker(master_db, mgr_peers)
         owner_worker = OutboxWorker(master_db, owner_peers)
         mirror = FleetMirror(master_db, mgr_peers)
@@ -903,6 +914,7 @@ def test_fault_injection_gateway_crash_before_ack_replays_idempotently(tmp_path)
     try:
         peers = {
             "vps-gw-crash": PeerTarget(
+                hpke_public_key=_HPKE_PUBLIC,
                 board_id="vps-gw-crash",
                 carrier="cogit_gateway",
                 gateway_url=gw_url,
@@ -973,7 +985,7 @@ def test_revocation_persists_across_restart_and_key_removal(tmp_path):
 
     # Verify both revoked keys are rejected over real HTTP with 401.
     srv = federation_http.start_server(
-        "127.0.0.1", 0, board_id="vps-rev", repository=rt2.repository, key_store=rt2.keys, enforce_start_time=False,
+        "127.0.0.1", 0, hpke_private_key=_HPKE_PRIVATE, board_id="vps-rev", repository=rt2.repository, key_store=rt2.keys, enforce_start_time=False,
     )
     try:
         port = srv.server_address[1]
@@ -1011,12 +1023,12 @@ def test_least_privilege_default_role_and_mutation_grant_and_fence_protection(tm
     ks = FederationKeyStore(node_db)
     ks.sync_trusted_keys(cfg.trusted_keys)
     srv = federation_http.start_server(
-        "127.0.0.1", 0, board_id="vps-rbac", repository=node_db, key_store=ks, enforce_start_time=False,
+        "127.0.0.1", 0, hpke_private_key=_HPKE_PRIVATE, board_id="vps-rbac", repository=node_db, key_store=ks, enforce_start_time=False,
     )
     url = f"http://127.0.0.1:{srv.server_address[1]}"
     try:
-        default_peer = PeerTarget(board_id="vps-rbac", carrier="direct", url=url, key_id=default_kid, private_key_b64=default_priv)
-        mgr_peer = PeerTarget(board_id="vps-rbac", carrier="direct", url=url, key_id=mgr_kid, private_key_b64=mgr_priv)
+        default_peer = PeerTarget(hpke_public_key=_HPKE_PUBLIC, board_id="vps-rbac", carrier="direct", url=url, key_id=default_kid, private_key_b64=default_priv)
+        mgr_peer = PeerTarget(hpke_public_key=_HPKE_PUBLIC, board_id="vps-rbac", carrier="direct", url=url, key_id=mgr_kid, private_key_b64=mgr_priv)
         transport = DirectHttpsTransport()
 
         # Default-role key can read /changes, but CANNOT mutate threads (403).
@@ -1177,6 +1189,7 @@ def test_secure_transport_and_authenticated_matching_receipts(tmp_path):
 
     # 1) Plaintext http:// to any non-loopback host MUST fail closed (rejected / TransportError).
     remote_http_peer = PeerTarget(
+        hpke_public_key=_HPKE_PUBLIC,
         board_id="vps-remote",
         carrier="direct",
         url="http://100.64.0.10:7825",
@@ -1200,6 +1213,7 @@ def test_secure_transport_and_authenticated_matching_receipts(tmp_path):
     gw_url = f"http://127.0.0.1:{gw_srv.server_address[1]}"
     try:
         signed_direct_peer = PeerTarget(
+            hpke_public_key=_HPKE_PUBLIC,
             board_id="vps-signed",
             carrier="direct",
             url=vps_url,
@@ -1209,6 +1223,7 @@ def test_secure_transport_and_authenticated_matching_receipts(tmp_path):
             require_signed_receipts=True,
         )
         signed_gw_peer = PeerTarget(
+            hpke_public_key=_HPKE_PUBLIC,
             board_id="vps-signed",
             carrier="cogit_gateway",
             gateway_url=gw_url,
@@ -1230,6 +1245,7 @@ def test_secure_transport_and_authenticated_matching_receipts(tmp_path):
 
         # Wrong pinned peer public key MUST reject receipt (never ack) on both reads and writes.
         bad_key_peer = PeerTarget(
+            hpke_public_key=_HPKE_PUBLIC,
             board_id="vps-signed",
             carrier="direct",
             url=vps_url,
@@ -1260,7 +1276,7 @@ def test_secure_transport_and_authenticated_matching_receipts(tmp_path):
         )
         forged_res = gw_worker.drain_target("vps-signed")
         assert forged_res[0]["outcome"] == "rejected"
-        assert "mismatch" in forged_res[0]["receipt"]["detail"]
+        assert "invalid gateway task result" in forged_res[0]["receipt"]["error"]
         assert master_db.get_outbox_item(forged_delivery["delivery_id"])["outcome"] == "rejected"
         assert len(vps_db.read_thread_messages("T-sig")) == 0
 
@@ -1289,6 +1305,7 @@ def test_gateway_operation_binding_rejects_operation_and_recipient_swaps(tmp_pat
     gw_url = f"http://127.0.0.1:{gw_srv.server_address[1]}"
     try:
         peer = PeerTarget(
+            hpke_public_key=_HPKE_PUBLIC,
             board_id="vps-bind",
             carrier="cogit_gateway",
             gateway_url=gw_url,
@@ -1337,7 +1354,7 @@ def test_live_board_state_reconciliation_survives_snapshot_save(tmp_path, monkey
     ks.register(kid, "master", pub, role="manager")
     srv = federation_http.start_server(
         "127.0.0.1",
-        0,
+        0, hpke_private_key=_HPKE_PRIVATE,
         board_id="vps-live",
         repository=live_repo,
         key_store=ks,
@@ -1346,7 +1363,7 @@ def test_live_board_state_reconciliation_survives_snapshot_save(tmp_path, monkey
     )
     url = f"http://127.0.0.1:{srv.server_address[1]}"
     try:
-        peer = PeerTarget(board_id="vps-live", carrier="direct", url=url, key_id=kid, private_key_b64=priv)
+        peer = PeerTarget(hpke_public_key=_HPKE_PUBLIC, board_id="vps-live", carrier="direct", url=url, key_id=kid, private_key_b64=priv)
         worker = OutboxWorker(master_db, {"vps-live": peer})
         worker.enqueue("vps-live", "T-live", "thread.create", {"title": "Remote Live Thread", "status": "open"}, expected_rev=0, request_id="live-1")
         worker.enqueue("vps-live", "T-live", "thread.send", {"text": "Queued remote work"}, expected_rev=1, request_id="live-2")
@@ -1377,7 +1394,7 @@ def test_paginated_changes_mirror_and_multi_message_spend_accounting(tmp_path):
     _vps_db, vps_srv, qm, url = _start_vps_node(tmp_path, "vps-page", kid, pub, enable_quota=True)
     assert qm is not None
     try:
-        peer = PeerTarget(board_id="vps-page", carrier="direct", url=url, key_id=kid, private_key_b64=priv)
+        peer = PeerTarget(hpke_public_key=_HPKE_PUBLIC, board_id="vps-page", carrier="direct", url=url, key_id=kid, private_key_b64=priv)
         worker = OutboxWorker(master_db, {"vps-page": peer})
         mirror = FleetMirror(master_db, {"vps-page": peer})
 
@@ -1432,8 +1449,8 @@ def test_quota_aware_dispatch_rebalances_and_throttles_when_saturated(tmp_path):
                 "board_id": "master",
                 "quota_digest": {"enabled": True},
                 "peers": {
-                    "vps-hot": {"carrier": "direct", "url": u1, "key_id": kid, "private_key_b64": priv, "peer_public_key_b64": hot_pub, "quota_budget_usd": 10.0},
-                    "vps-cool": {"carrier": "direct", "url": u2, "key_id": kid, "private_key_b64": priv, "peer_public_key_b64": cool_pub, "quota_budget_usd": 10.0},
+                    "vps-hot": {"carrier": "direct", "url": u1, "key_id": kid, "private_key_b64": priv, "hpke_public_key": _HPKE_PUBLIC, "peer_public_key_b64": hot_pub, "quota_budget_usd": 10.0},
+                    "vps-cool": {"carrier": "direct", "url": u2, "key_id": kid, "private_key_b64": priv, "hpke_public_key": _HPKE_PUBLIC, "peer_public_key_b64": cool_pub, "quota_budget_usd": 10.0},
                 },
             },
             allow_inline_secrets=True,
@@ -1467,7 +1484,7 @@ def test_strict_expiry_validation_and_cas_expiry_idempotency_conflict(tmp_path):
     master_db = SqliteBoardStore(tmp_path / "master.db")
     _vps_db, vps_srv, _, url = _start_vps_node(tmp_path, "vps-exp", kid, pub)
     try:
-        peer = PeerTarget(board_id="vps-exp", carrier="direct", url=url, key_id=kid, private_key_b64=priv)
+        peer = PeerTarget(hpke_public_key=_HPKE_PUBLIC, board_id="vps-exp", carrier="direct", url=url, key_id=kid, private_key_b64=priv)
         worker = OutboxWorker(master_db, {"vps-exp": peer})
         t0 = datetime.now(UTC)
         exp_a = (t0 + timedelta(minutes=10)).isoformat().replace("+00:00", "Z")
@@ -1481,6 +1498,7 @@ def test_strict_expiry_validation_and_cas_expiry_idempotency_conflict(tmp_path):
 
         parsed = urlsplit(url)
         bad_cmd = canonical({"op": "thread.create", "thread_id": "T-exp", "request_id": "bad-exp", "expires_at": "2030-01-01T00:00:00", "payload": {"title": "x"}}).encode()
+        bad_cmd = canonical(hpke.request(_HPKE_PUBLIC, priv, "vps-exp", json.loads(bad_cmd))).encode()
         sig = sign_request(priv, kid, "vps-exp", "POST", "/remote/v1/commands", bad_cmd)
         conn = http.client.HTTPConnection(parsed.hostname or "127.0.0.1", parsed.port or 80, timeout=5)
         try:
@@ -1507,6 +1525,7 @@ def test_strict_expiry_validation_and_cas_expiry_idempotency_conflict(tmp_path):
                 "expires_at": bad_exp,
                 "payload": {"title": "First"},
             }).encode()
+            conflict_cmd = canonical(hpke.request(_HPKE_PUBLIC, priv, "vps-exp", json.loads(conflict_cmd))).encode()
             c_sig = sign_request(priv, kid, "vps-exp", "POST", "/remote/v1/commands", conflict_cmd)
             conn = http.client.HTTPConnection(parsed.hostname or "127.0.0.1", parsed.port or 80, timeout=5)
             try:
@@ -1606,9 +1625,9 @@ def test_bounded_concurrency_read_timeout_slow_peer_and_production_startup(tmp_p
     master_db = SqliteBoardStore(tmp_path / "master-slow.db")
     try:
         peers_mix = {
-            "vps-slow": PeerTarget(board_id="vps-slow", carrier="direct", url=slow_url, key_id=kid, private_key_b64=priv, timeout_s=0.35),
-            "vps-fast-1": PeerTarget(board_id="vps-fast-1", carrier="direct", url=fast1_url, key_id=kid, private_key_b64=priv, timeout_s=1.0),
-            "vps-fast-2": PeerTarget(board_id="vps-fast-2", carrier="direct", url=fast2_url, key_id=kid, private_key_b64=priv, timeout_s=1.0),
+            "vps-slow": PeerTarget(hpke_public_key=_HPKE_PUBLIC, board_id="vps-slow", carrier="direct", url=slow_url, key_id=kid, private_key_b64=priv, timeout_s=0.35),
+            "vps-fast-1": PeerTarget(hpke_public_key=_HPKE_PUBLIC, board_id="vps-fast-1", carrier="direct", url=fast1_url, key_id=kid, private_key_b64=priv, timeout_s=1.0),
+            "vps-fast-2": PeerTarget(hpke_public_key=_HPKE_PUBLIC, board_id="vps-fast-2", carrier="direct", url=fast2_url, key_id=kid, private_key_b64=priv, timeout_s=1.0),
         }
         worker = OutboxWorker(master_db, peers_mix, base_backoff_s=1.0)
         for bid in peers_mix:
@@ -1648,7 +1667,7 @@ def test_bounded_concurrency_read_timeout_slow_peer_and_production_startup(tmp_p
     probe.close()
 
     _node_kid, prod_node_priv, prod_node_pub = generate_keypair(issuer="vps-prod")
-    federation.save_runtime_credentials({"node_private_key_b64": prod_node_priv})
+    federation.save_runtime_credentials({"node_private_key_b64": prod_node_priv, "hpke_private_key": _HPKE_PRIVATE})
     settings_path.write_text(
         json.dumps({
             "federation": {
@@ -1676,6 +1695,7 @@ def test_bounded_concurrency_read_timeout_slow_peer_and_production_startup(tmp_p
     prod_rt.start()
     try:
         prod_peer = PeerTarget(
+            hpke_public_key=_HPKE_PUBLIC,
             board_id="vps-prod",
             carrier="direct",
             url=f"http://127.0.0.1:{free_port}",
@@ -1763,7 +1783,7 @@ def test_go_gateway_sqlite_replay_and_signatures(tmp_path):
         proc = subprocess.Popen([binaries / "cogit-messaging", "-config", config_file], stdout=subprocess.PIPE,
                                 text=True, env={**os.environ, "TEST_BOARD_TOKEN": "backend"})
         gateway = json.loads(proc.stdout.readline())["url"]
-        peer = PeerTarget(board_id="vps", carrier="cogit_gateway", gateway_url=gateway, gateway_token=token,
+        peer = PeerTarget(hpke_public_key=_HPKE_PUBLIC, board_id="vps", carrier="cogit_gateway", gateway_url=gateway, gateway_token=token,
                           key_id=kid, private_key_b64=private, peer_public_key_b64=node_public)
         transport = CogitGatewayTransport()
         master = SqliteBoardStore(tmp_path / "master.db")
@@ -1785,14 +1805,24 @@ def test_go_gateway_sqlite_replay_and_signatures(tmp_path):
         with pytest.raises(TransportError, match="receipt invalid"):
             transport.pull_changes(replace(peer, peer_public_key_b64=public), 0)
 
-        for mid, op in [("swap", ops[2]), ("tamper", ops[1])]:
-            cmd = {"op": "thread.send", "thread_id": "T1", "payload": {"text": "original"}, "request_id": mid, "expected_rev": 2}
+        server.post_commit_hook = None  # The lost-ack exercise is complete.
+        # Exercise the actual gateway wire format with a fresh message and independent recipient keys.
+        other_secret, other_pin = hpke.generate_keys()
+        for mid, op in [("sealed", ops[1]), ("swap", ops[2]), ("tamper", ops[1]), ("plaintext", ops[1]), ("wrong-peer", ops[1])]:
+            cmd = {"op": "thread.send", "thread_id": "T1", "payload": {"text": "opaque test payload"}, "request_id": mid, "expected_rev": 2 if mid == "sealed" else 3}
+            if mid != "plaintext":
+                pin = other_pin if mid == "wrong-peer" else peer.hpke_public_key
+                cmd = hpke.request(pin, private, "vps", cmd)
             packet = sign_envelope(private, kid, "vps", cmd, operation=ops[1], recipient_id=recipient, idempotency_key=mid)
             if mid == "tamper":
-                packet["envelope"]["payload"]["text"] = "modified"
+                packet["envelope"]["board_hpke_v1"] = "modified"
             part = {"operation": op, "input": {"packet": canonical(packet)}, "expiresAt": (now + timedelta(seconds=60)).isoformat()}
             message = {"messageId": mid, "role": "ROLE_USER", "parts": [{"data": part}]}
             request = {"message": message, "configuration": {"returnImmediately": True}}
+            if mid == "sealed":
+                assert "opaque test payload" not in canonical(request)
+                with pytest.raises(ValueError):
+                    hpke.receive(other_secret, "vps", packet["envelope"])
             conn = http.client.HTTPConnection(urlsplit(gateway).netloc, timeout=5)
             try:
                 conn.request("POST", "/agents/board:vps/message:send", canonical(request), {
@@ -1800,11 +1830,19 @@ def test_go_gateway_sqlite_replay_and_signatures(tmp_path):
                     "A2A-Extensions": "urn:cogit:agent-messaging:durable-submission:v1",
                 })
                 response = conn.getresponse()
+                if mid == "sealed":
+                    assert response.status == 200
+                    task = json.loads(response.read())["task"]
+                    result = json.loads(task["artifacts"][0]["parts"][0]["data"]["boardResult"])
+                    context = canonical(["gateway", recipient, op, mid])
+                    assert hpke.unseal(hpke.reply_key(private), result, context)["status"] == "delivered"
+                    assert db.read_thread_messages("T1")[-1]["text"] == "opaque test payload"
+                    continue
                 # The gateway masks backend authentication failures (401) as task not found.
                 assert response.status == 404 and b"TASK_NOT_FOUND" in response.read()
             finally:
                 conn.close()
-            assert db.get_thread("T1")[1] == 2
+            assert db.get_thread("T1")[1] == 3
     finally:
         if proc is not None:
             proc.terminate()
@@ -1849,7 +1887,7 @@ def test_load_config_requires_peer_receipt_key_unless_explicitly_opted_out(tmp_p
                 "enabled": True,
                 "role": "master",
                 "board_id": "master",
-                "peers": {"vps-keyed": {**base, "url": vps_url, "peer_public_key_b64": node_pub}},
+                "peers": {"vps-keyed": {**base, "hpke_public_key": _HPKE_PUBLIC, "url": vps_url, "peer_public_key_b64": node_pub}},
             },
             allow_inline_secrets=True,
         )
@@ -1893,7 +1931,7 @@ def test_gateway_read_ops_reject_malformed_after_and_limit_with_400(tmp_path):
         for i, (operation, envelope) in enumerate(cases):
             idem = f"bad-{i}"
             packet = sign_envelope(
-                priv, kid, "vps-bad", envelope,
+                priv, kid, "vps-bad", hpke.request(_HPKE_PUBLIC, priv, "vps-bad", envelope),
                 operation=operation, recipient_id="board:vps-bad", idempotency_key=idem,
             )
             body = json.dumps({
@@ -1976,8 +2014,9 @@ def test_outbox_schedules_each_peer_independently_so_a_stalled_vps_never_delays_
     pool = ThreadPoolExecutor(max_workers=4)
     try:
         peers = {
-            "vps-ok": PeerTarget(board_id="vps-ok", carrier="direct", url=ok_url, key_id=kid, private_key_b64=priv, peer_public_key_b64=node_pub),
+            "vps-ok": PeerTarget(hpke_public_key=_HPKE_PUBLIC, board_id="vps-ok", carrier="direct", url=ok_url, key_id=kid, private_key_b64=priv, peer_public_key_b64=node_pub),
             "vps-stall": PeerTarget(
+                hpke_public_key=_HPKE_PUBLIC,
                 board_id="vps-stall", carrier="direct", url=f"http://127.0.0.1:{stall.server_address[1]}",
                 key_id=kid, private_key_b64=priv, peer_public_key_b64=node_pub, timeout_s=8.0,
             ),
@@ -2031,8 +2070,9 @@ def test_thread_history_pages_past_500_messages_on_both_carriers(tmp_path):
         })
     try:
         peers = {
-            "vps-hd": PeerTarget(board_id="vps-hd", carrier="direct", url=d_url, key_id=kid, private_key_b64=priv, peer_public_key_b64=d_pub),
+            "vps-hd": PeerTarget(hpke_public_key=_HPKE_PUBLIC, board_id="vps-hd", carrier="direct", url=d_url, key_id=kid, private_key_b64=priv, peer_public_key_b64=d_pub),
             "vps-hg": PeerTarget(
+                hpke_public_key=_HPKE_PUBLIC,
                 board_id="vps-hg", carrier="cogit_gateway", gateway_url=f"http://127.0.0.1:{gw.server_address[1]}",
                 gateway_token="gw-up", recipient_id="board:vps-hg", key_id=kid, private_key_b64=priv, peer_public_key_b64=g_pub,
             ),
@@ -2061,7 +2101,7 @@ def test_direct_changes_pull_rejects_out_of_range_after_with_400_and_keeps_servi
     kid, priv, pub = generate_keypair(issuer="master")
     _, node_priv, node_pub = generate_keypair(issuer="vps-range")
     _, srv, _, url = _start_vps_node(tmp_path, "vps-range", kid, pub, node_private_key_b64=node_priv)
-    peer = PeerTarget(board_id="vps-range", carrier="direct", url=url, key_id=kid,
+    peer = PeerTarget(hpke_public_key=_HPKE_PUBLIC, board_id="vps-range", carrier="direct", url=url, key_id=kid,
                       private_key_b64=priv, peer_public_key_b64=node_pub)
     transport = DirectHttpsTransport()
     try:
@@ -2096,7 +2136,7 @@ def test_cloud_preflight_routing_and_redaction(tmp_path):
     assert "Install" in cloudhelper._probe(str(tmp_path / "missing"))
     assert "OAuth" in cloudhelper._probe(sys.executable)
     manager = federation.QuotaDigestManager(SqliteBoardStore(tmp_path / "probe.db"), "master", federation.QuotaDigestConfig())
-    peers = {name: federation.PeerTarget(board_id=name) for name in ("a", "b")}
+    peers = {name: federation.PeerTarget(hpke_public_key=_HPKE_PUBLIC, board_id=name) for name in ("a", "b")}
     digest = manager.compute_local_digest()
     digest["cloud_claude"] = {"healthy": None, "diagnostic": "pending"}
     manager.ingest_peer_digest("a", digest)
@@ -2171,7 +2211,7 @@ def test_signed_cancel_retries_until_confirmed_then_replays_receipt(tmp_path):
     node, listener, _, url = _start_vps_node(tmp_path, "node", kid, public, mutation_hook=reconcile)
     try:
         direct = DirectHttpsTransport()
-        peer = PeerTarget(board_id="node", url=url, key_id=kid, private_key_b64=secret)
+        peer = PeerTarget(hpke_public_key=_HPKE_PUBLIC, board_id="node", url=url, key_id=kid, private_key_b64=secret)
 
         def send(op, rid, payload):
             return direct._signed_request(peer, "POST", "/remote/v1/commands", {
@@ -2210,7 +2250,7 @@ def test_candidate_mirrors_and_pending_dispatch_across_takeover(tmp_path):
             "enabled": True, "role": "hybrid", "board_id": "master",
             "lease_db": str(tmp_path / "lease.db"), "candidate_id": kid,
             "peers": {"node": {"url": url, "key_id": kid, "private_key_b64": private,
-                               "peer_public_key_b64": verification_key}},
+                               "hpke_public_key": _HPKE_PUBLIC, "peer_public_key_b64": verification_key}},
         }, allow_inline_secrets=True, credentials_path=tmp_path / "unused.json")
         cfg.lease.clock = lambda: now[0]
         repo = SqliteBoardStore(tmp_path / f"{name}.db")
@@ -2256,13 +2296,13 @@ def test_master_lease_takeover_routes_and_fences_signed_commands(tmp_path):
         listener.lease = lease
         FederationKeyStore(node).register(second, "master", other_public, role="master")
         direct = DirectHttpsTransport()
-        peer = PeerTarget(board_id="node", key_id=first, private_key_b64=secret,
+        peer = PeerTarget(hpke_public_key=_HPKE_PUBLIC, board_id="node", key_id=first, private_key_b64=secret,
                           lease=lease, master_urls=((first, url), (second, alternate)))
         node.put_thread("T-ha", {"id": "T-ha", "title": "initial", "status": "open"}, 0)
         assert lease.current(first) == (first, 1)
         assert lease.current(second) == (first, 1)
         assert direct.pull_changes(peer, 0).board_id == "node"
-        primary = PeerTarget(board_id="node", url=url, key_id=first, private_key_b64=secret)
+        primary = PeerTarget(hpke_public_key=_HPKE_PUBLIC, board_id="node", url=url, key_id=first, private_key_b64=secret)
         cmd = {"op": "thread.update", "thread_id": "T-ha", "request_id": "old",
                "expected_rev": 1, "payload": {"title": "old"}, "leader_epoch": 1}
         path = "/remote/v1/commands"
@@ -2274,7 +2314,7 @@ def test_master_lease_takeover_routes_and_fences_signed_commands(tmp_path):
         threading.Thread(target=listener.serve_forever, daemon=True).start()
         assert direct._signed_request(primary, "POST", path, cmd) == (503, {"error": "stale leader"})
         assert node.get_thread("T-ha")[0]["title"] == "initial"
-        successor = PeerTarget(board_id="node", url=url, key_id=second, private_key_b64=other_secret,
+        successor = PeerTarget(hpke_public_key=_HPKE_PUBLIC, board_id="node", url=url, key_id=second, private_key_b64=other_secret,
                                lease=lease, candidate=second, epoch=2)
         update = dict(cmd, request_id="new", payload={"title": "promoted"})
         assert direct._signed_request(successor, "POST", path, update)[0] == 200

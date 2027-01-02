@@ -34,6 +34,7 @@ sys.path.insert(0, str(REPO))
 
 from board import federation  # noqa: E402
 from board.db import SqliteBoardStore  # noqa: E402
+from board import federation_hpke as hpke  # noqa: E402
 from board.federation_crypto import generate_keypair  # noqa: E402
 sys.path.insert(0, str(Path(__file__).resolve().parent))      # python -I leaves the script's own folder off sys.path
 from verdict import exit_code, summary  # noqa: E402
@@ -72,6 +73,7 @@ def free_port():
             return p
 
 
+hybrid = {b: hpke.generate_keys() for b in ("vps-a", "vps-b")}
 mk, mpriv, mpub = generate_keypair(issuer="master")
 _, a_priv, a_pub = generate_keypair(issuer="vps-a")
 _, b_priv, b_pub = generate_keypair(issuer="vps-b")
@@ -82,7 +84,7 @@ procs: dict[str, subprocess.Popen[str]] = {}
 
 def start_node(board, priv, extra=None):
     cfg = {"db": str(D / f"{board}.db"), "board_id": board, "port": ports[board], "trusted_keys": trusted,
-           "node_private_key_b64": priv, **(extra or {})}
+           "hpke_private_key": hybrid[board][0], "node_private_key_b64": priv, **(extra or {})}
     p = subprocess.Popen([sys.executable, "-I", str(HERE / "node.py"), json.dumps(cfg)], cwd=str(REPO),
                          stdout=subprocess.PIPE, text=True, env={**os.environ, "PYTHONPATH": str(REPO)})
     if p.stdout is None:
@@ -150,8 +152,8 @@ cfg = federation.load_config({
     "enabled": True, "role": "master", "board_id": "master", "outbox_interval_s": 0.2, "poll_interval_s": 0.5,
     "base_backoff_s": 0.2, "max_backoff_s": 1.0, "quota_digest": {"enabled": True},
     "peers": {
-        "vps-a": {"carrier": "direct", "url": f"http://127.0.0.1:{ports['vps-a']}", "key_id": mk, "peer_public_key_b64": a_pub, "timeout_s": 3, "quota_budget_usd": 10.0},
-        "vps-b": {"carrier": "cogit_gateway", "gateway_url": gw_url, "key_id": mk, "peer_public_key_b64": b_pub,
+        "vps-a": {"carrier": "direct", "url": f"http://127.0.0.1:{ports['vps-a']}", "key_id": mk, "hpke_public_key": hybrid["vps-a"][1], "peer_public_key_b64": a_pub, "timeout_s": 3, "quota_budget_usd": 10.0},
+        "vps-b": {"carrier": "cogit_gateway", "gateway_url": gw_url, "key_id": mk, "hpke_public_key": hybrid["vps-b"][1], "peer_public_key_b64": b_pub,
                   "recipient_id": "board:vps-b", "timeout_s": 5, "quota_budget_usd": 10.0},
     },
 })

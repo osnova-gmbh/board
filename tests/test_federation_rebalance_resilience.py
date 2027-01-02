@@ -21,6 +21,7 @@ for _mod in [k for k in sys.modules if k == "board" or k.startswith("board.")]:
     del sys.modules[_mod]
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
+from board import federation_hpke as hpke
 from board import federation, federation_guard, federation_http, store
 from board.db import SqliteBoardStore
 from board.federation import (
@@ -34,6 +35,8 @@ from board.federation import (
 )
 from board.federation_crypto import FederationKeyStore, generate_keypair
 from board.federation_transport import PeerTarget
+
+_HPKE_PRIVATE, _HPKE_PUBLIC = hpke.generate_keys()
 
 
 def _iso(dt: datetime) -> str:
@@ -64,7 +67,7 @@ class Fleet:
             self.dbs[name] = repo
             self.node_quota[name] = QuotaDigestManager(repo, name, self.cfg)
             self._listen(name, 0)
-            self.peers[name] = PeerTarget(board_id=name, carrier="direct", url=f"http://127.0.0.1:{self.ports[name]}",
+            self.peers[name] = PeerTarget(hpke_public_key=_HPKE_PUBLIC, board_id=name, carrier="direct", url=f"http://127.0.0.1:{self.ports[name]}",
                                           key_id=self.kid, private_key_b64=self.priv, timeout_s=1.0)
         self.mirror = FleetMirror(self.master_db, self.peers)
         self.worker = OutboxWorker(self.master_db, self.peers, base_backoff_s=2.0, max_backoff_s=30.0)
@@ -74,7 +77,7 @@ class Fleet:
         repo = self.dbs[name]
         ks = FederationKeyStore(repo)
         ks.register(self.kid, "master", self.pub, role="master")
-        srv = federation_http.start_server("127.0.0.1", port, board_id=name, repository=repo, key_store=ks,
+        srv = federation_http.start_server("127.0.0.1", port, hpke_private_key=_HPKE_PRIVATE, board_id=name, repository=repo, key_store=ks,
                                            quota_manager=self.node_quota[name], enforce_start_time=False)
         self.servers[name] = srv
         self.ports[name] = int(srv.server_address[1])
@@ -191,7 +194,7 @@ def test_the_green_node_with_the_fewest_running_threads_wins_and_budget_is_enfor
 def test_a_digest_without_a_readable_timestamp_is_stale_never_fresh(tmp_path):
     db = SqliteBoardStore(tmp_path / "m.db")
     qm = QuotaDigestManager(db, "master", QuotaDigestConfig(stale_after_s=60))
-    peers = {b: PeerTarget(board_id=b, url="http://127.0.0.1:1") for b in ("old", "new")}
+    peers = {b: PeerTarget(hpke_public_key=_HPKE_PUBLIC, board_id=b, url="http://127.0.0.1:1") for b in ("old", "new")}
     now = datetime.now(UTC)
     body = {"throttle_state": "green", "quota_pressure": 0.0, "active_runs": 0, "capacity_available": 4}
     qm.ingest_peer_digest("new", {**body, "generated_at": _iso(now), "quota_pressure": 0.5})
@@ -209,7 +212,7 @@ def test_a_digest_without_a_readable_timestamp_is_stale_never_fresh(tmp_path):
 def test_one_peers_malformed_digest_never_blocks_dispatch_to_its_siblings(tmp_path):
     db = SqliteBoardStore(tmp_path / "m.db")
     qm = QuotaDigestManager(db, "master", QuotaDigestConfig())
-    peers = {b: PeerTarget(board_id=b, url="http://127.0.0.1:1") for b in ("bad", "good")}
+    peers = {b: PeerTarget(hpke_public_key=_HPKE_PUBLIC, board_id=b, url="http://127.0.0.1:1") for b in ("bad", "good")}
     now = datetime.now(UTC)
     base = {"throttle_state": "green", "quota_pressure": 0.0, "active_runs": 0, "capacity_available": 4,
             "generated_at": _iso(now)}

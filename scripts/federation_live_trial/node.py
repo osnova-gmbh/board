@@ -32,6 +32,7 @@ if cfg.get("quota_spend_1h") is not None:
     qm.publish_local_digest(spend_1h_override=cfg["quota_spend_1h"], spend_1m_override=cfg["quota_spend_1h"] / 60)
 srv = federation_http.start_server(
     "127.0.0.1", cfg["port"], board_id=cfg["board_id"], repository=repo, key_store=keys,
+    hpke_private_key=cfg["hpke_private_key"],
     node_private_key_b64=cfg["node_private_key_b64"], gateway_auth_token=cfg.get("gateway_auth_token", ""),
     post_commit_hook=post_commit, quota_manager=qm,
 )

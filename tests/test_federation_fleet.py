@@ -30,6 +30,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
+from board import federation_hpke as hpke
 from board import config, federation, runs, runsettings, store, web
 from board.db import SqliteBoardStore
 from board.federation_crypto import generate_keypair
@@ -79,7 +80,8 @@ def _start_node(data: Path, master_kid: str, master_pub: str, node_priv: str, no
     }), encoding="utf-8")
     (data / "policy.json").write_text(json.dumps({"preset": "strict"}), encoding="utf-8")
     (data / "runtime").mkdir()
-    (data / "runtime" / "federation-keys.json").write_text(json.dumps({"node_private_key_b64": node_priv}),
+    private, pin = hpke.generate_keys()
+    (data / "runtime" / "federation-keys.json").write_text(json.dumps({"node_private_key_b64": node_priv, "hpke_private_key": private}),
                                                            encoding="utf-8")
     env = {k: v for k, v in os.environ.items() if not k.startswith("BOARD_")}
     isolate_provider_discovery(env, data)
@@ -102,7 +104,7 @@ def _start_node(data: Path, master_kid: str, master_pub: str, node_priv: str, no
         except (OSError, HTTPException):
             return False
     assert _wait(healthy, 60), (data / "stderr.log").read_text(errors="replace")
-    return proc, log, fed_port, port
+    return proc, log, fed_port, port, pin
 
 
 def _node_db(data: Path) -> SqliteBoardStore:
@@ -136,11 +138,11 @@ def fleet(tmp_path, monkeypatch, request, peer_ports):
         for node in nodes:
             _, node_priv, node_pub = generate_keypair(issuer=node)
             data = tmp_path / node
-            proc, log, port, peer_ports[node] = _start_node(
+            proc, log, port, peer_ports[node], pin = _start_node(
                 data, mk, mpub, node_priv, node, live=live, entry=getattr(request.module, "NODE_ENTRY", "server.py")
             )
             running.append((proc, log, data))
-            peers[node] = {"url": f"http://127.0.0.1:{port}", "key_id": mk,
+            peers[node] = {"hpke_public_key": pin, "url": f"http://127.0.0.1:{port}", "key_id": mk,
                            "peer_public_key_b64": node_pub, "timeout_s": 3}
         (master / "settings.json").write_text(json.dumps({"federation": {
             "board_id": "main", "outbox_interval_s": 0.2, "poll_interval_s": 0.3, "base_backoff_s": 0.2,

@@ -44,6 +44,7 @@ from . import (
 )
 from .engines.caps import CODEX, FIXTURE
 from .federation import QuotaDigestManager
+from . import federation_hpke as hpke
 from .federation_crypto import (
     HEADER,
     FederationKeyStore,
@@ -158,6 +159,7 @@ class RemoteFederationServer(ThreadingHTTPServer):
         key_store: FederationKeyStore,
         lease: MasterLease | None = None,
         quota_manager: QuotaDigestManager | None = None,
+        hpke_private_key: str = "",
         node_private_key_b64: str = "",
         gateway_auth_token: str = "",
         gateway_recipient_id: str = "",
@@ -175,6 +177,7 @@ class RemoteFederationServer(ThreadingHTTPServer):
         self.repository = repository
         self.key_store = key_store
         self.quota_manager = quota_manager
+        self.hpke_private_key = hpke_private_key
         self.node_private_key_b64 = node_private_key_b64
         self.gateway_auth_token = gateway_auth_token
         self.expected_recipient_id = gateway_recipient_id or f"board:{board_id}"
@@ -261,6 +264,11 @@ class RemoteFederationHandler(BaseHTTPRequestHandler):
 
     def _send_json(self, status: int, body: dict[str, Any], *, sign: bool = False) -> None:
         out = self._sign_if_configured(body) if (sign and status == 200) else body
+        if sign and urlsplit(self.path).path != "/remote/v1/health":
+            try:
+                out = hpke.seal(self._reply_pin, out, "direct:" + self.headers[HEADER])
+            except ValueError:
+                status, out = 400, {"error": "invalid reply key"}
         raw = json.dumps(out, ensure_ascii=True, separators=(",", ":")).encode("utf-8")
         self.send_response(status)
         self.send_header("Content-Type", "application/json")
@@ -475,6 +483,7 @@ class RemoteFederationHandler(BaseHTTPRequestHandler):
         parsed = urlsplit(self.path)
         path = parsed.path
         qs = parse_qs(parsed.query)
+        self._reply_pin = qs.get("reply", [""])[0]
 
         if path == "/remote/v1/health":
             self._send_json(200, {
@@ -573,10 +582,15 @@ class RemoteFederationHandler(BaseHTTPRequestHandler):
             if not isinstance(cmd, dict):
                 self._send_json(400, {"error": "command body must be an object"})
                 return
+            try:
+                cmd, self._reply_pin = hpke.receive(self.server.hpke_private_key, self.server.board_id, cmd)
+            except ValueError:
+                self._send_json(403, {"error": "encrypted command required"})
+                return
             code, body, replayed = self._execute_command(key, cmd)
             if code == 200 and self.server.post_commit_hook is not None:
                 self.server.post_commit_hook(self, body, replayed)
-            self._send_json(code, body, sign=(code == 200))
+            self._send_json(code, body, sign=True)
             return
 
         if path in ("/remote/v1/gateway/deliver", "/remote/v1/gateway/v1/messages"):
@@ -844,7 +858,15 @@ class RemoteFederationHandler(BaseHTTPRequestHandler):
             self._send_json(401, {"error": err})
             return
 
+        try:
+            envelope, reply = hpke.receive(self.server.hpke_private_key, self.server.board_id, envelope)
+        except ValueError:
+            self._send_json(401, {"error": "encrypted gateway request required"})
+            return
+
         def deliver_result(result: dict[str, Any]) -> None:
+            context = db.canonical(["gateway", recipient_id, operation, idempotency_key])
+            result = hpke.seal(reply, result, context)
             # Board completes synchronously. The durable inbox owns replay.
             if submission:
                 result = {
@@ -1046,6 +1068,7 @@ def start_server(
     key_store: FederationKeyStore,
     lease: MasterLease | None = None,
     quota_manager: QuotaDigestManager | None = None,
+    hpke_private_key: str = "",
     node_private_key_b64: str = "",
     gateway_auth_token: str = "",
     gateway_recipient_id: str = "",
@@ -1065,6 +1088,7 @@ def start_server(
         key_store=key_store,
         lease=lease,
         quota_manager=quota_manager,
+        hpke_private_key=hpke_private_key,
         node_private_key_b64=node_private_key_b64,
         gateway_auth_token=gateway_auth_token,
         gateway_recipient_id=gateway_recipient_id,

@@ -13,6 +13,7 @@
         "tenant_id": "default",
         "key_id": "board-main.00000000",
         "peer_public_key_b64": "<ed25519-public-key-b64u-of-board-1>",
+        "hpke_public_key": "<hybrid-public-pin-from-peer>",
         "require_signed_receipts": true,
         "timeout_s": 10.0,
         "max_inflight_threads": 8
@@ -41,6 +42,7 @@
   "_runtime_credentials_mode": "0600",
   "_runtime_credentials_example": {
     "node_private_key_b64": "<ed25519-private-seed-b64u-for-this-board>",
+    "hpke_private_key": "<local-hybrid-private-material>",
     "gateway_auth_token": "<bearer-token-presented-by-cogit-messaging-to-remote-v1-gateway>",
     "peers": {
       "board-1": {
