@@ -614,11 +614,12 @@ class SqliteBoardStore:
         self._replay_local = threading.local()
         self.path.parent.mkdir(parents=True, exist_ok=True)
         with self._connection() as con:
-            if str(con.execute("PRAGMA journal_mode").fetchone()[0]).lower() != "wal":
-                con.execute("PRAGMA journal_mode=WAL")
             version = con.execute("PRAGMA user_version").fetchone()[0]
             if version > 3:
                 raise ValueError(f"Unsupported Board database schema {version}")
+            if str(con.execute("PRAGMA journal_mode").fetchone()[0]).lower() != "wal":
+                if str(con.execute("PRAGMA journal_mode=WAL").fetchone()[0]).lower() != "wal":
+                    raise OSError("Board database requires WAL journal mode")
             if con.execute("SELECT 1 FROM sqlite_master WHERE name='lifecycle_events' AND type='table'").fetchone() is None:
                 with con:
                     con.execute("BEGIN IMMEDIATE")
@@ -820,7 +821,7 @@ class SqliteBoardStore:
         """PR recovery history by (repo, number), read-only; {} when the table is absent or unreadable."""
         out: dict[tuple[str, int], dict[str, Any]] = {}
         try:
-            with closing(sqlite3.connect(f"file:{path.as_posix()}?mode=ro", uri=True, timeout=2)) as con:
+            with closing(sqlite3.connect(f"{path.resolve().as_uri()}?mode=ro", uri=True, timeout=2)) as con:
                 con.row_factory = sqlite3.Row
                 for row in con.execute("SELECT repo, pr, tid, attempts, ejected, escalated FROM prs"):
                     out[(str(row["repo"]).lower(), int(row["pr"]))] = {
@@ -890,6 +891,8 @@ class SqliteBoardStore:
 
     def prune_federation_replay(self, now: float, batch: int = 500) -> int:
         """Delete expired replay rows in small batches so writers are never blocked for long."""
+        if batch <= 0:
+            raise ValueError("batch must be positive")
         removed = 0
         while True:
             with self._connection() as con:
@@ -1352,6 +1355,7 @@ class SqliteBoardStore:
             return None
         with closing(con):
             try:
+                con.execute("BEGIN")
                 threads = [r[0] for r in con.execute("SELECT body_json FROM threads")]
                 queued = [r[0] for r in con.execute("SELECT body_json FROM messages WHERE state='queued'")]
             except sqlite3.Error:
@@ -1362,7 +1366,7 @@ class SqliteBoardStore:
     def read_only_kv(path: Path, key: str) -> str | None:
         """One kv value_json of a board database opened read-only; None when missing or unreadable."""
         try:
-            con = sqlite3.connect(f"file:{Path(path).as_posix()}?mode=ro", uri=True, timeout=5)
+            con = sqlite3.connect(f"{Path(path).resolve().as_uri()}?mode=ro", uri=True, timeout=5)
         except sqlite3.Error:
             return None
         with closing(con):
@@ -2017,7 +2021,7 @@ class SqliteBoardStore:
         """(display id, body JSON) of every thread of a board.db opened read-only (another board's, maybe), or None
         when it cannot be read. Nothing is written, no table is made."""
         try:
-            con = sqlite3.connect(f"file:{Path(path).as_posix()}?mode=ro", uri=True, timeout=5)
+            con = sqlite3.connect(f"{Path(path).resolve().as_uri()}?mode=ro", uri=True, timeout=5)
         except sqlite3.Error:
             return None
         try:
@@ -4233,6 +4237,7 @@ class SqliteBoardStore:
         con: sqlite3.Connection | None = None
         try:
             con = sqlite3.connect(f"{db_path.resolve().as_uri()}?mode=ro", uri=True, timeout=2.0)
+            con.execute("BEGIN")
             tables = {str(r[0]) for r in con.execute("SELECT name FROM sqlite_master WHERE type='table'")}
             if "threads" in tables:
                 for (body_json,) in con.execute("SELECT body_json FROM threads"):
