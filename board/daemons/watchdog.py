@@ -1,4 +1,4 @@
-"""board-watchdog@N: owns detached agent runs outside board-server.
+"""board-watchdog@N: the one Board OS daemon; owns detached agent runs outside board-server.
 
 python -I -m board.daemons.watchdog --shard N
 
@@ -9,7 +9,8 @@ An unreadable process (inspect_process alive=None) is telemetry trouble, never a
 
 The helpers at the bottom (split_daemons_enabled, active_watchdog_thread_ids, sync_run_leases_into_state) are what
 board-server reads when BOARD_SPLIT_DAEMONS=1. They take the store and state as arguments and never import
-board.store, so the daemon stays free of board-server's start-up work.
+board.store, so the daemon stays free of board-server's start-up work. When those rows change, board-server wakes the
+AI Supervisor (board/supervisor.py wake) so it looks at the finished or taken-over run on its next round.
 """
 import argparse
 from collections.abc import Callable
@@ -19,6 +20,7 @@ import math
 import os
 from pathlib import Path
 import signal
+import socket
 import sys
 import threading
 import time
@@ -30,7 +32,6 @@ from . import leases
 from .detached import inspect_process, read_process_start_ns, spawn_detached, tail_log_chunk, terminate_detached
 from .leases import LeaseConflictKind, RunLease, clock_ms
 from .outbox import Command, ack_command, claim_commands, nack_command
-from .supervisor import sd_notify
 
 ROLE = "watchdog"
 KV_PREFIX = "@fed:watchdog:run:"        # @fed: keys survive board-server's first full snapshot write
@@ -38,6 +39,20 @@ TERMINAL = ("completed", "failed", "cancelled")
 COMMAND_LEASE_MS = 30_000
 MAX_TAIL_BYTES = 1 << 20                 # per run per cycle: a burst is read over a few cycles, never all at once
 LAST_LINE_CHARS = 2000
+
+
+def sd_notify(message: str) -> None:
+    """systemd's notify protocol (READY=1, WATCHDOG=1) when NOTIFY_SOCKET is set; a no-op elsewhere."""
+    address = os.getenv("NOTIFY_SOCKET")
+    if address and hasattr(socket, "AF_UNIX"):
+        if address.startswith("@"):
+            address = "\0" + address[1:]
+        try:
+            with socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM) as sock:
+                sock.setblocking(False)
+                sock.sendto(message.encode(), address)
+        except OSError as exc:
+            print(f"sd_notify: {exc}", file=sys.stderr)
 
 
 def run_kv_key(run_id: str) -> str:

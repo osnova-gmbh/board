@@ -1,4 +1,4 @@
-"""Super's playbook rules (board/super_playbook.py, prompts/super-prompt.md): crisp replies, delegation, the sketch-first
+"""Super's playbook rules (board/supervisor_playbook.py, prompts/supervisor-prompt.md): crisp replies, delegation, the sketch-first
 gate, receipts and conflict-free waves."""
 import pathlib
 import sys
@@ -7,7 +7,7 @@ import unittest
 HERE = pathlib.Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(HERE))
 
-from board import super_playbook as sp
+from board import supervisor_playbook as sp
 
 
 class TestSuperPlaybook(unittest.TestCase):
@@ -18,7 +18,7 @@ class TestSuperPlaybook(unittest.TestCase):
             self.assertIn(want, names)
         self.assertEqual(len(names), len(set(names)))
         self.assertTrue(all(r["text"] for r in sp.rules()))
-        text = (HERE / "prompts" / "super-prompt.md").read_text(encoding="utf-8")
+        text = (HERE / "prompts" / "supervisor-prompt.md").read_text(encoding="utf-8")
         self.assertNotRegex(text, r"[A-Za-z]:\\\\Users")
 
     def test_crisp_caps_at_a_sentence_end(self):

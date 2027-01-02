@@ -13,7 +13,7 @@ import copy
 import re
 import time
 import uuid
-from typing import Any, Literal
+from typing import Any
 
 from .... import batches, capabilities, config, conv_links, events, store, textrules
 from .... import tags as tagrules
@@ -24,7 +24,6 @@ ROLES = ("base", "batch")
 STATUSES = ("active", "draining", "retired")
 MAX_ACTIVE_SCOPED = 64
 MAX_ACTIVE_CEILING = 1000           # board-settings.json "max_active_orchestrators" may raise the cap up to this
-CAPABILITY_PROFILES = capabilities.PROFILE_NAMES
 _ENGINE_RE = re.compile(r"^[a-z0-9][a-z0-9._-]{0,31}$")
 _MODEL_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:/@-]{0,79}$")
 MAX_SCOPE_THREADS = 100
@@ -32,8 +31,6 @@ MAX_PENDING_EVENTS = 200
 MAX_RETIRED_KEPT = 50
 _ORCH_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{1,47}$")
 
-OrchRole = Literal["base", "batch"]
-OrchStatus = Literal["active", "draining", "retired"]
 
 
 class ScopeConflictError(ValueError):

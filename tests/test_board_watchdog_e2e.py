@@ -1,8 +1,8 @@
 """board-watchdog owns detached agent runs across board-server and board-watchdog crashes.
 
 Real processes throughout: server.py, python -I -m board.daemons.watchdog and a detached agent script that pauses
-after its fifth JSONL line until a resume file appears. Nothing is mocked except, in the supervisor case, the SQLite
-reader failing with "disk I/O error".
+after its fifth JSONL line until a resume file appears. Nothing is mocked. board-watchdog is the one Board OS daemon:
+when its run rows change, board-server wakes the AI Supervisor (board/plugins/core/orchestration/supervisor.py).
 """
 from collections.abc import Callable, Iterator
 import contextlib
@@ -24,7 +24,6 @@ from board.daemons import leases
 from board.daemons.detached import inspect_process
 from board.daemons.leases import RunLease
 from board.daemons.outbox import enqueue_command
-from board.daemons.supervisor import Supervisor
 from board.daemons.watchdog import read_run_snapshot, split_daemons_enabled, sync_run_leases_into_state
 from board.db import FinishedMessageConflict, SqliteBoardStore, message_finished
 
@@ -323,28 +322,45 @@ def test_board_watchdog_graceful_drain_releases_lease_without_killing_agent(stan
     stand.assert_exact_lines(done)
 
 
-def test_board_supervisor_telemetry_degraded_never_kills_live_watchdog_or_agent(
-        stand: Stand, monkeypatch: pytest.MonkeyPatch) -> None:
-    proc = stand.watchdog("1", 3000)
+WAKE_CHECK = """
+import json, pathlib, sys, time
+from board import app, store
+from board.plugins.core.orchestration import supervisor
+from board.daemons import leases
+assert store.state["threads"]["T1"]["run"] == "running"      # at start the board saw board-watchdog's live run
+pathlib.Path(sys.argv[1]).touch()                             # the agent goes on and finishes under board-watchdog
+def run_state():
+    got = leases.get_run_lease(store.board_store(), "run-1")
+    return got.state if got else "running"
+deadline = time.monotonic() + 30
+while run_state() == "running":
+    assert time.monotonic() < deadline, "the run never finished"
+    time.sleep(0.05)
+supervisor.periodic_tick()                                    # the Supervisor just looked: the next round would wait
+idle = supervisor.periodic_tick()
+changed = app.sync_watchdog_runs()                            # board-watchdog's finished run reaches the board
+woken = supervisor.periodic_tick()
+print(json.dumps({"idle": idle, "changed": changed, "woken": woken is not None,
+                  "run": store.state["threads"]["T1"]["run"]}))
+"""
+
+
+def test_board_watchdog_finished_run_wakes_the_supervisor(stand: Stand) -> None:
+    seed_board(stand)
+    stand.watchdog("1", 3000)
     stand.dispatch()
-    paused = stand.wait_paused()
-    supervisor = Supervisor(stand.db, "active")
-    healthy = {r.component_id: r for r in supervisor.tick()}
-    assert healthy["watchdog-1"].health == "healthy", healthy
-
-    def broken_reader(*_: object, **__: object) -> list[Any]:
-        raise sqlite3.OperationalError("disk I/O error")
-
-    monkeypatch.setattr(leases, "list_component_leases", broken_reader)
-    for _ in range(3):
-        result = {r.component_id: r for r in supervisor.tick()}["watchdog-1"]
-        assert result.health == "telemetry_degraded"
-        assert result.should_kill is False and result.should_restart is False
-        time.sleep(0.2)
-    monkeypatch.undo()
-    assert proc.poll() is None and alive(paused) is True
-    assert held(stand.lease()).watchdog_id == "watchdog-1"
-    stand.resume.touch()
+    stand.wait_paused()
+    env = dict(stand.env)
+    from provider_environment import isolate_provider_discovery
+    isolate_provider_discovery(env, stand.data)
+    env.update(BOARD_SETTINGS=str(stand.data / "settings.json"), BOARD_AUTHORITY=str(stand.data / "authority.md"),
+               BOARD_POLICY="strict", BOARD_NO_BROWSER="1", BOARD_SELF_UPDATE="0", BOARD_CLEANUP="0",
+               BOARD_HOUSEKEEPING="0", BOARD_SPLIT_DAEMONS="1")
+    out = subprocess.run([sys.executable, "-B", "-I", "-c", WAKE_CHECK, str(stand.resume)], cwd=ROOT, env=env,
+                         capture_output=True, text=True, timeout=120)
+    assert out.returncode == 0, out.stderr[-3000:]
+    got = json.loads(out.stdout.strip().splitlines()[-1])
+    assert got == {"idle": None, "changed": True, "woken": True, "run": "idle"}, got
     stand.assert_exact_lines(stand.wait_completed())
 
 

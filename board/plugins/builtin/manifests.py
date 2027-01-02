@@ -64,6 +64,19 @@ FLEET = PluginManifest(
     source="builtin",
 )
 
+ORCHESTRATION_MODULES = ("orch", "multi_orch", "rounds", "decisions")
+ORCHESTRATION = PluginManifest(
+    id="orchestration",
+    name="Orchestration",
+    version="1.0.0",
+    description="ORCH, scoped orchestrators, review rounds and run decisions as one core boundary",
+    default_enabled=True,
+    tick_interval_s=3600.0,
+    capabilities=("orchestration", *ORCHESTRATION_MODULES),
+    source="builtin",
+    tier="core",
+)
+
 HISTORY = PluginManifest(
     id="history",
     name="History",
@@ -174,6 +187,18 @@ FLEET_SPEC: dict[str, object] = {
         {"name": "restart_federation", "summary": "apply a changed federation.mode now", "readOnly": False,
          "params": []},
         {"name": "nodes", "summary": "the federated boards this master sees", "readOnly": True, "params": []},
+    ],
+}
+
+ORCHESTRATION_SPEC: dict[str, object] = {
+    "name": ORCHESTRATION.id,
+    "summary": ORCHESTRATION.description,
+    "operations": [
+        {"name": "status", "summary": "orchestrators, review rounds, deciding threads and watch health", "readOnly": True,
+         "params": []},
+        {"name": "orchestrators", "summary": "the active orchestrators (as GET /api/orchestrators)", "readOnly": True,
+         "params": []},
+        {"name": "rounds", "summary": "ORCH's review-round settings and last result", "readOnly": True, "params": []},
     ],
 }
 

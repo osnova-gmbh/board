@@ -14,7 +14,7 @@ sys.path.insert(0, str(HERE))
 for _name in [n for n in sys.modules if n == "board" or n.startswith("board.")]:
     del sys.modules[_name]
 
-from board import config, db, fleet, result_cards, store, super_playbook, threads, web
+from board import config, db, fleet, result_cards, store, supervisor_playbook, threads, web
 from board.plugins.core.orchestration import multi_orch, supervisor
 
 assert config.DATA == TMP, "tests must never touch the real data folder"
@@ -573,7 +573,7 @@ class TestSuperPrimaryChannel(unittest.TestCase):
         self.assertIn("sketch-first", out["reply"])
         for m in supervisor.get_chat(limit=200)["messages"]:
             if m["role"] == "super":
-                self.assertLessEqual(len(m["text"]), super_playbook.MAX_REPLY_CHARS)
+                self.assertLessEqual(len(m["text"]), supervisor_playbook.MAX_REPLY_CHARS)
 
     # -- 7. rapid messages are answered strictly in order, one reply each
     def test_concurrent_messages_are_answered_in_arrival_order(self):

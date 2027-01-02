@@ -1,7 +1,7 @@
 [Unit]
-Description=Board split daemons
+Description=Board watchdog daemon (the one Board OS daemon)
 # Run board-server.service (currently board.service) separately with BOARD_SPLIT_DAEMONS=1.
-Wants=board-supervisor.service board-watchdog@1.service board-watchdog@2.service
+Wants=board-watchdog@1.service board-watchdog@2.service
 
 [Install]
 WantedBy=multi-user.target
