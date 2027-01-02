@@ -3044,10 +3044,10 @@ def _restart_board():
 
 
 def _child_pids(pid: int) -> list[int]:
-    """Direct children of pid: /proc on Linux, `ps` on macOS/BSD."""
+    """Use ps when the kernel omits per-task children files."""
     kids: set[int] = set()
     task_dir = pathlib.Path(f"/proc/{pid}/task")
-    if task_dir.is_dir():
+    if (task_dir / str(pid) / "children").is_file():
         try:
             for task in task_dir.iterdir():
                 try:

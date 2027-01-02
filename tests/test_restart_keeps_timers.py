@@ -2,7 +2,7 @@
 a timer in the process), a steered message the agent's runner already took is not sent again, an intake run's
 messages are not read twice, and threads that wait together are taken up a few at a time.
 
-The last class restarts a real second board (its own port and data folder, no browser, no agent program): the process
+The last class restarts a real second board (its own port and data folder, no browser, local test agents): the process
 is killed, as when the PC restarts, and started again, twice.
 Run:  python -I tests\\test_restart_keeps_timers.py
 """
@@ -160,7 +160,7 @@ def free_port():
 
 
 class SecondBoard(unittest.TestCase):
-    """A real board process on a data folder of its own, killed and started again. No agent program exists for it
+    """A real board process on a data folder of its own, killed and started again. By default no agent program exists for it
     (BOARD_CLAUDE points nowhere), so a run it tries to start fails at once and leaves its mark in the state."""
     RETRY = "Orchestrator: the last run broke off"
 
@@ -264,6 +264,55 @@ class SecondBoard(unittest.TestCase):
                 return got
             time.sleep(0.5)
         self.fail(f"not within {secs} s: {what}")
+
+    def test_recovered_answer_releases_two_real_turns_in_order(self):
+        from fixtures.continuity.stand_in import make_claude
+
+        persist = """
+import json, os, sys
+sys.path.insert(0, sys.argv[1])
+from board import store
+store.state.clear()
+store.state.update(json.loads(sys.argv[2]))
+store.flush()
+os._exit(0)
+"""
+        work = self.data / "work"
+        work.mkdir()
+        at = stamp(-600)
+        threads = {}
+        messages = []
+        for tid, parent in (("T101", None), ("T102", "T101"), ("T103", "T102")):
+            thread = {"id": tid, "title": tid, "goal": "step", "cwd": str(work), "driver": "board",
+                      "engine": "claude", "run": "idle", "status": "waiting" if parent else "working"}
+            threads[tid] = thread
+            msg = {"id": "m" + tid, "thread": tid, "text": "Inspect " + tid, "at": at, "state": "pending"}
+            messages.append(msg)
+            if parent:
+                thread["startWhen"] = {"conds": [{"thread": parent, "is": "answered"}], "set": at, "by": "orchestrator"}
+            else:
+                msg.update(state="running", startedAt=at, answer="Finished.")
+        state = {"threads": threads, "messages": messages, "permissions": []}
+        env = dict(os.environ, BOARD_DATA=str(self.data), BOARD_DOTENV="0")
+        subprocess.run([sys.executable, "-I", "-c", persist, str(HERE), json.dumps(state)],
+                       env=env, check=True, timeout=30)
+        records = self.data / "provider"
+        ctl = self.data / "control.json"
+        ctl.write_text(json.dumps({"dir": str(records)}), encoding="utf-8")
+        self.start(BOARD_CLAUDE=make_claude(self.data / "bin"), FAKE_CLAUDE_CTL=str(ctl), BOARD_FLEET_MODE="1")
+
+        def finished():
+            rows = {m["id"]: m for m in self.state()["messages"]}
+            return rows if rows["mT103"]["state"] == "answered" else None
+
+        rows = self.wait_for(finished, 60, "both dependent answers")
+        for parent, child in (("T101", "T102"), ("T102", "T103")):
+            self.assertIn(parent + " answers", rows["m" + child]["startedBecause"])
+            self.assertLessEqual(rows["m" + parent]["answeredAt"], rows["m" + child]["startedAt"])
+            self.assertTrue(rows["m" + child]["answer"])
+        calls = [json.loads(line) for line in (records / "calls.jsonl").read_text(encoding="utf-8").splitlines()]
+        self.assertEqual([call["text"].split("Inspect ")[-1][:4] for call in calls if call["kind"] == "run"],
+                         ["T102", "T103"])
 
     def test_a_restart_loses_no_promise_and_replays_nothing(self):
         d = self.data / "steer"
