@@ -138,6 +138,17 @@ class ContainerStartup(unittest.TestCase):
         with closing(sqlite3.connect(data / "board.db")) as db:
             return sorted(r[0] for r in db.execute("SELECT id FROM threads"))
 
+    def test_sigterm_skips_a_live_event_stream(self):
+        proc, port, _, _ = self.start()
+        request = urllib.request.Request(f"http://127.0.0.1:{port}/api/events", headers={"Authorization": "Bearer " + "t" * 32})
+        with OPEN(request, timeout=10) as stream:
+            self.assertEqual(stream.status, 200)
+            self.assertEqual(stream.headers.get_content_type(), "text/event-stream")
+            self.assertTrue(stream.readline().startswith(b"data:"))
+            proc.terminate()
+            # Keep the subscriber connected through exit. A counted stream would wait 25 seconds.
+            self.assertEqual(proc.wait(timeout=10), 0)
+
     def test_sigterm_finishes_an_accepted_request_before_exit(self):
         proc, port, _, _ = self.start()
         with socket.create_connection(("127.0.0.1", port), timeout=5) as client:
