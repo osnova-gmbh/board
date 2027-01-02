@@ -393,6 +393,18 @@ def _match(r: dict[str, Any], flt: dict[str, set[str]]) -> bool:
     return all(usage._value(r, d) in vals for d, vals in flt.items())
 
 
+def decision_sources(events: list[dict[str, Any]], days: float, n: int) -> dict[str, Any]:
+    """Use the same window and active thread denominator as the headline rates."""
+    result = {}
+    for source in ("permission", "thread", "super", "owner"):
+        count = sum(e.get("source", "owner") == source for e in events)
+        result[source] = {
+            "count": count, "perHour": round(count / days / 24, 3),
+            "perDay": round(count / days, 2), "perThread": round(count / n, 2) if n else None,
+        }
+    return result
+
+
 def window(data: dict[str, Any], lo: float, hi: float, flt: dict[str, set[str]]) -> dict[str, Any]:
     """The metrics over [lo, hi)."""
     days = (hi - lo) / 86400
@@ -449,12 +461,7 @@ def window(data: dict[str, Any], lo: float, hi: float, flt: dict[str, set[str]])
         "tokensPerThread": round(sum(toks) / len(tok_threads)) if tok_threads else None,
         "complexity": rnd(sum(SIZE_SCORE[s] for s, _ in sizes) / n) if n else None,
         "complexityEstimated": sum(1 for _, est in sizes if est),
-        "decisionsBySource": {
-            source: {"count": count, "perHour": rnd(count / days / 24, 3),
-                     "perDay": rnd(count / days), "perThread": rnd(count / n) if n else None}
-            for source in ("permission", "thread", "super", "owner")
-            for count in [sum(e.get("source", "owner") == source for e in ev)]
-        },
+        "decisionsBySource": decision_sources(ev, days, n),
         "decisions": len(ev), "decisionsBy": why,
         "observedOwnerActions": why["owner"], "ownerActions": why["owner"],
         "escalationsToOwner": len(esc), "openEscalations": why["escalation"],
