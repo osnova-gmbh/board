@@ -186,6 +186,19 @@ def _walk(browser, url: str, width: int, height: int, errors: list[str]) -> None
     page.screenshot(path=SHOTS / f"super-channel-screens-{tag}.png", animations="disabled")
     page.locator("#panel-view").click()
     expect(page.locator("#super-pane")).to_be_visible()
+    with page.expect_response("**/api/super/full-screen") as saved:
+        page.locator("#full-super").click()
+    assert saved.value.ok
+    expect(page.locator("#full-super")).to_have_attribute("aria-pressed", "true")
+    _no_overflow(page, width)
+    page.screenshot(path=SHOTS / f"full-{width}.png", animations="disabled")
+    page.evaluate("localStorage.removeItem('board.fullSuper')")
+    page.reload()
+    expect(page.locator("#full-super")).to_have_attribute("aria-pressed", "true")
+    with page.expect_response("**/api/super/full-screen") as restored:
+        page.keyboard.press("Alt+Shift+f")
+    assert restored.value.ok
+    expect(page.locator("#full-super")).to_have_attribute("aria-pressed", "false")
     context.close()
 
 

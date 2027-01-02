@@ -206,6 +206,7 @@ def _start_vps_node(
     master_kid: str,
     master_pub: str,
     *,
+    master_issuer: str = "master",
     master_role: str = "master",
     node_private_key_b64: str = "",
     enable_quota: bool = False,
@@ -220,7 +221,7 @@ def _start_vps_node(
     db_path = tmp_path / f"{board_id}.db"
     repo = SqliteBoardStore(db_path)
     ks = FederationKeyStore(repo)
-    ks.register(master_kid, "master", master_pub, role=master_role)
+    ks.register(master_kid, master_issuer, master_pub, role=master_role)
     qm = QuotaDigestManager(
         repo,
         board_id,
@@ -2139,6 +2140,62 @@ else:
     assert diagnostic.startswith(expected) if expected else diagnostic == ""
 
 
+def test_master_lease_renewal_and_same_candidate_reacquisition(tmp_path):
+    from board.federation_transport import MasterLease
+
+    now = 100
+    path = str(tmp_path / "authority.db")
+    primary = MasterLease(path, lambda: now)
+    standby = MasterLease(path, lambda: now)
+    assert primary.current("a") == ("a", 1)
+    now += 5
+    assert primary.current("a") == ("a", 1)
+    now += 5
+    assert standby.current("b") == ("a", 1)
+    now += 1
+    assert standby.current() == ("", 1)
+    restarted = MasterLease(path, lambda: now)
+    assert restarted.current("a") == ("a", 2)
+    assert standby.current("b") == ("a", 2)
+
+
+def test_signed_cancel_retries_until_confirmed_then_replays_receipt(tmp_path):
+    kid, secret, public = generate_keypair()
+    attempts = []
+
+    def reconcile(mutation):
+        if mutation["op"] == "thread.cancel":
+            attempts.append(mutation["thread_id"])
+            if len(attempts) == 1:
+                raise OSError("interrupted stop")
+
+    node, listener, _, url = _start_vps_node(tmp_path, "node", kid, public, mutation_hook=reconcile)
+    try:
+        direct = DirectHttpsTransport()
+        peer = PeerTarget(board_id="node", url=url, key_id=kid, private_key_b64=secret)
+
+        def send(op, rid, payload):
+            return direct._signed_request(peer, "POST", "/remote/v1/commands", {
+                "op": op, "thread_id": "remote", "request_id": rid, "payload": payload,
+            })
+
+        def cancel_state():
+            with sqlite3.connect(node.path) as con:
+                return con.execute("SELECT state FROM inbox WHERE op='thread.cancel'").fetchall()
+
+        assert send("thread.dispatch", "start", {"text": "inspect build"})[0] == 200
+        assert send("thread.cancel", "stop", {}) == (503, {"error": "stop not confirmed"})
+        assert cancel_state() == [("stopping",)]
+        code, receipt = send("thread.cancel", "stop", {})
+        assert code == 200 and receipt["replayed"] is False
+        assert cancel_state() == [("settled",)]
+        assert send("thread.cancel", "stop", {}) == (200, dict(receipt, replayed=True))
+        assert attempts == ["remote", "remote"]
+    finally:
+        listener.shutdown()
+        listener.server_close()
+
+
 def test_master_lease_takeover_routes_and_fences_signed_commands(tmp_path):
     from board.federation_transport import MasterLease
 
@@ -2168,10 +2225,13 @@ def test_master_lease_takeover_routes_and_fences_signed_commands(tmp_path):
         assert lease.current(first) == (second, 2)
         assert direct.pull_changes(peer, 0).board_id == "node"
         threading.Thread(target=listener.serve_forever, daemon=True).start()
-        assert direct._signed_request(primary, "POST", path, cmd)[0] == 503
+        assert direct._signed_request(primary, "POST", path, cmd) == (503, {"error": "stale leader"})
+        assert node.get_thread("T-ha")[0]["title"] == "initial"
         successor = PeerTarget(board_id="node", url=url, key_id=second, private_key_b64=other_secret,
                                lease=lease, candidate=second, epoch=2)
-        assert direct._signed_request(successor, "POST", path, dict(cmd, request_id="new"))[0] == 200
+        update = dict(cmd, request_id="new", payload={"title": "promoted"})
+        assert direct._signed_request(successor, "POST", path, update)[0] == 200
+        assert node.get_thread("T-ha")[0]["title"] == "promoted"
     finally:
         listener.shutdown()
         standby.shutdown()
@@ -2225,3 +2285,81 @@ def test_cloud_health_shares_refresh_and_expires_after_completion(monkeypatch):
     clock[0] += 299
     assert cloudhelper.health() == {"healthy": True, "diagnostic": ""}
     assert len(workers) == 2
+
+
+def test_named_master_routes_follow_lease_with_signed_reads(tmp_path):
+    kid, private, public = generate_keypair()
+    _, signing, verification = generate_keypair(issuer="board-1-1")
+    first, _, _ = generate_keypair(issuer="board-1-1")
+    second, _, _ = generate_keypair(issuer="board-1-2")
+    _, primary, _, url = _start_vps_node(tmp_path, "board-1-1", kid, public, node_private_key_b64=signing)
+    _, backup, _, alternate = _start_vps_node(tmp_path / "backup", "board-1-1", kid, public,
+                                             node_private_key_b64=signing)
+    try:
+        raw = {
+            "mode": "node", "board_id": "worker", "lease_db": str(tmp_path / "lease.db"),
+            "master_peer_id": "board-1-1",
+            "peers": {"board-1-1": {"key_id": kid, "private_key_b64": private, "peer_public_key_b64": verification}},
+            "master_urls": [{"id": first, "url": url}, {"id": second, "url": alternate}],
+        }
+        cfg = federation.load_config(raw, allow_inline_secrets=True)
+        peer = cfg.peers["board-1-1"]
+        now = 100
+        cfg.lease.clock = lambda: now
+        transport = DirectHttpsTransport()
+        assert cfg.lease.current(first) == (first, 1)
+        assert transport.pull_changes(peer, 0).board_id == "board-1-1"
+        primary.shutdown()
+        primary.server_close()
+        now += 6
+        with pytest.raises(TransportError, match="no configured leader"):
+            transport.pull_changes(peer, 0)
+        assert cfg.lease.current(second) == (second, 2)
+        assert transport.pull_changes(peer, 0).board_id == "board-1-1"
+        with pytest.raises(ValueError):
+            federation.load_config(dict(raw, master_peer_id="missing"))
+        with pytest.raises(ValueError):
+            federation.load_config(dict(raw, master_urls=[{"id": first}]))
+    finally:
+        for server in (primary, backup):
+            server.shutdown()
+            server.server_close()
+
+
+def test_either_board_can_take_over_signed_outbox_delivery(tmp_path):
+    _, signing, verification = generate_keypair(issuer="worker")
+    first, private, public = generate_keypair(issuer="board-1-1")
+    node, listener, _, url = _start_vps_node(tmp_path, "worker", first, public, master_issuer="board-1-1",
+                                                 node_private_key_b64=signing)
+    try:
+        second, other_private, other_public = generate_keypair(issuer="board-1-2")
+        keys = FederationKeyStore(node)
+        keys.register(second, "board-1-2", other_public, role="master")
+        now = 100
+
+        def candidate(name, kid, secret):
+            raw = {"mode": "master", "board_id": name, "lease_db": str(tmp_path / "lease.db"),
+                   "peers": {"worker": {"url": url, "key_id": kid, "private_key_b64": secret,
+                                        "peer_public_key_b64": verification}}}
+            cfg = federation.load_config(raw, allow_inline_secrets=True)
+            assert cfg.candidate_id == kid
+            cfg.lease.clock = lambda: now
+            return federation.FederationRuntime(cfg, SqliteBoardStore(tmp_path / f"{name}.db"),
+                                                reconcile_live_state=False)
+
+        a = candidate("board-1-1", first, private)
+        b = candidate("board-1-2", second, other_private)
+        listener.lease = a.cfg.lease
+        node.put_thread("T-ha", {"id": "T-ha", "title": "initial", "status": "open"}, 0)
+        for epoch, (active, standby) in enumerate(((a, b), (b, a), (a, b)), 1):
+            owner = active.cfg.candidate_id
+            assert active.cfg.lease.current(owner) == (owner, epoch)
+            assert standby.cfg.lease.current(standby.cfg.candidate_id) == (owner, epoch)
+            active.outbox.enqueue("worker", "T-ha", "thread.update", {"title": active.cfg.board_id},
+                                  expected_rev=epoch, request_id=f"update-{epoch}")
+            assert active.outbox.deliver_target_once("worker")["outcome"] == "acked"
+            assert node.get_thread("T-ha")[0]["title"] == active.cfg.board_id
+            now += 6
+    finally:
+        listener.shutdown()
+        listener.server_close()

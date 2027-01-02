@@ -17,4 +17,7 @@ def test_reconcile_startup_state(phase, answer, expected, tmp_path, monkeypatch)
     for i in (0, 3):
         original[i].pop("live")
         original[i]["state"] = expected
+        if expected == "answered":           # a recovered answer is stamped, so "answers" start_when waits see it
+            assert messages[i].get("answeredAt")
+            original[i]["answeredAt"] = messages[i]["answeredAt"]
     assert messages == original

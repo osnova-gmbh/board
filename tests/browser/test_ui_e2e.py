@@ -3722,7 +3722,7 @@ def test_accept_count_and_a_cloud_question_agree_with_the_server(tmp_path, width
         expect(asked).to_contain_text("asks you")
         expect(asked).to_contain_text("Which file should the parser fix touch?")
         expect(page.locator("#conv")).not_to_contain_text("pick continue below")
-        expect(page.locator("#runkey")).to_be_disabled()
+        expect(page.locator("#runkey")).to_have_count(0)
         page.screenshot(path=OUT / f"cloud-question-chat-{width}.png")
         # nor on its card: only the chat, where the answer is written
         cards = browser.new_page(base_url=url, viewport={"width": width, "height": 844})
@@ -3884,7 +3884,7 @@ def test_a_held_cloud_question_is_left_to_its_written_answer(tmp_path, width, la
         expect(page.locator("#conv .q-gone")).to_have_count(0)
         expect(page.locator("#conv [data-qnow]")).to_have_count(0)
         expect(page.locator('#conv [data-qedit="eT5"]')).to_have_count(1)
-        expect(page.locator("#runkey")).to_be_disabled()
+        expect(page.locator("#runkey")).to_have_count(0)
         page.screenshot(path=OUT / f"held-cloud-question-chat-{width}.png")
         def answer_with(text):
             # the user's written answer, typed in its chat: filed as the user's own, then it goes on as the answer

@@ -1365,7 +1365,7 @@ body:not([data-main-view="boards"]) :is(.boards-tabs,#boards-view,#new-board){di
 /* stats tabs: performance and latency (static/board.js "performance and latency tabs"); the page's own variables, so light and dark follow */
 .pf{position:relative;margin:0 0 14px}
 .pf[hidden]{display:none}
-#dash[data-tab="morning"] .pf{display:none}
+#dash[data-tab="morning"] .pf,#dash[data-tab="routes"] .pf{display:none}
 .pf .st-label{margin:14px 0 6px}
 .pf-tiles{display:grid;grid-template-columns:repeat(auto-fit,minmax(140px,1fr));gap:10px;margin:0 0 12px}
 .pf-svg{max-height:none}
@@ -1383,3 +1383,20 @@ body:not([data-main-view="boards"]) :is(.boards-tabs,#boards-view,#new-board){di
 .pf-hit:hover,.pf-hit:focus-visible{fill:var(--wash);fill-opacity:.55;stroke:var(--line)}
 .pf-tip{position:absolute;z-index:5;max-width:min(360px,90%);padding:6px 9px;border:1px solid var(--line);border-radius:5px;background:var(--paper);color:var(--ink);font:12px var(--mono);pointer-events:none;box-shadow:0 2px 8px #0002;text-transform:none}
 .pf-tip[hidden]{display:none}
+
+body.full-super .frame{display:grid;grid-template-columns:minmax(0,1fr) 56px;gap:0;padding:0;width:100%;max-width:none}
+body.full-super .frame> :not(.panel,.bridge){display:none!important}
+body.full-super .panel,body.full-super .bridge{grid-column:1;position:relative;left:auto;right:auto;height:100dvh;top:0;grid-row:1}
+body.full-super .bridge{grid-column:2;display:flex;flex-direction:column;position:sticky}
+body.full-super .super-pane{width:min(100%,850px);margin-inline:auto}
+.orb[data-mode="stop"]{background:#bd3434;border-radius:6px;border-color:#922;box-shadow:none}
+.orb[data-mode="stop"]::before{display:none}
+.orb[data-mode="stop"] .orb-dot{background:white;border-radius:1px;width:15px;height:15px;font-size:0}
+body.full-super .bridge-btn::after{left:auto;right:calc(100% + 9px)}
+body.full-super .bridge-views,body.full-super .bridge-settings{flex-direction:column}
+body.full-super .bridge-btn svg{opacity:1}
+body.full-super .bridge{margin:0;padding:16px 0}
+body.full-super .super-pane{min-width:0}
+.orb[data-mode="stop"]{background:#bd3434;border-radius:6px;border-color:#922;box-shadow:none}
+.orb[data-mode="stop"]::before{display:none}
+.orb[data-mode="stop"] .orb-dot{background:white;border-radius:1px;width:15px;height:15px;font-size:0}
