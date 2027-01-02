@@ -307,7 +307,7 @@ class RouteSpec:
 
 
 _mounted_plugins: set[str] = set()
-_mount_lock = threading.Lock()
+_mount_lock = threading.RLock()
 
 
 def _spec_field(spec: Any, name: str, default: Any = None) -> Any:
@@ -362,26 +362,26 @@ def match_lazy(method: str, path: str, router: Router | None = None) -> Route | 
     from .host import valid_plugin_id
     if not valid_plugin_id(plugin_id):
         return None
-    with _mount_lock:
-        if plugin_id in _mounted_plugins:
-            return None
-        _mounted_plugins.add(plugin_id)
-    host = _plugins()
-    plugin = host.REGISTRY.get(plugin_id)
-    declare = getattr(plugin, "routes", None) if plugin is not None else None
-    if callable(declare):
-        try:
-            mount_plugin_routes(plugin_id, declare() or (), target)
-        except Exception as exc:
-            print(f"plugins: {plugin_id} routes() failed: {type(exc).__name__}: {exc}", flush=True)
+    with _mount_lock:                                # one mounting at a time: a concurrent first request waits
+        if plugin_id not in _mounted_plugins:        # for the routes instead of missing them
+            host = _plugins()
+            plugin = host.REGISTRY.get(plugin_id)
+            declare = getattr(plugin, "routes", None) if plugin is not None else None
+            if callable(declare):
+                try:
+                    mount_plugin_routes(plugin_id, declare() or (), target)
+                except Exception as exc:
+                    print(f"plugins: {plugin_id} routes() failed: {type(exc).__name__}: {exc}", flush=True)
+            _mounted_plugins.add(plugin_id)
     return target.match(method, path)
 
 
 def forget_plugin_routes(plugin_id: str) -> None:
-    """Unmount a plugin's routes so the next request asks its ``routes()`` again (reload, removal)."""
+    """Unmount a plugin's routes so the next request asks its ``routes()`` again. The registry calls this whenever
+    the plugin is replaced, unregistered, reloaded or removed, so no handler of an old plugin object keeps answering."""
     with _mount_lock:
         _mounted_plugins.discard(plugin_id)
-    ROUTER.remove_owner(f"plugin:{plugin_id}")
+        ROUTER.remove_owner(f"plugin:{plugin_id}")
 
 
 def _register_host_routes(router: Router) -> None:

@@ -105,6 +105,8 @@ class LazyPlugin:
             except Exception as exc:
                 self._error = exc
                 raise PluginLoadError(f"plugin {self.manifest.id} failed to load: {type(exc).__name__}: {exc}") from exc
+            if isinstance(real, PluginManifest):
+                self.manifest = real               # the loaded plugin's own (webhook_auth, tier, ui_slots ...)
             took = time.perf_counter() - t0
             with _LOAD_STATS_LOCK:
                 LOAD_STATS[self.manifest.id] = took
