@@ -187,9 +187,9 @@ class Queue(unittest.TestCase):
         self.assertIsInstance(doc, dict)
         triggers = doc.get("on") if "on" in doc else doc[True]
         self.assertIn("push", triggers)
-        self.assertEqual(set((triggers["push"] or {}).get("branches") or []), {"main", "staging"})
+        self.assertEqual(set((triggers["push"] or {}).get("branches") or []), {"main", "staging", "dev/plugin-host-v2"})
         self.assertIn("pull_request", triggers)
-        self.assertEqual(set((triggers["pull_request"] or {}).get("branches") or []), {"main", "staging"})
+        self.assertEqual(set((triggers["pull_request"] or {}).get("branches") or []), {"main", "staging", "dev/plugin-host-v2"})
         self.assertIn("merge_group", triggers)
         self.assertIn("workflow_dispatch", triggers)
 
