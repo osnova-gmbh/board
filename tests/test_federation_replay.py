@@ -186,3 +186,82 @@ def test_replay_claims_match_expiry_model_across_reopens(tmp_path: Path) -> None
             assert rng.choice(caches).claim(*token, now=now) is accepted
             if accepted:
                 expiry[token] = now + 7
+
+
+def test_failed_claim_releases_writer_and_recovers(tmp_path: Path) -> None:
+    store = _store(tmp_path)
+    cache = ReplayCache(store, prune_interval=1e9)
+    assert cache.claim("master", "first", now=100)
+    with sqlite3.connect(store.path, timeout=1) as con:
+        con.execute("CREATE TRIGGER refuse_claim BEFORE INSERT ON federation_replay_cache "
+                    "BEGIN SELECT RAISE(ABORT, 'claim unavailable'); END")
+        assert not cache.claim("master", "second", now=101)
+        # Another writer can proceed immediately after the failed transaction.
+        con.execute("DROP TRIGGER refuse_claim")
+    con.close()
+    assert cache.claim("master", "second", now=102)
+    assert not cache.claim("master", "first", now=102)
+
+
+def test_prune_requires_positive_batch(tmp_path: Path) -> None:
+    import pytest
+
+    store = _store(tmp_path)
+    for batch in (0, -1):
+        with pytest.raises(ValueError, match="positive"):
+            store.prune_federation_replay(100, batch=batch)
+
+
+def test_signed_dispatch_retry_after_peer_restart(tmp_path: Path) -> None:
+    """Reject the old nonce but return the committed receipt for a freshly signed retry."""
+    import http.client
+    import json
+
+    from board import federation_http
+    from board.federation_crypto import HEADER, FederationKeyStore, generate_keypair, sign_request, verify_receipt
+
+    kid, private, public = generate_keypair(issuer="master")
+    _, peer_private, peer_public = generate_keypair(issuer="peer")
+    FederationKeyStore(_store(tmp_path)).register(kid, "master", public, role="master")
+    path = "/remote/v1/commands"
+    body = db.canonical({"op": "thread.dispatch", "thread_id": "T1", "request_id": "dispatch-1",
+                         "expected_rev": 0, "payload": {"text": "check the build"}}).encode()
+
+    def sign() -> str:
+        return sign_request(private, kid, "peer", "POST", path, body)
+
+    def send(port: int, header: str, expected: int) -> dict:
+        conn = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+        try:
+            conn.request("POST", path, body, {HEADER: header})
+            response = conn.getresponse()
+            result = json.loads(response.read())
+            assert response.status == expected, result
+            if expected == 200:
+                signature = result.pop("receipt_signature")
+                assert verify_receipt(result, signature, peer_public, "peer") == (True, "")
+            return result
+        finally:
+            conn.close()
+
+    original = sign()
+    receipts = []
+    for restarted in (False, True):
+        store = _store(tmp_path)
+        server = federation_http.start_server(
+            "127.0.0.1", 0, board_id="peer", repository=store, key_store=FederationKeyStore(store),
+            node_private_key_b64=peer_private, enforce_start_time=False,
+        )
+        try:
+            port = server.server_address[1]
+            if restarted:
+                assert send(port, original, 401)["error"] == "replayed federation nonce"
+            receipt = send(port, sign() if restarted else original, 200)
+            assert receipt.pop("replayed") is restarted
+            receipts.append(receipt)
+        finally:
+            server.shutdown()
+            server.server_close()
+    assert receipts[0] == receipts[1]
+    messages = _store(tmp_path).read_thread_messages("T1")
+    assert [message["id"] for message in messages] == [receipts[0]["message_id"]]
