@@ -131,8 +131,9 @@ BOARD_COMMIT='$revision' bash /root/board-deploy/setup-server.sh"
 The script installs git, gh, Node 22, Tailscale, uv, Claude Code and Codex. It creates the `board` user (no sudo)
 with the owner's SSH key, checks out exactly `BOARD_COMMIT` (a detached checkout that is compared with the hash
 afterwards), installs `board.service` and `board-relay`, and starts the board. It also turns on security updates, which
-reboot the server at 04:00 when one needs it. It installs no tool for the VPS provider: the machine never holds the
-provider's token. Running it again with a new reviewed commit updates everything.
+never reboot the server by themselves, so agent runs are not cut off mid-flight: when `/var/run/reboot-required`
+exists, reboot it yourself between runs (see [Look after it](#look-after-it)). It installs no tool for the VPS
+provider: the machine never holds the provider's token. Running it again with a new reviewed commit updates everything.
 
 ## Sign-ins (the owner, over SSH)
 
@@ -255,6 +256,7 @@ To update, repeat [Set it up](#set-it-up) with the new reviewed commit.
 ```sh
 ssh root@board-1 systemctl status board             # running? since when?
 ssh root@board-1 journalctl -u board -n 100         # its output
+ssh root@board-1 cat /var/run/reboot-required      # present when an update waits for a reboot
 ssh root@board-1 reboot                             # the board comes back by itself (enabled unit, Restart=always)
 ```
 

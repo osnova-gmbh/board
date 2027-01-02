@@ -952,7 +952,7 @@ class SqliteBoardStore:
             )
             con.commit()
             return cur.rowcount == 1
-        except sqlite3.OperationalError as exc:
+        except sqlite3.DatabaseError as exc:
             con.close()
             self._replay_local.con = None
             raise OSError(str(exc)) from exc
@@ -965,13 +965,17 @@ class SqliteBoardStore:
                 con = sqlite3.connect(self.path, timeout=5)
                 con.execute("PRAGMA busy_timeout=5000")
                 con.execute("PRAGMA synchronous=NORMAL")
-            except sqlite3.OperationalError as exc:
+            except sqlite3.DatabaseError as exc:
+                if con is not None:
+                    con.close()
                 raise OSError(str(exc)) from exc
             self._replay_local.con = con
         return con
 
     def prune_federation_replay(self, now: float, batch: int = 500) -> int:
         """Delete expired replay rows in small batches so writers are never blocked for long."""
+        if batch <= 0:
+            raise ValueError("replay prune batch must be positive")
         removed = 0
         while True:
             with self._connection() as con:

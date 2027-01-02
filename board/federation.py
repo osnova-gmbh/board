@@ -291,17 +291,27 @@ def load_config(
 
     lease = MasterLease(str(cfg["lease_db"])) if cfg.get("lease_db") else None
     candidate = str(cfg.get("candidate_id") or board_id)
+    if lease and role in ("master", "hybrid") and not cfg.get("candidate_id"):
+        # Generated signing IDs include a suffix, so a board name alone cannot fence commands.
+        key_ids = {peer.key_id for peer in peers_map.values()}
+        if len(key_ids) != 1 or "" in key_ids:
+            raise ValueError("HA master requires one shared outbound key_id across peers")
+        candidate = key_ids.pop()
     urls = cfg.get("master_urls", [])
     if urls:
         if not lease or not isinstance(urls, list):
             raise ValueError("master_urls requires a list and lease_db")
-        routes = tuple((entry["id"], entry["url"]) for entry in urls)
-        if len(dict(routes)) != len(routes) or any(not name or not url for name, url in routes):
+        if any(not isinstance(entry, dict) or
+               any(not isinstance(entry.get(k), str) or not entry[k].strip() for k in ("id", "url"))
+               for entry in urls):
             raise ValueError("invalid master routes")
-        if "master" not in peers_map:
-            raise ValueError("master_urls requires a master peer")
-        else:
-            peers_map["master"] = replace(peers_map["master"], master_urls=routes, lease=lease)
+        routes = tuple((entry["id"].strip(), entry["url"].strip()) for entry in urls)
+        if len(dict(routes)) != len(routes):
+            raise ValueError("duplicate master route")
+        master_id = str(cfg.get("master_peer_id", "master")).strip().lower()
+        if master_id not in peers_map:
+            raise ValueError("master_urls requires a configured master peer")
+        peers_map[master_id] = replace(peers_map[master_id], master_urls=routes, lease=lease)
     if lease:
         for pid, peer in peers_map.items():
             if peer.carrier != "direct":
