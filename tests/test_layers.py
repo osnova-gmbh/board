@@ -6,6 +6,9 @@ is not in LAYER fails the test, so a new module has to choose its layer.
 Layers, lowest first: core (state, settings, plain helpers) < authority and engines (may this step happen; how an agent
 CLI is driven: they ask each other through one function, the command check) < orchestration (what happens to a thread over time: runs, the decisions after a run, reviews,
 the timers) < surface (the page and the API).
+The persistence package board/store/ counts as the modules it holds, under the names callers use: store (core.py, the
+body of board.store), db, threads, orders, senders, thread_ids (ids.py) and backend. Their old flat files are shims that
+import the real module, so a module's imports are read from its file in board/store/ (STORE_FILES).
 Run:  python -I tests\\test_layers.py
 """
 import ast
@@ -18,7 +21,7 @@ HERE = pathlib.Path(__file__).resolve().parent.parent
 BOARD = HERE / "board"
 RANK = {"core": 0, "authority": 1, "engines": 1, "orchestration": 2, "surface": 3}
 LAYER = {
-    "core": "hostmem retries senders db skills thread_ids startwhen_models quiet fsguard cleanup stray_servers storage fence shapes config store textrules stops ghcalls periods pricing usage stats generations quality statscache statsview tokenstats measurements cycle scorecard statsimport cloudturns systemd vault fleet fleet_secrets fleet_autoscale fleet_lifecycle housekeeping memjobs diskjobs reset_schedule agy_vm_limit supervisor_handover compaction resources result_cards capabilities context_layer tags super_playbook",
+    "core": "backend hostmem retries senders db skills thread_ids startwhen_models quiet fsguard cleanup stray_servers storage fence shapes config store textrules stops ghcalls periods pricing usage stats generations quality statscache statsview tokenstats measurements cycle scorecard statsimport cloudturns systemd vault fleet fleet_secrets fleet_autoscale fleet_lifecycle housekeeping memjobs diskjobs reset_schedule agy_vm_limit supervisor_handover compaction resources result_cards capabilities context_layer tags super_playbook",
     "authority": "actor policy permissions grants useronly peers ownbranches drivers classifier mobile_auth federation_crypto federation_guard tailnet production keyhole taint",
     "engines": "agents steer session_attach",
     "orchestration": "dag_dispatch branchmerge cloudcensus cloudend assessments delivery local_worktree scratch adopt followups openwork cloudhelper cloudmerge cloudoverflow cloudobserve winverify pr_recovery pr_scope hotfixsweep pr_replacements pr_sweep mergequeue trunk_webhooks skills_check runs intake limits holds waits startwhen ciwatch claims continuity comeback quota parked selfupdate probes steps threads status discard cloud events orders brakes summaries visual_review prompts buttons batches watchdog federation_transport federation threadcontrol plugins metrics_feedback conv_links morning_report cogit_plugins decision_models",
@@ -41,32 +44,43 @@ KNOWN_UPWARD: set[str] = {
 
 
 CORE = "core"    # the board/core/ package: `from .core import config` in board/, `from . import config` inside it
+# The board modules that live in board/store/: the name callers use -> its file there.
+STORE_FILES = {"store": "core.py", "db": "db.py", "threads": "threads.py", "orders": "orders.py", "senders": "senders.py",
+               "thread_ids": "ids.py", "backend": "backend.py"}
+STORE_NAMES = {file[:-3]: name for name, file in STORE_FILES.items()}   # ids -> thread_ids, core -> store
 
 
-def board_names(node: ast.ImportFrom, level: int) -> set[str]:
-    """The board modules one relative import names, for a file whose package is board at `level` dots; board.core's modules
-    count by their own names (from .core import config, from .core.config import X: config)."""
+def board_names(node: ast.ImportFrom, level: int, package: str = "") -> set[str]:
+    """The board modules one relative import names, for a file whose package is board at `level` dots (`package` is the
+    board/ package the file sits in, "core" or "store", or ""). board.core's modules count by their own names
+    (from .core import config, from .core.config import X: config); board/store/ files by the names callers use."""
+    mod = node.module.split(".") if node.module else []
     if node.level == level:
-        parts = node.module.split(".") if node.module else []
-    elif node.level == level - 1 and level == 2:                            # inside board/core/: `from . import x` is a sibling
-        parts = [CORE, *(node.module.split(".") if node.module else [])]
-    else:
-        return set()
-    if parts[:1] == [CORE]:
-        parts = parts[1:]
-    return {parts[0]} if parts else {a.name for a in node.names}
+        parts = mod[1:] if mod[:1] == [CORE] else mod
+        if parts[:1] == ["store"]:
+            if len(parts) > 1:                                              # from .store.db import x
+                return {STORE_NAMES.get(parts[1], parts[1])}
+            if node.names:                                                  # from .store import db
+                return {STORE_NAMES.get(a.name, a.name) for a in node.names}
+        return {parts[0]} if parts else {a.name for a in node.names}
+    if node.level == level - 1 and level == 2:                              # a sibling in board/core/ or board/store/
+        if package == "store":
+            return {STORE_NAMES.get(mod[0], mod[0])} if mod else {STORE_NAMES.get(a.name, a.name) for a in node.names}
+        return {mod[0]} if mod else {a.name for a in node.names}
+    return set()
 
 
 def module_imports(path: pathlib.Path) -> set[str]:
     """The board modules a file imports at module level (not inside a function, not under TYPE_CHECKING)."""
     out: set[str] = set()
     tree = ast.parse(path.read_text(encoding="utf-8"))
-    level = 2 if path.parent.name == CORE else 1                              # board/core/x.py: `from .. import y` is board.y
+    package = path.parent.name if path.parent.parent == BOARD and path.parent.name in (CORE, "store") else ""
+    level = 2 if package else 1                                               # board/core/x.py: `from .. import y` is board.y
 
     def walk(body):
         for node in body:
             if isinstance(node, ast.ImportFrom):
-                out.update(board_names(node, level))                        # from . import a, b / from .a import x
+                out.update(board_names(node, level, package))               # from . import a, b / from .a import x
             elif isinstance(node, (ast.If, ast.Try)):
                 if isinstance(node, ast.If) and "TYPE_CHECKING" in ast.dump(node.test):
                     continue
@@ -85,13 +99,19 @@ LAYERED_PACKAGES = ("plugins",)
 def modules() -> list[str]:
     flat = {p.stem for p in BOARD.glob("*.py")} | {p.stem for p in (BOARD / CORE).glob("*.py")}
     flat -= {"__init__"}
-    return sorted(flat | {name for name in LAYERED_PACKAGES if (BOARD / name / "__init__.py").is_file()})
+    moved = {name for name, file in STORE_FILES.items() if (BOARD / "store" / file).is_file()}
+    return sorted(flat | moved | {name for name in LAYERED_PACKAGES if (BOARD / name / "__init__.py").is_file()})
 
 
 def module_path(m: str) -> pathlib.Path:
-    """A module's code: board/core/<m>.py when it moved there (board/<m>.py is then only its shim), else board/<m>.py."""
-    moved = BOARD / CORE / f"{m}.py"
-    return moved if moved.is_file() else BOARD / f"{m}.py"
+    """A module's code: board/store/ or board/core/ when it moved there (board/<m>.py is then only its shim), else board/<m>.py."""
+    for moved in (BOARD / "store" / STORE_FILES.get(m, "-"), BOARD / CORE / f"{m}.py"):
+        if moved.is_file():
+            return moved
+    return BOARD / f"{m}.py"
+
+
+source = module_path      # the name the persistence tests use
 
 
 def package_imports(pkg: str) -> set[str]:
@@ -121,7 +141,7 @@ def upward() -> set[str]:
     found = set()
     for m in modules():
         for imp in imports_of(m):
-            if imp in LAYER_OF and m in LAYER_OF and RANK[LAYER_OF[imp]] > RANK[LAYER_OF[m]]:
+            if imp != m and imp in LAYER_OF and m in LAYER_OF and RANK[LAYER_OF[imp]] > RANK[LAYER_OF[m]]:
                 found.add(f"{m} -> {imp}")
     return found
 
@@ -160,6 +180,25 @@ class Layers(unittest.TestCase):
             lines = [ln for ln in p.read_text(encoding="utf-8").splitlines() if ln.strip()]
             self.assertEqual(len(lines), 1, f"{p.name}: code goes in board/, the root keeps one-line launchers only")
             self.assertIn("run_path", lines[0], f"{p.name} only launches a file in board/")
+    def test_the_persistence_modules_live_in_board_store_behind_thin_shims(self):
+        store = BOARD / "store"
+        self.assertFalse((BOARD / "store.py").exists(), "board.store is the package board/store/ (its body: core.py)")
+        for name, file in STORE_FILES.items():
+            self.assertTrue((store / file).is_file(), f"board/store/{file} ({name})")
+            shim = BOARD / f"{name}.py"
+            if name in ("store", "backend"):
+                continue                                    # new names: no flat file, board.store / board.store.backend
+            text = shim.read_text(encoding="utf-8")
+            self.assertIn(f"from .store import {file[:-3]} as _module", text, shim.name)
+            self.assertIn("sys.modules[__name__] = _module", text, f"{shim.name} must be the real module, not a copy")
+            self.assertLess(len(text.splitlines()), 25, f"{shim.name} is a shim: the code lives in board/store/{file}")
+
+    def test_imports_are_read_from_the_moved_files(self):
+        self.assertIn("orders", module_imports(source("store")))          # core.py: from . import orders
+        self.assertIn("config", module_imports(source("store")))          # core.py: from .. import config
+        self.assertIn("thread_ids", module_imports(source("db")))         # db.py: from . import ids as thread_ids
+        self.assertIn("agents", module_imports(source("threads")))        # threads.py: from .. import agents
+        self.assertEqual(module_imports(BOARD / "db.py"), {"db"})         # the shim: only the module it stands for
 
     def test_no_new_import_goes_up(self):
         new = sorted(upward() - KNOWN_UPWARD)

@@ -1,27 +1,14 @@
-"""SQLite identities and the display-code adapter used by legacy Board clients."""
-from uuid import UUID, uuid4
+"""Moved to board/store/ids.py (the persistence modules live under board/store/). This name stays so that every
+`from board import thread_ids`, `from .thread_ids import ...` and `mock.patch("board.thread_ids....")` keeps working: at import it puts the
+real module in its own place in sys.modules, so both names are one module object (patching either patches both)."""
+import sys
+from typing import Any
+
+from .store import ids as _module
+from .store.ids import *  # noqa: F403  (the public names, typed, for static checkers)
 
 
-def identity(value=None) -> str:
-    if value is None:
-        return str(uuid4())
-    parsed = UUID(str(value))
-    if parsed.version not in (4, 7) or str(parsed) != value:
-        raise ValueError("Invalid thread UUID")
-    return str(parsed)
+def __getattr__(name: str) -> Any:   # the private names, for static checkers; at run time this module is the real one
+    return getattr(_module, name)
 
-
-def links(item: dict, aliases: dict[str, str]) -> dict:
-    """Translate only typed references. Never rewrite prose, paths or opaque metadata."""
-    out = item.copy()
-    for key in ("thread", "user_message", "waitingProbe", "reviewOf", "waitingReview", "probeOf", "spawned_by", "parent"):
-        if isinstance(item.get(key), str):
-            out[key] = aliases.get(item[key], item[key])
-    for key in ("threads", "followUpOf", "follow_up_of", "followups", "actions", "conds", "until", "start_when", "waitFor", "startWhen", "parked"):
-        value = item.get(key)
-        if isinstance(value, dict):
-            out[key] = links(value, aliases)
-        elif isinstance(value, list):
-            out[key] = [links(v, aliases) if isinstance(v, dict) else
-                        aliases.get(v, v) if isinstance(v, str) else v for v in value]
-    return out
+sys.modules[__name__] = _module

@@ -694,6 +694,26 @@ def _core_alias(name: str, known_mods: set[str]) -> str:
     return name
 
 
+# Modules whose code moved into a package while the old name stays (a shim that is the same module object): the moved
+# file is analysed under the name callers import, so a change to it reaches their tests (board/store/__init__.py).
+MODULE_ALIASES = {
+    "board.store.core": "board.store",
+    "board.store.db": "board.db",
+    "board.store.threads": "board.threads",
+    "board.store.orders": "board.orders",
+    "board.store.senders": "board.senders",
+    "board.store.ids": "board.thread_ids",
+}
+
+
+def canonical_module(name: str) -> str:
+    """The name callers use for a module (MODULE_ALIASES), also for a dotted name below it."""
+    for moved, name_used in MODULE_ALIASES.items():
+        if name == moved or name.startswith(moved + "."):
+            return name_used + name[len(moved):]
+    return name
+
+
 def module_name_for_path(rel_path: str) -> str | None:
     if not rel_path.endswith(".py"):
         return None
@@ -708,7 +728,7 @@ def module_name_for_path(rel_path: str) -> str | None:
         return None
     if len(parts) == 3 and parts[:2] == ["board", "security"]:
         return f"board.{parts[2]}"      # moved modules keep their old name (board/<mod>.py is a shim for them): callers import that
-    return ".".join(parts)
+    return canonical_module(".".join(parts))
 
 
 def _is_app_source(rel_path: str) -> bool:
@@ -909,7 +929,7 @@ def _analyze_python_file(
         for node in ast.walk(tr):
             if isinstance(node, ast.Import):
                 for alias in node.names:
-                    name = _core_alias(alias.name, known_mods)
+                    name = canonical_module(_core_alias(alias.name, known_mods))
                     asname = alias.asname or alias.name.split(".")[0]
                     if name in known_mods:
                         imported_modules.add(name)
@@ -937,7 +957,7 @@ def _analyze_python_file(
                     full = ".".join([*base, *([mod] if mod else [])])
                 else:
                     full = mod
-                full = _core_alias(full, known_mods)
+                full = canonical_module(_core_alias(full, known_mods))
                 if full in known_mods:
                     imported_modules.add(full)
                 if full:
@@ -957,7 +977,7 @@ def _analyze_python_file(
                             star_mods.add(full)
                         continue
                     asname = alias.asname or alias.name
-                    cand = _core_alias(f"{full}.{alias.name}" if full else alias.name, known_mods)
+                    cand = canonical_module(_core_alias(f"{full}.{alias.name}" if full else alias.name, known_mods))
                     if cand in known_mods:
                         imported_modules.add(cand)
                         mod_aliases[asname].add(cand)

@@ -54,15 +54,15 @@ def _data_dir_for(path: pathlib.Path | None = None) -> pathlib.Path:
 
 
 def _store_for(path: pathlib.Path | None = None) -> board_db.SqliteBoardStore:
-    store_mod = sys.modules.get("board.store")
+    store_mod = sys.modules.get("board.store")   # its state loaded (vars, not hasattr: a read would load it)
     if path is None:
-        if store_mod is not None and hasattr(store_mod, "board_store"):
+        if store_mod is not None and "board_store" in vars(store_mod):
             repo = store_mod.board_store()
             if isinstance(repo, board_db.SqliteBoardStore):
                 return repo
         return board_db.SqliteBoardStore(config.STATE_FILE.with_name("board.db"))
     data_dir = _data_dir_for(path)
-    if data_dir == config.STATE_FILE.parent and store_mod is not None and hasattr(store_mod, "board_store"):
+    if data_dir == config.STATE_FILE.parent and store_mod is not None and "board_store" in vars(store_mod):
         repo = store_mod.board_store()
         if isinstance(repo, board_db.SqliteBoardStore):
             return repo

@@ -148,7 +148,8 @@ def read_threads(data: pathlib.Path) -> dict[str, dict[str, Any]] | None:
 
 def _in_board() -> bool:
     """This process is a board (its state is loaded), not the command line next to one."""
-    return "board.store" in sys.modules and "board.app" in sys.modules
+    store = sys.modules.get("board.store")       # vars, not getattr: reading an attribute would load the state
+    return store is not None and "state" in vars(store) and "board.app" in sys.modules
 
 
 def context(host: memjobs.Host | None = None, data: pathlib.Path | None = None,

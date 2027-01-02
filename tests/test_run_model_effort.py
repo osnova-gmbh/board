@@ -20,6 +20,9 @@ for _name in [n for n in sys.modules if n == "board" or n.startswith("board.")]:
 from board import agents, config, decider, intake, runs, store, summaries, usage
 from board.engines import antigravity
 assert config.DATA == TMP, "tests must never touch the real data folder"
+# No floor of free memory for local runs here (0: off): what these tests check must not depend on how much memory the
+# machine running them has free (CI runners were under the 2048 MB default). tests/test_host_memory.py tests the floor.
+config.LOCAL_FREE_MB_MIN = 0
 
 
 # This host's free memory is not under test here: a busy runner under the local_free_mb_min floor would cap local runs
