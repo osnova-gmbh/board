@@ -17,7 +17,7 @@ sys.path.insert(0, str(HERE))
 for _name in [n for n in sys.modules if n == "board" or n.startswith("board.")]:
     del sys.modules[_name]
 from board import compaction, config, context_layer, conv_links, plugins, store
-from board.plugins_builtin.history_plugin import HistoryPlugin
+from board.plugins.builtin.history import HistoryPlugin
 
 assert config.DATA == TMP / "data", "tests must never touch the real data folder"
 SECRET = "sk-" + "a1b2c3d4e5f6g7h8i9j0k1"
@@ -32,22 +32,22 @@ class HistoryPluginLazy(unittest.TestCase):
 
     def test_importing_the_plugin_loads_none_of_what_it_delegates_to(self):
         code = ("import sys; sys.path.insert(0, '.')\n"
-                "import board.plugins_builtin.history_plugin\n"
+                "import board.plugins.builtin.history\n"
                 "print(sorted(m for m in ('conv_links', 'context_layer', 'compaction', 'threads') "
                 "if 'board.' + m in sys.modules))")
         self.assertEqual("[]", self.run_py(code))
 
     def test_package_does_not_import_the_plugin_until_asked(self):
         code = ("import sys; sys.path.insert(0, '.')\n"
-                "import board.plugins_builtin as p\n"
-                "a = 'board.plugins_builtin.history_plugin' in sys.modules\n"
+                "import board.plugins.builtin as p\n"
+                "a = 'board.plugins.builtin.history' in sys.modules\n"
                 "p.HistoryPlugin\n"
-                "print(a, 'board.plugins_builtin.history_plugin' in sys.modules)")
+                "print(a, 'board.plugins.builtin.history' in sys.modules)")
         self.assertEqual("False True", self.run_py(code))
 
     def test_an_action_imports_only_the_module_it_needs(self):
         code = ("import sys; sys.path.insert(0, '.')\n"
-                "from board.plugins_builtin.history_plugin import HistoryPlugin\n"
+                "from board.plugins.builtin.history import HistoryPlugin\n"
                 "from board import plugins\n"
                 "p = HistoryPlugin(); ctx = plugins.PluginContext('history')\n"
                 "p.handle_action(ctx, 'index', {})\n"

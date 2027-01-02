@@ -35,7 +35,8 @@ from collections.abc import Mapping
 from dataclasses import dataclass, field
 from typing import Any, Protocol, runtime_checkable
 
-from . import config, events, fsguard, store
+from .. import config, events, fsguard, store
+from . import event_bus
 
 PLUGIN_ID_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,63}$")
 ENTRY_POINT_GROUP = "board.plugins"
@@ -468,6 +469,11 @@ def _persist_plugin_enabled(plugin_id: str, enabled: bool) -> str:
     return ""
 
 
+def _loaded(plugin: Any) -> bool:
+    from .registry import is_loaded
+    return is_loaded(plugin)
+
+
 class PluginRegistry:
     """Thread-safe registry managing plugin registration, toggle persistence, lifecycle, ticking, and inspection."""
 
@@ -503,9 +509,28 @@ class PluginRegistry:
             return True
 
     def get(self, plugin_id: str) -> BoardPlugin | None:
+        """The registered plugin (a lazy built-in is imported here: this is a first use), or ``None``."""
         with self._lock:
             rec = self._records.get(plugin_id)
-            return rec.plugin if rec is not None else None
+            plugin = rec.plugin if rec is not None else None
+        if plugin is None:
+            return None
+        from .registry import LazyPlugin, PluginLoadError
+        if isinstance(plugin, LazyPlugin):
+            try:
+                return plugin.load()                        # type: ignore[no-any-return]
+            except PluginLoadError:
+                return plugin                               # still registered; its load error shows on its card
+        return plugin
+
+    def is_loaded(self, plugin_id: str) -> bool:
+        """False while a lazily registered plugin's module has not been imported yet."""
+        from .registry import is_loaded
+        with self._lock:
+            rec = self._records.get(plugin_id)
+            if rec is None:
+                raise KeyError(plugin_id)
+            return is_loaded(rec.plugin)
 
     def list_ids(self) -> list[str]:
         with self._lock:
@@ -534,6 +559,7 @@ class PluginRegistry:
         rec.running = True
         rec.started_at = now
         rec.last_error = ""
+        event_bus.emit(event_bus.PLUGIN_STARTED, {"id": rec.plugin.manifest.id, "at": now})
         return True
 
     def _stop_record_locked(self, rec: _PluginRecord, now: float) -> bool:
@@ -549,6 +575,7 @@ class PluginRegistry:
             return False
         rec.running = False
         rec.stopped_at = now
+        event_bus.emit(event_bus.PLUGIN_STOPPED, {"id": rec.plugin.manifest.id, "at": now})
         return True
 
     def set_enabled(
@@ -581,6 +608,7 @@ class PluginRegistry:
             plugin=plugin_id,
             enabled=enabled,
         )
+        event_bus.emit(event_bus.PLUGIN_TOGGLED, {"id": plugin_id, "enabled": enabled, "at": ts})
         return self.describe_one(plugin_id)
 
     def start_enabled(self, *, now: float | None = None) -> list[str]:
@@ -675,6 +703,7 @@ class PluginRegistry:
                         rec.tick_count += 1
                         rec.last_error = ""
                 ticked.append(pid)
+                event_bus.emit(event_bus.PLUGIN_TICKED, {"id": pid, "ok": True, "at": ts})
             except Exception as exc:
                 err = f"tick failed: {type(exc).__name__}: {exc}"
                 with self._lock:
@@ -683,6 +712,7 @@ class PluginRegistry:
                         rec.last_tick_at = ts
                         rec.last_error = err
                 errors[pid] = err
+                event_bus.emit(event_bus.PLUGIN_TICKED, {"id": pid, "ok": False, "error": err, "at": ts})
 
         return {"ticked": ticked, "errors": errors, "checkedAt": ts}
 
@@ -704,7 +734,9 @@ class PluginRegistry:
         if not self.is_enabled(plugin_id):
             raise RuntimeError(f"plugin {plugin_id} is disabled")
         ctx = self._ctx(plugin_id)
-        return plugin.handle_action(ctx, clean_action, dict(params or {}))
+        result = plugin.handle_action(ctx, clean_action, dict(params or {}))
+        event_bus.emit(event_bus.PLUGIN_ACTION, {"id": plugin_id, "action": clean_action, "at": time.time()})
+        return result
 
     def dispatch_webhook(self, plugin_id: str, headers: Mapping[str, str], raw_body: bytes) -> dict[str, Any]:
         """Deliver one inbound webhook to an enabled, running plugin that verifies it (Plugin Host v2).
@@ -713,7 +745,7 @@ class PluginRegistry:
         large), ``NotImplementedError`` (no webhook handler) and ``PermissionError`` (no webhook authentication
         declared, or the plugin refused the signature).
         """
-        from .cogit_plugins import MAX_WEBHOOK_BODY_BYTES
+        from .cogit import MAX_WEBHOOK_BODY_BYTES
 
         if not isinstance(plugin_id, str) or not valid_plugin_id(plugin_id):
             raise KeyError(plugin_id)
@@ -743,9 +775,12 @@ class PluginRegistry:
                 raise KeyError(plugin_id)
             chosen = [(pid, rec.plugin) for pid, rec in sorted(self._records.items())
                       if plugin_id is None or pid == plugin_id]
+        from .registry import is_loaded, optional_hook
         out: list[dict[str, Any]] = []
         for pid, plugin in chosen:
-            reader = getattr(plugin, "recent_events", None)
+            if plugin_id is None and not is_loaded(plugin):
+                continue                                    # a never-loaded plugin holds no events in memory
+            reader = optional_hook(plugin, "recent_events")
             if callable(reader):
                 out.extend(reader(self._ctx(pid), limit))
         out.sort(key=lambda e: e.get("ingestedAt") or 0)
@@ -783,6 +818,7 @@ class PluginRegistry:
                 "metrics": {},
                 "actions": [],
             }
+        snap["loaded"] = _loaded(plugin)                    # after status/card: viewing is a first use
         return {
             **plugin.manifest.to_dict(),
             "enabled": enabled,
@@ -1170,7 +1206,7 @@ def discover_external(registry: PluginRegistry | None = None) -> dict[str, Any]:
     added: list[str] = []
     errors: dict[str, str] = {}
     with _discover_lock:
-        from .cogit_plugins import discover_cogit_entry_points   # imports plugins itself: loaded here, not at top
+        from .cogit import discover_cogit_entry_points   # imports plugins itself: loaded here, not at top
 
         sources = (
             _entry_point_plugins,
@@ -1638,7 +1674,10 @@ _builtins_loaded = False
 
 
 def ensure_builtins_registered(registry: PluginRegistry | None = None) -> list[str]:
-    """Lazily register Board's built-in plugins without starting any background work."""
+    """Lazily register Board's built-in plugins without starting any background work.
+
+    Registration imports no built-in plugin module: each one is a :class:`~board.plugins.registry.LazyPlugin` whose
+    module is imported the first time the plugin is started, viewed or asked for an action."""
     global _builtins_loaded
     target = REGISTRY if registry is None else registry
     if target is REGISTRY and _builtins_loaded:
@@ -1646,19 +1685,14 @@ def ensure_builtins_registered(registry: PluginRegistry | None = None) -> list[s
     with _builtins_lock:
         if target is REGISTRY and _builtins_loaded:
             return target.list_ids()
-        from .plugins_builtin.fleet_plugin import FleetPlugin
-        from .plugins_builtin.history_plugin import HistoryPlugin
-        from .plugins_builtin.morning_report import MorningReportPlugin
-        from .plugins_builtin.storage_manager import StorageManagerPlugin
+        from .builtin.manifests import BUILTIN_DESCRIBE, BUILTIN_SPECS
+        from .registry import LazyPlugin
 
-        if target.get(StorageManagerPlugin.manifest.id) is None:
-            target.register(StorageManagerPlugin())
-        if target.get(MorningReportPlugin.manifest.id) is None:
-            target.register(MorningReportPlugin())
-        if target.get(FleetPlugin.manifest.id) is None:
-            target.register(FleetPlugin())        # registration loads no federation or fleet code (fleet_plugin.py)
-        if target.get(HistoryPlugin.manifest.id) is None:
-            target.register(HistoryPlugin())
+        have = set(target.list_ids())
+        for pid, (manifest, rel_target) in BUILTIN_SPECS.items():
+            if pid not in have:                  # a lazy stand-in: the plugin's module is imported on first use
+                target.register(LazyPlugin(manifest, f"{__package__}.builtin.{rel_target}",
+                                           describe=BUILTIN_DESCRIBE.get(pid)))
         if target is REGISTRY:
             _builtins_loaded = True
             try:

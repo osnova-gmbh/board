@@ -1,17 +1,18 @@
-"""Built-in Board plugins registered lazily by ``board.plugins``."""
+"""Compatibility shim: the built-in plugins moved to :mod:`board.plugins.builtin`.
+
+Names resolve lazily to the objects of the new package, and ``board.plugins_builtin.<module>`` is the very same module
+object as ``board.plugins.builtin.<module>`` (aliased in ``sys.modules`` by the submodule shims), so isinstance checks
+and patches made through either name agree.
+"""
 from __future__ import annotations
 
+import importlib
 from typing import Any
 
-from .morning_report import MorningReportPlugin
-from .storage_manager import StorageBackend, StorageManagerPlugin, resolve_storage_backend
-
-__all__ = ["HistoryPlugin", "MorningReportPlugin", "StorageBackend", "StorageManagerPlugin", "resolve_storage_backend"]
+__all__ = ["MorningReportPlugin", "StorageBackend", "StorageManagerPlugin", "resolve_storage_backend"]
 
 
 def __getattr__(name: str) -> Any:
-    """``HistoryPlugin`` is strictly lazy: its module is not imported until the name is first asked for."""
-    if name == "HistoryPlugin":
-        from .history_plugin import HistoryPlugin
-        return HistoryPlugin
-    raise AttributeError(name)
+    if name not in __all__:
+        raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+    return getattr(importlib.import_module("board.plugins.builtin"), name)

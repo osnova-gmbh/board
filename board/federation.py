@@ -25,7 +25,7 @@ from . import config, drivers, federation_guard, store
 from .db import SqliteBoardStore, parse_strict_utc, utc_stamp
 from .federation_crypto import BOARD_ID_RE, DEFAULT_ROLE, FederationKeyStore
 from .federation_transport import CompositeTransport, PeerTarget, RemoteTransport, TransportError
-from .plugins_builtin.fleet_plugin import FEDERATION_MODES, federation_mode_of
+from .plugins.builtin.fleet_plugin import FEDERATION_MODES, federation_mode_of
 
 BOARD_SUMMARY_THREAD = "__BOARD__"
 MAX_SYNC_PAGES = 50
