@@ -58,12 +58,25 @@ FLEET = PluginManifest(
     source="builtin",
 )
 
+HISTORY = PluginManifest(
+    id="history",
+    name="History",
+    version="1.0.0",
+    description="Conversation history queries, lazy conversation links, the index.md context layer and compaction triggers",
+    default_enabled=True,
+    tick_interval_s=3600.0,
+    capabilities=("conversation_history", "context_index", "compaction"),
+    source="builtin",
+    tier="core",
+)
+
 # id -> (manifest, "module:attr" relative to board.plugins.builtin): the registry's lazy import targets.
 BUILTIN_SPECS: dict[str, tuple[PluginManifest, str]] = {
     STORAGE_MANAGER.id: (STORAGE_MANAGER, "storage_manager:StorageManagerPlugin"),
     MORNING_PR_REPORT.id: (MORNING_PR_REPORT, "morning_report:MorningReportPlugin"),
     STATS.id: (STATS, "stats:StatsPlugin"),
     FLEET.id: (FLEET, "fleet:FleetPlugin"),
+    HISTORY.id: (HISTORY, "history:HistoryPlugin"),
 }
 
 
@@ -132,9 +145,33 @@ FLEET_SPEC: dict[str, object] = {
     ],
 }
 
+HISTORY_SPEC: dict[str, object] = {
+    "name": HISTORY.id,
+    "summary": HISTORY.description,
+    "operations": [
+        {"name": "conversation", "summary": "one page of a conversation, newest first, credentials scrubbed", "readOnly": True,
+         "params": [{"name": "id", "type": "str", "required": True, "help": "thread id, display id, session id or orch id"},
+                    {"name": "turn", "type": "str", "help": "centre the page on this turn"},
+                    {"name": "limit", "type": "int", "help": "messages per page (1..50)"},
+                    {"name": "before", "type": "str", "help": "cursor from a previous page"}]},
+        {"name": "link", "summary": "the prompt line naming a thread's origin conversation", "readOnly": True,
+         "params": [{"name": "thread", "type": "str", "required": True, "help": "the thread"}]},
+        {"name": "index", "summary": "the index.md context layer, whole or one section", "readOnly": True,
+         "params": [{"name": "section", "type": "str", "help": "heading or slug"}]},
+        {"name": "index-line", "summary": "the prompt line that points a thread at the index", "readOnly": True,
+         "params": [{"name": "thread", "type": "str", "required": True, "help": "the thread"}]},
+        {"name": "compaction", "summary": "would a boundary or pre-idle compaction fire for a thread, and why",
+         "readOnly": True,
+         "params": [{"name": "thread", "type": "str", "required": True, "help": "the thread"},
+                    {"name": "has_queued", "type": "bool", "default": False, "help": "a follow-up is queued"},
+                    {"name": "busy", "type": "bool", "default": False, "help": "the thread is busy"}]},
+    ],
+}
+
 BUILTIN_DESCRIBE: dict[str, dict[str, object]] = {
     STORAGE_MANAGER.id: STORAGE_MANAGER_SPEC,
     MORNING_PR_REPORT.id: MORNING_PR_REPORT_SPEC,
     FLEET.id: FLEET_SPEC,
     STATS.id: STATS_SPEC,
+    HISTORY.id: HISTORY_SPEC,
 }

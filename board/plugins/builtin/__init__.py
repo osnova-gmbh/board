@@ -19,6 +19,7 @@ _LAZY = {
     "StatsPlugin": "stats",
     "StatsMetricService": "stats_plugin",
     "FleetPlugin": "fleet",
+    "HistoryPlugin": "history",
     "MorningReportPlugin": "morning_report",
     "StorageBackend": "storage_manager",
     "StorageManagerPlugin": "storage_manager",
