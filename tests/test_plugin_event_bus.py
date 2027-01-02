@@ -159,6 +159,47 @@ class BoundedQueuesAndBackpressure(BusCase):
 
 
 class IsolationAndAsync(BusCase):
+    def test_hung_subscribers_cannot_starve_the_others(self) -> None:
+        bus = EventBus(workers=2, stall_s=0.1, spare_idle_s=0.2, max_workers=4, name="stall-bus")
+        gate = threading.Event()
+        self.addCleanup(bus.close, 2.0)
+        self.addCleanup(gate.set)
+        got = threading.Event()
+        bus.subscribe("hang.a", lambda e: gate.wait(), name="hang-a")
+        bus.subscribe("hang.b", lambda e: gate.wait(), name="hang-b")
+        bus.subscribe("healthy", lambda e: got.set(), name="healthy")
+        bus.publish("hang.a")
+        bus.publish("hang.b")
+        time.sleep(0.05)                               # both base workers are now inside the hung callbacks
+        bus.publish("healthy")
+        self.assertTrue(got.wait(3.0), "a healthy subscriber waited behind two hung plugin callbacks")
+        stats = bus.stats()
+        self.assertEqual(stats["stalledWorkers"], 2)
+        self.assertGreaterEqual(stats["sparesStarted"], 1)
+        self.assertLessEqual(stats["workers"], 4)
+        gate.set()
+        self.assertTrue(bus.flush(2.0))
+        deadline = time.monotonic() + 3.0              # idle spares retire back to the base pool
+        while bus.stats()["workers"] > 2 and time.monotonic() < deadline:
+            time.sleep(0.05)
+        self.assertEqual(bus.stats()["workers"], 2)
+        self.assertEqual(bus.stats()["stalledWorkers"], 0)
+
+    def test_spare_workers_stay_within_the_cap(self) -> None:
+        bus = EventBus(workers=1, stall_s=0.05, max_workers=3, name="cap-bus")
+        gate = threading.Event()
+        self.addCleanup(bus.close, 2.0)
+        self.addCleanup(gate.set)
+        for i in range(6):
+            bus.subscribe(f"hang.{i}", lambda e: gate.wait(), name=f"hang-{i}")
+            bus.publish(f"hang.{i}")
+        time.sleep(1.0)
+        self.assertEqual(bus.stats()["workers"], 3)
+        self.assertEqual(bus.stats()["stalledWorkers"], 3)
+        gate.set()
+        self.assertTrue(bus.flush(3.0))
+        self.assertEqual(sum(s["delivered"] for s in bus.stats()["subscriptions"]), 6)
+
     def test_a_failing_subscriber_never_reaches_the_publisher_or_the_others(self) -> None:
         good: list[int] = []
 
