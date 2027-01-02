@@ -5173,7 +5173,7 @@ def new_fixture_command(command: str, cwd: str) -> bool:
     """The command is one plain step that creates a new synthetic tests/**/NAME.key under cwd (the thread's folder):
     it exposes no credential, so naming the key file is no reason for a card."""
     m = FIXTURE_COMMAND.fullmatch((command or "").strip())
-    return bool(m) and _new_test_fixture(cwd, m.group("path"))
+    return m is not None and _new_test_fixture(cwd, m.group("path"))
 
 
 def file_verdict(tool: str, inp: Any, cwd: str, data_folder: str = "") -> Verdict:
