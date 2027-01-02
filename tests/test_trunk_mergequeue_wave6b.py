@@ -389,9 +389,9 @@ class Queue(unittest.TestCase):
             pathlib.Path(path).name: idx
             for idx, path in enumerate(sorted(shard_mod.WEIGHTS, key=lambda p: (-shard_mod.WEIGHTS[p], p)))
         }
-        conftest_mod = sys.modules.get("tests.conftest") or sys.modules.get("conftest")
-        if conftest_mod is None:
-            import tests.conftest as conftest_mod
+        # Browser collection can also register a module named conftest.
+        conftest_mod = next(mod for mod in tuple(sys.modules.values())
+                            if getattr(mod, "__file__", None) == str(ROOT / "tests/conftest.py"))
         self.assertEqual(conftest_mod._SLOW_FILE_RANK, expected_rank)
 
     def test_locked_project_checks(self):

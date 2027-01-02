@@ -47,7 +47,7 @@ sys.exit(subprocess.run(["bash", "-c", args[-1]], env=env).returncode)
 '''
 
 # sudo -u board -H CMD...: run CMD as the machine's board user, here the fake home
-SUDO_SHIM = '#!/bin/bash\nwhile [ "$1" != "-H" ]; do shift; done; shift\nexport HOME="$FAKE_HOME"\ncd "$HOME"\nexec "$@"\n'
+SUDO_SHIM = '#!/bin/bash\nwhile [ "$1" != "-H" ]; do shift; done; shift\nexport HOME="$FAKE_HOME" BASH_ENV="$SHIMS/bash-env"\ncd "$HOME"\nexec "$@"\n'
 LOG_SHIM = '#!/bin/bash\necho "$(basename "$0") $*" >> "$SSH_LOG"\n'
 
 
@@ -90,6 +90,8 @@ def machine(tmp_path, monkeypatch):
 
     shims = tmp_path / "shims"
     shims.mkdir()
+    # A login shell can reset PATH in /etc/profile before running the remote command.
+    (shims / "bash-env").write_text('export PATH="$SHIMS:$PATH"\n')
     for name, body in (("sudo", SUDO_SHIM), ("systemctl", LOG_SHIM), ("uv", LOG_SHIM)):
         (shims / name).write_text(body)
         (shims / name).chmod(0o755)

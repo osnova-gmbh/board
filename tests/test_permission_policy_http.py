@@ -255,7 +255,7 @@ for line in sys.stdin:
         health = self.guarded(bridge, f'curl -s {self.origin}/api/health')
         (self.repo / '.curlrc').write_text('output = diverted\n', encoding='utf-8')
         result = subprocess.check_output([BASH, '-c', health], cwd=self.repo, text=True, timeout=10,
-                                         env=dict(self.env, CURL_HOME=str(self.repo)))
+                                         env=dict(self.env, CURL_HOME=str(self.repo), PATH=os.environ["PATH"]))
         self.assertIsInstance(json.loads(result), dict)
         sender = self.process("""
 import subprocess, sys
