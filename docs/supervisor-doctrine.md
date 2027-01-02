@@ -159,3 +159,5 @@ Running tasks stay where they are.
 - Rename the `board-supervisor` process so its watchdog role is distinct from the Super conversation.
 - Test Super on a live remote board with short typed messages, queued steering, reply latency and screenshots.
   The local multi-process and browser tests cover these behaviors separately.
+- Verify Super's judgment with real `qwen4-abliterated` inference once an approved endpoint serves verified weights.
+  Known gap: Pi reports `Model "qwen4-abliterated" not found`, so only subprocess fixtures exercise replies.
