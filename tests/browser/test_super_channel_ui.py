@@ -1,8 +1,8 @@
 """Super end to end: a real board (server.py, real board.db) with a stand-in Claude CLI, driven by Playwright at
 1440x900 and 390x844, video recorded.
 
-- the left panel is Super's: its label, header and composer say Super; no "orchestrator", "oversee the board's
-  threads", "write to the orchestrator" or "open the chat" anywhere in it
+- the left panel is Super's: the deck opens on Super's card, the chat's label, header and composer say Super; no
+  "orchestrator", "oversee the board's threads", "write to the orchestrator" or "open the chat" in either
 - a message typed in the left panel runs on the SUPER row through the same runner as ORCH (the same CLI, the board's
   MCP server, ORCH's toolkit in its prompt) and Super's answer shows in the panel
 - ORCH's per-thread events (50 of them) go to ORCH; none of them reaches Super
@@ -131,6 +131,19 @@ def _left_panel_is_super(page) -> None:
     expect(page.get_by_text("enter sends")).to_have_count(0)
 
 
+def _deck_is_super(page) -> None:
+    """The deck (the panel's default view): Super's card first, and the box under it writes to Super."""
+    expect(page.locator("#scr-feed")).to_be_visible()
+    first = page.locator("#scr-feed .scr").first
+    expect(first.locator(".scr-id")).to_have_text("Super")
+    expect(first.locator(".scr-name")).to_have_text("your chat")
+    expect(page.locator("#msg")).to_have_attribute("placeholder", "write to Super")
+    seen = (first.inner_text() + " " + page.locator("#scr-actions").inner_text()).lower()
+    for word in LEFTOVERS:
+        assert word not in seen, (word, seen)
+    expect(page.get_by_text("enter sends")).to_have_count(0)
+
+
 def _no_overflow(page, width: int) -> None:
     dims = page.evaluate("({sw: document.documentElement.scrollWidth, iw: window.innerWidth})")
     assert dims["sw"] <= width, dims
@@ -162,8 +175,11 @@ def _walk(browser, url: str, data: Path, width: int, height: int, errors: list[s
     page = context.new_page()
     page.on("pageerror", lambda exc: errors.append(f"{tag} pageerror: {exc}"))
     page.on("console", lambda msg: errors.append(f"{tag} console: {msg.text}") if msg.type == "error" else None)
+    page.goto("/")
+    _deck_is_super(page)
+    page.screenshot(path=SHOTS / f"super-deck-{tag}.png", animations="disabled")
     with page.expect_response(lambda r: "/api/super/chat" in r.url and r.request.method == "GET" and r.ok):
-        page.goto("/")
+        page.locator("#panel-view").click()                 # the chat: Super's conversation fills the panel
     _left_panel_is_super(page)
     if width < 900:
         ring = page.locator("#super-orb").evaluate(
@@ -233,12 +249,7 @@ def _walk(browser, url: str, data: Path, width: int, height: int, errors: list[s
 
     # the deck (screens) puts Super's card first, and it still says Super
     page.locator("#panel-view").click()
-    expect(page.locator("#scr-feed")).to_be_visible()
-    first = page.locator("#scr-feed .scr").first
-    expect(first.locator(".scr-id")).to_have_text("Super")
-    deck = page.locator(".panel").inner_text().lower()
-    for word in LEFTOVERS:
-        assert word not in deck, (word, deck)
+    _deck_is_super(page)
     page.screenshot(path=SHOTS / f"super-screens-{tag}.png", animations="disabled")
     page.locator("#panel-view").click()
     expect(page.locator("#super-pane")).to_be_visible()

@@ -12,7 +12,7 @@ os.environ["BOARD_DATA"] = str(TMP)
 HERE = pathlib.Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(HERE))
 sys.path.insert(0, str(HERE / "tests" / "fixtures"))
-from continuity.stand_in import make_python_cli  # noqa: E402
+from continuity.stand_in import make_python_cli
 
 # a stand-in Claude CLI: it keeps what it was started with (argv, system prompt, message) and answers one turn
 FAKE = TMP / "fake_claude.py"

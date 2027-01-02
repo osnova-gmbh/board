@@ -3102,8 +3102,8 @@
   // done on the page). the key names the request: a new request in the same thread is a new card
   function scrOf(t){
     const dTitle=typeof displayTitle==="function"?displayTitle(t):String(t.title||"");
-    const p=waitingPerms(t.id)[0], onBoard=t.driver==="board", base={tid:t.id, name:dTitle, on:onBoard, orch:isSuper(t), zz:snoozed(t)?t.snoozeUntil:""};
-    const chat=isSuper(t)?{label:"back to Super", local:"chat", title:"Super's conversation, in the panel"}:{label:"whole conversation", local:"chat", title:"the whole conversation, in the right canvas"};
+    const p=waitingPerms(t.id)[0], onBoard=t.driver==="board", base={tid:t.id, name:dTitle, on:onBoard, orch:isOrch(t)||isSuper(t), sup:isSuper(t), zz:snoozed(t)?t.snoozeUntil:""};
+    const chat=isSuper(t)?{label:"Super's chat", local:"chat", title:"Super's conversation, in the panel"}:{label:"open the chat", local:"chat", title:"the whole conversation, in the panel"};
     // the card's headline is the chat's own title of the thread's latest answer (the summary's title), else the
     // thread's title: never a status word. where it stands goes in the small line above it
     const m=scrLast(t.id), head=(m&&m.title)||dTitle||t.id;
@@ -3169,12 +3169,12 @@
   // outside the tab gets its own card without displacing any visible row.
   function scrFeed(list,done,pin,tab="need"){
     list.forEach(t=>{ if(snoozed(t)) scrSnoozedAway.delete(t.id); });
-    const rows=list.filter(t=>!isOrch(t)&&(tab==="need"?scrNeeds(t):!scrSnoozedAway.has(t.id)));
-    if(S.threads.SUPER) rows.unshift(S.threads.SUPER);
+    const rows=list.filter(t=>isOrch(t)||(tab==="need"?scrNeeds(t):!scrSnoozedAway.has(t.id)));
+    if(S.threads.SUPER) rows.unshift(S.threads.SUPER);          // Super's card first, then ORCH's, then the threads
     if(pin&&!rows.some(t=>t.id===pin.id)) rows.push(pin);
     const cards=rows.map(t=>{
       const s=scrOf(t), choice=done.get(s.key);
-      const head=isSuper(t)||t===pin&&!list.includes(t);
+      const head=isSuper(t)||isOrch(t)||t===pin&&!list.includes(t);
       return choice?{...choice,head,state:"answered"}:{...s,head,state:"open"}; });
     const keys=new Set(cards.map(s=>s.key));
     for(const key of done.keys()) if(!keys.has(key)) done.delete(key);
@@ -3206,7 +3206,7 @@
   function scrHtml(s,i,n,err,icons,open,mine,histOpen){
     const sent=s.state==="answered", pick=sent?s.chosen:-2;
     const note=sent ? (pick>=0?"you chose: "+((s.acts[pick]||{}).label||""):"you answered: "+clip(s.said||"",140)) : s.state==="gone" ? "no longer needs you" : "";
-    return `<div class="scr-top"><button class="scr-id" data-scr-open="${esc(s.tid)}" title="open this thread">${esc(s.orch?"Super":s.tid)}</button><span class="scr-name" title="${esc(s.orch?(s.nameText||"your chat"):s.name)}">${s.orch?esc(s.nameText||"your chat"):esc(s.name)}</span>${s.zz?`<span class="scr-n scr-zz" title="snoozed: it waits for you once the snooze ends">snoozed until ${esc(untilText(s.zz))}</span>`:""}${s.tag?`<span class="scr-n">${s.author?esc(s.author)+" · ":""}${esc(s.tag)}</span>`:""}</div>`
+    return `<div class="scr-top"><button class="scr-id" data-scr-open="${esc(s.tid)}" title="open this thread">${esc(s.sup?"Super":s.orch?"orchestrator":s.tid)}</button><span class="scr-name" title="${esc(s.sup?"your chat":s.orch?(s.nameText||"every thread"):s.name)}">${s.sup?"your chat":s.orch?esc(s.nameText||"every thread"):esc(s.name)}</span>${s.zz?`<span class="scr-n scr-zz" title="snoozed: it waits for you once the snooze ends">snoozed until ${esc(untilText(s.zz))}</span>`:""}${s.tag?`<span class="scr-n">${s.author?esc(s.author)+" · ":""}${esc(s.tag)}</span>`:""}</div>`
       +`<div class="scr-scroll" data-tid="${esc(s.tid)}"><h2 class="scr-h">${esc(s.title)}</h2>`
       +(s.sub?`<p class="scr-sub">${inl(s.sub)}</p>`:"")
       +(s.lines.length?`<div class="scr-body">${mdb(s.lines.join("\n"))}</div>`:"")
@@ -3228,10 +3228,11 @@
       +(err?`<p class="scr-err" role="alert">not sent: ${esc(err)}</p>`:"")
       +(note?`<p class="scr-note">${esc(note)}</p>`:"")
       +scrMineHtml(mine||[]); }
-  let view="chat", scrList=[], scrTimer=null, scrScrollAt=0, scrFresh=true, scrPin=null;
+  let view="screens", scrList=[], scrTimer=null, scrScrollAt=0, scrFresh=true, scrPin=null;
   const scrDone=new Map(), scrPending=new Set(), scrFollowing=new Map();
-  // the panel opens on Super's chat; the deck of cards only when you chose it
-  try{ if(localStorage.getItem(VIEW_KEY)==="screens") view="screens"; }catch(e){}
+  // the panel opens as the deck, Super's card first (the threads that wait for you follow). the chat only when you
+  // chose it
+  try{ if(localStorage.getItem(VIEW_KEY)==="chat") view="chat"; }catch(e){}
   // the card in view (each card is as wide as the feed)
   function scrIndex(){ const f=$("scr-feed"); return f ? Math.max(0,Math.min(f.children.length-1,Math.round(f.scrollLeft/Math.max(1,f.clientWidth)))) : 0; }
   // each card lies exactly in place (13 Dec: "the screen is shifted left by a few pixels: the first letter of every line is cut
@@ -3304,7 +3305,7 @@
       if(feed.children[i]!==el) feed.insertBefore(el,feed.children[i]||null); });
     have.forEach(el=>el.remove());
     if(scrFresh&&scrPin&&!S.threads[scrPin]) return;   // the create response can arrive before its SSE update
-    if(scrFresh&&dataAt){ scrFresh=false; const i=scrStart(scrList,sel); scrTop(i); scrGo(i,false); }   // scrGo also points the text box at that card's thread
+    if(scrFresh&&dataAt){ scrFresh=false; const i=scrStart(scrList,location.hash||scrPin?sel:"SUPER"); scrTop(i); scrGo(i,false); }   // no thread named: Super's card   // scrGo also points the text box at that card's thread
     else if(anchor&&scrList.length){
       let i=scrList.findIndex(s=>s.key===aKey);
       if(i<0) i=scrList.findIndex(s=>s.tid===anchor.tid);
@@ -3386,7 +3387,7 @@
         if(quiet&&Math.abs(v)>=4) scrGo(scrIndex()+(v>0?1:-1),false); },{passive:false});
       document.addEventListener("click",e=>{
         const b=e.target.closest("[data-scr-act]"); if(b){ scrSend($("scr-actions").dataset.key,+b.dataset.scrAct); return; }
-        const o=e.target.closest("[data-scr-open]"); if(o&&S.threads[o.dataset.scrOpen]) selectThread(o.dataset.scrOpen); });
+        const o=e.target.closest("[data-scr-open]"); if(o&&isSuper(S.threads[o.dataset.scrOpen])) setView("chat"); else if(o&&S.threads[o.dataset.scrOpen]) selectThread(o.dataset.scrOpen); });
     }
     document.addEventListener("click",e=>{ const v=e.target.closest("[data-view]"); if(v){ e.preventDefault(); setView(v.dataset.view); } });
     document.addEventListener("keydown",e=>{ if(view!=="screens"||e.defaultPrevented||e.altKey||e.ctrlKey||e.metaKey) return;

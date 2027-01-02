@@ -2,7 +2,7 @@
 - Settings -> Plugins tab (list, toggle, reload, graceful install 404)
 - Limits & Safety + Stats compaction telemetry (GET /api/usage) & Supervisor Handover status/check
 - Left-rail header has no session / attach, cards or engine buttons; their backend endpoints still answer 200
-- Orchestrator Super mode pill, Scoped Orchestrators + Retire
+- Scoped ORCHs and Super's escalations + Retire
 - Mobile 390x844 Quota table readability inside .sc-scroll with 0px page overflow
 - Long thread title composer placeholder truncation without bottom-border clipping
 - Welcome / done cards rendered with inline editorial SVGs and zero raw Unicode emoji glyphs
@@ -251,7 +251,7 @@ def test_additive_ui_surfaces_live_desktop_and_mobile(tmp_path):
         done_text = done_card.inner_text()
         assert not any(ord(ch) >= 0x1F000 or ch == "\u2705" for ch in done_text), done_text
 
-        # Surface 4a & 4b: Orchestrator header Super mode pill + Scoped Orchestrators + Retire.
+        # Surface 4: Scoped ORCHs + Super's escalations + Retire.
         spawn_json = page.evaluate(
             """async () => {
                 const r = await fetch('/api/orchestrators/spawn', {
@@ -267,40 +267,20 @@ def test_additive_ui_surfaces_live_desktop_and_mobile(tmp_path):
 
         page.locator('.tab[data-f="all"]').click()
         page.locator('#rows tr[data-t="ORCH"]').click()
-        super_pill = page.locator("#supermode-pill")
-        expect(super_pill).to_be_visible()
+        expect(page.locator("#supermode-pill")).to_have_count(0)      # Super has no modes: it is a chat with a daemon
         _assert_rail_decluttered(page)
-        expect(super_pill).to_have_text("super: shadow")
-        # Dismissing confirmation before shadow -> active keeps Super in shadow mode.
-        dismissed_dialogs: list[str] = []
-        page.once("dialog", lambda d: (dismissed_dialogs.append(d.message), d.dismiss()))
-        super_pill.click()
-        assert dismissed_dialogs and "active mode" in dismissed_dialogs[0]
-        expect(super_pill).to_have_text("super: shadow")
-        assert page.request.get("/api/super/feed").json()["mode"] == "shadow"
-        # Accepting confirmation switches shadow -> active.
-        page.once("dialog", lambda d: d.accept())
-        with page.expect_response(lambda r: r.url.endswith("/api/super/mode") and r.ok):
-            super_pill.click()
-        expect(super_pill).to_have_text("super: active")
-        expect(super_pill).to_have_attribute("aria-pressed", "true")
-        # Switching active -> shadow requires no confirmation dialog.
-        with page.expect_response(lambda r: r.url.endswith("/api/super/mode") and r.ok):
-            super_pill.click()
-        expect(super_pill).to_have_text("super: shadow")
-
-        # Force a Super digest tick so the feed is deterministically populated before opening the drawer.
-        tick_json = page.evaluate(
+        # One escalation for Super, so its feed shows in the drawer.
+        inbox = page.evaluate(
             """async () => {
-                const r = await fetch('/api/super/tick', {
+                const r = await fetch('/api/super/inbox', {
                     method: 'POST',
                     headers: {'Content-Type': 'application/json'},
-                    body: JSON.stringify({force_digest: true}),
+                    body: JSON.stringify({sender: 'BOARD', message: 'deploy blocked on T42', severity: 'critical'}),
                 });
                 return {ok: r.ok, status: r.status, body: await r.json()};
             }"""
         )
-        assert tick_json["ok"], tick_json
+        assert inbox["ok"] and inbox["body"]["escalated"], inbox
 
         orch_btn = page.locator("#orchdrawer-key")
         with page.expect_response(lambda r: "/api/orchestrators" in r.url and r.ok):
@@ -326,10 +306,10 @@ def test_additive_ui_surfaces_live_desktop_and_mobile(tmp_path):
         # Surface 1: Settings -> Plugins tab (list, toggle, reload).
         page.locator("#menu-btn").click()
         expect(page.locator("#who")).to_be_visible()
-        # Surface 2a: Limits & Safety has Compaction telemetry + Supervisor Handover card.
+        # Surface 2a: Limits & Safety has Compaction telemetry (no supervisor handover card: Super has no handover).
         page.locator('#who [data-settings-tab="engines"]').click()
         expect(page.locator("#settings-limits [data-compaction-telemetry]")).to_be_visible()
-        expect(page.locator("#settings-limits [data-supervisor-handover]")).to_be_visible()
+        expect(page.locator("[data-supervisor-handover]")).to_have_count(0)
 
         with page.expect_response(lambda r: r.url.endswith("/api/plugins") and r.ok):
             page.locator('#who [data-settings-tab="plugins"]').click()
@@ -347,12 +327,11 @@ def test_additive_ui_surfaces_live_desktop_and_mobile(tmp_path):
         page.screenshot(path=OUT / "phase-b-plugins-desktop-1440.png", animations="disabled")
         page.locator("#menu-btn").click()
 
-        # Surface 2b: Stats view compaction telemetry + Supervisor Handover card + desktop 0px overflow.
+        # Surface 2b: Stats view compaction telemetry + desktop 0px overflow.
         with page.expect_response(lambda r: r.url.split("?", 1)[0].endswith("/api/quota") and r.ok):
             page.locator("#dash-open").click()
         page.locator(".stats-tabs").get_by_role("tab", name="latency").click()
         expect(page.locator('[data-cy="compaction"]')).to_be_visible(timeout=20000)
-        expect(page.locator("#dash-handover [data-supervisor-handover]")).to_be_visible()
         assert page.evaluate("document.documentElement.scrollWidth <= window.innerWidth"), (
             page.evaluate("({sw: document.documentElement.scrollWidth, iw: window.innerWidth})")
         )
@@ -447,7 +426,7 @@ def test_additive_ui_surfaces_live_desktop_and_mobile(tmp_path):
 
 
 def test_rolling_endpoints_and_xss_scheme_rejection(tmp_path):
-    """Verify rolling endpoints (compaction telemetry, supervisor handover, plugin install 404/200) and unsafe URI rejection."""
+    """Verify rolling endpoints (compaction telemetry, plugin install 404/200) and unsafe URI rejection."""
     _seed_board(tmp_path)
 
     with server(tmp_path) as (url, _), sync_playwright() as pw:
@@ -490,49 +469,6 @@ def test_rolling_endpoints_and_xss_scheme_rejection(tmp_path):
 
         page.route("**/api/usage", handle_usage)
 
-        # Intercept /api/supervisor/handover and /check to verify 200 rendering + XSS safety.
-        page.route(
-            "**/api/supervisor/handover",
-            lambda route: route.fulfill(
-                status=200,
-                content_type="application/json",
-                body=json.dumps({
-                    "active_engine": "claude",
-                    "threshold_pct": 5.0,
-                    "order": ["claude", "codex"],
-                    "decision": {
-                        "trigger": False,
-                        "from_engine": "claude",
-                        "to_engine": None,
-                        "reason": "42% remaining is above the 5% threshold",
-                        "remaining_pct": 42.0,
-                        "next_allowed_at": None,
-                    },
-                }),
-            ),
-        )
-        page.route(
-            "**/api/supervisor/handover/check",
-            lambda route: route.fulfill(
-                status=200,
-                content_type="application/json",
-                body=json.dumps({
-                    "active_engine": "claude",
-                    "threshold_pct": 5.0,
-                    "order": ["claude", "codex"],
-                    "decision": {
-                        "trigger": True,
-                        "from_engine": "claude",
-                        "to_engine": "codex",
-                        "reason": "claude at 3% remaining: hand over to codex",
-                        "remaining_pct": 3.0,
-                        "next_allowed_at": None,
-                    },
-                    "brief": "# Supervisor handover: Board 2\n<script>window.__xss=9</script>",
-                }),
-            ),
-        )
-
         page.goto("/#T42")
         expect(page.locator("#panel-meta")).to_be_visible(timeout=20000)
 
@@ -546,7 +482,7 @@ def test_rolling_endpoints_and_xss_scheme_rejection(tmp_path):
         page.goto("/#T42")
         expect(page.locator("#panel-meta")).to_be_visible(timeout=20000)
 
-        # Open Settings -> Limits & Safety: verify compaction telemetry & handover status/check.
+        # Open Settings -> Limits & Safety: verify compaction telemetry.
         page.locator("#menu-btn").click()
         page.locator('#who [data-settings-tab="engines"]').click()
         comp = page.locator("#settings-limits [data-compaction-telemetry]")
@@ -554,13 +490,6 @@ def test_rolling_endpoints_and_xss_scheme_rejection(tmp_path):
         expect(comp).to_contain_text("23.5%")
         expect(comp).to_contain_text("E-004:boundary")
 
-        ho = page.locator("#settings-limits [data-supervisor-handover]")
-        ho.locator("[data-handover-refresh]").click()
-        expect(ho).to_contain_text("standing by")
-        expect(ho).to_contain_text("42% remaining")
-        ho.locator("[data-handover-check]").click()
-        expect(ho).to_contain_text("handover ready")
-        expect(ho).to_contain_text("next: codex")
 
         # Open Plugins tab & submit install form against live POST /api/plugins/install (missing source -> 400).
         page.locator('#who [data-settings-tab="plugins"]').click()

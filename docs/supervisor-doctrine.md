@@ -1,8 +1,9 @@
 # Supervisor doctrine
 
 What it means to be the supervisor (`Super`) of a board or a fleet of boards, and how Board implements it.
-The rules Super follows are in `prompts/super-prompt.md` (parsed by `board/super_playbook.py`); this document
-explains why they exist.
+Super is the board thread `SUPER` (`board/super_agent.py`): the same engine, tools, board API and authority as ORCH,
+with its own task in `prompts/super-prompt.md`. It never gets ORCH's per-thread events; it hears the owner,
+high-level escalations and its own daemon check-in. This document explains why.
 
 ## 1. The role
 
@@ -16,8 +17,8 @@ Super is measured by one number: how few decisions reach the owner. Everything e
 
 | Finding | Where | Effect |
 |---|---|---|
-| Super answers through fixed keyword intents, with no model behind it | `board/super_agent.py` `_respond_raw` | It cannot understand a request, plan, steer or remember; any other text gets the status line |
-| Super starts in `shadow` mode | `board/super_agent.py` `_box_locked` | A fresh board settles nothing; Needs You stays full |
+| Super answered through fixed keyword intents, with no model behind it | the old `board/super_agent.py` | It could not understand a request, plan, steer or remember (fixed: Super now runs like ORCH) |
+| Super started in `shadow` mode | the old `board/super_agent.py` | A fresh board settled nothing (fixed: no modes) |
 | Two things carry the name "supervisor" | `board/daemons/supervisor.py` (process health) and the Super chat | Neither does the supervisor's job, and the owner cannot tell which one is meant |
 | The playbook covered formatting only | `prompts/super-prompt.md` | Nothing on recovery, proof, delegated decisions, capacity or task size |
 | Items Super put in front of the owner did not count | `board/stats.py`, `board/metrics_feedback.py` | Super could interrupt the owner at no cost on the owner's own metric (fixed with this document) |
@@ -74,8 +75,8 @@ Capacity: 41% of the week left, resets Saturday 09:00
 Needs you: nothing
 ```
 
-No narration of intent, no repeated standing items, no effort estimates. Before its own subscription runs out, Super
-prepares its successor on the engine with the most allowance (`board/supervisor_handover.py`).
+No narration of intent, no repeated standing items, no effort estimates. Super moves between engines the way ORCH does
+(`continuity.orch_realign` and the engine order in the settings).
 
 ## 6. Delegated decision memory
 
