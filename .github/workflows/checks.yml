@@ -166,13 +166,41 @@ jobs:
           enable-cache: true
           cache-dependency-glob: uv.lock
           cache-suffix: unit-tests
-      - name: affected unit tests
+      - name: Select affected unit tests
         run: |
           python3 -I scripts/pre_pr_check.py --base HEAD^1 --light --list --json > "$RUNNER_TEMP/evidence.json"
           python3 -I -c 'import json, sys; print("\n".join(t["path"] for t in json.load(open(sys.argv[1]))["selected_tests"]))' "$RUNNER_TEMP/evidence.json" > "$RUNNER_TEMP/tests.txt"
           if ! grep -q . "$RUNNER_TEMP/tests.txt"; then echo "the light run selects no unit test file for this change; deferred risks:"; python3 -I -c 'import json, sys; print("\n".join(json.load(open(sys.argv[1]))["deferred_risks"]) or "none")' "$RUNNER_TEMP/evidence.json"; exit 0; fi
           cat "$RUNNER_TEMP/tests.txt"
+          if grep -Fxq tests/test_azure_container_apps_deploy.py "$RUNNER_TEMP/tests.txt"; then
+            echo "ACA_TESTS=true" >> "$GITHUB_ENV"
+          fi
+      - name: Install checked OpenTofu and AzureRM archives for deployment tests
+        if: env.ACA_TESTS == 'true'
+        working-directory: ${{ runner.temp }}
+        run: |
+          curl -fsSL --retry 3 https://github.com/opentofu/opentofu/releases/download/v1.10.6/tofu_1.10.6_linux_amd64.zip -o tofu.zip
+          curl -fsSL --retry 3 https://releases.hashicorp.com/terraform-provider-azurerm/4.55.0/terraform-provider-azurerm_4.55.0_linux_amd64.zip -o provider.zip
+          echo '15b7bed76420b50da3e121769c43341df8cd57d751ca14e6dbe9c850124c6dac  tofu.zip' | sha256sum -c -
+          echo '58daec6f8ab1ebf60755585084a3390a25fbae2f11b39ea925037b0d510faf9b  provider.zip' | sha256sum -c -
+          unzip -q tofu.zip tofu -d tools
+          provider_dir=mirror/registry.opentofu.org/hashicorp/azurerm/4.55.0/linux_amd64
+          mkdir -p "$provider_dir"
+          unzip -q provider.zip -d "$provider_dir"
+          echo "$RUNNER_TEMP/tools" >> "$GITHUB_PATH"
+          echo "BOARD_TOFU_PLUGIN_DIR=$RUNNER_TEMP/mirror" >> "$GITHUB_ENV"
+          echo "BOARD_TOFU_RECEIPT=$RUNNER_TEMP/tofu-receipt" >> "$GITHUB_ENV"
+      - name: affected unit tests
+        run: |
+          test -s "$RUNNER_TEMP/tests.txt" || exit 0
           uv run --locked --python 3.11 python -m pytest $(cat "$RUNNER_TEMP/tests.txt") -n auto --dist loadfile -q -p no:cacheprovider
+
+      - name: Require OpenTofu validation and plan results
+        if: env.ACA_TESTS == 'true'
+        run: |
+          test -s "$BOARD_TOFU_RECEIPT"
+          tee -a "$GITHUB_STEP_SUMMARY" < "$BOARD_TOFU_RECEIPT"
+          echo "::notice::$(cat "$BOARD_TOFU_RECEIPT")"
 
   tests-ubuntu-shard:
     name: tests-ubuntu-shard (${{ matrix.shard }}/3)

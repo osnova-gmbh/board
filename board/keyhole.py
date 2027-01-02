@@ -428,11 +428,19 @@ VaultFactory = Callable[[str], fleet_secrets.VaultSource]
 SchemeHandler = Callable[[str], fleet_secrets.Secret]
 
 
+def _vault_source(vault: str) -> fleet_secrets.VaultSource:
+    if "BOARD_MANAGED_VAULT" in os.environ:
+        from .managed_vault import ManagedVault
+
+        return ManagedVault(vault)
+    return fleet_secrets.KeyVaultSource(vault)
+
+
 class SecretResolver:
     """Resolve ``akv://``, ``openbao://``, ``env://``, and ``file://`` references into ``fleet_secrets.Secret`` objects.
 
-    ``akv://`` delegates to ``board.fleet_secrets.KeyVaultSource`` (or an injected ``VaultSource``
-    factory) with a RAM-only TTL cache (default 300s).
+    ``akv://`` uses the configured managed identity, the controller CLI or an injected ``VaultSource``
+    factory with a RAM-only TTL cache (default 300s).
     """
 
     def __init__(
@@ -445,7 +453,7 @@ class SecretResolver:
         extra_handlers: Mapping[str, SchemeHandler] | None = None,
         openbao_factory: VaultFactory | None = None,
     ) -> None:
-        self._vault_factory: VaultFactory = vault_factory or (lambda vault: fleet_secrets.KeyVaultSource(vault))
+        self._vault_factory: VaultFactory = vault_factory or _vault_source
         self._environ = environ
         self._openbao_factory: VaultFactory = openbao_factory or (
             lambda mount: openbao_vault.OpenBaoVaultSource.from_env(

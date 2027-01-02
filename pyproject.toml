@@ -13,6 +13,12 @@ license = "MIT"
 [project.scripts]
 board = "board.cli:main"
 
+[project.optional-dependencies]
+managed-identity = [
+    "azure-identity>=1.19,<2",
+    "azure-keyvault-secrets>=4.9,<5",
+]
+
 [tool.hatch.metadata]
 # agent-engines is installed from its tagged release on GitHub (a direct reference)
 allow-direct-references = true

@@ -11,7 +11,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends git \
 WORKDIR /src
 COPY pyproject.toml uv.lock ./
 # exactly what uv.lock pins, runtime dependencies only, into a venv the final stage copies whole
-RUN uv export --frozen --no-dev --no-emit-project --no-hashes -o requirements.txt \
+RUN uv export --frozen --extra managed-identity --no-dev --no-emit-project --no-hashes -o requirements.txt \
     && python -m venv /opt/venv \
     && /opt/venv/bin/pip install -r requirements.txt
 
