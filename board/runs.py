@@ -3045,7 +3045,8 @@ def _child_pids(pid: int) -> list[int]:
     """Direct children of pid: /proc on Linux, `ps` on macOS/BSD."""
     kids: set[int] = set()
     task_dir = pathlib.Path(f"/proc/{pid}/task")
-    if task_dir.is_dir():
+    # Some Linux kernels expose task directories without the optional children file.
+    if (task_dir / str(pid) / "children").is_file():
         try:
             for task in task_dir.iterdir():
                 try:
