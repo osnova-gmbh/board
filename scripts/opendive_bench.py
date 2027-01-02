@@ -28,7 +28,8 @@ def run(url):
         driver = subprocess.Popen(
             ["node", str(Path(__file__).with_suffix(".cjs"))], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True
         )
-        assert driver.stdin is not None and driver.stdout is not None
+        if driver.stdin is None or driver.stdout is None:
+            raise RuntimeError("Missing driver pipes")
         try:
             for i in range(12):
                 for method in ["dive", "pw"] if i % 2 == 0 else ["pw", "dive"]:
