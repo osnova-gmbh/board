@@ -106,6 +106,7 @@ class RealPaths(Rows, DecisionAdmission):
         [started] = [e for e in events if e["kind"] == "process-started"]
         self.assertEqual((ended["run_id"], ended["episode_id"]), (first_run["run"], tid))
         self.assertEqual(ended["occurred_at"], first_run["end"])
+        self.assertEqual(first_run["outcome"], "stopped")
         self.assertEqual(json.loads(ended["evidence_json"])["outcome"], first_run["outcome"])
         self.assertLessEqual(started["occurred_at"], ended["occurred_at"])
         self.until(lambda: self.snapshot()["threads"][tid], lambda t: t.get("run") != "running")
