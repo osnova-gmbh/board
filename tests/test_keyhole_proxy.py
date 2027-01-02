@@ -4,12 +4,18 @@ from __future__ import annotations
 import http.client
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
+import os
 import socket
 import sqlite3
+import tempfile
 import threading
 from urllib.parse import quote
 
 import pytest
+
+# Importing the proxy initializes the default store before per-test fixtures run.
+_TEST_DATA = tempfile.TemporaryDirectory(prefix="board-keyhole-")
+os.environ["BOARD_DATA"] = _TEST_DATA.name
 
 from board import db, fleet_secrets, keyhole, resources
 

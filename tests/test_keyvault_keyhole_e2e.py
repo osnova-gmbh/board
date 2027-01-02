@@ -8,7 +8,8 @@ from scripts.verify_keyvault_keyhole_e2e import verify
 
 
 @pytest.mark.parametrize("failure", ["missing", "disabled", "expired", "revoked", "future"])
-def test_vault_rechecked_before_forwarding(tmp_path, capfd, failure):
+def test_vault_rechecked_before_forwarding(tmp_path, capfd, failure, monkeypatch):
+    monkeypatch.setenv("BOARD_DATA", str(tmp_path))
     token = secrets.token_hex(24)
     calls = []
 
