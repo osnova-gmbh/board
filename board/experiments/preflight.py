@@ -272,7 +272,11 @@ def verify_turn1_events(
             break
 
     wt_sha, wt_clean = "", None
-    comp_env = dict(observed_env or {})
+    # Receipts are persisted together on any later abort. Never copy the process environment.
+    comp_env = {
+        key: value for key, value in (observed_env or {}).items()
+        if key in {"BOARD_COMPACTION_MODE", "DISABLE_AUTO_COMPACT", "CLAUDE_CODE_AUTO_COMPACT_WINDOW"}
+    }
 
     if not fail_reason and worktree_path is not None:
         ok, wt_reason, wt_sha, wt_clean = verify_worktree(
