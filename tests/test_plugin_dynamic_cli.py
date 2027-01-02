@@ -91,7 +91,7 @@ class RealScript(unittest.TestCase):
         out = run_cli(self.data, "--json", "board", "plugins")
         self.assertEqual(out.returncode, 0, out.stderr)
         listed = {p["id"]: p for p in json.loads(out.stdout)["plugins"]}
-        self.assertEqual(set(listed), {"storage-manager", "morning-pr-report", "fleet"})
+        self.assertEqual(set(listed), {"storage-manager", "morning-pr-report", "fleet", "orchestration"})
         self.assertFalse(any(p["loaded"] for p in listed.values()))
 
         out = run_cli(self.data, "--json", "storage-manager", "inventory")
@@ -124,7 +124,8 @@ class RealScript(unittest.TestCase):
         out = run_cli(self.data, "describe")
         self.assertEqual(out.returncode, 0, out.stderr)
         cat = {p["name"]: p for p in json.loads(out.stdout)["providers"]}
-        self.assertEqual(set(cat), {"board", "api", "storage-manager", "morning-pr-report", "fleet"})
+        self.assertEqual(set(cat), {"board", "api", "storage-manager", "morning-pr-report", "fleet", "orchestration"})
+        self.assertTrue(all(o["readOnly"] for o in cat["orchestration"]["operations"]))   # a read-only boundary
         ops = {o["command"]: o for o in cat["storage-manager"]["operations"]}
         self.assertEqual(ops["housekeeping-run"]["params"][0]["flag"], "--job")
         self.assertTrue(ops["inventory"]["readOnly"])
