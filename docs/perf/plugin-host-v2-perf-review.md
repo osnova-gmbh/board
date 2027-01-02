@@ -13,21 +13,21 @@ behaviour, not small drifts.
 | 1 | Cold start | `import board.plugins` takes about 0.1 s, loads no plugin module, registers nothing and starts no thread. Built-ins register on first use in about 15 ms; a repeat call is a flag check (about 0.4 µs). | none needed |
 | 2 | Blocking hot path | `PluginRegistry` ran plugin `start()` / `stop()` and the settings-file write while holding the registry-wide lock. One plugin with a slow `start()` stalled `GET /api/plugins`, other plugins' toggles and ticks. With a 0.6 s `start()`, reads of an unrelated plugin waited 0.51 s. | fixed |
 | 3 | Overlapping ticks | Two threads calling `tick_due` could run the same plugin's `tick()` at once. | fixed |
-| 4 | Toggle consistency | Persisting a toggle and starting/stopping the plugin were not one step per plugin. | fixed (per-plugin transition lock) |
+| 4 | Toggle consistency | Persisting a toggle and starting/stopping the plugin were not one step per plugin. | fixed (per-plugin lifecycle lock) |
 | 5 | GIL contention | Measured with a controlled workload (`GilContentionTests`): the same route lookup with 0, 2 and 4 pure-Python spinner threads beside the server has p50 3 ms, 1.0 s and 2.2 s. A CPU-bound thread costs a request about 0.5 s because the request thread needs several GIL handoffs and each waits up to the 5 ms switch interval behind every spinner. Host code holds no lock here; the cost is the interpreter's. | documented; plugins must not run CPU-bound Python on request or watch threads |
 | 6 | Event dispatch cost | `events.record_event` is about 14 ms at p50 when run alone. The time is in `store.save_and_push`, which is store cost, not plugin host cost. | documented, out of scope |
 | 7 | WAL | After the stress run `PRAGMA journal_mode` is `wal` and `PRAGMA integrity_check` is `ok`. | none needed |
 
 ## The fix (`board/plugins/host.py`)
 
-- Each plugin record has its own re-entrant `transition` lock. `start`, `stop`, `set_enabled` (settings write included)
+- Each plugin record has its own re-entrant `lifecycle` lock. `start`, `stop`, `set_enabled` (settings write included)
   take that lock, never the registry lock, while plugin code or file I/O runs.
 - The registry lock now guards only dictionary and field updates, which are short and never call plugin code or do I/O.
 - `register(replace=True)`, `unregister`, `stop_all`, `start_enabled` and `tick_due` pick records under the registry
   lock, then start or stop them outside it.
 - A `ticking` flag makes a second concurrent `tick_due` skip a plugin whose tick is already running.
 - Plugin code that calls back into the registry from `start()` or `stop()` still works (the locks are re-entrant).
-- After a caller waits for a plugin's transition lock, `_start_record` checks again that the record is still the registered one (and, for `start_enabled` and `tick_due`, still enabled). A plugin unregistered, replaced or disabled in the meantime is not started, so nothing runs without an owner to stop it. Covered by `LifecycleRaceTests`.
+- After a caller waits for a plugin's lifecycle lock, `_start_record` checks again that the record is still the registered one (and, for `start_enabled` and `tick_due`, still enabled). A plugin unregistered, replaced or disabled in the meantime is not started, so nothing runs without an owner to stop it. Covered by `LifecycleRaceTests`.
 
 ## Measured numbers
 
