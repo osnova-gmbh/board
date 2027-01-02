@@ -127,6 +127,20 @@ class Layers(unittest.TestCase):
         gone = sorted(KNOWN_UPWARD - upward())
         self.assertEqual(gone, [], "fixed: delete these lines from KNOWN_UPWARD")
 
+    def test_security_package_keeps_its_layers_and_its_shims(self):
+        pkg = BOARD / "security"
+        names = {p.stem for p in pkg.glob("*.py")} - {"__init__"}
+        self.assertEqual(names, set(SECURITY_MODULES), "register new board/security modules in tests/test_layers.py")
+        for name in SECURITY_MODULES:
+            shim = (BOARD / f"{name}.py").read_text(encoding="utf-8")
+            self.assertIn(f'importlib.import_module("board.security.{name}")', shim, f"board/{name}.py must stay a shim")
+            self.assertIn("sys.modules[__name__].__class__ = _Alias", shim, f"board/{name}.py must delegate to the moved module")
+            self.assertNotIn("\ndef ", shim, f"board/{name}.py must hold no code of its own")
+            for imp in module_imports_in_package(pkg / f"{name}.py"):
+                if imp in LAYER_OF and name in LAYER_OF:
+                    self.assertLessEqual(RANK[LAYER_OF[imp]], RANK[LAYER_OF[name]],
+                                         f"board/security/{name}.py imports the higher layer module {imp}")
+
     def test_engines_do_not_import_the_layers_above_them(self):
         for p in sorted((BOARD / "engines").glob("*.py")):
             for imp in module_imports_in_package(p):
@@ -211,6 +225,7 @@ class Layers(unittest.TestCase):
                     )
 
 
+SECURITY_MODULES = ("actor", "capabilities", "drivers", "keyhole", "peers", "relay", "tailnet")
 FLEET_MODULES = ("federation", "federation_crypto", "federation_http", "federation_transport", "fleet", "fleet_autoscale",
                  "fleet_lifecycle")
 PURE_ENGINE_MODULES = ("caps", "cloudreceipts", "codex_paths", "events", "gate", "git", "handover", "host", "limits", "pricing", "quota",
