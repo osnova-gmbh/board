@@ -17,7 +17,6 @@ import json
 import os
 import pathlib
 import re
-import sqlite3
 import threading
 import time
 from typing import Any
@@ -25,7 +24,8 @@ from urllib.parse import urlsplit
 import uuid
 
 from . import config, drivers, federation_guard, store, tailnet
-from .db import IdempotencyConflict, SqliteBoardStore, parse_strict_utc, utc_stamp
+from .engines.caps import CLAUDE
+from .db import IdempotencyConflict, SqliteBoardStore, StorageError, parse_strict_utc, utc_stamp
 from .federation_crypto import BOARD_ID_RE, DEFAULT_ROLE, FederationKeyStore
 from .federation_transport import CompositeTransport, MasterLease, PeerTarget, RemoteTransport, TransportError
 
@@ -535,7 +535,7 @@ class OutboxWorker:
             if peer.lease and peer.candidate:
                 try:
                     owner, epoch = peer.lease.current()
-                except sqlite3.Error:
+                except StorageError:
                     owner = ""
                 if owner != peer.candidate:
                     return {"delivery_id": delivery_id, "target_board": target_board, "outcome": "standby"}
@@ -837,7 +837,7 @@ class FleetMirror:
 # ---- Opt-In 1-Minute Fleet Quota Digests & Dispatch Throttling / Rebalancing --------------------------------------
 
 def _needs_claude(payload: dict[str, Any]) -> bool:
-    return bool(payload.get("cloud")) and (payload.get("cloudProvider") or payload.get("engine") or "claude") == "claude"
+    return bool(payload.get("cloud")) and (payload.get("cloudProvider") or payload.get("engine") or CLAUDE) == CLAUDE
 
 
 def _probe_failed(digest: dict[str, Any]) -> bool:
@@ -882,7 +882,7 @@ class QuotaDigestManager:
         for t in threads_map.values():
             if not isinstance(t, dict):
                 continue
-            eng = str(t.get("engine") or "claude")
+            eng = str(t.get("engine") or CLAUDE)
             e_stats = engines_load.setdefault(eng, {"active": 0, "limited": 0})
             if t.get("run") == "running":
                 active_runs += 1
