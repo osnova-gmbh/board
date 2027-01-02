@@ -48,6 +48,45 @@ SEED = textwrap.dedent(f"""
 """)
 
 
+# agent_runtime keeps no state of its own: what must survive a restart is each thread's ``engine`` and the session id
+# in that engine's ``sid_field`` (both saved in the store), the plugin's enabled flag (board-settings.json), and the
+# engine registry, rebuilt from code on every start. An adapter registered at run time is process-local by design.
+RUNTIME_SEED = textwrap.dedent("""
+    import sys
+    sys.path.insert(0, ".")
+    from dataclasses import replace
+    from board import engines, store
+    with store.lock:
+        store.state["threads"]["TC"] = {"id": "TC", "title": "codex work", "cwd": ".", "engine": "codex",
+                                        "codex_sid": "cx-session-1"}
+        store.state["threads"]["TP"] = {"id": "TP", "title": "pi work", "cwd": ".", "engine": "pi",
+                                        "pi_sid": "pi-session-1", "ccid": "cc-earlier"}
+        store.state["threads"]["TX"] = {"id": "TX", "title": "retired engine", "cwd": ".",
+                                        "engine": "retired-engine", "ccid": "cc-session-1"}
+    store.save_and_push(["TC", "TP", "TX"])
+    store.flush()
+    caps = replace(engines.caps_of("fatt"), name="scratch", sid_field="scratch_sid")
+    engines.REGISTRY.register(engines.Adapter(caps, lambda: engines.get("fatt")))
+    assert "scratch" in engines.REGISTRY.names(work=True)
+""")
+
+RUNTIME_READ = textwrap.dedent("""
+    import json, sys
+    sys.path.insert(0, ".")
+    from board import engines, store
+    fields = engines.sid_fields()
+    with store.lock:
+        threads = {tid: dict(store.state["threads"][tid]) for tid in ("TC", "TP", "TX")}
+    print(json.dumps({
+        "engines": list(engines.REGISTRY.names(work=True)),
+        "sidFields": fields,
+        "threads": {tid: {"engine": engines.engine_of(t), "sids": {e: t.get(f) for e, f in fields.items() if t.get(f)},
+                          "otherHistory": engines.REGISTRY.has_history(t, engines.engine_of(t))}
+                    for tid, t in threads.items()},
+    }, sort_keys=True))
+""")
+
+
 def _free_port() -> int:
     with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
         s.bind(("127.0.0.1", 0))
@@ -311,6 +350,54 @@ class CorePluginsAcrossServerRestart(unittest.TestCase):
         self.assertEqual(set(), set(before["messages"]) - set(after["messages"]),
                          "every message answered before the restart must still be served after it")
         self.assertGreaterEqual(after["total"], before["total"])
+
+    def _runtime_state(self) -> dict[str, Any]:
+        return json.loads(self.board.python(RUNTIME_READ).splitlines()[-1])
+
+    def test_agent_runtime_engines_sessions_and_toggle_survive_restarts(self) -> None:
+        b = self.board
+        b.python(RUNTIME_SEED)
+        seeded = self._runtime_state()
+        expected = {
+            "TC": {"engine": "codex", "sids": {"codex": "cx-session-1"}, "otherHistory": False},
+            "TP": {"engine": "pi", "sids": {"claude": "cc-earlier", "pi": "pi-session-1"}, "otherHistory": True},
+            "TX": {"engine": "claude", "sids": {"claude": "cc-session-1"}, "otherHistory": False},
+        }
+        self.assertEqual(expected, seeded["threads"], "an unknown engine must resolve to claude")
+        self.assertEqual(sorted(ENGINES), sorted(seeded["engines"]),
+                         "an adapter registered at run time must not outlive its process")
+        self.assertNotIn("scratch", seeded["sidFields"])
+
+        b.start()
+        st, status1 = b.action("agent_runtime", "status")
+        self.assertEqual(200, st, status1)
+        st, off = b.call("POST", "/api/plugins/toggle", {"id": "agent_runtime", "enabled": False})
+        self.assertEqual(200, st, off)
+        self.assertEqual((False, False), (off["plugin"]["enabled"], off["plugin"]["running"]))
+        st, refused = b.action("agent_runtime", "status")
+        self.assertEqual(409, st, refused)
+        b.stop()
+        self.assertIs(False, json.loads(b.settings.read_text(encoding="utf-8"))["plugins"]["agent_runtime"]["enabled"])
+        self.assertEqual(seeded, self._runtime_state(), "a server run must keep every thread's engine and session")
+
+        b.start()
+        self.assertEqual((False, False), (b.plugin("agent_runtime")["enabled"], b.plugin("agent_runtime")["running"]),
+                         "a disabled agent_runtime must stay disabled after a restart")
+        st, refused = b.action("agent_runtime", "status")
+        self.assertEqual(409, st, refused)
+        st, on = b.call("POST", "/api/plugins/toggle", {"id": "agent_runtime", "enabled": True})
+        self.assertEqual(200, st, on)
+        b.stop()
+        self.assertEqual(seeded, self._runtime_state(), "a stopped runtime plugin must not touch thread sessions")
+
+        b.start()
+        self.assertEqual((True, True), (b.plugin("agent_runtime")["enabled"], b.plugin("agent_runtime")["running"]))
+        st, status3 = b.action("agent_runtime", "status")
+        self.assertEqual(200, st, status3)
+        self.assertEqual(status1["result"], status3["result"])
+        self.assertEqual(ENGINES, set(status3["result"]["engines"]))
+        b.stop()
+        self.assertEqual(seeded, self._runtime_state())
 
     def test_storage_manager_toggle_and_samples_survive_restarts(self) -> None:
         b = self.board
