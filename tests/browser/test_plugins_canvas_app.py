@@ -14,6 +14,7 @@ import shutil
 import sys
 from pathlib import Path
 
+import pytest
 from playwright.sync_api import expect, sync_playwright
 
 HERE = Path(__file__).resolve().parent
@@ -119,3 +120,66 @@ def test_plugins_canvas_app_desktop_and_mobile(tmp_path):
         finally:
             browser.close()
         assert errors == [], errors
+
+
+@pytest.mark.parametrize("width,height", [(1440, 900), (390, 844)])
+def test_plugins_cold_start(tmp_path, width, height):
+    """Observe actual module execution across discovery, first view and a second HTTP read."""
+    plugin = tmp_path / "plugins" / "my-plugin"
+    shutil.copytree(ROOT / "plugins" / "template", plugin)
+    marker = tmp_path / "imports.txt"
+    # Keep the template's future imports first. Append so repeated imports remain observable.
+    with (plugin / "plugin.py").open("a", encoding="utf-8") as source:
+        source.write(f'\nwith open({str(marker)!r}, "a", encoding="utf-8") as log:\n    log.write("I")\n')
+
+    OUT.mkdir(parents=True, exist_ok=True)
+    prefix = f"plugin-startup-{width}"
+    viewport = {"width": width, "height": height}
+    phone = width == 390
+    errors: list[str] = []
+    shots: list[dict] = []
+    with server(tmp_path, claude=tmp_path / "absent-claude") as (url, _), sync_playwright() as pw:
+        browser = pw.chromium.launch(executable_path=os.getenv("BOARD_CHROMIUM"))
+        context = browser.new_context(
+            base_url=url, viewport=viewport, is_mobile=phone, has_touch=phone,
+            record_video_dir=OUT / prefix if os.getenv("BOARD_RECORD_UAT") == "1" else None,
+            record_video_size=viewport if os.getenv("BOARD_RECORD_UAT") == "1" else None,
+        )
+        try:
+            page = context.new_page()
+            _watch(page, errors, prefix)
+            requests: list[str] = []
+            page.on("request", lambda r: requests.append(r.method) if r.url == f"{url}/api/plugins" else None)
+            page.goto("/#ORCH")
+            button = page.locator("#view-plugins")
+            expect(button).to_be_in_viewport()
+            expect(page.locator("#plugins-view")).to_be_hidden()
+            assert _overflow(page) == 0
+            capture(page, shots, f"{prefix}-board.png", "cold board")
+            assert requests == []
+            assert not marker.exists(), "discovery imported the drop-in before opening plugins"
+
+            with page.expect_response("**/api/plugins") as response:
+                if phone:
+                    button.tap()
+                else:
+                    button.click()
+            assert response.value.ok
+            item = next(p for p in response.value.json()["plugins"] if p["id"] == "my-plugin")
+            assert item["loaded"] and item["status"]["ok"] and not item["enabled"]
+            assert requests == ["GET"]
+            assert marker.read_text(encoding="utf-8") == "I"
+            row = page.locator('#plugins-view .cv-row[data-plugin-id="my-plugin"]')
+            expect(row).to_be_visible()
+            row.scroll_into_view_if_needed()
+            expect(row.locator(".cv-title strong")).to_be_in_viewport()
+            assert _overflow(page) == 0
+            capture(page, shots, f"{prefix}-installed.png", "plugins first use")
+
+            again = page.request.get("/api/plugins?id=my-plugin")
+            assert again.ok and again.json()["plugin"]["status"]["ok"]
+            assert marker.read_text(encoding="utf-8") == "I"
+        finally:
+            context.close()
+            browser.close()
+        assert errors == []
