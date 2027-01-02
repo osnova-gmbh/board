@@ -239,7 +239,11 @@ def test_plugins_cold_start(tmp_path, width, height, theme):
             expect(row).to_be_visible()
             if not phone:
                 page.mouse.move(0, 0)  # Keep the hover tooltip off the first plugin title.
-            expect(page.locator("#cvp-reload")).to_be_in_viewport()
+            if phone:
+                # The fixed composer can cover tabs that still intersect the viewport.
+                page.locator("#plugins-view .canvas-tabs").evaluate(
+                    "el => el.scrollIntoView({block: 'start', behavior: 'instant'})")
+            expect(page.locator("#cvp-reload")).to_be_in_viewport(ratio=1)
             assert _overflow(page) == 0
             theme_contrast(page, '#plugins-view .canvas-tabs .tab[aria-selected="true"] .cv-id')
             capture(page, shots, f"{prefix}-installed.png", "plugins first use")
