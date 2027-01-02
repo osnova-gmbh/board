@@ -72,7 +72,6 @@ def model_claude() -> str:
     return agents.claude_spelled(config.per_kind("models", "decider", "")) or "claude-sonnet-5-5"
 
 
-pi_thinking = oneshot.thinking
 pi_reply = oneshot.reply
 
 

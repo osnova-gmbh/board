@@ -1,4 +1,4 @@
-"""Super's working playbook (prompts/super-prompt.md) as small, pure rules.
+"""Super's working playbook (prompts/supervisor-prompt.md) as small, pure rules.
 
 The supervisor behaviors that proved themselves on a busy board, distilled so `board/plugins/core/orchestration/supervisor.py` can follow them
 and tests can check them without a running agent:
@@ -16,7 +16,7 @@ from typing import Any
 
 from . import config
 
-PROMPT_ASSET = "prompts/super-prompt.md"
+PROMPT_ASSET = "prompts/supervisor-prompt.md"
 MAX_REPLY_CHARS = 480
 
 _RULE_RE = re.compile(r"^-\s+\*\*([a-z0-9-]+)\*\*:\s*(.+)$")

@@ -282,6 +282,8 @@ def sync_watchdog_runs() -> bool:
         changed = split.apply_run_lease_view(view, store.state, store.CUT_OFF_ANSWER).changed
     if changed:
         store.save_and_push()
+        from .plugins.core.orchestration import supervisor
+        supervisor.wake()                        # a detached run moved: the Supervisor looks again on the next round
     return changed
 
 

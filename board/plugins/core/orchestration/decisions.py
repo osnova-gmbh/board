@@ -496,12 +496,6 @@ def go_on_option(reason: str, then: str = "") -> dict[str, Any]:
     return {"label": "continue anyway", "rec": False, "text": text + (" " + then if then else "")}
 
 
-def stuck_options(reason: str) -> list[dict[str, Any]]:
-    """No progress: an independent look at the approach, or go on doing something different."""
-    return [dict(reviews.review_option("approach"), rec=False),
-            go_on_option(reason, "First say in one line what you will do differently.")]
-
-
 def settle_idle(tid: str, t: Thread) -> bool:
     """After a decision, whatever its end (decided, superseded, the engine busy, broken or hung up and given up): a
     thread with nothing going (no run, nothing queued, no decision, no summary or probe or review it waits for) is not

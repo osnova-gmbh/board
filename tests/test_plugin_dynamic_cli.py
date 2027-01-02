@@ -135,6 +135,7 @@ class RealScript(unittest.TestCase):
         cat = {p["name"]: p for p in json.loads(out.stdout)["providers"]}
         self.assertIn("stats", cat)
         self.assertEqual(set(cat), {"board", "api", *BUILTIN_SPECS})
+        self.assertTrue(all(o["readOnly"] for o in cat["orchestration"]["operations"]))   # a read-only boundary
         ops = {o["command"]: o for o in cat["storage-manager"]["operations"]}
         self.assertEqual(ops["housekeeping-run"]["params"][0]["flag"], "--job")
         self.assertTrue(ops["inventory"]["readOnly"])
