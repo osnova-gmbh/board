@@ -39,3 +39,24 @@ def test_launcher_and_fixture_links_require_review(tmp_path):
     (tests / "client.key").symlink_to(tmp_path / "missing.key")
     for path in ("tests/linked/client.key", "tests/client.key", "../client.key", "tests/../../client.key"):
         assert policy.file_verdict("Write", {"file_path": path}, cwd).action in ("user", "refuse")
+
+
+def test_launcher_location_with_interpreter_and_arguments(tmp_path):
+    project = tmp_path / "work"
+    project.mkdir()
+    outside = tmp_path / "start-agent.sh"
+    outside.write_text("#!/bin/sh\necho ok\n")
+    for command in ("../start-agent.sh status", "bash ../start-agent.sh dry-run",
+                    f'"{outside}" status', "./start-agent.sh status --verbose"):
+        assert policy.command_verdict(command, str(project)).action in ("user", "refuse"), command
+    local = project / "start-agent.sh"
+    local.write_text("#!/bin/sh\necho ok\n")
+    assert policy.command_verdict("cd .. && ./start-agent.sh status", str(project)).action in ("user", "refuse")
+    for command in ("bash ./start-agent.sh status", "./start-agent.sh dry-run"):
+        assert policy.command_verdict(command, str(project)).action in ("none", "allow"), command
+
+
+def test_fixture_does_not_normalize_away_parent_segments(tmp_path):
+    (tmp_path / "tests" / "nested").mkdir(parents=True)
+    for path in ("tests/nested/../client.key", "tests/../tests/client.key"):
+        assert policy.file_verdict("Write", {"file_path": path}, str(tmp_path)).action in ("user", "refuse")
