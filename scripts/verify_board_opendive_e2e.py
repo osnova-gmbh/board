@@ -52,13 +52,15 @@ class Driver:
         self.sequence = 0
 
     def read(self) -> None:
-        assert self.process.stdout
+        if self.process.stdout is None:
+            raise RuntimeError("Missing driver output")
         for line in self.process.stdout:
             self.responses.put(line)
         self.responses.put(b"")
 
     def send(self, **fields: object) -> None:
-        assert self.process.stdin
+        if self.process.stdin is None:
+            raise RuntimeError("Missing driver input")
         self.process.stdin.write(json.dumps({"jsonrpc": "2.0", **fields}).encode() + b"\n")
         self.process.stdin.flush()
 
