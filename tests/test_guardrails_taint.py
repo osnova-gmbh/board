@@ -487,7 +487,10 @@ class I1AndTaintDecisionFlowTests(unittest.TestCase):
         self.assertEqual(what_tainted, "card")
         self.assertTrue(meta.get("taintDowngraded"))
         self.assertTrue((meta.get("policy") or {}).get("taintDowngraded"))
-        self.assertIn("taint flow rule", (meta.get("policy") or {}).get("why", ""))
+        reason = meta["policy"]["why"]
+        self.assertIn("taint flow rule", reason)
+        self.assertIn("gh-pr-view", reason)
+        self.assertNotIn("gh pr view 12", reason)
 
     def test_orchestrator_may_answer_rejects_taint_downgraded_card_and_tainted_thread(self):
         # Clean thread: merge-pr card is orchestrator-tier under hands-off preset

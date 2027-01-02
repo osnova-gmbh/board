@@ -359,12 +359,13 @@ class ErrorLog(HookCase):
         self.assertEqual(self.decision(tool_call(self.WITH_A_KEY), hook=self.hook_copy(POLICY_FAILS)), "ask")
         lines = self.lines()
         self.assertEqual(len(lines), 1, lines)
-        self.assertRegex(lines[0], r"^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ RuntimeError: boom at policy\.py:2$")
+        self.assertRegex(lines[0], r"^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ RuntimeError at policy\.py:2$")
         self.assertEqual([p.name for p in (self.tmp / "logs").iterdir()], [ERROR_LOG], "and nothing else is written")
 
     def test_the_hook_does_not_write_the_command(self):
         (self.tmp / "logs").mkdir()
-        self.assertEqual(self.decision(tool_call(self.WITH_A_KEY), hook=self.hook_copy(POLICY_FAILS)), "ask")
+        module = "def command_verdict(command, cwd):\n    raise RuntimeError(command)\n"
+        self.assertEqual(self.decision(tool_call(self.WITH_A_KEY), hook=self.hook_copy(module)), "ask")
         self.assertEqual(self.decision(json.dumps(tool_call(self.WITH_A_KEY)).encode("utf-8")[:-1]), "ask")     # the JSON cut short
         written = (self.tmp / "logs" / ERROR_LOG).read_text(encoding="utf-8")
         self.assertEqual(len(written.splitlines()), 2, written)
@@ -380,8 +381,8 @@ class ErrorLog(HookCase):
             self.assertEqual(self.decision(stdin), "ask")
         lines = self.lines()
         self.assertEqual(len(lines), 5, lines)
-        for line, error in zip(lines, ["RuntimeError: boom", "SyntaxError: ", "FileNotFoundError: ", "JSONDecodeError: ",
-                                       "AttributeError: "], strict=True):
+        for line, error in zip(lines, ["RuntimeError at ", "SyntaxError at ", "FileNotFoundError at ", "JSONDecodeError at ",
+                                       "AttributeError at "], strict=True):
             with self.subTest(error=error):
                 self.assertIn(" " + error, line)
 
@@ -390,7 +391,8 @@ class ErrorLog(HookCase):
         self.assertEqual(self.decision(tool_call("npm publish"), hook=self.hook_copy(POLICY_FAILS_AT_LENGTH)), "ask")
         written = (self.tmp / "logs" / ERROR_LOG).read_bytes()
         self.assertEqual((written.count(b"\n"), written.count(b"\r"), written[-1:]), (1, 0, b"\n"), written[:200])
-        self.assertIn(b" RuntimeError: one two three xxx", written)
+        self.assertIn(b" RuntimeError at ", written)
+        self.assertNotIn(b"one", written)
         self.assertLess(len(written), 400)
         self.assertTrue(written.rstrip().endswith(b" at policy.py:2"), written[-60:])
 

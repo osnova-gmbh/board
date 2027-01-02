@@ -60,6 +60,10 @@ MUTATIONS = [
     Mutation("M21 stranded intake", "board/app.py", 'msg.get("state") not in ("running", "intake")', 'msg.get("state") != "running"',
              "startup_reconcile.py"),
     Mutation("M23 one pass", "board/fence.py", "        s = t\n", "        return t\n", "fence.py::Helper::test_removal_reconstructs_outer_end"),
+    Mutation("M24 hook error detail", "board/gates/policy_hook.py", "{type(error).__name__}{where}",
+             "{type(error).__name__}: {error}{where}", "policy_hook.py::ErrorLog::test_the_hook_does_not_write_the_command"),
+    Mutation("M25 missing source label", "board/taint.py", "({_source_labels(info)})", "(external text)",
+             "guardrails_taint.py::I1AndTaintDecisionFlowTests::test_live_mid_run_taint_downgrades_permission_route_to_user_card"),
 ]
 
 

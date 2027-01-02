@@ -560,10 +560,10 @@ def log_error(error: BaseException) -> None:
             return
         last = traceback.extract_tb(error.__traceback__)[-1:]
         where = f" at {pathlib.Path(last[0].filename).name}:{last[0].lineno}" if last else ""
-        what = " ".join(str(error).split())[:300]
+        # Exception messages can include the entire command. Keep only the type and location.
         stamp = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
         with open(log, "a", encoding="utf-8", newline="\n") as f:
-            f.write(f"{stamp} {type(error).__name__}: {what}{where}\n")
+            f.write(f"{stamp} {type(error).__name__}{where}\n")
     except Exception as error:
         logging.getLogger(__name__).warning("log_error failed (%s)", type(error).__name__)
         # a log that can't be written is no reason to be in the way either
