@@ -15,6 +15,7 @@ import sys
 import time
 from pathlib import Path
 
+import pytest
 from playwright.sync_api import expect, sync_playwright
 
 HERE = Path(__file__).resolve().parent
@@ -24,7 +25,8 @@ sys.path.insert(0, str(HERE))
 sys.path.insert(0, str(ROOT / "tests" / "fixtures"))
 
 from board.db import SqliteBoardStore
-from test_ui_e2e import OUT, server
+from test_ui_e2e import OUT, capture, server
+from board.plugins.builtin.manifests import BUILTIN_SPECS
 
 CLAUDE_SID = "11111111-2222-4333-8444-555555555555"
 CODEX_SID = "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee"
@@ -587,51 +589,75 @@ def test_rolling_endpoints_and_xss_scheme_rejection(tmp_path):
         browser.close()
 
 
-def test_plugin_install_draft_survives_reload_and_clears_on_install(tmp_path):
-    """Typed text in #plugin-install-spec survives Reload plugins and clears after a successful install."""
+@pytest.mark.parametrize("width", [1440, 390])
+def test_plugin_install_draft_survives_reload_and_clears_on_install(tmp_path, width):
+    """Install from disk through the real page, then check persistence after restart."""
     _seed_board(tmp_path)
+    source = tmp_path / "sample"
+    source.mkdir()
+    manifest = {"id": "sample", "name": "Sample", "version": "1.0.0",
+                "description": "Browser integration", "entry": "plugin.py:create_plugin"}
+    (source / "plugin.json").write_text(json.dumps(manifest), encoding="utf-8")
+    (source / "plugin.py").write_text(
+        "from board.plugins import BasePlugin\ndef create_plugin(): return BasePlugin()\n", encoding="utf-8")
+    screenshots = []
+    with sync_playwright() as pw:
+        start = time.monotonic()
+        with server(tmp_path) as (url, _):
+            print(f"Board ready at {url} within {time.monotonic() - start:.3f}s")
+            browser = _launch_browser(pw)
+            context = browser.new_context(**_context_opts(url, width, 900 if width == 1440 else 844))
+            page = context.new_page()
+            errors = []
+            page.on("pageerror", lambda exc: errors.append(str(exc)))
+            page.on("console", lambda msg: errors.append(msg.text) if msg.type == "error" else None)
+            page.goto("/#T42")
+            page.locator("#menu-btn").click()
+            page.get_by_role("menuitem", name="Settings", exact=True).click()
+            with page.expect_response(lambda r: r.url.endswith("/api/plugins")) as response:
+                page.locator('#who [data-settings-tab="Plugins"]').click()
+            assert response.value.ok
+            rows = response.value.json()["plugins"]
+            assert BUILTIN_SPECS.keys() <= {row["id"] for row in rows}
+            panel = page.locator("#settings-plugins")
+            expect(panel.locator("[data-plugin-id]")).to_have_count(len(rows))
+            for row in rows:
+                card = panel.locator(f'[data-plugin-id="{row["id"]}"]')
+                expect(card.locator("strong")).to_have_text(row["name"])
+                expect(card.get_by_role("checkbox")).to_be_checked(checked=row["enabled"])
+            assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+            capture(page, screenshots, f"plugins-{width}.png", "plugins")
 
-    with server(tmp_path) as (url, _), sync_playwright() as pw:
-        browser = _launch_browser(pw)
-        page = browser.new_page(base_url=url, viewport={"width": 1440, "height": 900})
-        page.add_init_script("localStorage.setItem('board.view', 'chat')")
-        errors: list[str] = []
-        page.on("pageerror", lambda exc: errors.append(f"pageerror: {exc}"))
-        page.on("console", lambda msg: errors.append(f"console: {msg.text}") if msg.type == "error" else None)
+            spec = page.locator("#plugin-install-spec")
+            spec.fill(str(source))
+            with page.expect_response(lambda r: r.url.endswith("/api/plugins/reload") and r.ok):
+                page.locator("#plugins-reload").click()
+            expect(page.locator("#plugins-status")).to_contain_text("Reloaded plugins")
+            expect(spec).to_have_value(str(source))
+            with page.expect_response(lambda r: r.url.endswith("/api/plugins/install")) as install:
+                page.locator("#plugin-install-btn").click()
+            assert install.value.ok, install.value.text()
+            expect(page.locator("#plugin-install-status")).to_contain_text("Installed Sample")
+            expect(spec).to_have_value("")
+            toggle = panel.locator('[data-plugin-toggle="sample"]')
+            expect(toggle).not_to_be_checked()
+            with page.expect_response(lambda r: r.url.endswith("/api/plugins") and r.ok):
+                toggle.click()
+            expect(toggle).to_be_checked()
+            expect(toggle).to_be_enabled()
+            toggle.scroll_into_view_if_needed()
+            capture(page, screenshots, f"installed-{width}.png", "installed")
+            assert json.loads((tmp_path / "settings.json").read_text())["plugins"]["sample"]["enabled"]
+            assert (tmp_path / "plugins/sample/plugin.json").is_file()
+            assert not errors, errors
+            context.close()
+            browser.close()
 
-        page.goto("/#T42")
-        expect(page.locator("#panel-meta")).to_be_visible(timeout=20000)
-
-        page.locator("#menu-btn").click()
-        page.get_by_role("menuitem", name="Settings", exact=True).click()
-        with page.expect_response(lambda r: r.url.endswith("/api/plugins") and r.ok):
-            page.locator('#who [data-settings-tab="Plugins"]').click()
-        expect(page.locator('#settings-plugins [data-plugin-id="storage-manager"]')).to_be_visible()
-
-        spec_input = page.locator("#plugin-install-spec")
-        spec_input.fill("local/my_plugin.py")
-        expect(spec_input).to_have_value("local/my_plugin.py")
-
-        # Clicking Reload plugins triggers live POST /api/plugins/reload + re-render; draft must stay intact.
-        with page.expect_response(lambda r: r.url.endswith("/api/plugins/reload") and r.ok):
-            page.locator("#plugins-reload").click()
-        expect(page.locator("#plugins-status")).to_contain_text("Reloaded plugins")
-        expect(page.locator("#plugin-install-spec")).to_have_value("local/my_plugin.py")
-
-        # A successful 200 install clears #plugin-install-spec after reloading the plugin list.
-        page.route(
-            "**/api/plugins/install",
-            lambda route: route.fulfill(
-                status=200,
-                content_type="application/json",
-                body=json.dumps({"ok": True, "message": "Installed local/my_plugin.py"}),
-            ),
-        )
-        with page.expect_response(lambda r: r.url.endswith("/api/plugins") and r.ok):
-            page.locator("#plugin-install-btn").click()
-        expect(page.locator("#plugin-install-status")).to_contain_text("Installed local/my_plugin.py")
-        expect(page.locator("#plugin-install-spec")).to_have_value("")
-
-        assert not errors, errors
-        browser.close()
-
+    with server(tmp_path, reset=False) as (url, _), sync_playwright() as pw:
+        api = pw.request.new_context(base_url=url)
+        api.get("/")
+        result = api.get("/api/plugins?id=sample")
+        assert result.ok, result.text()
+        assert result.json()["plugin"]["id"] == "sample"
+        assert result.json()["plugin"]["enabled"]
+        api.dispose()
