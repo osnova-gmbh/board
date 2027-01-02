@@ -34,13 +34,13 @@ class Table(unittest.TestCase):
             self.assertEqual(bool(c.sid_field), c.work, name)
 
     def test_the_lists_the_board_used_to_keep_come_from_the_table(self):
-        self.assertEqual(agents.ENGINES, ("claude", "codex", "pi", "antigravity"))
-        self.assertEqual(agents.WORK_ONLY, ("pi",))
-        self.assertEqual(continuity.PAID, ("pi",))
-        self.assertEqual(continuity.READ_ONLY_ENGINES, ("claude", "codex", "pi", "antigravity"))
+        self.assertEqual(agents.ENGINES, ("claude", "codex", "pi", "antigravity", "fatt"))
+        self.assertEqual(agents.WORK_ONLY, ("pi", "fatt"))
+        self.assertEqual(continuity.PAID, ("pi", "fatt"))
+        self.assertEqual(continuity.READ_ONLY_ENGINES, ("claude", "codex", "pi", "antigravity", "fatt"))
         self.assertEqual(reviews.REVIEW_ENGINES, ("claude", "codex", "pi", "antigravity"))
         self.assertEqual(runs.COMPACT_ENGINES, ("claude", "codex", "pi"))
-        self.assertEqual(threads.ENGINE_SID, {"claude": "ccid", "codex": "codex_sid", "pi": "pi_sid", "antigravity": "agy_sid"})
+        self.assertEqual(threads.ENGINE_SID, {"claude": "ccid", "codex": "codex_sid", "pi": "pi_sid", "antigravity": "agy_sid", "fatt": "fatt_sid"})
         self.assertEqual(continuity.SIDS, threads.ENGINE_SID)
 
     def test_a_cloud_session_spends_the_claude_account_and_takes_no_message(self):

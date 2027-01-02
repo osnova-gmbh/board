@@ -14,6 +14,7 @@ from .caps import CAPS
 from .host import AskResult, Completed, Host, Invocation, SessionSpec
 from . import limits as recognise
 from .oneshot import PI_READ_TOOLS, reply, thinking
+from .registry import REGISTRY
 from .wording import SIGNATURES as _WORDING
 from .base import RunContext, RunPlan
 
@@ -81,7 +82,7 @@ class Pi:
         gate (pi_gate.ts, pi_gate.py), which Pi loads as an extension and which gets its rules from the environment."""
         t, text = ctx.thread, ctx.text
         if not t.get("pi_sid"):
-            if t.get("ccid") or t.get("codex_sid") or t.get("agy_sid"):   # a thread moved to Pi: where it stands, its history
+            if REGISTRY.has_history(t, self.caps.name):   # a thread moved to Pi: where it stands, its history
                 text = self.handover(t, ctx.tid) + "\n\nThe user's message:\n" + text
             t["pi_sid"] = str(uuid.uuid4())
         return self._runner(ctx, text)[0]

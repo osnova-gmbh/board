@@ -16,6 +16,7 @@ from .git import GIT_SAFE
 from .caps import CAPS
 from .host import AskResult, Completed, Host, Invocation, SessionSpec
 from . import limits as recognise
+from .registry import REGISTRY
 from .wording import SIGNATURES as _WORDING
 
 EFFORT = {"low": "low", "medium": "medium", "high": "high", "xhigh": "xhigh", "ultra": "max", "max": "max"}
@@ -444,7 +445,7 @@ class Antigravity:
         so the board's rules (ctx.rules) go with each message, as for Codex."""
         tid, t, run_id = ctx.tid, ctx.thread, ctx.run_id
         text = ctx.rules
-        if not t.get("agy_sid") and (t.get("ccid") or t.get("codex_sid") or t.get("pi_sid")):
+        if not t.get("agy_sid") and REGISTRY.has_history(t, self.caps.name):
             text += "\n\n" + self.handover(t, tid)       # a thread moved to Antigravity: where it stands
         text += MESSAGE_MARK + ctx.text
         rdir = ctx.run_dir()
