@@ -24,7 +24,6 @@ from .. import adopt, mobile_auth, pagefiles
 from . import quiet
 from .. import capabilities, local_worktree, session_attach
 from .. import cloudend
-from .. import federation_guard
 from .. import cycle, measurements, threadcontrol
 from .. import agents, batches, brief, cleanup, cloud, conv_links, discard, events, followups, grants, holds, intake, openwork, orders, peers, relay, result_cards, runsettings, permissions, policy, probes, runs, scratch, selfupdate, startwhen, status, steer, store, tags, tailnet, taint, textrules, threads, trunk_webhooks, usage, waits
 from . import config, payload
@@ -1917,7 +1916,8 @@ class H(BaseHTTPRequestHandler):
         """POST /api/threads/federation-run {thread}: the owner's click that lets the messages another board sent to
         this thread run on this machine (board/federation_guard.py). The page's only: no agent calls it."""
         tid = str(body.get("thread") or "")
-        held = federation_guard.release(tid)
+        from ..plugins.builtin import fleet_plugin
+        held = fleet_plugin.federation_guard().release(tid)
         if not held:
             return self._json(409, {"error": "no message from another board waits in this thread"})
         store.save_and_push()

@@ -18,7 +18,7 @@ HERE = pathlib.Path(__file__).resolve().parent.parent
 BOARD = HERE / "board"
 RANK = {"core": 0, "authority": 1, "engines": 1, "orchestration": 2, "surface": 3}
 LAYER = {
-    "core": "hostmem retries senders db skills thread_ids startwhen_models quiet fsguard cleanup stray_servers storage fence shapes config store textrules stops ghcalls periods pricing usage stats generations quality statscache statsview tokenstats measurements cycle scorecard statsimport cloudturns systemd fleet fleet_secrets fleet_autoscale fleet_lifecycle housekeeping memjobs diskjobs reset_schedule agy_vm_limit supervisor_handover compaction resources result_cards capabilities context_layer tags super_playbook",
+    "core": "hostmem retries senders db skills thread_ids startwhen_models quiet fsguard cleanup stray_servers storage fence shapes config store textrules stops ghcalls periods pricing usage stats generations quality statscache statsview tokenstats measurements cycle scorecard statsimport cloudturns systemd vault fleet fleet_secrets fleet_autoscale fleet_lifecycle housekeeping memjobs diskjobs reset_schedule agy_vm_limit supervisor_handover compaction resources result_cards capabilities context_layer tags super_playbook",
     "authority": "actor policy permissions grants useronly peers ownbranches drivers classifier mobile_auth federation_crypto federation_guard tailnet production keyhole taint",
     "engines": "agents steer session_attach",
     "orchestration": "dag_dispatch branchmerge cloudcensus cloudend assessments delivery local_worktree scratch adopt followups openwork cloudhelper cloudmerge cloudoverflow cloudobserve winverify pr_recovery pr_scope hotfixsweep pr_replacements pr_sweep mergequeue trunk_webhooks skills_check runs intake limits holds waits startwhen ciwatch claims continuity comeback quota parked selfupdate probes steps threads status discard cloud events orders brakes summaries visual_review prompts buttons batches watchdog federation_transport federation threadcontrol plugins metrics_feedback conv_links morning_report cogit_plugins decision_models",
@@ -272,8 +272,8 @@ class Layers(unittest.TestCase):
 
 
 SECURITY_MODULES = ("actor", "capabilities", "drivers", "keyhole", "mobile_auth", "peers", "relay", "tailnet")
-FLEET_MODULES = ("federation", "federation_crypto", "federation_http", "federation_transport", "fleet", "fleet_autoscale",
-                 "fleet_lifecycle")
+FLEET_MODULES = ("federation", "federation_crypto", "federation_guard", "federation_http", "federation_transport",
+                 "fleet", "fleet_autoscale", "fleet_lifecycle", "fleet_secrets")
 PURE_ENGINE_MODULES = ("caps", "cloudreceipts", "codex_paths", "events", "gate", "git", "handover", "host", "limits", "pricing", "quota",
                        "text", "usage", "wording")
 

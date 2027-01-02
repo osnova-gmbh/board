@@ -157,7 +157,7 @@ def _read_regular_json(path: pathlib.Path) -> dict[str, Any]:
 class BoardCredentialProvider:
     """Resolves a plugin's ``SecretRef`` through Board's credential mediation.
 
-    ``akv``/``env``/``file`` go through ``board.keyhole.SecretResolver`` (Key Vault via ``board.fleet_secrets``) and
+    ``akv``/``env``/``file`` go through ``board.keyhole.SecretResolver`` (Key Vault via ``board.vault``) and
     only for references configured in this plugin's settings, so a plugin can't fish for other Board secrets.
     ``runtime_secret`` and ``keyhole`` read the plugin's own runtime secrets file. Values are returned to the
     plugin and kept nowhere else.
