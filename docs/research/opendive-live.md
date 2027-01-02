@@ -81,7 +81,7 @@ pw 85.55 20.54 54.86 146.59 307.54
 dive 151.52 27.23 40.99 117.58 337.32
  ```
 
-## Live bridge compatibility check
+## Before translation: launcher discovery
 
 Checked out osnova-gmbh/fatt#16 at db6a94d3c30f370728980f5e7a000fc5d70a3eee.
 Cargo install --path crates/fatt-plugin found no binaries or examples. The
@@ -100,7 +100,7 @@ locked package checksums. On Xvfb the real stdio exchange returned OpenDive
 notifications/initialized and tools/list (ID 2). The server advertised
 desktop_observe, desktop_act, session_status, stop and resume. The bridge
 registered zero matching tools and returned UnknownTool("click") locally.
-No tools/call crossed stdio. No click latency exists for this pairing.
+No tools/call crossed stdio. The original pairing delivered no click.
 A separate direct legacy driver registration attempt returned Crashed("computer")
 with child stderr suppressed. The reason remains undetermined.
 
@@ -118,3 +118,92 @@ path. No installable artifact was identified. A private distribution may exist.
 
 Published Claude and Codex computer-use latency figures were not measured
 here. This run had no authenticated model benchmark session for either.
+
+## Live fatt bridge with the Board adapter
+
+Median elapsed milliseconds for the same Settings transition, two warmups
+then ten verified opens per path. All twenty measured opens succeeded.
+Each total comes from the original timestamps. The adapter added a second
+stdio connection. The desktop path took 200.165 ms longer at the median.
+
+| Path | Capture | Decision | Dispatch | Settle | Total |
+|---|---:|---:|---:|---:|---:|
+| fatt → OpenDive (sandbox) |216.545|19.54|58.825|107.91|397.705|
+| Playwright (same run) |58.28|17.13|37.57|80.025|197.54|
+| Claude computer use | unmeasured | unmeasured | unmeasured | unmeasured | unmeasured |
+| Codex computer use | unmeasured | unmeasured | unmeasured | unmeasured | unmeasured |
+
+The Rust example calls the unchanged fatt ComputerUse API. The Board stdio
+adapter translates screenshot to desktop_observe and click to desktop_act.
+The launcher's tools/list schema requires an observation UUID and a step
+with action click and integer x and y from 0 to 1000. The adapter consumes
+the ID before dispatch, checks kiosk bounds, and scales each screen axis.
+OpenDive enforces the 30-second lifetime. The client receives an acknowledgement
+after the adapter verifies image delivery. The DOM supplies the decision.
+
+This run used headed Chromium inside a single-use virtual display on a
+headless Linux worker. The sandbox starts the pinned app/mcp-server.js
+over stdio and supplies its desktop callbacks using app/cua.js and the real
+Linux driver. Capture includes conversion from PNG to JPEG and MCP transport.
+The server validated each observation and step. The driver sent global input
+and Playwright verified the hidden-to-visible transition. No human review
+time is included. The packaged launcher with manual approvals remains untested
+for clicks. Its review mode requires a person at the display. Never use the
+sandbox on a shared desktop. A title check cannot secure desktop focus.
+
+### Repeat with the pinned checkout and driver above
+
+Requires Node 24, ImageMagick convert, xwininfo, xauth, Xvfb, Rust and Cargo.
+Use a fresh checkout for the example. Install the pinned project's npm
+dependencies before staging the driver. Run from the Board root.
+
+```sh
+npm ci --prefix /tmp/dive
+git clone https://github.com/osnova-gmbh/fatt /tmp/fatt-clean
+git -C /tmp/fatt-clean checkout db6a94d3c30f370728980f5e7a000fc5d70a3eee
+mkdir -p /tmp/fatt-clean/crates/fatt-plugin/examples
+cp scripts/fatt_opendive.rs /tmp/fatt-clean/crates/fatt-plugin/examples/board.rs
+cargo build --locked --manifest-path /tmp/fatt-clean/Cargo.toml -p fatt-plugin --example board
+xvfb-run -a -s '-screen 0 1280x800x24 -nolisten tcp' env \
+  OPENDIVE_MODE=sandbox OPENDIVE_ROOT=/tmp/dive \
+  FATT_BOARD=/tmp/fatt-clean/target/debug/examples/board \
+  .venv/bin/python scripts/opendive_bench.py
+```
+
+Raw milliseconds in capture, decision, dispatch, settle, total order.
+
+```text
+fatt 198.65 16.29 59.6 127.16 401.7
+pw 60.52 12.4 45.33 50.11 168.37
+pw 54.72 13.05 40.47 79.24 187.48
+fatt 202.64 19.13 50.27 107.68 379.73
+fatt 210.82 19.95 60.58 102.36 393.71
+pw 57.44 17.19 38.11 77.54 190.28
+pw 57.62 17.43 48.3 89.19 212.55
+fatt 200.4 15.17 54.07 84.8 354.44
+fatt 244.34 21.17 60.47 213.35 539.32
+pw 61.38 17.07 40.41 76.79 195.66
+pw 60.77 19.46 35.85 56.28 172.36
+fatt 199.55 21.12 58.84 108.14 387.65
+fatt 222.27 11.35 58.81 86.73 379.16
+pw 57.17 15.6 33.22 96.52 202.52
+pw 60.55 13.77 36.12 160.95 271.38
+fatt 242.27 21.16 61.76 89.61 414.79
+fatt 225.91 20.29 58.43 114.7 419.32
+pw 54.28 19.41 37.03 140.71 251.43
+pw 58.94 25.68 33.99 80.81 199.42
+fatt 261.75 14.06 52.11 176.14 504.07
+```
+
+### Package discovery follow-up
+
+The cloud machine had no /home/board/work directory and the organization
+workspace contained only Board. The exact name cogit-tool-computer-use was
+absent from plugins, board-skills, board-settings.example.json, package.json,
+package-lock.json, pyproject.toml and uv.lock. The repository-wide matches
+were a previous report and a verification script. pip index versions returned
+no matching distribution and npm view returned E404. gh repo list for the
+organization (limit 500) found no matching repository. gh search code scoped
+to the organization returned only fatt's README, source comment and mock.
+There was no package to install in the searched sources. Its stdio behavior
+remains unverifiable.

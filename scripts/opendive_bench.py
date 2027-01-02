@@ -25,9 +25,17 @@ def run(url):
         page.goto(url)
         page.wait_for_selector("#menu-btn")
         page.wait_for_timeout(1000)
-        driver = subprocess.Popen(
-            ["node", str(Path(__file__).with_suffix(".cjs"))], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True
-        )
+        command = ["node", str(Path(__file__).with_suffix(".cjs"))]
+        if os.getenv("FATT_BOARD"):
+            page.evaluate("document.title = 'Board benchmark'")
+            page.wait_for_timeout(300)
+            command = [
+                os.environ["FATT_BOARD"],
+                str(Path(__file__).with_name("fatt_opendive.cjs").resolve()),
+                os.environ["OPENDIVE_ROOT"],
+                os.environ["OPENDIVE_MODE"],
+            ]
+        driver = subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
         if driver.stdin is None or driver.stdout is None:
             raise RuntimeError("Missing driver pipes")
         try:
@@ -66,7 +74,7 @@ def run(url):
                     if i >= 2:
                         stamps = [start, captured, decided, sent, end]
                         print(
-                            method,
+                            "fatt" if method == "dive" and os.getenv("FATT_BOARD") else method,
                             *(round((b - a) / 1e6, 2) for a, b in pairwise(stamps)),
                             round((end - start) / 1e6, 2),
                             flush=True,
