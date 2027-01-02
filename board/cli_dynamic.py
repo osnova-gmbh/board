@@ -14,16 +14,19 @@ from __future__ import annotations
 
 import argparse
 import json
+import _thread as _locks      # a bare lock: importing ``threading`` costs startup time this CLI does not need
 import os
-import pathlib
 import re
 import sys
-import threading
 from collections.abc import Callable, Mapping, Sequence
-from typing import Any
+from typing import TYPE_CHECKING, Any
+
+if TYPE_CHECKING:
+    import pathlib
 
 DEFAULT_PORT = 7820
 DEFAULT_TIMEOUT_S = 15.0
+MAX_RESPONSE_BYTES = 32 * 1024 * 1024       # an answer larger than this is refused, never held in memory whole
 DEFAULT_VIA = "claude-desktop"
 _VIA_RE = re.compile(r"[a-z0-9][a-z0-9-]{0,31}")
 _ID_RE = re.compile(r"[A-Za-z0-9_.:-]{1,128}")
@@ -181,7 +184,7 @@ _BUILDERS: dict[str, Callable[[], tuple[Command, ...]]] = {
     "threads": _threads, "boards": _boards, "stats": _stats, "plugins": _plugins, "processes": _processes,
 }
 _cache: dict[str, tuple[Command, ...]] = {}
-_cache_lock = threading.Lock()
+_cache_lock = _locks.allocate_lock()
 
 
 def commands(group: str) -> tuple[Command, ...]:
@@ -283,7 +286,7 @@ def build_request(cmd: Command, ns: argparse.Namespace) -> tuple[str, str, dict[
     path, query, body = cmd.path, {}, {k: (dict(v) if isinstance(v, dict) else v) for k, v in cmd.fixed.items()}
     for a in cmd.args:
         value = getattr(ns, a.name.replace("-", "_"), None)
-        if value in (None, False, [], ""):
+        if value is None or value is False or value == "" or (isinstance(value, list) and not value):
             continue
         value = _convert(a, value)
         wire = a.key or a.name
@@ -316,6 +319,8 @@ class Target:
 
 
 def _default_data() -> pathlib.Path:
+    import pathlib
+
     return pathlib.Path(os.environ.get("BOARD_DATA") or pathlib.Path(__file__).resolve().parent.parent / "data")
 
 
@@ -340,6 +345,7 @@ def send(target: Target, method: str, path: str, body: Mapping[str, Any]) -> tup
     import hmac
     import secrets
     import time
+    import http.client
     import urllib.error
     import urllib.request
 
@@ -356,12 +362,25 @@ def send(target: Target, method: str, path: str, body: Mapping[str, Any]) -> tup
     if method != "GET":
         headers.update({"Content-Type": "application/json", "Origin": origin})
     req = urllib.request.Request(origin + path, data=None if method == "GET" else raw, method=method, headers=headers)  # noqa: S310
+    class _Stay(urllib.request.HTTPRedirectHandler):
+        def redirect_request(self, *args: Any, **kwargs: Any) -> None:      # the signed header goes to one address only
+            return None
+
+    # No proxy (a proxy variable must never see a loopback call or its signature) and no redirect.
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), _Stay)
     try:
-        with urllib.request.urlopen(req, timeout=target.timeout) as r:  # noqa: S310 -- fixed loopback address
-            return r.status, r.read().decode("utf-8", "replace")
+        with opener.open(req, timeout=target.timeout) as r:
+            data = r.read(MAX_RESPONSE_BYTES + 1)
+            if len(data) > MAX_RESPONSE_BYTES:
+                return 0, f"the board's answer is larger than {MAX_RESPONSE_BYTES // (1024 * 1024)} MiB: refused"
+            declared = r.headers.get("Content-Length")
+            if declared is not None and declared.isdigit() and len(data) < int(declared):
+                return 0, f"the board does not answer on port {target.port}: the answer was cut off"
+            return r.status, data.decode("utf-8", "replace")
     except urllib.error.HTTPError as exc:
-        return exc.code, exc.read().decode("utf-8", "replace")
-    except (OSError, ValueError) as exc:
+        with exc:
+            return exc.code, exc.read(MAX_RESPONSE_BYTES).decode("utf-8", "replace")
+    except (OSError, ValueError, http.client.HTTPException) as exc:
         return 0, f"the board does not answer on port {target.port}: {type(exc).__name__}"
 
 
@@ -449,6 +468,7 @@ def _execute(target: Target, cmd: Command, ns: argparse.Namespace, compact: bool
     except UsageError as exc:
         print(f"board {cmd.group} {cmd.name}: {exc}", file=sys.stderr)
         return 2
+    _utf8_streams()
     status, text = send(target, method, path, body)
     if 200 <= status < 300:
         print(_render(text, select=cmd.select, compact=compact))
@@ -470,18 +490,45 @@ def main(argv: Sequence[str] | None = None) -> int:
         return 2
     parser, table = _group_parser(group)
     if group == "plugins" and tail and not tail[0].startswith("-") and tail[0] not in table:
-        return _dynamic_plugin(_target(ns), tail[0], tail[1:], ns.compact)
+        target = _target(ns)
+        return 2 if target is None else _dynamic_plugin(target, tail[0], tail[1:], ns.compact)
     opts = parser.parse_args(tail)
     if not opts.command:
         parser.print_help()
         return 2
-    return _execute(_target(ns), table[opts.command], opts, ns.compact)
+    target = _target(ns)
+    return 2 if target is None else _execute(target, table[opts.command], opts, ns.compact)
 
 
-def _target(ns: argparse.Namespace) -> Target:
-    port = ns.port if ns.port is not None else int(os.environ.get("BOARD_PORT") or DEFAULT_PORT)
+def _target(ns: argparse.Namespace) -> Target | None:
+    """Where to call the board, or None (after saying why on stderr) when a port or timeout is not usable."""
+    import pathlib
+
+    try:
+        port = ns.port if ns.port is not None else int(os.environ.get("BOARD_PORT") or DEFAULT_PORT)
+    except ValueError:
+        print("BOARD_PORT is not a number", file=sys.stderr)
+        return None
+    if not 1 <= port <= 65535:
+        print(f"the port must be between 1 and 65535, got {port}", file=sys.stderr)
+        return None
+    if not 0 < ns.timeout <= 3600:                  # also refuses nan
+        print("--timeout is a number of seconds between 0 and 3600", file=sys.stderr)
+        return None
     data = pathlib.Path(ns.data) if ns.data else _default_data()
     return Target(port=port, data=data, via=ns.via, timeout=ns.timeout)
+
+
+def _utf8_streams() -> None:
+    """Answers are JSON with real characters: a pipe (the Supervisor, a script) gets UTF-8 whatever the console's code
+    page; a terminal that cannot show a character gets a replacement instead of a crash."""
+    for stream in (sys.stdout, sys.stderr):
+        reconfigure = getattr(stream, "reconfigure", None)
+        if reconfigure is not None:
+            try:
+                reconfigure(errors="replace") if stream.isatty() else reconfigure(encoding="utf-8", errors="replace")
+            except (OSError, ValueError):
+                pass
 
 
 if __name__ == "__main__":

@@ -18,7 +18,7 @@ from http_board import HTTPBoard, ROOT
 LAUNCH = ("import sys; sys.path.insert(0, " + repr(str(ROOT)) + "); from board.cli_dynamic import main; sys.exit(main())")
 GROUPS = ("threads", "boards", "stats", "plugins", "processes")
 HEAVY = ("board.plugins", "board.web", "board.store", "board.config", "board.app", "board.cogit_plugins",
-         "urllib.request", "http.client", "hashlib", "hmac")
+         "urllib.request", "http.client", "hashlib", "hmac", "threading", "pathlib", "dataclasses")
 CLEAN_ENV = {k: v for k, v in os.environ.items() if not k.startswith("BOARD_")}
 
 
@@ -187,6 +187,131 @@ class Contract(unittest.TestCase):
                               text=True, timeout=30)
         self.assertEqual(proc.stdout.strip().splitlines()[-1], "False", proc.stderr)
         self.assertIn("COMMAND", proc.stdout)
+
+
+class Transport(unittest.TestCase):
+    """The signed request goes to one loopback address: no proxy, no redirect, a bounded answer, clear errors."""
+
+    def serve(self, handler_body):
+        import http.server
+
+        hits = []
+
+        class H(http.server.BaseHTTPRequestHandler):
+            def do_GET(self):
+                hits.append((self.path, self.headers.get("X-Board-Relay")))
+                handler_body(self)
+
+            def log_message(self, *args):
+                pass
+        server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), H)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        return server.server_address[1], hits
+
+    def target(self, port):
+        import pathlib
+        from board import cli_dynamic
+        return cli_dynamic.Target(port=port, data=pathlib.Path("unused"), via="test-cli", timeout=5.0)
+
+    def setUp(self):
+        from unittest import mock
+        self.enterContext(mock.patch.dict(os.environ, {"BOARD_RELAY_DRIVER_KEY": "test-driver-key"}))
+
+    def test_a_redirect_is_not_followed_and_the_signature_goes_nowhere_else(self):
+        from board import cli_dynamic
+        other_port, other_hits = self.serve(lambda h: (h.send_response(200), h.end_headers(), h.wfile.write(b"{}")))
+
+        def redirect(h):
+            h.send_response(302)
+            h.send_header("Location", f"http://127.0.0.1:{other_port}/stolen")
+            h.end_headers()
+        port, hits = self.serve(redirect)
+        status, _ = cli_dynamic.send(self.target(port), "GET", "/api/health", {})
+        self.assertEqual(status, 302)
+        self.assertEqual(len(hits), 1)
+        self.assertEqual(other_hits, [])
+
+    def test_proxy_variables_never_see_a_loopback_call(self):
+        from unittest import mock
+        from board import cli_dynamic
+        proxy_port, proxy_hits = self.serve(lambda h: (h.send_response(200), h.end_headers(), h.wfile.write(b"{}")))
+        port, hits = self.serve(lambda h: (h.send_response(200), h.end_headers(), h.wfile.write(b'{"ok": true}')))
+        with mock.patch.dict(os.environ, {"HTTP_PROXY": f"http://127.0.0.1:{proxy_port}",
+                                          "http_proxy": f"http://127.0.0.1:{proxy_port}"}):
+            status, text = cli_dynamic.send(self.target(port), "GET", "/api/health", {})
+        self.assertEqual((status, json.loads(text)), (200, {"ok": True}))
+        self.assertEqual(proxy_hits, [])
+        self.assertEqual(len(hits), 1)
+        self.assertTrue(hits[0][1].startswith("v1.test-cli."))
+        self.assertNotIn("test-driver-key", hits[0][1])
+
+    def test_an_oversized_answer_is_refused(self):
+        from unittest import mock
+        from board import cli_dynamic
+        port, _ = self.serve(lambda h: (h.send_response(200), h.end_headers(), h.wfile.write(b"x" * 5000)))
+        with mock.patch.object(cli_dynamic, "MAX_RESPONSE_BYTES", 1000):
+            status, text = cli_dynamic.send(self.target(port), "GET", "/api/health", {})
+        self.assertEqual(status, 0)
+        self.assertIn("refused", text)
+
+    def test_a_cut_off_answer_is_an_error_not_a_traceback(self):
+        from board import cli_dynamic
+
+        def cut(h):
+            h.send_response(200)
+            h.send_header("Content-Length", "100")
+            h.end_headers()
+            h.wfile.write(b"short")
+        port, _ = self.serve(cut)
+        status, text = cli_dynamic.send(self.target(port), "GET", "/api/health", {})
+        self.assertEqual(status, 0)
+        self.assertIn("does not answer", text)
+
+
+class Validation(unittest.TestCase):
+    def build(self, group, name, *argv):
+        from board import cli_dynamic
+        cmd = next(c for c in cli_dynamic.commands(group) if c.name == name)
+        p = argparse.ArgumentParser()
+        cli_dynamic.add_args(p, cmd)
+        return cli_dynamic.build_request(cmd, p.parse_args(list(argv)))
+
+    def test_a_zero_is_a_value_not_an_absent_option(self):
+        self.assertEqual(self.build("stats", "period", "--days", "0")[1], "/api/stats/period?days=0")
+        self.assertEqual(self.build("plugins", "events", "--limit", "0")[1], "/api/plugins/events?limit=0")
+
+    def test_a_bad_port_or_timeout_exits_two_with_a_message(self):
+        for args, env in ((("--port", "70000", "stats", "health"), {}), (("--timeout", "0", "stats", "health"), {}),
+                          (("--timeout", "nan", "stats", "health"), {}), (("stats", "health"), {"BOARD_PORT": "abc"})):
+            code, _, err = run(*args, env={**CLEAN_ENV, **env})
+            self.assertEqual(code, 2, args)
+            self.assertTrue(err.strip(), args)
+
+    def test_unicode_answers_survive_an_ascii_console(self):
+        import http.server
+        port_holder = []
+
+        class H(http.server.BaseHTTPRequestHandler):
+            def do_GET(self):
+                body = json.dumps({"title": "Grüße \u2192 日本"}, ensure_ascii=False).encode("utf-8")
+                self.send_response(200)
+                self.end_headers()
+                self.wfile.write(body)
+
+            def log_message(self, *args):
+                pass
+        server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), H)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        port_holder.append(server.server_address[1])
+        env = {**CLEAN_ENV, "BOARD_RELAY_DRIVER_KEY": "k", "PYTHONIOENCODING": "ascii"}
+        proc = subprocess.run([sys.executable, "-B", "-I", "-c", LAUNCH, "--port", str(port_holder[0]), "stats", "health"],
+                              env=env, capture_output=True)
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertEqual(json.loads(proc.stdout.decode("utf-8"))["title"], "Grüße \u2192 日本")
 
 
 class Live(HTTPBoard):
