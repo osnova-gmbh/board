@@ -76,7 +76,7 @@ class CutTextShowsInFullOnHover(unittest.TestCase):
 
 class WhereTheTitlesAre(unittest.TestCase):
     def test_the_screen_header_and_the_full_answer_line_carry_their_text_from_the_start(self):
-        self.assertIn('<span class="scr-name" title="${esc(s.orch?(s.nameText||"every thread"):s.name)}">', PAGE)
+        self.assertIn('<span class="scr-name" title="${esc(s.sup?"your chat":s.orch?(s.nameText||"every thread"):s.name)}">', PAGE)
         self.assertIn('<summary title="full answer${s.fullHead?": "+esc(s.fullHead):""}">', PAGE)
 
     def test_every_truncating_rule_is_covered(self):
