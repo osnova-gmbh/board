@@ -360,7 +360,7 @@ def _default_data_dir() -> Path:
     env = os.environ.get("BOARD_DATA")
     if env:
         return Path(env)
-    from board import config
+    from board.core import config
     return Path(config.DATA)
 
 

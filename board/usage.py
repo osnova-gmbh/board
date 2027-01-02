@@ -24,7 +24,8 @@ from collections.abc import Callable, Iterable
 from typing import Any
 from urllib.parse import urlsplit
 
-from . import compaction, config, engines, generations, pricing, store
+from . import compaction, engines, generations, pricing, store
+from .core import config
 from .db import SqliteBoardStore
 from .engines import usage as engine_usage
 from .engines.usage import (  # (re-exported: pure parsing & differencing moved to engines/usage.py)

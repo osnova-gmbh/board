@@ -9,7 +9,8 @@ import shutil
 import sys
 from typing import Any
 
-from .. import agents, capabilities, compaction, config, grants, permissions, policy, store
+from .. import agents, capabilities, compaction, grants, permissions, policy, store
+from ..core import config
 from .base import RunContext, RunPlan
 from .caps import CAPS
 from .host import AskResult, Completed, Host, Invocation, SessionSpec

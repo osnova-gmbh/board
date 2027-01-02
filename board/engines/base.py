@@ -36,19 +36,19 @@ class BoardHost(LocalHost):
         return shutil.which(program) or ""
 
     def refused(self, exe: str) -> str:
-        from .. import config      # (here: config reads the board's settings when imported)
+        from ..core import config      # (here: config reads the board's settings when imported)
         return config.refused_exe(exe)
 
     def environment(self) -> dict[str, str]:
-        from .. import config
+        from ..core import config
         return config.clean_env(strip_session=True)
 
     def run_dir(self, tid: str, run_id: str) -> pathlib.Path:
-        from .. import config
+        from ..core import config
         return config.DATA / "runs" / f"{tid}-{run_id}"
 
     def runner(self, name: str) -> str:
-        from .. import config
+        from ..core import config
         return str(config.RUNNERS / name)
 
     def python(self) -> str:

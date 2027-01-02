@@ -15,7 +15,8 @@ import time
 import unicodedata
 import uuid
 from typing import Any
-from . import config, events, intake, store, textrules
+from . import events, intake, store, textrules
+from .core import config
 
 PR_URL = re.compile(r"github\.com/([\w.-]+/[\w.-]+)/pull/(\d+)")
 PRS_MAX = 5                     # pull requests listed per thread in a batch report

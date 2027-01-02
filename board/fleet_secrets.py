@@ -19,7 +19,8 @@ import subprocess
 from collections.abc import Callable, Sequence
 from typing import Any
 
-from board import config, engines
+from board import engines
+from board.core import config
 # Preserve the public provisioning API and the identity of shared secret and exception types.
 from .vault import (
     REDACTED as REDACTED, SECRET_NAME_RE as SECRET_NAME_RE, KeyVaultSource as KeyVaultSource, Runner, Secret, SecretNotFound,

@@ -138,13 +138,13 @@ def test_discovery_finds_cross_cutting_antigravity_callers() -> None:
 
 
 def test_discovery_finds_cross_cutting_api_send_callers() -> None:
-    web_lines = (ROOT / "board" / "web.py").read_text(encoding="utf-8").splitlines()
+    web_lines = (ROOT / "board" / "core" / "web.py").read_text(encoding="utf-8").splitlines()
     send_line = next(i for i, line in enumerate(web_lines, 1) if 'self.path == "/api/send"' in line)
     # Simulate a deep edit inside the /api/send handler without repeating "/api/send" on the diff line itself.
     diff = (
-        "diff --git a/board/web.py b/board/web.py\n"
-        "--- a/board/web.py\n"
-        "+++ b/board/web.py\n"
+        "diff --git a/board/core/web.py b/board/core/web.py\n"
+        "--- a/board/core/web.py\n"
+        "+++ b/board/core/web.py\n"
         f"@@ -{send_line + 3},3 +{send_line + 3},3 @@ def do_POST(self):\n"
         "-        body = body\n"
         "+        body = dict(body)\n"
@@ -152,7 +152,7 @@ def test_discovery_finds_cross_cutting_api_send_callers() -> None:
     res = pre_pr_check.discover_affected_tests(
         ROOT,
         "HEAD",
-        changed=["board/web.py"],
+        changed=["board/core/web.py"],
         diff=diff,
     )
     assert "/api/send" in res.routes
@@ -696,22 +696,22 @@ def test_truncated_max_tests_run_never_writes_pass_cache(tmp_path: pathlib.Path)
 
 
 def test_discovery_ast_enclosing_route_past_120_lines_and_multiline_strings(tmp_path: pathlib.Path) -> None:
-    # 1. Real board/web.py::admit (>130 lines below `if self.path == "/api/send":`).
-    web_lines = (ROOT / "board" / "web.py").read_text(encoding="utf-8").splitlines()
+    # 1. Real board/core/web.py::admit (>130 lines below `if self.path == "/api/send":`).
+    web_lines = (ROOT / "board" / "core" / "web.py").read_text(encoding="utf-8").splitlines()
     send_line = next(i for i, line in enumerate(web_lines, 1) if 'self.path == "/api/send"' in line)
     admit_body_line = next(
         i for i, line in enumerate(web_lines, 1) if i > send_line + 125 and 'own_words = flags["principal"]' in line
     )
     assert admit_body_line - send_line > 120
     diff = (
-        "diff --git a/board/web.py b/board/web.py\n"
-        "--- a/board/web.py\n"
-        "+++ b/board/web.py\n"
+        "diff --git a/board/core/web.py b/board/core/web.py\n"
+        "--- a/board/core/web.py\n"
+        "+++ b/board/core/web.py\n"
         f"@@ -{admit_body_line},1 +{admit_body_line},1 @@ def admit(text):\n"
         '-                    own_words = flags["principal"] == "user"\n'
         '+                    own_words = self._page_or_supervisor()\n'
     )
-    res = pre_pr_check.discover_affected_tests(ROOT, "HEAD", changed=["board/web.py"], diff=diff)
+    res = pre_pr_check.discover_affected_tests(ROOT, "HEAD", changed=["board/core/web.py"], diff=diff)
     assert "/api/send" in res.routes
     assert "admit" in res.symbols
     assert "tests/test_relay_http.py" in res.test_files

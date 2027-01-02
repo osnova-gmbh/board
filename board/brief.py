@@ -124,7 +124,7 @@ def plan(engine: str, cloud: bool, body: dict[str, Any], model: str = "") -> tup
             if cloud:
                 notes.append("ultracode in a cloud session runs at xhigh (the cloud documents no ultracode)")
         elif engine == engines.CODEX and not cloud:
-            from . import config
+            from .core import config
             efforts = config.codex_efforts(model) if model else None
             if efforts is not None and "ultra" not in efforts:
                 return f"ultracode on Codex runs at effort ultra, and {model} doesn't offer it", {}, []

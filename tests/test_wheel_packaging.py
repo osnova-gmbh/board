@@ -28,7 +28,7 @@ def test_pyproject_declares_build_system_script_and_bundled_assets():
     assert any("hatchling" in req for req in build.get("requires", []))
 
     scripts = (data.get("project") or {}).get("scripts") or {}
-    assert scripts.get("board") == "board.cli:main"
+    assert scripts.get("board") == "board.core.cli:main"
 
     uv_cfg = (data.get("tool") or {}).get("uv") or {}
     assert uv_cfg.get("package") is not False

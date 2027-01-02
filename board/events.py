@@ -3,7 +3,8 @@ import json
 import re
 import time
 from typing import Any
-from . import config, store, textrules
+from . import store, textrules
+from .core import config
 
 DETAIL_MAX = 6000            # the characters of an event's detail kept (a batch report of up to ~50 threads)
 EVENT_WORDS = {"ask-user": "asks you", "pause": "paused", "complete": "complete", "park": "asks you",

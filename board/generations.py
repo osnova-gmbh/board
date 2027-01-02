@@ -10,7 +10,7 @@ import time
 from collections.abc import Iterable
 from typing import Any
 
-from . import config
+from .core import config
 
 LEDGER = config.DATA / "generations.jsonl"
 _NO_RESTART = ("static/", "docs/", "tests/", ".github/", ".worktrees/", "data/", "board-data/")

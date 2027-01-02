@@ -452,7 +452,7 @@ class BoardDispatchBackend:
         cwd = node["cwd"]
         if cwd:
             # the same guards as /api/threads/new: no network path, never the running Board checkout or its data
-            from . import config
+            from .core import config
             if "\0" in cwd or config.is_unc(cwd) or config.is_unc(os.path.realpath(cwd)):
                 raise DagError(f"node {node['id']}: cwd must be an existing folder on this PC (no network paths)")
             cwd, why = threads.dispatch_folder(cwd)

@@ -23,7 +23,8 @@ import time
 import uuid
 from itertools import compress, islice
 from typing import Any
-from .. import config, payload as page_payload, peers, quiet
+from ..core import config, payload as page_payload, quiet
+from .. import peers
 from . import backend, orders, senders
 from ..engines import CODEX, engine_of
 from .db import (BoardStore, FinishedMessageConflict, MESSAGE_VIEW_FIELDS, SnapshotRows, SqliteBoardStore,

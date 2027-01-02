@@ -16,7 +16,8 @@ import sys
 import threading
 import time
 
-from . import config, store
+from . import store
+from .core import config
 from .engines.caps import CLAUDE, engine_of
 
 SCRIPT = "cloud_helper.py"

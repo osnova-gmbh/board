@@ -526,7 +526,7 @@ class CloudDriver(unittest.TestCase):
 
 class Ratchet(unittest.TestCase):
     def test_engine_names_stay_out_of_the_rest_of_the_code(self):
-        files = [*(HERE / "board").glob("*.py"), *(HERE / n for n in OUTSIDE)]
+        files = [*(HERE / "board").glob("*.py"), *(HERE / "board" / "core").glob("*.py"), *(HERE / n for n in OUTSIDE)]
         count = sum(len(LITERALS.findall(f.read_text(encoding="utf-8"))) for f in files)
         self.assertLessEqual(count, MAX_LITERALS,
                              f"{count} engine names written as strings outside board/engines/ (the limit is {MAX_LITERALS}): "

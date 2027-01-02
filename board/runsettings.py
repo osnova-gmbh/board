@@ -12,7 +12,8 @@ import re
 import tempfile
 from typing import Any
 
-from . import agents, agy_vm_limit, compaction, config, diskjobs, engines, policy, pr_sweep, reset_schedule, runs, selfupdate, store, trunk_webhooks
+from . import agents, agy_vm_limit, compaction, diskjobs, engines, policy, pr_sweep, reset_schedule, runs, selfupdate, store, trunk_webhooks
+from .core import config
 
 def _choices() -> list[str]:
     return list(engines.names(work=True, ordered=True))

@@ -25,7 +25,7 @@ LAYER = {
     "authority": "actor policy permissions grants useronly peers ownbranches drivers classifier mobile_auth federation_crypto federation_guard tailnet production keyhole taint",
     "engines": "agents steer session_attach",
     "orchestration": "dag_dispatch branchmerge cloudcensus cloudend assessments delivery local_worktree scratch adopt followups openwork cloudhelper cloudmerge cloudoverflow cloudobserve winverify pr_recovery pr_scope hotfixsweep pr_replacements pr_sweep mergequeue trunk_webhooks skills_check runs intake limits holds waits startwhen ciwatch claims continuity comeback quota parked selfupdate probes steps threads status discard cloud events orders brakes summaries visual_review prompts buttons batches watchdog federation_transport federation threadcontrol plugins metrics_feedback conv_links morning_report cogit_plugins decision_models",
-    "surface": "brief filelinks relay web payload pagefiles app runsettings federation_http cli cli_dynamic",
+    "surface": "server brief filelinks relay web payload pagefiles app runsettings federation_http cli cli_dynamic",
 }
 LAYER_OF = {m: layer for layer, names in LAYER.items() for m in names.split()}
 
@@ -43,36 +43,44 @@ KNOWN_UPWARD: set[str] = {
 }
 
 
+CORE = "core"    # the board/core/ package: `from .core import config` in board/, `from . import config` inside it
 # The board modules that live in board/store/: the name callers use -> its file there.
 STORE_FILES = {"store": "core.py", "db": "db.py", "threads": "threads.py", "orders": "orders.py", "senders": "senders.py",
                "thread_ids": "ids.py", "backend": "backend.py"}
 STORE_NAMES = {file[:-3]: name for name, file in STORE_FILES.items()}   # ids -> thread_ids, core -> store
 
 
+def board_names(node: ast.ImportFrom, level: int, package: str = "") -> set[str]:
+    """The board modules one relative import names, for a file whose package is board at `level` dots (`package` is the
+    board/ package the file sits in, "core" or "store", or ""). board.core's modules count by their own names
+    (from .core import config, from .core.config import X: config); board/store/ files by the names callers use."""
+    mod = node.module.split(".") if node.module else []
+    if node.level == level:
+        parts = mod[1:] if mod[:1] == [CORE] else mod
+        if parts[:1] == ["store"]:
+            if len(parts) > 1:                                              # from .store.db import x
+                return {STORE_NAMES.get(parts[1], parts[1])}
+            if node.names:                                                  # from .store import db
+                return {STORE_NAMES.get(a.name, a.name) for a in node.names}
+        return {parts[0]} if parts else {a.name for a in node.names}
+    if node.level == level - 1 and level == 2:                              # a sibling in board/core/ or board/store/
+        if package == "store":
+            return {STORE_NAMES.get(mod[0], mod[0])} if mod else {STORE_NAMES.get(a.name, a.name) for a in node.names}
+        return {mod[0]} if mod else {a.name for a in node.names}
+    return set()
+
+
 def module_imports(path: pathlib.Path) -> set[str]:
     """The board modules a file imports at module level (not inside a function, not under TYPE_CHECKING)."""
     out: set[str] = set()
     tree = ast.parse(path.read_text(encoding="utf-8"))
-    in_store = path.parent.name == "store" and path.parent.parent == BOARD
-    root = 2 if in_store else 1                                             # the level of `from board ...`
-
-    def named(level: int, first: str, names: list[str]) -> set[str]:
-        if in_store and level == 1:                                         # a sibling in board/store/
-            return {STORE_NAMES.get(first, first)} if first else {STORE_NAMES.get(n, n) for n in names}
-        if first == "store" and names:                                      # from .store import db / from .store.db import x
-            return {STORE_NAMES.get(n, n) for n in names}
-        return {first} if first else set(names)
+    package = path.parent.name if path.parent.parent == BOARD and path.parent.name in (CORE, "store") else ""
+    level = 2 if package else 1                                               # board/core/x.py: `from .. import y` is board.y
 
     def walk(body):
         for node in body:
-            if isinstance(node, ast.ImportFrom) and node.level in (1, root):
-                parts = (node.module or "").split(".")
-                if node.module is None:                                     # from . import a, b
-                    out.update(named(node.level, "", [a.name for a in node.names]))
-                elif parts[0] == "store" and len(parts) > 1 and node.level == root:
-                    out.add(STORE_NAMES.get(parts[1], parts[1]))            # from .store.db import x
-                else:                                                       # from .a import x  (a package: its first part)
-                    out.update(named(node.level, parts[0], [a.name for a in node.names] if len(parts) == 1 else []))
+            if isinstance(node, ast.ImportFrom):
+                out.update(board_names(node, level, package))               # from . import a, b / from .a import x
             elif isinstance(node, (ast.If, ast.Try)):
                 if isinstance(node, ast.If) and "TYPE_CHECKING" in ast.dump(node.test):
                     continue
@@ -89,15 +97,21 @@ LAYERED_PACKAGES = ("plugins",)
 
 
 def modules() -> list[str]:
-    flat = {p.stem for p in BOARD.glob("*.py") if p.stem != "__init__"}
+    flat = {p.stem for p in BOARD.glob("*.py")} | {p.stem for p in (BOARD / CORE).glob("*.py")}
+    flat -= {"__init__"}
     moved = {name for name, file in STORE_FILES.items() if (BOARD / "store" / file).is_file()}
     return sorted(flat | moved | {name for name in LAYERED_PACKAGES if (BOARD / name / "__init__.py").is_file()})
 
 
-def source(m: str) -> pathlib.Path:
-    """The file that holds module m's code: its file in board/store/ when it lives there (board/<m>.py is then a shim)."""
-    moved = BOARD / "store" / STORE_FILES.get(m, "-")
-    return moved if moved.is_file() else BOARD / f"{m}.py"
+def module_path(m: str) -> pathlib.Path:
+    """A module's code: board/store/ or board/core/ when it moved there (board/<m>.py is then only its shim), else board/<m>.py."""
+    for moved in (BOARD / "store" / STORE_FILES.get(m, "-"), BOARD / CORE / f"{m}.py"):
+        if moved.is_file():
+            return moved
+    return BOARD / f"{m}.py"
+
+
+source = module_path      # the name the persistence tests use
 
 
 def package_imports(pkg: str) -> set[str]:
@@ -120,7 +134,7 @@ def package_imports(pkg: str) -> set[str]:
 
 
 def imports_of(m: str) -> set[str]:
-    return package_imports(m) if m in LAYERED_PACKAGES and (BOARD / m).is_dir() else module_imports(source(m))
+    return package_imports(m) if m in LAYERED_PACKAGES and (BOARD / m).is_dir() else module_imports(module_path(m))
 
 
 def upward() -> set[str]:
@@ -146,6 +160,26 @@ class Layers(unittest.TestCase):
             with mock.patch(__name__ + ".BOARD", folder):
                 self.assertEqual(upward(), {"store -> orders"})
 
+    def test_moved_core_modules_keep_their_old_names_as_the_same_module(self):
+        import importlib
+        import sys
+        sys.path.insert(0, str(HERE))
+        try:
+            for p in sorted((BOARD / CORE).glob("*.py")):
+                if p.stem in ("__init__", "server"):
+                    continue
+                shim = BOARD / f"{p.stem}.py"
+                self.assertTrue(shim.is_file(), f"board/core/{p.name} keeps a shim board/{p.name}")
+                self.assertIn(f'alias(__name__, "{p.stem}")', shim.read_text(encoding="utf-8"), f"board/{p.name} is only the alias shim")
+                self.assertIs(importlib.import_module(f"board.{p.stem}"), importlib.import_module(f"board.core.{p.stem}"))
+        finally:
+            sys.path.remove(str(HERE))
+
+    def test_repository_root_holds_only_one_line_launchers(self):
+        for p in sorted(HERE.glob("*.py")):
+            lines = [ln for ln in p.read_text(encoding="utf-8").splitlines() if ln.strip()]
+            self.assertEqual(len(lines), 1, f"{p.name}: code goes in board/, the root keeps one-line launchers only")
+            self.assertIn("run_path", lines[0], f"{p.name} only launches a file in board/")
     def test_the_persistence_modules_live_in_board_store_behind_thin_shims(self):
         store = BOARD / "store"
         self.assertFalse((BOARD / "store.py").exists(), "board.store is the package board/store/ (its body: core.py)")

@@ -17,7 +17,7 @@ import time
 import uuid
 from typing import Any
 
-from .. import config
+from ..core import config
 from .base import RunContext, RunPlan
 from .caps import CAPS
 from .host import AskResult, Completed, Host, Invocation, SessionSpec

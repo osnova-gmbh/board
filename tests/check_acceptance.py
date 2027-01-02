@@ -156,8 +156,8 @@ def run_checks(state, decs, src, settings, now_s):
 
 def main():
     import urllib.request
-    # the board's own code: server.py and the board package
-    src = "\n".join(f.read_text(encoding="utf-8") for f in [HERE / "server.py", *sorted((HERE / "board").glob("*.py"))])
+    # the board's own code: the board package and board/core/ (server.py in the root only launches board/core/server.py)
+    src = "\n".join(f.read_text(encoding="utf-8") for f in [*sorted((HERE / "board").glob("*.py")), *sorted((HERE / "board" / "core").glob("*.py"))])
     state = json.load(urllib.request.urlopen("http://127.0.0.1:7820/api/state", timeout=10))
     decs = [json.loads(ln) for ln in (HERE / "data" / "decisions.jsonl").read_text(encoding="utf-8").splitlines() if ln.strip()]
     try:

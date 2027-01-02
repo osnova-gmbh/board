@@ -11,7 +11,8 @@ import shutil
 import sys
 from typing import Any
 
-from .. import agents, capabilities, compaction, config
+from .. import agents, capabilities, compaction
+from ..core import config
 from .base import RunContext, RunPlan, kill_child_tree
 from .caps import CAPS, CODEX
 from .host import AskResult, Completed, Host, Invocation, SessionSpec

@@ -1,6 +1,7 @@
 """The fixed instructions the board gives its agents: the rules every thread gets, the summary writer's and the
 compact prompts, and the orchestrator's prompt files."""
-from . import batches, config, conv_links, followups, mergequeue, policy, useronly
+from . import batches, conv_links, followups, mergequeue, policy, useronly
+from .core import config
 from .engines.caps import CLAUDE
 
 RULES = """You are being driven from the user's local board, not a chat window. The user reads only short answers.

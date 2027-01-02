@@ -5,7 +5,8 @@ import re
 import subprocess
 import time
 from typing import Any
-from . import config, status, store, textrules, useronly
+from . import status, store, textrules, useronly
+from .core import config
 
 # a user decision the board can match to a button: the action asked about, used as a verb ("whether to push it",
 # "or merge to staging"), not a fact ("nothing was pushed") and not a noun ("the merge conflict", "release notes")

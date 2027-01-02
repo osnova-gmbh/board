@@ -17,7 +17,8 @@ from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, field
 from typing import Any
 
-from .. import compaction, config
+from .. import compaction
+from ..core import config
 
 _UNKNOWN_SKILL_RE = re.compile(r"\bunknown\s+skill\b", re.I)
 _TERMINAL_TYPES = frozenset({"result", "turn.completed", "turn/completed", "turn_end"})

@@ -11,7 +11,8 @@ import subprocess
 import time
 import uuid
 from typing import Any
-from . import config, fence, grants, intake, ownbranches, policy, stops, store, taint, textrules
+from . import fence, grants, intake, ownbranches, policy, stops, store, taint, textrules
+from .core import config
 
 # Tools that never need a question.
 # Agent (once called Task) starts a sub-agent: each step the sub-agent takes reaches the board on its own, like the thread's.

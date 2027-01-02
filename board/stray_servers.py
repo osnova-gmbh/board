@@ -8,7 +8,7 @@ import threading
 from pathlib import PureWindowsPath
 from typing import Any
 
-from . import config
+from .core import config
 
 _servers: dict[int, int] = {}
 _action = threading.Lock()

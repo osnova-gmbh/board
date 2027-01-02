@@ -20,7 +20,8 @@ import re
 import time
 from typing import Any
 
-from . import cloud, config, store
+from . import cloud, store
+from .core import config
 from .engines.caps import CLAUDE, CODEX
 
 AT = 25                         # Claude cloud runs going at once from which a new session starts on Codex instead

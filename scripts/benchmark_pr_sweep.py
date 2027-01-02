@@ -18,7 +18,7 @@ ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from board import config  # noqa: E402
+from board.core import config  # noqa: E402
 
 TEST_FILE = "tests/test_pr_sweep.py"
 TEST_NAME = "test_sweep_owned_idle_parked_checks_and_modes"

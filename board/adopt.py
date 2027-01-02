@@ -27,7 +27,8 @@ import threading
 import uuid
 from typing import Any
 
-from . import config, peers
+from . import peers
+from .core import config
 
 RUN_ID = re.compile(r"^[0-9a-f]{6,32}$")
 ADOPTED_TEXT = "(the board found this run going after a restart and took it on as the thread's run)"

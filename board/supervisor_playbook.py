@@ -14,7 +14,7 @@ import functools
 import re
 from typing import Any
 
-from . import config
+from .core import config
 
 PROMPT_ASSET = "prompts/supervisor-prompt.md"
 MAX_REPLY_CHARS = 480

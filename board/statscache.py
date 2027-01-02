@@ -25,7 +25,8 @@ import time
 from pathlib import Path
 from typing import Any
 
-from . import cleanup, config, engines, periods, stats, store, usage, measurements, generations, quality
+from . import cleanup, engines, periods, stats, store, usage, measurements, generations, quality
+from .core import config
 
 # the lines of the decision log the stats read: the metrics' (stats.py) and the period numbers' (periods.py)
 DECISION_MARKS = ('"ask-user"', '"pause"', '"park"', '"complete"', '"failover"', '"not-repeated"', '"review-',
@@ -348,7 +349,7 @@ def _input_sig() -> tuple[Any, ...]:
             return tuple((p.name, *_stat_sig(p)) for p in sorted(d.glob(pattern)))
         except OSError:
             return ()
-    from . import payload
+    from .core import payload
     return (payload.feed.stats_version, folder(quality.LEDGER.parent, "quality*.jsonl"),
             folder(generations.LEDGER.parent, "generations*.jsonl"), _stat_sig(usage.LEDGER), tuple((p.name, *_stat_sig(p)) for p in store.log_files(config.DATA)),
             folder(config.DATA / "archive", "*.json"), folder(periods._dir(), "*.json"))

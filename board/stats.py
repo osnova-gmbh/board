@@ -32,7 +32,8 @@ import threading
 import time
 from typing import Any
 
-from . import config, quality, store, textrules, threads, usage
+from . import quality, store, textrules, threads, usage
+from .core import config
 
 WINDOW = 7 * 86400
 SIZE_SCORE = {"tiny": 1, "small": 1, "medium": 2, "large": 3, "hierarchical": 4}

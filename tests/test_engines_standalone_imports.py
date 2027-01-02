@@ -23,7 +23,7 @@ STANDALONE_ENGINE_MODULES = (
 # Runner programs, started as `python -I board/runners/<name>.py`, that need only board/engines/ to start.
 STANDALONE_RUNNERS = ("antigravity_cloud_runner", "codex_runner", "steer_runner")
 
-BLOCKED = ("board.config", "board.store", "board.db", "board.threads")
+BLOCKED = ("board.config", "board.core.config", "board.store", "board.db", "board.threads")
 
 PROBE = r"""
 import importlib, importlib.abc, json, sys
@@ -79,7 +79,7 @@ class EnginesImportStandalone(unittest.TestCase):
 
     def test_the_guard_refuses_a_board_runtime_module(self):
         """The probe is real: a module that imports the board's settings at import time is refused and reported."""
-        with self.assertRaisesRegex(AssertionError, "blocked board runtime module board.config"):
+        with self.assertRaisesRegex(AssertionError, r"blocked board runtime module board\.(core\.config|config|db|store|threads)\b"):
             probe("board.cloudturns")
 
     def test_cloud_receipt_helpers_work_standalone(self):

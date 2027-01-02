@@ -83,7 +83,7 @@ def reset_info(now: float | None = None) -> dict[str, Any]:
 # ---- the file -----------------------------------------------------------------------------------------------------------
 
 def usage_file() -> pathlib.Path:
-    from . import config
+    from .core import config
     return config.DATA / FILE_NAME
 
 
@@ -338,7 +338,7 @@ def operator_settings(raw: Mapping[str, Any] | None = None) -> dict[str, Any]:
     """The operator's choices from board-settings.json's agy_cloud_vm, each checked, with defaults."""
     if raw is None:
         try:
-            from . import config
+            from .core import config
             raw = config.setting(SETTINGS_KEY, {}) or {}
         except Exception:
             raw = {}

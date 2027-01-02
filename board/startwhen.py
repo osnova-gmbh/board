@@ -47,7 +47,8 @@ import uuid
 from typing import Any
 from pydantic import ValidationError
 from .startwhen_models import OutcomeSpec, PrInfo, RunInfo, condition_dict, parse_condition, parse_outcome, timezone_info, utc_at
-from . import config, events, followups, ghcalls, holds, runs, store, textrules
+from . import events, followups, ghcalls, holds, runs, store, textrules
+from .core import config
 
 PR_EVERY = 180                    # seconds between two gh checks of the same pull request
 PR_KEEP = 60                      # seconds to cache replacement pull requests

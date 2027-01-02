@@ -9,7 +9,8 @@ import time
 import uuid
 from typing import Any
 from collections.abc import Callable
-from .. import agents, capabilities, config, engines, events, grants, holds, runs, startwhen, status, store, textrules
+from .. import agents, capabilities, engines, events, grants, holds, runs, startwhen, status, store, textrules
+from ..core import config
 from . import orders, senders
 from ..shapes import Message, Thread
 

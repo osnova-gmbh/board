@@ -9,7 +9,8 @@ from contextlib import contextmanager
 from dataclasses import asdict, dataclass
 from functools import lru_cache
 
-from . import config, ghcalls, production, store
+from . import ghcalls, production, store
+from .core import config
 
 TTL = 3600
 MARK = "<!-- board-repair-v1 "

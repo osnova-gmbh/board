@@ -6,7 +6,8 @@ from collections.abc import Iterable
 from pathlib import Path
 from typing import Any
 
-from . import cloud, config
+from . import cloud
+from .core import config
 from .engines import ANTIGRAVITY, CLAUDE, CODEX, PI
 
 

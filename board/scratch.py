@@ -16,7 +16,8 @@ import subprocess
 import uuid
 from typing import Any
 
-from . import config, store
+from . import store
+from .core import config
 
 KINDS = ("scratch", "clone")
 
