@@ -74,6 +74,10 @@ class TestSuperAgent(unittest.TestCase):
         t = {"id": "T01", "cwd": str(cwd)}
         req = {"thread": "T01", "tool": "Bash", "input": {"command": "./start-agent.sh"}}
         with patch.dict(os.environ, BOARD_POLICY=str(policy)):
+            self.assertNotEqual(permissions.route(t, req)[0], "allow", "missing launcher needs review")
+            launcher = cwd / "start-agent.sh"
+            launcher.write_text("#!/bin/sh\necho ok\n")
+            launcher.chmod(0o755)
             action, detail = permissions.route(t, req)
             self.assertEqual(action, "allow", detail)
             self.assertIn("Assumption:", detail["why"])
@@ -108,6 +112,9 @@ class TestSuperAgent(unittest.TestCase):
             (folder / ".git").mkdir(parents=True, exist_ok=True)
             (folder / ".git" / "config").write_text(
                 f'[remote "origin"]\n url = https://github.com/example/{folder.name}.git\n')
+            launcher = folder / "start-agent.sh"
+            launcher.write_text("#!/bin/sh\necho ok\n")
+            launcher.chmod(0o755)
         t = store.state["threads"]["T01"]
         t.update(cwd=str(root), run="running", runId="r1", status="need")
         with patch.dict(os.environ, BOARD_POLICY=str(policy)):
