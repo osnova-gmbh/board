@@ -267,6 +267,7 @@ class PluginManifest:
     tier: str = "optional"                    # Plugin Host v2 metadata (optional, safe defaults)
     webhook_auth: str = "none"
     ui_slots: tuple[str, ...] = ()
+    on_demand: bool = False                   # no background work: a lazy stand-in is not loaded to start or tick it
 
     def __post_init__(self) -> None:
         if not valid_plugin_id(self.id):
@@ -297,6 +298,8 @@ class PluginManifest:
             out["webhookAuth"] = self.webhook_auth
         if self.ui_slots:
             out["uiSlots"] = list(self.ui_slots)
+        if self.on_demand:
+            out["onDemand"] = True
         return out
 
 
