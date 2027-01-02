@@ -1,6 +1,6 @@
-"""The lazy dynamic ``board`` CLI (board/cli_dynamic.py, scripts/board_cli.py): its contract, its laziness and its latency.
+"""The lazy dynamic ``board`` CLI (board/cli_dynamic.py): its contract, its laziness and its latency.
 
-Offline tests run the real script in a fresh interpreter; live tests run it against the production HTTP handler
+Offline tests run the real entry point in a fresh interpreter; live tests run it against the production HTTP handler
 (tests/http_board.py) with a relay key, so every command is answered by the real Board.
 """
 import argparse
@@ -15,7 +15,7 @@ import unittest
 
 from http_board import HTTPBoard, ROOT
 
-SCRIPT = ROOT / "scripts" / "board_cli.py"
+LAUNCH = ("import sys; sys.path.insert(0, " + repr(str(ROOT)) + "); from board.cli_dynamic import main; sys.exit(main())")
 GROUPS = ("threads", "boards", "stats", "plugins", "processes")
 HEAVY = ("board.plugins", "board.web", "board.store", "board.config", "board.app", "board.cogit_plugins",
          "urllib.request", "http.client", "hashlib", "hmac")
@@ -23,7 +23,7 @@ CLEAN_ENV = {k: v for k, v in os.environ.items() if not k.startswith("BOARD_")}
 
 
 def run(*args, env=None, stdin=None, timeout=30):
-    proc = subprocess.run([sys.executable, "-B", "-I", str(SCRIPT), *args], env=env or CLEAN_ENV, input=stdin,
+    proc = subprocess.run([sys.executable, "-B", "-I", "-c", LAUNCH, *args], env=env or CLEAN_ENV, input=stdin,
                           capture_output=True, text=True, encoding="utf-8", timeout=timeout)
     return proc.returncode, proc.stdout, proc.stderr
 

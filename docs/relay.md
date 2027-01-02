@@ -24,7 +24,7 @@ agent from becoming the user or the orchestrator also made the user's own relaye
 
 ## The `board` CLI
 
-`board threads|boards|stats|plugins|processes ...` (board/cli_dynamic.py, also `scripts/board_cli.py`) is a lazy CLI that
+`board threads|boards|stats|plugins|processes ...` (board/cli_dynamic.py; `board ops ...` is the separate in-process plugin-host CLI of board/plugins/cli.py) is a lazy CLI that
 generates one subcommand per Board and plugin function; plugin actions come from each plugin's `describe()` card. Every
 request is signed as above; a verified relay may also read `GET /api/*` routes with a signed, empty-body request (an
 agent run is refused exactly as for a POST). Writes are limited to `RELAY_ACTIONS`: the plugin routes (toggle, reload,
