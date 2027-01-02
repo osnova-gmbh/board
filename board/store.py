@@ -392,6 +392,12 @@ def gone(t: dict[str, Any]) -> bool:
     pid, was = t.get("pid"), t.get("pidStarted")
     if not was or not isinstance(pid, int):
         return False
+    if sys.platform == "linux":
+        try:
+            if pathlib.Path(f"/proc/{pid}/stat").read_bytes().rpartition(b") ")[2].startswith(b"Z "):
+                return True  # An unreaped process has exited but still owns its PID.
+        except OSError:
+            pass
     now_started = peers.started(pid)
     if now_started is not None:
         return now_started != was

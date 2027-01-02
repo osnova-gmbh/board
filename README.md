@@ -68,6 +68,20 @@ uv run pytest sample-card/tests/test_plugin.py
 
 declare permissions in `plugin.json`. implement actions in `plugin.py`. use the [template](plugins/template/README.md) for lifecycle and persistence examples.
 
+### review categories
+
+Board uses these categories to flag changes for [security review](board/reviewgate.py).
+
+| category | what it means |
+|---|---|
+| `authority` | who may send, grant, discard or release: the rules that decide what an agent or a message may do |
+| `outside-text` | text from outside (ci logs, pull requests from forks, issue or comment bodies, usage lines, web pages) reaching a prompt, a shell or a decision |
+| `artifact-integrity` | downloads, artifacts and their checksums |
+| `confidential-data` | customer or confidential data in files (invoices, bank details, personal data) |
+| `secrets` | secrets, tokens, keys and credentials |
+| `network` | network exposure: listening addresses, endpoints, cors, tunnels, published ports |
+| `deletion` | deleting data or history the agent did not create |
+
 ## 🧪 tests
 
 ```
