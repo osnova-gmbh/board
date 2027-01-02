@@ -68,12 +68,12 @@ class StartupImportsNothing(unittest.TestCase):
             "print(json.dumps({'ids': ids, 'before': before, 'after': after, 'enabled': enabled,"
             " 'loaded_before': loaded_before, 'loaded_after': {i: plugins.REGISTRY.is_loaded(i) for i in ids}}))",
             self.data)
-        self.assertEqual(res["ids"], ["agent_runtime", "fleet", "history", "morning-pr-report", "orchestration", "stats", "storage-manager"])
+        self.assertEqual(res["ids"], ["agent_runtime", "experiments", "fleet", "history", "morning-pr-report", "orchestration", "stats", "storage-manager"])
         self.assertEqual(res["before"], [])
-        self.assertEqual(res["loaded_before"], {"agent_runtime": False, "fleet": False, "history": False, "morning-pr-report": False, "orchestration": False, "stats": False, "storage-manager": False})
-        self.assertEqual(res["enabled"], {"agent_runtime": True, "fleet": True, "history": True, "morning-pr-report": True, "orchestration": True, "stats": True, "storage-manager": False})
+        self.assertEqual(res["loaded_before"], {"agent_runtime": False, "experiments": False, "fleet": False, "history": False, "morning-pr-report": False, "orchestration": False, "stats": False, "storage-manager": False})
+        self.assertEqual(res["enabled"], {"agent_runtime": True, "experiments": False, "fleet": True, "history": True, "morning-pr-report": True, "orchestration": True, "stats": True, "storage-manager": False})
         self.assertEqual(res["after"], ["board.plugins.builtin.storage_manager"])    # only the one viewed
-        self.assertEqual(res["loaded_after"], {"agent_runtime": False, "fleet": False, "history": False, "morning-pr-report": False, "orchestration": False, "stats": False, "storage-manager": True})
+        self.assertEqual(res["loaded_after"], {"agent_runtime": False, "experiments": False, "fleet": False, "history": False, "morning-pr-report": False, "orchestration": False, "stats": False, "storage-manager": True})
 
     def test_registration_and_first_use_of_every_builtin(self) -> None:
         self.assertTrue({"agent_runtime", "fleet", "history", "morning-pr-report", "orchestration", "stats", "storage-manager"} <= BUILTIN_SPECS.keys())

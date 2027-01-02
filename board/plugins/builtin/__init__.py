@@ -11,6 +11,7 @@ from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
     from .agent_runtime_plugin import AgentRuntimePlugin
+    from .experiments import ExperimentsPlugin
     from .morning_report import MorningReportPlugin
     from .stats import StatsPlugin
     from .stats_plugin import StatsMetricService
@@ -19,6 +20,7 @@ if TYPE_CHECKING:
 _LAZY = {
     "AgentRuntimePlugin": "agent_runtime_plugin",
     "StatsPlugin": "stats",
+    "ExperimentsPlugin": "experiments",
     "StatsMetricService": "stats_plugin",
     "FleetPlugin": "fleet",
     "HistoryPlugin": "history",
@@ -28,7 +30,7 @@ _LAZY = {
     "resolve_storage_backend": "storage_manager",
 }
 
-__all__ = ["AgentRuntimePlugin", "MorningReportPlugin", "StatsMetricService", "StatsPlugin", "StorageBackend", "StorageManagerPlugin", "resolve_storage_backend"]
+__all__ = ["AgentRuntimePlugin", "ExperimentsPlugin", "MorningReportPlugin", "StatsMetricService", "StatsPlugin", "StorageBackend", "StorageManagerPlugin", "resolve_storage_backend"]
 
 
 def __getattr__(name: str) -> Any:

@@ -171,7 +171,7 @@ class Layers(unittest.TestCase):
         expected = {"__init__", "cli", "cogit", "event_bus", "host", "registry", "routes"}
         self.assertEqual({p.stem for p in pkg.glob("*.py")}, expected, "register new board/plugins modules here")
         self.assertEqual({p.stem for p in (pkg / "builtin").glob("*.py")},
-                         {"__init__", "agent_runtime_plugin", "fleet", "fleet_plugin", "history", "manifests", "morning_report", "stats", "stats_plugin", "storage_manager"})
+                         {"__init__", "agent_runtime_plugin", "experiments", "fleet", "fleet_plugin", "history", "manifests", "morning_report", "stats", "stats_plugin", "storage_manager"})
         self.assertEqual({p.stem for p in (pkg / "core/orchestration").glob("*.py")},
                          {"__init__", "plugin", "decisions", "engine", "multi_orch", "orch", "resolution", "reviewgate",
                           "reviews", "rounds", "supervisor"})

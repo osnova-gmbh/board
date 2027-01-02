@@ -76,6 +76,17 @@ HISTORY = PluginManifest(
     tier="core",
 )
 
+EXPERIMENTS = PluginManifest(
+    id="experiments",
+    name="Experiments",
+    version="1.0.0",
+    description="Operational experimentation: hypotheses, model/task setups, trajectories and comparison metrics",
+    default_enabled=False,
+    tick_interval_s=3600.0,
+    capabilities=("experiments.hypotheses", "experiments.setups", "experiments.trajectories", "experiments.compare"),
+    source="builtin",
+)
+
 ORCHESTRATION = PluginManifest(
     id="orchestration",
     name="Orchestration",
@@ -96,6 +107,7 @@ BUILTIN_SPECS: dict[str, tuple[PluginManifest, str]] = {
     STATS.id: (STATS, "builtin.stats:StatsPlugin"),
     FLEET.id: (FLEET, "builtin.fleet:FleetPlugin"),
     HISTORY.id: (HISTORY, "builtin.history:HistoryPlugin"),
+    EXPERIMENTS.id: (EXPERIMENTS, "builtin.experiments:ExperimentsPlugin"),
 }
 
 
@@ -195,6 +207,32 @@ HISTORY_SPEC: dict[str, object] = {
     ],
 }
 
+_HYPOTHESIS = {"name": "hypothesis", "type": "str", "required": True, "help": "the hypothesis id"}
+
+EXPERIMENTS_SPEC: dict[str, object] = {
+    "name": EXPERIMENTS.id,
+    "summary": EXPERIMENTS.description,
+    "operations": [
+        {"name": "hypothesis_add", "summary": "record a new hypothesis", "readOnly": False,
+         "params": [{"name": "id", "type": "str", "required": True, "help": "the hypothesis id"},
+                    {"name": "statement", "type": "str", "required": True, "help": "what is expected"},
+                    {"name": "metric", "type": "str", "help": "the metric that decides it"}]},
+        {"name": "hypothesis_update", "summary": "change a hypothesis' status or notes", "readOnly": False,
+         "params": [{"name": "id", "type": "str", "required": True, "help": "the hypothesis id"},
+                    {"name": "status", "type": "str", "choices": ["open", "supported", "refuted", "inconclusive"]},
+                    {"name": "notes", "type": "str"}]},
+        {"name": "hypotheses", "summary": "list hypotheses", "readOnly": True,
+         "params": [{"name": "status", "type": "str", "help": "only this status"}]},
+        {"name": "setups", "summary": "list model/task setups", "readOnly": True,
+         "params": [{"name": "kind", "type": "str", "help": "only this kind"}]},
+        {"name": "trajectories", "summary": "list recorded trajectories", "readOnly": True,
+         "params": [{"name": "hypothesis", "type": "str", "help": "only this hypothesis"},
+                    {"name": "limit", "type": "int", "help": "at most this many"}]},
+        {"name": "compare", "summary": "comparison metrics of a hypothesis' arms", "readOnly": True,
+         "params": [_HYPOTHESIS, {"name": "baseline", "type": "str", "help": "the baseline arm"}]},
+    ],
+}
+
 BUILTIN_DESCRIBE: dict[str, dict[str, object]] = {
     AGENT_RUNTIME.id: AGENT_RUNTIME_SPEC,
     STORAGE_MANAGER.id: STORAGE_MANAGER_SPEC,
@@ -207,4 +245,5 @@ BUILTIN_DESCRIBE: dict[str, dict[str, object]] = {
     },
     STATS.id: STATS_SPEC,
     HISTORY.id: HISTORY_SPEC,
+    EXPERIMENTS.id: EXPERIMENTS_SPEC,
 }
