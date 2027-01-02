@@ -159,6 +159,11 @@ class UpdateBoardTest(unittest.TestCase):
         self.env.update(BOARD_PORT=str(self.port), BOARD_DATA=str(self.data), BOARD_NO_BROWSER="1", BOARD_SELF_UPDATE="0",
                         BOARD_CLEANUP="0", BOARD_SETTINGS=str(tmp / "settings.json"), BOARD_AUTHORITY=str(tmp / "authority.md"))
         self.env.pop("UV_PROJECT_ENVIRONMENT", None)
+        if sys.prefix != sys.base_prefix:
+            # update-board.sh finds its interpreter with `uv python find`, which follows VIRTUAL_ENV. `uv run pytest` sets it;
+            # `.venv/bin/python -m pytest` (the pre-push hook, CI) does not, and the script then picked a system Python
+            # without the board's dependencies (ModuleNotFoundError: agent_engines). Name the interpreter running the test.
+            self.env["VIRTUAL_ENV"] = sys.prefix
         self.server = None
         self.server_launch = ""
         self.addCleanup(self.stop_server)
