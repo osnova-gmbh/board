@@ -45,6 +45,10 @@ open http://127.0.0.1:7820/. keep the listener private. sign in to an [engine](d
 | `BOARD_NO_BROWSER` | unset | set to `1` for headless startup |
 | `BOARD_POLICY` | `./policy.json` | path to a separate permission policy |
 
+### review risk categories
+
+a security review runs once per thread, at the end, only when the change touches `authority`, `outside-text`, `artifact-integrity`, `confidential-data`, `secrets`, `network` or `deletion`. see [board/reviewgate.py](board/reviewgate.py).
+
 ### dispatch across boards
 
 enable master mode on the sender and node mode on the receiver. configure peer trust using the [dispatch guide](docs/federation-dispatch.md). keep private keys in the credential store.
