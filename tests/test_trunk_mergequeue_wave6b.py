@@ -124,6 +124,22 @@ def _eval_checks_workflow(workflow_doc: dict, *, event_name: str, head_ref: str 
     return {"triggered": True, "cancel_in_progress": cancel_in_progress, "statuses": statuses}
 
 
+def test_collection_order_matches_shard_weights(pytestconfig):
+    # Keep pytest collection scheduling in tests/conftest.py aligned with scripts/test_shard.py WEIGHTS.
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("test_shard_mod", ROOT / "scripts/test_shard.py")
+    assert spec and spec.loader
+    shard_mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(shard_mod)
+    expected_rank = {
+        pathlib.Path(path).name: idx
+        for idx, path in enumerate(sorted(shard_mod.WEIGHTS, key=lambda p: (-shard_mod.WEIGHTS[p], p)))
+    }
+    # Browser collection can replace sys.modules["conftest"]. Pytest retains both plugins by path.
+    root_config = pytestconfig.pluginmanager.get_plugin(str(ROOT / "tests/conftest.py"))
+    assert root_config._SLOW_FILE_RANK == expected_rank
+
+
 class Queue(unittest.TestCase):
     def setUp(self) -> None:
         self.enterContext(patch.dict(os.environ, BOARD_MERGE_QUEUE="", BOARD_TRUNK_DIRECT="", GH_REPO="", GH_HOST=""))
@@ -378,21 +394,6 @@ class Queue(unittest.TestCase):
         # the shard script selects the files and never picks tests/browser, so no --ignore is needed
         self.assertIn("scripts/test_shard.py", win_cmd)
         self.assertEqual(win_job["strategy"]["matrix"]["shard"], [1, 2, 3])
-
-        # Keep pytest collection scheduling in tests/conftest.py aligned with scripts/test_shard.py WEIGHTS.
-        import importlib.util
-        spec = importlib.util.spec_from_file_location("test_shard_mod", ROOT / "scripts/test_shard.py")
-        assert spec and spec.loader
-        shard_mod = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(shard_mod)
-        expected_rank = {
-            pathlib.Path(path).name: idx
-            for idx, path in enumerate(sorted(shard_mod.WEIGHTS, key=lambda p: (-shard_mod.WEIGHTS[p], p)))
-        }
-        # Browser collection can also register a module named conftest.
-        conftest_mod = next(mod for mod in tuple(sys.modules.values())
-                            if getattr(mod, "__file__", None) == str(ROOT / "tests/conftest.py"))
-        self.assertEqual(conftest_mod._SLOW_FILE_RANK, expected_rank)
 
     def test_locked_project_checks(self):
         workflow = (ROOT / ".github/workflows/checks.yml").read_text(encoding="utf-8")
