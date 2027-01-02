@@ -186,6 +186,21 @@ def _write_atomic_text(target: Path, content: str) -> None:
             temporary.unlink(missing_ok=True)
 
 
+# Read-only access for modules that read a database file of their own (the PR recovery history, a data folder's
+# board.db for the metrics) without writing it: the connection is opened here, so no module but this one imports
+# sqlite3 (tests/test_board_db.py: the dialect stays encapsulated). DatabaseError and Row are sqlite3's own.
+DatabaseError = sqlite3.Error
+Row = sqlite3.Row
+Connection = sqlite3.Connection
+
+
+def open_readonly(path: Path, *, immutable: bool = False, timeout: float = 5) -> sqlite3.Connection:
+    """A read-only connection to the SQLite file at path (immutable: no -wal/-shm side files are made; only for a file
+    nobody has open). Raises DatabaseError when it can't be opened."""
+    return sqlite3.connect(path.resolve().as_uri() + ("?mode=ro&immutable=1" if immutable else "?mode=ro"), uri=True,
+                           timeout=timeout)
+
+
 def export_json(store: BoardStore, target: Path) -> None:
     state = store.read_state()
     if state is None:
@@ -796,6 +811,13 @@ class SqliteBoardStore:
     @staticmethod
     def _ids(con: sqlite3.Connection) -> dict[str, str]:
         return dict(con.execute("SELECT display_id, id FROM threads"))
+
+    @staticmethod
+    def table_columns(con: sqlite3.Connection, table: str) -> set[str]:
+        """The column names of table on any open connection (a read-only one included): for readers of older files."""
+        if not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", table):
+            raise ValueError(f"not a table name: {table!r}")
+        return {row[1] for row in con.execute(f"PRAGMA table_info({table})")}
 
     def thread_ids(self) -> dict[str, str]:
         with self._connection() as con:

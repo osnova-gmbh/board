@@ -2,7 +2,7 @@
 
   core.py     the shared state (store.state, store.lock, saving, the page feed, the decisions log): the body of this
               module, so `from board import store; store.state` is what it always was
-  db.py       the SQLite adapter (BoardStore, SqliteBoardStore): every SQL statement and PRAGMA of the board
+  db.py       the SQLite adapter (BoardStore, SqliteBoardStore): every SQL statement of the board, its pragmas and migrations
   backend.py  StoreBackend, the one interface the board opens its database through (SQLite WAL by default; the
               Postgres adapter contract behind BOARD_STORE_BACKEND=postgres)
   threads.py, orders.py, senders.py, ids.py   the thread records, order/decision ids, who sent a message, thread ids

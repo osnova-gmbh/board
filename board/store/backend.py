@@ -72,7 +72,7 @@ class StoreBackend(Protocol):
 
 
 class SqliteStoreBackend:
-    """SQLite in WAL mode: the board's default. Every SQL statement and PRAGMA stays in SqliteBoardStore
+    """SQLite in WAL mode: the board's default. Every SQL statement, its pragmas and migrations stay in SqliteBoardStore
     (board/store/db.py); this class only opens it, once, and hands out its connections."""
 
     kind = SQLITE

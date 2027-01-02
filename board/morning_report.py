@@ -28,7 +28,6 @@ import os
 import pathlib
 import re
 import shutil
-import sqlite3
 import subprocess
 import tempfile
 import threading
@@ -37,6 +36,7 @@ from collections.abc import Iterable, Mapping
 from typing import Any
 
 from . import config, fsguard, store, tags
+from .store import db as board_db
 
 PLUGIN_ID = "morning-pr-report"
 CATEGORIES = ("merged", "retried_merged", "not_merged", "stale")
@@ -170,13 +170,13 @@ def _recovery_rows() -> dict[tuple[str, int], dict[str, Any]]:
         return {}
     out: dict[tuple[str, int], dict[str, Any]] = {}
     try:
-        with contextlib.closing(sqlite3.connect(f"file:{path.as_posix()}?mode=ro", uri=True, timeout=2)) as db:
-            db.row_factory = sqlite3.Row
+        with contextlib.closing(board_db.open_readonly(path, timeout=2)) as db:
+            db.row_factory = board_db.Row
             for row in db.execute("SELECT repo, pr, tid, attempts, ejected, escalated FROM prs"):
                 out[(str(row["repo"]).lower(), int(row["pr"]))] = {
                     "tid": row["tid"] or "", "attempts": int(row["attempts"] or 0),
                     "ejected": bool(row["ejected"]), "escalated": bool(row["escalated"])}
-    except sqlite3.Error:
+    except board_db.DatabaseError:
         return {}
     return out
 
@@ -943,7 +943,7 @@ def execute_action(item_id: str, action: str, *, actor: str = "user", params: Ma
             result["recoveryTrigger"] = True
             if not dry:
                 from .db import SqliteBoardStore
-                with contextlib.suppress(sqlite3.Error, OSError):
+                with contextlib.suppress(board_db.DatabaseError, OSError):
                     SqliteBoardStore.signal_prs(config.DATA, repo, {number}, now)
         if "via" not in result and not is_pr:
             raise ValueError("nothing to retry: no owning thread and no PR")
