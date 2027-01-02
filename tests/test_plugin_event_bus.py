@@ -72,7 +72,8 @@ class TypedTopicsAndRouting(BusCase):
 
     def test_one_subscriber_sees_events_in_publish_order(self) -> None:
         seen: list[int] = []
-        self.bus.subscribe("seq", lambda e: seen.append(e.payload))
+        # room for every event: this checks ordering, not the drop_oldest overflow a fast publisher would hit
+        self.bus.subscribe("seq", lambda e: seen.append(e.payload), max_queue=5000)
         for i in range(5000):
             self.bus.publish("seq", i)
         self.assertTrue(self.bus.flush())
