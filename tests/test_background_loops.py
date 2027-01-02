@@ -55,7 +55,7 @@ class OnePermissionWatcher(unittest.TestCase):
         self.assertFalse(any(again))
         self.assertEqual(len([t for t in threading.enumerate() if t.name == "permission-watch"]), 1)
         self.assertIn("start_loop(\"permission-watch\", permissions.watch_permissions)",
-                      (HERE / "board" / "app.py").read_text(encoding="utf-8"))
+                      (HERE / "board" / "core" / "app.py").read_text(encoding="utf-8"))
         self.assertTrue(first or any(t.name == "permission-watch" for t in threading.enumerate()))
 
 
