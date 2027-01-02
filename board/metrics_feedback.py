@@ -478,6 +478,10 @@ def _owner_burden(decisions: list[Row], perms: list[Row]) -> tuple[list[tuple[st
             automated += 1
         elif not any(t >= d["_at"] for t in acted.get(str(d["thread"]), ())):
             events.append((str(d["thread"]), "escalation", d))
+    for d in decisions:         # what Super put in front of the owner is an escalation too (board/stats.py)
+        tid = str(d.get("thread") or "")
+        if tid and stats.super_surfaced(d) and not any(t >= d["_at"] for t in acted.get(tid, ())):
+            events.append((tid, "escalation", d))
     for p in perms:
         if not p.get("thread") or not _card_reaches_owner(p) or store.ts(p.get("decidedAt")):
             continue

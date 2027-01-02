@@ -38,6 +38,15 @@ WINDOW = 7 * 86400
 SIZE_SCORE = {"tiny": 1, "small": 1, "medium": 2, "large": 3, "hierarchical": 4}
 # what the owner carried (the only things "Decisions reaching you" counts): a decision they took, or one still waiting on them
 REASONS = ("owner", "escalation")
+# what the supervisor put in front of the owner: every such item is an escalation, whoever raised it
+SUPER_SURFACED = ("super-escalation", "super-inbox")
+
+
+def super_surfaced(d: dict[str, Any]) -> bool:
+    """A decision line that put an item in front of the owner through Super: an escalation Super recorded, or an
+    orchestrator report Super raised to the owner's feed (a routine report it only counted stays out)."""
+    k = d.get("decision")
+    return k == "super-escalation" or (k == "super-inbox" and d.get("escalated") is True)
 # what the board settled without the owner (completions, engine parks and pauses, failed runs, orchestrator handling):
 # shown as automated events, never mixed into the owner's decisions
 AUTOMATED = ("done", "engine", "orchestrator", "failed", "card")
@@ -97,7 +106,7 @@ def _decision_log() -> list[dict[str, Any]]:
         with open(p, encoding="utf-8", errors="replace") as f:
             for line in f:
                 if ('"ask-user"' in line or '"pause"' in line or '"park"' in line or '"complete"' in line
-                        or '"failover"' in line or '"not-repeated"' in line
+                        or '"failover"' in line or '"not-repeated"' in line or '"super-' in line
                         or '"cloud-merge"' in line or '"trunk-pr-merged"' in line):
                     try:
                         d = json.loads(line)
@@ -221,6 +230,9 @@ def gather(state: dict[str, Any] | None = None, runs: dict[str, dict[str, Any]] 
                               "kind": str(d.get("kind") or "")})
         if k == "not-repeated":
             restated.append(at)
+        if super_surfaced(d):       # the owner saw it: it counts like a question, answered or still open
+            asks.append({"at": at, "thread": tid, "kind": "super"})
+            continue
         if k not in ("ask-user", "pause", "park", "complete"):
             continue
         if k == "park" and d.get("park_on") in PARK_NOBODY:
@@ -236,7 +248,7 @@ def gather(state: dict[str, Any] | None = None, runs: dict[str, dict[str, Any]] 
         else:
             automated.append({"at": at, "thread": tid, "why": "done" if k == "complete" else "engine"})
     restated.sort()
-    escalations = [{"at": a["at"], "thread": a["thread"], "kind": "ask", "answered": False} for a in asks]
+    escalations = [{"at": a["at"], "thread": a["thread"], "kind": a.get("kind", "ask"), "answered": False} for a in asks]
     for p in state.get("permissions") or []:
         if not p.get("auto") or p.get("by") == "no answer":            # the user answered it, or it waited for them
             at = store.ts(p.get("at"))
@@ -306,7 +318,7 @@ def gather(state: dict[str, Any] | None = None, runs: dict[str, dict[str, Any]] 
     for a in owner_actions:
         by_thread.setdefault(a["thread"], []).append(a["at"])
     for e in escalations:       # an ask the owner answered afterwards is that answer, not a second decision
-        if e["kind"] == "ask":
+        if e["kind"] in ("ask", "super"):
             e["answered"] = any(t >= e["at"] for t in by_thread.get(e["thread"], ()))
     events.extend({"at": a["at"], "thread": a["thread"], "why": "owner"} for a in owner_actions)
     events.extend({"at": e["at"], "thread": e["thread"], "why": "escalation"} for e in escalations if not e["answered"])
