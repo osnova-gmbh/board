@@ -131,7 +131,7 @@ def federation():
             return reply
 
         wait_until(lambda: api("/api/fleet/threads")["summary"]["boards_healthy"] == 3)
-        receipt = {"id": uuid.uuid4().hex, "jobs": []}
+        receipt: dict[str, object] = {"id": uuid.uuid4().hex, "jobs": []}
         prove(api, list(peers), receipt, timeout=45)
         receipt["unsigned_health_status"] = 401
         return receipt
