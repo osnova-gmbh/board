@@ -271,7 +271,7 @@ class PluginSystemCoreTests(unittest.TestCase):
             json.dumps({"plugins": {"good": {"enabled": True}, "bad": {"enabled": True}}}),
             encoding="utf-8",
         )
-        with mock.patch.object(plugins.cleanup, "is_test_data", return_value=False):
+        with mock.patch.object(plugins.fsguard, "is_test_data", return_value=False):
             r1 = reg.tick_due(now=2000.0)
             self.assertEqual(r1["ticked"], ["good"])
             self.assertIn("bad", r1["errors"])
