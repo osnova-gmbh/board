@@ -1873,6 +1873,55 @@ class SqliteBoardStore:
         return event
 
     @staticmethod
+    def read_trace_rows(path: Path, thread_ids: list[str] | None = None) -> list[tuple[str, str]] | None:
+        """Read (body JSON, display code) for permissions or selected threads, including legacy boards.
+
+        None denotes an unavailable database. A readable board without a permissions table
+        has no permissions, so callers must not resurrect stale state.json permissions.
+        """
+        if not path.is_file():
+            return None
+        # Avoid creating WAL sidecars for an offline snapshot. Live boards need the WAL.
+        mode = "?mode=ro" if path.with_name(path.name + "-wal").exists() else "?mode=ro&immutable=1"
+        try:
+            with closing(sqlite3.connect(path.resolve().as_uri() + mode, uri=True, timeout=5)) as con:
+                con.execute("SELECT 1 FROM sqlite_master LIMIT 1")
+                cols = {r[1] for r in con.execute("PRAGMA table_info(threads)")}
+                key = "display_id" if "display_id" in cols else "id"
+                if thread_ids is None:
+                    if not con.execute("PRAGMA table_info(permissions)").fetchone():
+                        return []
+                    return list(con.execute(
+                        f"SELECT p.body_json, t.{key} FROM permissions p LEFT JOIN threads t ON t.id = p.thread_id"))  # noqa: S608
+                rows: list[tuple[str, str]] = []
+                for i in range(0, len(thread_ids), 500):
+                    chunk = thread_ids[i:i + 500]
+                    marks = ",".join("?" * len(chunk))
+                    rows.extend(con.execute(f"SELECT body_json, {key} FROM threads WHERE {key} IN ({marks})", chunk))  # noqa: S608
+                return rows
+        except sqlite3.Error:
+            return None
+
+    @staticmethod
+    def read_recovery_history(root: Path) -> list[dict[str, Any]]:
+        """Read the recovery ledger without creating it on a new board."""
+        path = root / "pr-recovery.sqlite3"
+        try:
+            with closing(sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True, timeout=2)) as db:
+                db.row_factory = sqlite3.Row
+                return [dict(row) for row in db.execute("SELECT repo, pr, tid, attempts, ejected, escalated FROM prs")]
+        except sqlite3.Error:
+            return []
+
+    @staticmethod
+    def try_signal_prs(root: Path, repo: str, numbers: set[int], now: float) -> None:
+        """A missing recovery database must not undo an already delivered nudge."""
+        try:
+            SqliteBoardStore.signal_prs(root, repo, numbers, now)
+        except (sqlite3.Error, OSError):
+            pass
+
+    @staticmethod
     def read_thread_bodies_readonly(path: Path) -> list[tuple[str, str]] | None:
         """(display id, body JSON) of every thread of a board.db opened read-only (another board's, maybe), or None
         when it cannot be read. Nothing is written, no table is made."""

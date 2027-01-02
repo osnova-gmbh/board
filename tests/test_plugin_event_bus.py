@@ -72,11 +72,13 @@ class TypedTopicsAndRouting(BusCase):
 
     def test_one_subscriber_sees_events_in_publish_order(self) -> None:
         seen: list[int] = []
-        self.bus.subscribe("seq", lambda e: seen.append(e.payload))
-        for i in range(5000):
+        # Test ordering independently of worker scheduling and the drop-oldest policy.
+        count = 5000
+        self.bus.subscribe("seq", lambda e: seen.append(e.payload), max_queue=count)
+        for i in range(count):
             self.bus.publish("seq", i)
         self.assertTrue(self.bus.flush())
-        self.assertEqual(seen, list(range(5000)))
+        self.assertEqual(seen, list(range(count)))
 
     def test_unsubscribe_stops_delivery_and_drops_the_backlog(self) -> None:
         gate = threading.Event()

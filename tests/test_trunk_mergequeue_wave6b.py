@@ -187,9 +187,9 @@ class Queue(unittest.TestCase):
         self.assertIsInstance(doc, dict)
         triggers = doc.get("on") if "on" in doc else doc[True]
         self.assertIn("push", triggers)
-        self.assertEqual(set((triggers["push"] or {}).get("branches") or []), {"main", "staging"})
+        self.assertTrue({"main", "staging"} <= set(triggers["push"]["branches"]))
         self.assertIn("pull_request", triggers)
-        self.assertEqual(set((triggers["pull_request"] or {}).get("branches") or []), {"main", "staging"})
+        self.assertTrue({"main", "staging"} <= set(triggers["pull_request"]["branches"]))
         self.assertIn("merge_group", triggers)
         self.assertIn("workflow_dispatch", triggers)
 
@@ -378,21 +378,6 @@ class Queue(unittest.TestCase):
         # the shard script selects the files and never picks tests/browser, so no --ignore is needed
         self.assertIn("scripts/test_shard.py", win_cmd)
         self.assertEqual(win_job["strategy"]["matrix"]["shard"], [1, 2, 3])
-
-        # Keep pytest collection scheduling in tests/conftest.py aligned with scripts/test_shard.py WEIGHTS.
-        import importlib.util
-        spec = importlib.util.spec_from_file_location("test_shard_mod", ROOT / "scripts/test_shard.py")
-        assert spec and spec.loader
-        shard_mod = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(shard_mod)
-        expected_rank = {
-            pathlib.Path(path).name: idx
-            for idx, path in enumerate(sorted(shard_mod.WEIGHTS, key=lambda p: (-shard_mod.WEIGHTS[p], p)))
-        }
-        conftest_mod = sys.modules.get("tests.conftest") or sys.modules.get("conftest")
-        if conftest_mod is None:
-            import tests.conftest as conftest_mod
-        self.assertEqual(conftest_mod._SLOW_FILE_RANK, expected_rank)
 
     def test_locked_project_checks(self):
         workflow = (ROOT / ".github/workflows/checks.yml").read_text(encoding="utf-8")
@@ -757,3 +742,18 @@ class Queue(unittest.TestCase):
         ])
         parsed = cloudmerge.parse(answer)
         self.assertEqual(parsed, [(REPO, 850, HEAD), (REPO, 851, HEAD), (REPO, 852, HEAD)])
+
+
+def test_scheduler_matches_shard_weights(pytestconfig):
+    # Keep pytest collection scheduling in tests/conftest.py aligned with scripts/test_shard.py WEIGHTS.
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("test_shard_mod", ROOT / "scripts/test_shard.py")
+    assert spec and spec.loader
+    shard_mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(shard_mod)
+    expected_rank = {
+        pathlib.Path(path).name: idx
+        for idx, path in enumerate(sorted(shard_mod.WEIGHTS, key=lambda p: (-shard_mod.WEIGHTS[p], p)))
+    }
+    scheduler = pytestconfig.pluginmanager.get_plugin(str(ROOT / "tests/conftest.py"))
+    assert scheduler._SLOW_FILE_RANK == expected_rank

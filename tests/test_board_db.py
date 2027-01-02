@@ -246,6 +246,24 @@ def test_open_reader_does_not_block_writer_or_require_replace(tmp_path):
     assert SqliteBoardStore(path).get_thread("T") == ({"n": 2}, 2)
 
 
+def test_trace_reads_legacy_ids_in_batches_without_creating_files(tmp_path):
+    path = tmp_path / "board.db"
+    assert SqliteBoardStore.read_trace_rows(path) is None
+    assert SqliteBoardStore.read_recovery_history(tmp_path) == []
+    assert not list(tmp_path.iterdir())
+    con = sqlite3.connect(path)
+    try:
+        con.execute("CREATE TABLE threads(id TEXT PRIMARY KEY, body_json TEXT)")
+        ids = [f"T{i}" for i in range(501)]
+        con.executemany("INSERT INTO threads VALUES (?, ?)", [(tid, "{}") for tid in ids])
+        con.commit()
+    finally:
+        con.close()
+    assert SqliteBoardStore.read_trace_rows(path) == []
+    assert set(SqliteBoardStore.read_trace_rows(path, ids)) == {("{}", tid) for tid in ids}
+    assert list(tmp_path.iterdir()) == [path]
+
+
 def test_sqlite_dialect_is_encapsulated():
     """Architectural AST lint, explicitly required by the persistence migration."""
     root = Path(__file__).resolve().parents[1] / "board"

@@ -782,8 +782,12 @@ def test_settings_four_tabs_persist(tmp_path, viewport_width):
         open_settings()
         expect(page.locator("#settings-local-count")).to_have_text("0 active local runs on this PC")
         expect(page.locator("#settings-runs-note")).to_contain_text("subscription cloud")
+        order = page.get_by_label("Work failover order", exact=True)
+        existing = order.input_value().split(" → ")
+        assert {"antigravity", "codex", "claude", "pi"} <= set(existing)
         page.get_by_label("Primary engine", exact=True).select_option("antigravity")
-        expect(page.get_by_label("Work failover order", exact=True)).to_have_value("antigravity → codex → claude → pi")
+        expected_order = ["antigravity", *(engine for engine in existing if engine != "antigravity")]
+        expect(order).to_have_value(" → ".join(expected_order))
         page.get_by_label("Local concurrency cap", exact=True).fill("7")
         page.get_by_label("Antigravity cloud project", exact=True).fill("board-t669")
         expect(page.get_by_label("Trunk reconcile interval (minutes; 0 = off)", exact=True)).to_have_value("15")
@@ -851,7 +855,7 @@ def test_settings_four_tabs_persist(tmp_path, viewport_width):
         expect(page.locator("#settings-status")).to_have_text("Settings saved", timeout=30000)
         saved = json.loads((tmp_path / "settings.json").read_text())
         assert saved["agents"] == "antigravity"
-        assert saved["continuity"]["order"]["work"][0] == "antigravity"
+        assert saved["continuity"]["order"]["work"] == expected_order
         assert saved["local_runs_max"] == 7
         assert saved["trunk_reconcile_minutes"] == 25
         assert saved["pr_unqueued_minutes"] == 5
