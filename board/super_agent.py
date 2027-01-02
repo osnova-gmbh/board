@@ -25,7 +25,7 @@ import time
 import uuid
 from typing import Any, Literal
 
-from . import config, federation, fleet, holds, multi_orch, quota, result_cards, status, store, super_playbook, textrules
+from . import config, federation, fleet, holds, multi_orch, plugins, quota, result_cards, status, store, super_playbook, textrules
 
 MODES = ("shadow", "active")
 SuperMode = Literal["shadow", "active"]
@@ -292,6 +292,7 @@ def aggregate_state() -> dict[str, Any]:
     open_cards = _safe_open_cards()
     quota_rollup = _safe_quota_rollup()
     fleet_rollup = _safe_fleet_rollup()
+    plugin_status = plugins.view()
     noise_filtered = _count_orch_noise()
     urgent_card_tids = _urgent_card_tids(open_cards)
 
@@ -365,6 +366,7 @@ def aggregate_state() -> dict[str, Any]:
         },
         "quota": quota_rollup,
         "fleet": fleet_rollup,
+        "plugins": plugin_status,
         "noise_filtered": noise_filtered,
         "needs_you_triage": triage,
     }
@@ -486,6 +488,8 @@ def _digest_fingerprint(mode: str, snapshot: dict[str, Any], executed_count: int
         "waiting_perms": snapshot["permissions"]["waiting_count"],
         "quota_worst": snapshot["quota"]["worst_level"],
         "fleet_unhealthy": snapshot["fleet"]["unhealthy"],
+        "plugin_alerts": [(c.get("pluginId"), c.get("status")) for c in snapshot.get("plugins", {}).get("cards", [])
+                          if c.get("status") in ("warn", "critical", "error")],
         "executed": executed_count,
     }
     return hashlib.sha256(json.dumps(basis, sort_keys=True, separators=(",", ":")).encode()).hexdigest()[:16]
@@ -517,6 +521,9 @@ def _compose_digest(mode: str, snapshot: dict[str, Any], executed: list[dict[str
         parts.append(f"Quota pressure: {q_worst}.")
     if unhealthy:
         parts.append(f"Fleet warning: {unhealthy} node(s) unhealthy.")
+    for card in snapshot.get("plugins", {}).get("cards", []):
+        if card.get("status") in ("warn", "critical", "error"):
+            parts.append(f"{card.get('title', 'Plugin')}: {card.get('headline', '')}.")
     if noise > 0:
         parts.append(f"{noise} orchestrator chatter item(s) kept tucked away.")
     if mode == "shadow":

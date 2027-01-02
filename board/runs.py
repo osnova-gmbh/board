@@ -306,8 +306,19 @@ def local_running_fast() -> int:
     return _local_running_count
 
 
-def slot_text(n) -> str:
+def slot_text(n, *, local=True) -> str:
+    from . import plugins
+    reason = plugins.local_dispatch_reason(n) if local else ""
+    if reason:
+        return f"waits for {reason} ({n} running)"
     return f"waits for a free local slot ({n} running)" + (f"; free memory under {memory_floor_mb()} MB" if memory_short() else "")
+
+
+def capacity_available(tid: str, t, cap: int, n: int) -> bool:
+    from . import plugins
+    if counts_locally(tid, t) and plugins.local_dispatch_reason(n):
+        return False
+    return cap <= 0 or n < cap
 
 
 def memory_floor_mb() -> int:
@@ -420,7 +431,7 @@ def waits_for_slot(tid, msg) -> bool:
         if store.message_finished(msg) or retry_exhausted(msg):
             return True                        # explicit retries use a fresh message; history never waits for a slot
         pool, cap, n = capacity(tid, t)
-        if cap <= 0 or n < cap:
+        if capacity_available(tid, t, cap, n):
             if tid in _starting:
                 _reserved.add(tid)
                 refresh_local_running()
@@ -428,7 +439,7 @@ def waits_for_slot(tid, msg) -> bool:
             return False
         first = not t.get("slotWait")
         t["slotWait"] = {"since": (t.get("slotWait") or {}).get("since") or store.now(), "msg": msg.get("id"),
-                         "text": slot_text(n).replace("local", pool)}
+                         "text": slot_text(n, local=pool == "local").replace("local", pool)}
         if msg.get("state") in (None, "failed"):
             msg["state"] = "queued"
         t["status"] = "working"
@@ -537,7 +548,7 @@ def free_slots() -> list[str]:
                 if _cloud_observation_wait(candidate) or (cloud.provider(candidate) if candidate.get("cloud") else "local") in blocked:
                     continue
                 pool, cap, n = capacity(tid, candidate)
-                if cap <= 0 or n < cap:
+                if capacity_available(tid, candidate, cap, n):
                     break
                 blocked.add(pool)
             else:

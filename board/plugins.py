@@ -31,7 +31,7 @@ import time
 import types
 import uuid
 import zipfile
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from typing import Any, Protocol, runtime_checkable
 
@@ -411,6 +411,10 @@ class BasePlugin:
     def handle_action(self, ctx: PluginContext, action: str, params: Mapping[str, Any]) -> dict[str, Any]:
         raise ValueError(f"plugin {self.manifest.id!r} does not support action {action!r}")
 
+    def local_dispatch_reason(self, active_local: int) -> str:
+        """Optional cached-only admission hook. Never perform subprocess or network I/O here."""
+        return ""
+
 
 @dataclass
 class _PluginRecord:
@@ -479,6 +483,24 @@ class PluginRegistry:
         self._records: dict[str, _PluginRecord] = {}
         self._data_root = data_root
         self._external: set[str] = set()        # ids found by discovery (entry points, local folder), not built in
+        self._dispatch_readers: tuple[Callable[[int], str], ...] = ()
+
+    def _refresh_dispatch_readers_locked(self) -> None:
+        self._dispatch_readers = tuple(
+            reader for rec in self._records.values()
+            if rec.running and callable(reader := getattr(rec.plugin, "local_dispatch_reason", None))
+        )
+
+    def local_dispatch_reason(self, active_local: int) -> str:
+        # Admission holds store.lock. Do not acquire the registry lock: lifecycle calls may emit Board events.
+        for reader in self._dispatch_readers:
+            try:
+                reason = reader(active_local)
+            except Exception:
+                return "local dispatch delayed: plugin admission check unavailable"
+            if reason:
+                return str(reason)
+        return ""
 
     def _ctx(self, plugin_id: str) -> PluginContext:
         return PluginContext(plugin_id, data_root=self._data_root)
@@ -535,6 +557,7 @@ class PluginRegistry:
             rec.last_error = f"start failed: {type(exc).__name__}: {exc}"
             return False
         rec.running = True
+        self._refresh_dispatch_readers_locked()
         rec.started_at = now
         rec.last_error = ""
         return True
@@ -549,8 +572,10 @@ class PluginRegistry:
             rec.running = False
             rec.stopped_at = now
             rec.last_error = f"stop failed: {type(exc).__name__}: {exc}"
+            self._refresh_dispatch_readers_locked()
             return False
         rec.running = False
+        self._refresh_dispatch_readers_locked()
         rec.stopped_at = now
         return True
 
@@ -1683,11 +1708,14 @@ def ensure_builtins_registered(registry: PluginRegistry | None = None) -> list[s
             return target.list_ids()
         from .plugins_builtin.morning_report import MorningReportPlugin
         from .plugins_builtin.storage_manager import StorageManagerPlugin
+        from .plugins_builtin.system_health import SystemHealthPlugin
 
         if target.get(StorageManagerPlugin.manifest.id) is None:
             target.register(StorageManagerPlugin())
         if target.get(MorningReportPlugin.manifest.id) is None:
             target.register(MorningReportPlugin())
+        if target.get(SystemHealthPlugin.manifest.id) is None:
+            target.register(SystemHealthPlugin())
         if target is REGISTRY:
             _builtins_loaded = True
             try:
@@ -1715,6 +1743,11 @@ def tick() -> dict[str, Any]:
     """Periodic hook registered on ``orch.WATCHES``."""
     ensure_builtins_registered()
     return REGISTRY.tick_due()
+
+
+def local_dispatch_reason(active_local: int) -> str:
+    """Read admission hints from running plugins without starting or sampling any plugin."""
+    return REGISTRY.local_dispatch_reason(active_local)
 
 
 def view(*, plugin_id: str | None = None) -> dict[str, Any]:
