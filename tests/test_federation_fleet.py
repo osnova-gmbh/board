@@ -420,6 +420,19 @@ def test_role_rejects_bad_port_without_replacing_master(fleet):
     assert federation.load_config().runs_master
 
 @pytest.mark.parametrize("fleet", [[NODE, "node-b"]], indirect=True)
+def test_super_distributes_owner_tasks_across_healthy_peers(fleet, tmp_path):
+    post, first = fleet
+    _switch(post, "master")
+    assert _wait(lambda: _fleet_view(post)["summary"]["boards_healthy"] == 3)
+    for node, folder in [(NODE, first), ("node-b", tmp_path / "node-b")]:
+        code, result = post("/api/super/chat", {"text": f"task: check report for {node}"})
+        assert code == 200 and result["intent"] == "route", result
+        assert result["reply"].endswith(f"on {node}.")
+        tid = result["reply"].split()[1]
+        assert _wait(lambda tid=tid, folder=folder: tid in _node_db(folder).read_state()["threads"])
+
+
+@pytest.mark.parametrize("fleet", [[NODE, "node-b"]], indirect=True)
 def test_signed_dispatch_retry_load_steer_and_cancel(fleet, tmp_path):
     post, first = fleet
     _switch(post, "master")

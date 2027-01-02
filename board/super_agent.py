@@ -7,7 +7,7 @@ raw agent transcripts), filters out high-frequency ORCH chatter, and emits few
 calm human-readable executive digest and Tier 2 escalation items.
 
 Modes:
-- `"shadow"` (default Day 1): evaluates every candidate Tier 0/1/2 decision and
+- `"shadow"`: evaluates every candidate Tier 0/1/2 decision and
   logs structured counterfactual decisions without mutating Board state.
 - `"active"`: executes safe Tier 0 auto-resolve actions (auto-retiring finished
   scoped orchestrators, settling open turn_result cards on closed threads) while
@@ -25,7 +25,7 @@ import time
 import uuid
 from typing import Any, Literal
 
-from . import config, federation, fleet, holds, multi_orch, quota, result_cards, status, store, super_playbook, textrules
+from . import config, federation, fleet, holds, multi_orch, quota, result_cards, status, store, super_engine, super_playbook, textrules
 
 MODES = ("shadow", "active")
 SuperMode = Literal["shadow", "active"]
@@ -58,7 +58,7 @@ def _box_locked() -> dict[str, Any]:
         box = {}
         store.state["superAgent"] = box
     if box.get("mode") not in MODES:
-        box["mode"] = "shadow"
+        box["mode"] = "active" if "mode" not in box else "shadow"
     box.setdefault("modeChangedAt", store.now())
     box.setdefault("modeChangedBy", "board")
     box.setdefault("lastTickAt", "")
@@ -282,6 +282,7 @@ def _needs_you_triage_locked(urgent_card_tids: set[str]) -> dict[str, Any]:
 def aggregate_state() -> dict[str, Any]:
     """Build a compact executive rollup across orchestrators, threads, open cards, quota, and fleet.
     Strict upward isolation: reads only structured metadata/rollups, never raw thread transcripts."""
+    from . import decisions, rounds
     orchs = multi_orch.list_orchestrators(include_retired=True)
     retire_ready = multi_orch.candidates_to_retire()
     open_cards = _safe_open_cards()
@@ -293,6 +294,13 @@ def aggregate_state() -> dict[str, Any]:
     with store.lock:
         triage = _needs_you_triage_locked(urgent_card_tids)
         threads_map = store.state.get("threads") or {}
+        with rounds.indexed():
+            now = time.time()
+            stalled = [tid for tid, t in threads_map.items() if isinstance(t, dict) and t.get("status") == "working"
+                       and rounds.idle_working(tid, t, now)]
+        merged = sorted({str(p.get("ref") or f"{p.get('repo')}#{p.get('number')}")
+                         for t in threads_map.values() if isinstance(t, dict) and decisions.pr_merged_verified(t)
+                         and isinstance(p := t.get("pr"), dict) and (p.get("ref") or p.get("number"))})
         perms = store.state.get("permissions") or []
         counts = {"total": 0, "working": 0, "need": 0, "done": 0, "complete": 0, "held": 0}
         closed_tids: set[str] = set()
@@ -338,7 +346,7 @@ def aggregate_state() -> dict[str, Any]:
             "retired_scoped": len(retired_scoped),
             "retire_ready": [str(o["orch_id"]) for o in retire_ready],
         },
-        "threads": counts,
+        "threads": counts, "stalled": stalled[:24], "merged": merged,
         "cards": {
             "open_total": len(open_cards),
             "escalations": len(escalation_cards),
@@ -610,10 +618,10 @@ def settle_routine_needs_you(*, actor: str = "super") -> list[str]:
 def _tick(*, now: str | None = None, force_digest: bool = False) -> dict[str, Any]:
     stamp = now or store.now()
     mode = get_mode()
+    executed = super_engine.settle_waiting() if mode == "active" else []
     snapshot = aggregate_state()
     candidates = evaluate_candidates(snapshot)
 
-    executed: list[dict[str, Any]] = []
     counterfactuals_added: list[dict[str, Any]] = []
     new_feed_items: list[dict[str, Any]] = []
 
@@ -655,7 +663,8 @@ def _tick(*, now: str | None = None, force_digest: bool = False) -> dict[str, An
             # Refresh rollup after active Tier 0 actions so the calm digest reflects post-action state.
             snapshot = aggregate_state()
 
-    tier2 = [c for c in candidates if c["tier"] == 2]
+    tier2 = [c for c in candidates if c["tier"] == 2 and
+             (mode == "shadow" or c["action"] not in ("escalate_quota_pressure", "escalate_fleet_unhealthy"))]
     digest_fp = _digest_fingerprint(mode, snapshot, len(executed))
     digest_title, digest_msg = _compose_digest(mode, snapshot, executed, len(tier2))
 
@@ -693,11 +702,13 @@ def _tick(*, now: str | None = None, force_digest: bool = False) -> dict[str, An
                 del cf_list[:-MAX_COUNTERFACTUALS]
 
         feed_list: list[dict[str, Any]] = box["feed"]
-        existing_fps = {str(item.get("fingerprint") or "") for item in feed_list[-25:]}
+        existing_fps = {str(item.get("fingerprint") or "") for item in feed_list} | set(box.get("standingAlerts", []))
+        standing = []
 
         # Surface Tier 2 escalations calmly (deduplicated so repeated ticks stay quiet).
         for esc in tier2:
             efp = hashlib.sha256(f"esc:{esc['action']}:{esc['target']}:{esc['reason']}".encode()).hexdigest()[:16]
+            standing.append(efp)
             if efp not in existing_fps:
                 item = {
                     "id": f"sf_{uuid.uuid4().hex[:10]}",
@@ -714,8 +725,15 @@ def _tick(*, now: str | None = None, force_digest: bool = False) -> dict[str, An
                 new_feed_items.append(item)
                 existing_fps.add(efp)
 
+        box["standingAlerts"] = standing
         # Emit one calm digest when state materially changed (or explicitly forced).
-        if force_digest or box.get("lastDigestFingerprint") != digest_fp:
+        changed = box.get("lastDigestFingerprint") != digest_fp
+        if mode == "active":
+            facts, changes = super_engine.delta(snapshot, box.get("reported", {}), executed, len(new_feed_items))
+            box["reported"] = facts
+            changed = bool(changes)
+            digest_title, digest_msg = "Board changes", " · ".join(changes) or "No changes."
+        if force_digest or changed:
             digest_item = {
                 "id": f"sf_{uuid.uuid4().hex[:10]}",
                 "at": stamp,
@@ -743,6 +761,10 @@ def _tick(*, now: str | None = None, force_digest: bool = False) -> dict[str, An
         if len(feed_list) > MAX_FEED_ITEMS:
             del feed_list[:-MAX_FEED_ITEMS]
 
+    for item in new_feed_items:
+        if item["kind"] == "escalation":
+            store.log_decision({"thread": item["refs"].get("thread_id") or "BOARD", "decision": "super-escalation",
+                                "kind": "super", "source": "super", "reason": item["message"], "id": item["id"]})
     if mode == "shadow" and counterfactuals_added:
         store.log_decision({
             "thread": "BOARD",
@@ -808,7 +830,7 @@ def record_escalation(thread_id: str, title: str, summary: str, reason: str, fin
         "decision": "super-escalation",
         "source": "super",
         "reason": textrules.short(str(summary or ""), 240),
-        "kind": str(reason or ""),
+        "kind": "super", "category": str(reason or ""),
     })
     return True
 
@@ -869,7 +891,39 @@ def periodic_tick() -> dict[str, Any] | None:
     if now_mono - _last_periodic_mono < PERIODIC_INTERVAL_S:
         return None
     _last_periodic_mono = now_mono
-    return tick()
+    result = tick()
+    if result["mode"] == "active":
+        threading.Thread(target=_control_round, args=(result["summary"],), daemon=True).start()
+    return result
+
+
+_control_lock = threading.Lock()
+
+
+def _control_round(snapshot: dict[str, Any]) -> None:
+    if not _control_lock.acquire(False):
+        return
+    try:
+        now = time.time()
+        with store.lock:
+            box = _box_locked()
+            if box["mode"] != "active" or now - box.get("controlAt", 0) < super_engine.CONTROL_SECONDS:
+                return
+            previous = box.get("controlState")
+            state = super_engine.compact(snapshot)
+            box["controlAt"] = now
+            box["controlState"] = state
+            memory = copy.deepcopy(box.get("delegations", {}))
+        priority = ""
+        if state != previous:
+            priority, _ = super_engine.ENGINE.think(state, memory=memory)
+        receipts = super_engine.sweep(priority)
+        if receipts:
+            store.log_decision({"thread": "BOARD", "decision": "super-recovery", "source": "super",
+                                "receipts": receipts})
+        store.save_and_push()
+    finally:
+        _control_lock.release()
 
 
 def _is_critical_item(item: dict[str, Any]) -> bool:
@@ -981,8 +1035,8 @@ def ingest_orchestrator_message(
         if len(inbox) > MAX_ORCH_INBOX:
             del inbox[:-MAX_ORCH_INBOX]
         if clean_sev == "critical":
-            fp = hashlib.sha256(f"inbox:{sender}:{clean_kind}:{text}".encode()).hexdigest()[:16]
-            if not any(str(item.get("fingerprint") or "") == fp for item in box["feed"][-25:]):
+            fp = hashlib.sha256(f"inbox:{sender}:{clean_kind}:{clean_refs.get('thread_id', '')}:{text}".encode()).hexdigest()[:16]
+            if not any(str(item.get("fingerprint") or "") == fp for item in box["feed"]):
                 box["feed"].append({
                     "id": f"sf_{uuid.uuid4().hex[:10]}",
                     "at": stamp,
@@ -996,11 +1050,12 @@ def ingest_orchestrator_message(
                 })
                 if len(box["feed"]) > MAX_FEED_ITEMS:
                     del box["feed"][:-MAX_FEED_ITEMS]
-            escalated = True
+                escalated = True
         else:
             box["noiseFilteredTotal"] = int(box.get("noiseFilteredTotal") or 0) + 1
         noise_total = int(box.get("noiseFilteredTotal") or 0)
-    store.log_decision({"thread": "BOARD", "decision": "super-inbox", "source": sender, "kind": clean_kind,
+    store.log_decision({"thread": clean_refs.get("thread_id") or "BOARD", "decision": "super-inbox",
+                        "source": sender, "kind": "super" if escalated else clean_kind, "category": clean_kind,
                         "severity": clean_sev, "escalated": escalated, "message": textrules.short(text, 200)})
     store.save_and_push()
     return {"accepted": True, "id": entry["id"], "sender": sender, "severity": clean_sev, "escalated": escalated,
@@ -1208,6 +1263,14 @@ def _status_line() -> str:
 def _route(task: str, *, steer: bool = False) -> tuple[str, str]:
     from . import threads                          # late: threads imports modules that import this one
     task = textrules.short(task.strip(), 4000)
+    rt = federation.active_runtime()
+    if not steer and rt and rt.cfg.runs_master and get_mode() == "active":
+        try:
+            placed = federation.queue_remote("thread.dispatch", "super-" + uuid.uuid4().hex, "auto", "",
+                                             {"text": task, "title": threads.title_from(task)[:200]})
+            return f"Queued {placed['thread']} on {placed['board']}.", "route"
+        except federation.PlacementError:
+            pass  # No eligible peer. Keep work on the local orchestrator.
     text = (f"Steer from the user, via Super (a correction to the task you are on): {task}" if steer
             else f"From the user, via Super: {task}")
     intent = "steer" if steer else "route"
@@ -1229,7 +1292,29 @@ def _respond(text: str, actor: str, *, fork: str = "") -> tuple[str, str]:
 
 def _respond_raw(text: str, actor: str, *, fork: str) -> tuple[str, str]:
     low = text.lower().strip()
+    delegation = re.fullmatch(r"(delegate|reserve) (tests|builds|starts) in ([a-z0-9_.-]+/[a-z0-9_.-]+)", low)
+    if delegation:
+        if fork or actor != "user":
+            return "Only the owner in the main chat can change delegations.", "fork-plan"
+        verb, kind, repo = delegation.groups()
+        with store.lock:
+            _box_locked().setdefault("delegations", {}).setdefault(repo, {})[kind] = verb == "delegate"
+        return f"Recorded: {verb} {kind} in {repo}.", "delegation"
     intent = _intent_of(text, low)
+    if intent == "other" and actor == "user":
+        with store.lock:
+            box = _box_locked()
+            history = copy.deepcopy(_turns_locked(box, fork)[-7:-1])
+            memory = copy.deepcopy(box.get("delegations", {}))
+        tool, answer = super_engine.ENGINE.think(super_engine.compact(aggregate_state()), message=text, history=history, memory=memory)
+        if tool == "answer":
+            return answer, "answer"
+        if tool == "ask":
+            store.log_decision({"thread": "BOARD", "decision": "super-escalation", "kind": "super",
+                                "source": "super", "reason": super_playbook.crisp(answer)})
+            return answer, "ask"
+        if tool in ("delegate", "steer"):
+            intent = tool
     if fork and intent in FORK_ACTS:
         return (f"In this fork I only plan ({intent}): say it in the main channel to act on it."), "fork-plan"
     if intent == "route":
@@ -1297,7 +1382,7 @@ def _respond_raw(text: str, actor: str, *, fork: str) -> tuple[str, str]:
         return "Round: " + _status_line(), "round"
     if intent == "status":
         return _status_line(), "status"
-    return _status_line() + " " + HELP_TEXT, "status"
+    return "Super could not get a model reply. " + _status_line(), "status"
 
 
 def _intent_of(text: str, low: str) -> str:

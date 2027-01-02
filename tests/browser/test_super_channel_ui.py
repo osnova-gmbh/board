@@ -45,6 +45,7 @@ def _seed(data: Path) -> None:
         for i, (text, kind) in enumerate(zip(CHATTER, ("events", "review-round", "ci-watch"), strict=True))
     ]
     SqliteBoardStore(data / "board.db").write_state({
+        "superAgent": {"mode": "shadow"},
         "threads": {
             "ORCH": {"id": "ORCH", "title": "orchestrator", "driver": "board", "engine": "claude", "run": "idle",
                      "status": "need", "cwd": str(work)},
