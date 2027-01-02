@@ -120,10 +120,12 @@ resource "azurerm_container_app" "board" {
     max_replicas = 1
 
     volume {
-      name          = "data"
-      storage_type  = "AzureFile"
+      name         = "data"
+      storage_type = "AzureFile"
+      storage_name = azurerm_container_app_environment_storage.data.name
+
+      # Grant the rootless peer exclusive access to its files.
       mount_options = local.peer ? "uid=10001,file_mode=0600,dir_mode=0700" : null
-      storage_name  = azurerm_container_app_environment_storage.data.name
     }
 
     container {
