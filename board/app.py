@@ -477,8 +477,8 @@ def main() -> None:
     orch.WATCHES.append(startwhen.due)              # threads that wait to start: started once their conditions hold
     orch.WATCHES.append(continue_cut_off)
     orch.WATCHES.append(waits.due)                  # threads that wait on a check: woken once it holds or can't happen
-    from . import processes
-    orch.WATCHES.append(processes.tick)             # recurring processes (the morning report): each due slot runs once
+    from . import routes
+    orch.WATCHES.append(routes.tick)                # scheduled routes (the morning report): each due slot runs once
     orch.WATCHES.append(status.resurface_expired_snoozes)  # snoozed threads return to needs you promptly when snooze expires
     if fleet_mode():
         print("fleet mode: GitHub pollers, self-update, cleanup and housekeeping are off", flush=True)

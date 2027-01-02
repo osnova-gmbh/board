@@ -184,7 +184,7 @@ AGENT_PATHS = {"/api/orch/view", "/api/send", "/api/threads/new", "/api/threads/
                "/api/metrics/feedback/evaluate"}
 _THREAD_CARDS_RE = re.compile(r"^/api/threads/([^/]+)/cards$")
 _THREAD_TAGS_RE = re.compile(r"^/api/threads/([^/]+)/tags$")
-_PROCESS_RE = re.compile(r"^/api/processes/([a-z0-9][a-z0-9-]{0,39})(?:/(run|ack|report))?$")
+_ROUTE_RE = re.compile(r"^/api/routes/([a-z0-9][a-z0-9-]{0,39})(?:/(run|ack|report|runs))?$")
 _CARD_SETTLE_RE = re.compile(r"^/api/cards/([^/]+)/settle$")
 _ORCH_RETIRE_RE = re.compile(r"^/api/orchestrators/([^/]+)/retire$")
 AGENT_ONLY = ("agents use /api/send, /api/threads/new, /api/threads/rename, /api/threads/follow-ups and /api/cards/answer (the orchestrator also "
@@ -1438,8 +1438,8 @@ class H(BaseHTTPRequestHandler):
                 return self._json(404, {"error": f"unknown plugin: {pid}"})
             except Exception as e:
                 return self._json(500, {"error": f"couldn't read plugin events: {type(e).__name__}"})
-        elif url.path == "/api/processes" or _PROCESS_RE.match(url.path):
-            return self._processes_get(url.path)
+        elif url.path == "/api/routes" or _ROUTE_RE.match(url.path):
+            return self._scheduled_routes_get(url.path)
         elif url.path == "/api/state":
             # what the page shows (board/payload.py), not the whole state.json (?lazy=1 omits done and stubs waiting)
             lazy = (parse_qs(url.query).get("lazy") or [""])[0] == "1"
@@ -2366,66 +2366,69 @@ class H(BaseHTTPRequestHandler):
             return self._post()
 
     def do_PATCH(self):
-        """Only PATCH /api/processes/<id>: the same checks as a POST (host, origin, the page's session)."""
+        """Only PATCH /api/routes/<key>: the same checks as a POST (host, origin, the page's session)."""
         self._requested_at = time.time()
         if store.CANARY:
             return self._refuse(403, "read-only canary")
         with quiet.doing("request", self.path):
             if quiet.RESTARTING.is_set():
                 return self._refuse(503, "restarting")
-            m = _PROCESS_RE.match(self.path.split("?", 1)[0])
+            m = _ROUTE_RE.match(self.path.split("?", 1)[0])
             if not m or m.group(2):
-                return self._refuse(405, "PATCH is only for /api/processes/<id>")
+                return self._refuse(405, "PATCH is only for /api/routes/<key>")
             return self._post()
 
-    def _processes_get(self, path: str):
-        """GET /api/processes (every process), /api/processes/<id> (one, with its latest snapshot) and
-        /api/processes/<id>/report (the latest snapshot alone: the stats app's morning report tab)."""
-        from . import processes
-        if path == "/api/processes":
-            return self._json(200, {"processes": processes.list_processes()})
-        m = _PROCESS_RE.match(path)
+    def _scheduled_routes_get(self, path: str):
+        """GET /api/routes (every route), /api/routes/<id> (one, with its latest snapshot) and
+        /api/routes/<id>/report (the latest snapshot alone) and /api/routes/<id>/runs (every run kept, each with
+        its stations, and the route's adaptations and KPIs)."""
+        from . import routes
+        if path == "/api/routes":
+            return self._json(200, {"routes": routes.list_routes()})
+        m = _ROUTE_RE.match(path)
         if m is None:
-            return self._json(404, {"error": "unknown process"})
+            return self._json(404, {"error": "unknown route"})
         pid, sub = m.group(1), m.group(2)
         if sub in ("run", "ack"):
-            return self._json(405, {"error": f"POST /api/processes/{pid}/{sub}"})
+            return self._json(405, {"error": f"POST /api/routes/{pid}/{sub}"})
         try:
-            one = processes.get(pid)
+            one = routes.get_route(pid)
         except KeyError:
-            return self._json(404, {"error": f"unknown process: {pid}"})
-        snap = processes.snapshot(pid)
+            return self._json(404, {"error": f"unknown route: {pid}"})
+        if sub == "runs":
+            return self._json(200, routes.history(pid))
+        snap = routes.snapshot(pid)
         if sub == "report":
-            return self._json(200, {"process": pid, "title": one["title"], "snapshot": snap})
-        return self._json(200, {"process": one, "snapshot": snap})
+            return self._json(200, {"route": pid, "title": one["title"], "snapshot": snap})
+        return self._json(200, {"route": one, "snapshot": snap})
 
-    def _processes_write(self, path: str, body: dict[str, Any]):
-        """POST /api/processes (create), POST /api/processes/<id>/run (run now), POST /api/processes/<id>/ack (the
-        report was opened: settle the thread), PATCH /api/processes/<id> (title, enabled, schedule, deep_link)."""
-        from . import processes
+    def _scheduled_routes_write(self, path: str, body: dict[str, Any]):
+        """POST /api/routes (create), POST /api/routes/<id>/run (run now), POST /api/routes/<id>/ack (the
+        report was opened: settle the thread), PATCH /api/routes/<id> (title, enabled, schedule, deep_link)."""
+        from . import routes
         if not self._authed:
             return self._json(403, {"error": "only the board page may do this"})
-        m = _PROCESS_RE.match(path)
+        m = _ROUTE_RE.match(path)
         try:
-            if path == "/api/processes":
+            if path == "/api/routes":
                 if getattr(self, "command", "POST") != "POST":
-                    return self._json(405, {"error": "POST /api/processes"})
-                return self._json(201, {"ok": True, "process": processes.create(body)})
+                    return self._json(405, {"error": "POST /api/routes"})
+                return self._json(201, {"ok": True, "route": routes.create_route(body)})
             if m is None:
-                return self._json(404, {"error": "unknown process"})
+                return self._json(404, {"error": "unknown route"})
             pid, sub = m.group(1), m.group(2)
             if getattr(self, "command", "POST") == "PATCH":
-                return self._json(200, {"ok": True, "process": processes.update(pid, body)})
+                return self._json(200, {"ok": True, "route": routes.update_route(pid, body)})
             if sub == "run":
-                return self._json(200, {"ok": True, "run": processes.run(pid, "manual"), "process": processes.get(pid)})
+                return self._json(200, {"ok": True, "run": routes.run_route(pid, "manual"), "route": routes.get_route(pid)})
             if sub == "ack":
-                return self._json(200, processes.ack(pid))
-            return self._json(405, {"error": f"PATCH /api/processes/{pid}, or POST /api/processes/{pid}/run"})
+                return self._json(200, routes.ack_route(pid))
+            return self._json(405, {"error": f"PATCH /api/routes/{pid}, or POST /api/routes/{pid}/run"})
         except KeyError:
-            return self._json(404, {"error": "unknown process"})
+            return self._json(404, {"error": "unknown route"})
         except FileExistsError as e:
-            return self._json(409, {"error": f"a process {e} already exists"})
-        except processes.ProcessError as e:
+            return self._json(409, {"error": f"a route {e} already exists"})
+        except routes.RouteError as e:
             return self._json(400, {"error": str(e)})
 
     def _post(self):
@@ -2679,10 +2682,10 @@ class H(BaseHTTPRequestHandler):
             except Exception as e:
                 return self._json(500, {"error": f"storage cleanup failed: {type(e).__name__}"})
             return self._json(200, report)
-        if path_only == "/api/processes" or _PROCESS_RE.match(path_only):
-            return self._processes_write(path_only, body)
+        if path_only == "/api/routes" or _ROUTE_RE.match(path_only):
+            return self._scheduled_routes_write(path_only, body)
         if getattr(self, "command", "POST") == "PATCH":
-            return self._json(405, {"error": "PATCH is only for /api/processes/<id>"})
+            return self._json(405, {"error": "PATCH is only for /api/routes/<key>"})
         if self.path == "/api/plugins/routes":
             return self._routes(body)
         if self.path == "/api/plugins/toggle":

@@ -1280,7 +1280,6 @@
   const MAIN_VIEW_KEY="board.mainView";
   function syncView(){
     document.body.dataset.mainView=mainView;
-    if(location.hash.startsWith("#app/")&&!location.hash.startsWith("#app/"+mainView)) history.replaceState(null,"",sel?"#"+sel:location.pathname+location.search);
     document.querySelectorAll("#bridge [data-view-go]").forEach(b=>b.setAttribute("aria-pressed",String(b.dataset.viewGo===mainView)));
     if(mainView==="boards") renderBoards();
     const app=$("who"); if(app){ const was=!app.hidden; app.hidden=mainView!=="settings";
@@ -1288,6 +1287,8 @@
   }
   function setMainView(v){
     if(!["boards","threads","stats","settings"].includes(v)) v="threads";
+    // leaving the app an app link named drops the link from the address (openDeepLink sets it again when it opens one)
+    if(location.hash.startsWith("#app/")&&!location.hash.startsWith("#app/"+v+"/")&&location.hash!=="#app/"+v) history.replaceState(null,"",sel?"#"+sel:location.pathname+location.search);
     mainView=v;
     try{ localStorage.setItem(MAIN_VIEW_KEY,v==="stats"||v==="settings"?"threads":v); }catch(_){}   // the stats keep their own memory (dashKeep)
     if(typeof dashShow==="function"&&(v==="stats")!==!!dashOn){ dashShow(v==="stats"); return; }   // dashShow syncs the view
@@ -4008,7 +4009,7 @@ ${note}${d.scorecard?"</details>":""}
   function dashKept(){ try{ const k=JSON.parse(sessionStorage.getItem(DASH_KEY)||"null"); return k&&typeof k==="object"?k:null; }catch(_){ return null; } }
   // the stats' own tabs (the shared .tabs skeleton in the toolbar): each stats section carries data-stab; the morning report
   // is its own panel, drawn in place (no pop-up)
-  const DASH_TABS=["overview","performance","quality","latency","morning"];
+  const DASH_TABS=["overview","performance","quality","latency","morning","routes"];
   let dashTab="overview";
   const DASH_EVIDENCE_TAB={measures:"performance",tokens:"performance",delivery:"performance",leading:"quality",cycle:"latency"};
   function dashTag(){ const box=$("dash-body"); if(!box) return;
@@ -4037,8 +4038,8 @@ ${note}${d.scorecard?"</details>":""}
     const s=$("dash"); if(s) s.dataset.tab=t;
     document.querySelectorAll(".stats-tabs [data-stab-go]").forEach(b=>b.setAttribute("aria-selected",String(b.dataset.stabGo===t)));
     const m=$("dash-morning"); if(m) m.hidden=t!=="morning";
-    const b=$("dash-body"); if(b) b.hidden=t==="morning";
-    if(dashOn&&location.hash.startsWith("#app/stats")) history.replaceState(null,"","#app/stats/"+(t==="morning"?"morning-report":t));
+    const pp=$("dash-routes"); if(pp) pp.hidden=t!=="routes";
+    const b=$("dash-body"); if(b) b.hidden=t==="morning"||t==="routes";
     dashKeep();
     if(s&&dashOn) s.dispatchEvent(new CustomEvent("dash-tab",{detail:t})); }
   const DASH_REFRESH_MS=700, DASH_REFRESH_MAX=10;
@@ -4155,8 +4156,9 @@ ${note}${d.scorecard?"</details>":""}
           status(`board "${name}": setup thread ${j.thread||j.id||""} started`.trim(),false); }
         catch(err){ say(err.message,true); } finally{ making=false; go.disabled=false; } };
     } }
-  // ---- deep app links: a button may carry deep_link "#app/<app>/<tab>" (board/processes.py). its click opens that canvas app
-  // (boards, threads, stats) and tab in place, with no pop-up and no reply sent, and acks the process's run, which settles
+  // ---- deep links: a button may carry deep_link "#plugin/<plugin>/<tab>" (board/routes.py; an older "#app/<app>/<tab>" too).
+  // its click opens that plugin
+  // (boards, threads, stats, settings) and tab in place, with no pop-up and no reply sent, and acks the route's run, which settles
   // its thread until the next run. the same link in the address opens it too (goHash). stats' "morning-report" is its
   // "morning" tab; a threads tab is one of its filters
   // settings is a canvas app too (#app/settings/appearance); the short form #<app>/<tab> names one of the four apps;
@@ -4175,8 +4177,45 @@ ${note}${d.scorecard?"</details>":""}
     if(app==="stats") dashTabSet(tab||"overview");
     else if(app==="threads"&&tab){ const t=document.querySelector(`.toolbar .threads-tabs .tab[data-f="${CSS.escape(tab)}"]`); if(t) t.click(); }
     history.replaceState(null,"",d.href); return true; }
-  function followDeepLink(o){ if(!openDeepLink(o.deep_link)) return;
-    if(o.process) post("/api/processes/"+encodeURIComponent(o.process)+"/ack",{}).catch(err=>status(err.message,true)); }
+  // ---- routes (board/routes.py): every scheduled route as a first-class card, its permanent route id, its ordered
+  // stations with the last run's status and timings, its KPI feedback, its runs and its live adaptations.
+  // GET /api/routes, POST /api/routes/<key>/run. the stats plugin's "routes" tab (#plugin/stats/routes)
+  const prMs=v=>v==null?"—":v<1000?v+" ms":(v/1000).toFixed(1)+" s";
+  const prPct=v=>v==null?"—":Math.round(v*100)+"%";
+  const prDur=v=>v==null?"—":v<90?v+" s":v<5400?Math.round(v/60)+" min":(v/3600).toFixed(1)+" h";
+  function prRoute(p){
+    const last=p.lastRun||{}, byId={}; for(const st of (last.stations||[])) byId[st.id]=st;
+    const stations=(p.stations||[]).map((st,i)=>{ const r=byId[st.id]||{}; const s=r.status||"idle";
+      return `<li class="pr-st s-${esc(s)}" data-station="${esc(st.id)}" title="${esc(st.label)}${r.note?" · "+esc(r.note):""}">${i+1}. ${esc(st.id)} <i>${esc(s)}${r.ms!=null&&s==="ok"?" · "+prMs(r.ms):""}</i></li>`; }).join("");
+    const k=p.kpis||{};
+    const kpi=(label,v,key)=>`<div class="pr-kpi" data-kpi="${key}"><span>${esc(label)}</span><b>${esc(String(v))}</b></div>`;
+    const runs=(p.runs||[]).slice().reverse().map(r=>`<tr data-run="${r.n}"><td>#${r.n}</td><td>${esc(String(r.at||"").replace("T"," ").slice(0,16))}</td><td>${esc(r.trigger||"")}</td><td class="s-${esc(r.status||"ok")}">${esc(r.status||"ok")}</td><td>${prMs(r.ms)}</td><td>${r.acked?"opened":"—"}</td><td>${esc(clip(r.summary||"",90))}</td></tr>`).join("");
+    const adapt=(p.adaptations||[]).slice().reverse().map(a=>`<li data-adapt="${esc(a.kind)}">${esc(String(a.at||"").replace("T"," ").slice(0,16))} · ${esc(a.kind)}: ${esc(a.why||"")}</li>`).join("");
+    return `<article class="pr-route" data-route="${esc(p.routeId)}"><div class="pr-head"><h3>${esc(p.title)}</h3><span class="pr-id">${esc(p.routeId)}</span>`
+      +`<span class="pr-meta">${esc(p.schedulePlain||"")} · ${p.enabled?"next "+esc(String(p.nextRunAt||"").replace("T"," ").slice(0,16))+" utc":"paused"}${p.thread?` · thread <a href="#" data-goto="${esc(p.thread)}">${esc(p.thread)}</a>`:""}${p.deepLink?` · <a href="${esc(p.deepLink)}">${esc(p.deepLink)}</a>`:""}</span>`
+      +`<button type="button" class="button" data-pr-run="${esc(p.id)}">run now</button></div>`
+      +`<ol class="pr-stations" aria-label="stations in order">${stations}</ol>`
+      +`<div class="pr-kpis">${kpi("runs",k.runs||0,"runs")}${kpi("success",prPct(k.successRate),"success")}${kpi("mean run",prMs(k.meanMs),"meanMs")}${kpi("opened",prPct(k.ackRate),"ack")}${kpi("time to open",prDur(k.meanAckS),"ackS")}</div>`
+      +(runs?`<table class="pr-runs"><thead><tr><th>run</th><th>at (utc)</th><th>trigger</th><th>status</th><th>took</th><th>delivery</th><th>summary</th></tr></thead><tbody>${runs}</tbody></table>`:`<p class="who-note">no runs yet.</p>`)
+      +(adapt?`<ul class="pr-adapt" aria-label="adaptations">${adapt}</ul>`:"")+`</article>`; }
+  async function prLoad(){ const box=$("dash-routes"); if(!box) return;
+    try{ const r=await fetch("/api/routes",{cache:"no-store"}); const j=await r.json().catch(()=>({}));
+      if(!r.ok) throw new Error(r.status===404?"this board has no routes yet: restart it from the menu":(j.error||"no answer"));
+      box.innerHTML=(j.routes||[]).map(prRoute).join("")||`<p class="who-note">no scheduled routes.</p>`; }
+    catch(e){ box.innerHTML=`<div class="empty"><strong>couldn't load the routes</strong><p>${esc(e.message||String(e))}</p></div>`; } }
+  { const d=$("dash"), box=$("dash-routes");
+    if(d) d.addEventListener("dash-tab",e=>{ if(e.detail==="routes") prLoad(); });
+    if(dashOn&&dashTab==="routes") prLoad();      // opened before this listener existed (a fresh page on the tab)
+    if(box) box.addEventListener("click",async e=>{ const b=e.target.closest("[data-pr-run]"); if(!b) return; b.disabled=true;
+      try{ await post("/api/routes/"+encodeURIComponent(b.dataset.prRun)+"/run",{},SLOW_WAIT); }catch(err){ status(err.message,true); }
+      await prLoad(); }); }
+  // a #plugin/<plugin>/<tab> link goes to the address (the plugins' own routers take it: the stats' tabs, a plugin's canvas)
+  function openPluginLink(href){ if(!/^#plugin\/[a-z0-9][a-z0-9-]*(?:\/[a-z0-9][a-z0-9-]*)?$/.test(href||"")) return false;
+    if(location.hash===href){ if(href.startsWith(statsPrefix)) followStatsRoute(); }
+    else location.hash=href;
+    return true; }
+  function followDeepLink(o){ if(!(openPluginLink(o.deep_link)||openDeepLink(o.deep_link))) return;
+    if(o.route) post("/api/routes/"+encodeURIComponent(o.route)+"/ack",{}).catch(err=>status(err.message,true)); }
   // the board page reloads itself when static/index.html, board.js or board.css changes, so an open tab never runs old code.
   // it waits while you're typing, editing a waiting message, selecting text, using the right-click menu or the "who decides" panel.
   let pageSig=null, noPageSig=false;
