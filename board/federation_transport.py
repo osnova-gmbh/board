@@ -17,7 +17,6 @@ from datetime import UTC, datetime, timedelta
 import http.client
 import ipaddress
 import json
-import sqlite3
 import ssl
 from contextlib import closing
 from collections.abc import Callable
@@ -26,7 +25,7 @@ from typing import Any, Protocol
 from urllib.parse import quote, urlsplit
 import uuid
 
-from .db import canonical
+from .db import DatabaseError, canonical, open_database
 from .federation_crypto import HEADER, sign_envelope, sign_request, verify_receipt
 
 MAX_RESPONSE_BYTES = 16 * 1024 * 1024
@@ -42,7 +41,7 @@ class MasterLease:
         self.clock = clock
 
     def current(self, candidate: str = "") -> tuple[str, int]:
-        with closing(sqlite3.connect(self.path, timeout=0, isolation_level=None)) as db:
+        with closing(open_database(self.path, timeout=0, isolation_level=None)) as db:
             if candidate:
                 db.execute("BEGIN IMMEDIATE")
                 db.execute("CREATE TABLE IF NOT EXISTS leader (slot INTEGER PRIMARY KEY, owner TEXT, "
@@ -314,7 +313,7 @@ class DirectHttpsTransport:
         if target.lease:
             try:
                 owner, epoch = target.lease.current()
-            except sqlite3.Error as exc:
+            except DatabaseError as exc:
                 raise TransportError("lease unavailable") from exc
             if target.master_urls:
                 url = dict(target.master_urls).get(owner, "")

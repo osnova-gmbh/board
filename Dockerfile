@@ -16,10 +16,11 @@ RUN uv export --frozen --no-dev --no-emit-project --no-hashes -o requirements.tx
     && /opt/venv/bin/pip install -r requirements.txt
 
 FROM python:3.12-slim
+ARG HOME_ROOT=/home
 # tini: PID 1 that hands SIGTERM on and reaps children (Azure Container Apps has no `init: true`); git: the board drives it
 RUN apt-get update && apt-get install -y --no-install-recommends git tini ca-certificates \
     && rm -rf /var/lib/apt/lists/* \
-    && useradd --system --uid 10001 --create-home --home-dir /home/board --shell /usr/sbin/nologin board \
+    && useradd --system --uid 10001 --create-home --home-dir "${HOME_ROOT}/board" --shell /usr/sbin/nologin board \
     && mkdir /data && chown board:board /data
 COPY --from=build /opt/venv /opt/venv
 WORKDIR /app
@@ -33,7 +34,7 @@ COPY --chown=root:root deploy/vps ./deploy/vps
 ENV PATH=/opt/venv/bin:$PATH \
     PYTHONUNBUFFERED=1 \
     PYTHONDONTWRITEBYTECODE=1 \
-    HOME=/home/board \
+    HOME=${HOME_ROOT}/board \
     BOARD_DATA_DIR=/data \
     BOARD_BIND_HOST=0.0.0.0 \
     BOARD_PORT=7820 \

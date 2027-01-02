@@ -24,7 +24,6 @@ import datetime
 import json
 import os
 import re
-import sqlite3
 import threading
 import time
 import uuid
@@ -33,6 +32,7 @@ from contextlib import closing
 from typing import Any
 
 from . import config, store
+from .db import DatabaseConnection, open_database, SqliteBoardStore
 
 
 def _text(value: object, limit: int = 120) -> str:
@@ -41,7 +41,7 @@ def _text(value: object, limit: int = 120) -> str:
     return value.strip()
 
 
-def _change(db: sqlite3.Connection, body: dict[str, Any]) -> str | None:
+def _change(db: DatabaseConnection, body: dict[str, Any]) -> str | None:
     action = body.get("action")
     if action == "create":
         stations = body.get("stations")
@@ -84,13 +84,13 @@ def _change(db: sqlite3.Connection, body: dict[str, Any]) -> str | None:
 
 
 def view(body: dict[str, Any] | None = None) -> dict[str, Any]:
-    with closing(sqlite3.connect(config.DATA / "routes.sqlite", timeout=0.25)) as db, db:
+    with closing(open_database(config.DATA / "routes.sqlite", timeout=0.25)) as db, db:
         db.execute("CREATE TABLE IF NOT EXISTS routes (id TEXT PRIMARY KEY, payload TEXT)")
         created_id = None
         if body is not None:
             db.execute("BEGIN IMMEDIATE")
             created_id = _change(db, body)
-        rows = db.execute("SELECT payload FROM routes ORDER BY rowid")
+        rows = SqliteBoardStore.route_payloads(db)
         result: dict[str, Any] = {"routes": [json.loads(row[0]) for row in rows]}
         if created_id:
             result["createdId"] = created_id

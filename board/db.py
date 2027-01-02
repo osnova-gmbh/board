@@ -91,6 +91,11 @@ class IdempotencyConflict(Exception):
     code = "idempotency_conflict"
 
 
+DatabaseConnection = sqlite3.Connection
+open_database = sqlite3.connect
+
+
+
 class CapacityError(Exception):
     def __init__(self, sender: bool):
         self.status = 429 if sender else 503
@@ -348,6 +353,10 @@ class SqliteBoardStore:
     for independent clients; the legacy application still has one serialized writer.
     No process-wide connection, checkpoint-on-replace, or governance triggers.
     """
+    @staticmethod
+    def route_payloads(db: DatabaseConnection) -> sqlite3.Cursor:
+        return db.execute("SELECT payload FROM routes ORDER BY rowid")
+
 
     _RUNS_DDL = (
         f"""CREATE TABLE IF NOT EXISTS runs (
