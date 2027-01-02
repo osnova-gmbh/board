@@ -43,7 +43,7 @@ PLUGIN_ID_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,63}$")
 ENTRY_POINT_GROUP = "board.plugins"
 LOCAL_DIR_SETTING = "discover_local_dir"          # settings "plugins": {"discover_local_dir": true} turns folder discovery on
 RESERVED_IDS = frozenset({LOCAL_DIR_SETTING, "ext"})  # keys/subfolders under plugins that are not plugin ids
-BUILTIN_PLUGIN_IDS = frozenset({"storage-manager", "morning-pr-report", "fleet"})
+BUILTIN_PLUGIN_IDS = frozenset({"storage-manager", "morning-pr-report", "fleet", "history"})
 LOCAL_FILE_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,63}\.py$")
 PLUGIN_MANIFEST_FILENAME = "plugin.json"
 SEMVER_RE = re.compile(
@@ -470,6 +470,13 @@ def _persist_plugin_enabled(plugin_id: str, enabled: bool) -> str:
     return ""
 
 
+def _forget_routes(plugin_id: str) -> None:
+    """Unmount a plugin's declared HTTP routes, if the router was ever loaded (it is never imported just for this)."""
+    routes = sys.modules.get(f"{__package__}.routes")
+    if routes is not None:
+        routes.forget_plugin_routes(plugin_id)
+
+
 def _loaded(plugin: Any) -> bool:
     from .registry import is_loaded
     return is_loaded(plugin)
@@ -498,6 +505,8 @@ class PluginRegistry:
             if old is not None and old.running:
                 self._stop_record_locked(old, time.time())
             self._records[manifest.id] = _PluginRecord(plugin=plugin)
+        if old is not None:
+            _forget_routes(manifest.id)              # a replaced plugin's mounted handlers must not keep answering
 
     def unregister(self, plugin_id: str) -> bool:
         with self._lock:
@@ -507,7 +516,8 @@ class PluginRegistry:
                 return False
             if rec.running:
                 self._stop_record_locked(rec, time.time())
-            return True
+        _forget_routes(plugin_id)
+        return True
 
     def get(self, plugin_id: str) -> BoardPlugin | None:
         """The registered plugin (a lazy built-in is imported here: this is a first use), or ``None``."""
@@ -978,21 +988,7 @@ def _adopt(obj: Any, source: str, *, manifest_data: Mapping[str, Any] | None = N
 
     Always forces ``source`` and ``default_enabled=False`` so discovered plugins never auto-start.
     """
-    json_manifest: PluginManifest | None = None
-    if manifest_data is not None:
-        json_manifest = PluginManifest(
-            id=str(manifest_data["id"]),
-            name=str(manifest_data["name"]),
-            version=str(manifest_data["version"]),
-            description=str(manifest_data["description"]),
-            default_enabled=False,
-            tick_interval_s=float(manifest_data.get("tick_interval_s", 60.0)),
-            capabilities=tuple(manifest_data.get("capabilities") or ()),
-            source=source,
-            min_board_version=str(manifest_data.get("min_board_version") or ""),
-            permissions=tuple(manifest_data.get("permissions") or ()),
-            settings_schema=manifest_data.get("settings_schema"),
-        )
+    json_manifest = _json_manifest(manifest_data, source) if manifest_data is not None else None
 
     plugin = _instantiate_plugin(obj, json_manifest)
     existing = getattr(plugin, "manifest", None)
@@ -1076,6 +1072,20 @@ def _load_directory_plugin(
     nonce: str = "",
 ) -> tuple[BoardPlugin, dict[str, Any], list[str]]:
     """Validate ``plugin.json``, safely load its entry module, and return ``(plugin, manifest_dict, loaded_modules)``."""
+    validated = _read_directory_manifest(plugin_dir, expected_id=expected_id)
+    offered, loaded_mods = _load_entry_object(validated["id"], plugin_dir, validated["entry"], nonce=nonce)
+    try:
+        plugin = _adopt(offered, "directory", manifest_data=validated)
+    except BaseException:
+        for name in reversed(loaded_mods):
+            sys.modules.pop(name, None)
+        raise
+    return plugin, validated, loaded_mods
+
+
+def _read_directory_manifest(plugin_dir: pathlib.Path, *, expected_id: str | None = None) -> dict[str, Any]:
+    """Every check a drop-in plugin must pass before it may load (schema, id, Board version, entry path containment and
+    no symbolic links), without importing anything: discovery registers the plugin lazily from this."""
     if _is_link(plugin_dir) or not plugin_dir.is_dir():
         raise ValueError("plugin folder is a symbolic link or not a directory")
     manifest_path = plugin_dir / PLUGIN_MANIFEST_FILENAME
@@ -1093,14 +1103,36 @@ def _load_directory_plugin(
             f"manifest id {validated['id']!r} does not match plugin directory name {expected_id!r}"
         )
     _check_min_board_version(validated["min_board_version"])
-    offered, loaded_mods = _load_entry_object(validated["id"], plugin_dir, validated["entry"], nonce=nonce)
-    try:
-        plugin = _adopt(offered, "directory", manifest_data=validated)
-    except BaseException:
-        for name in reversed(loaded_mods):
-            sys.modules.pop(name, None)
-        raise
-    return plugin, validated, loaded_mods
+    mod_rel, _attr = _validate_entry_spec(validated["entry"])
+    _resolve_contained(plugin_dir, mod_rel)
+    return validated
+
+
+def _json_manifest(manifest_data: Mapping[str, Any], source: str) -> PluginManifest:
+    return PluginManifest(
+        id=str(manifest_data["id"]),
+        name=str(manifest_data["name"]),
+        version=str(manifest_data["version"]),
+        description=str(manifest_data["description"]),
+        default_enabled=False,
+        tick_interval_s=float(manifest_data.get("tick_interval_s", 60.0)),
+        capabilities=tuple(manifest_data.get("capabilities") or ()),
+        source=source,
+        min_board_version=str(manifest_data.get("min_board_version") or ""),
+        permissions=tuple(manifest_data.get("permissions") or ()),
+        settings_schema=manifest_data.get("settings_schema"),
+    )
+
+
+def _lazy_directory_plugin(plugin_dir: pathlib.Path, plugin_id: str, validated: Mapping[str, Any]) -> BoardPlugin:
+    """A drop-in plugin registered from its ``plugin.json`` alone; its entry module is imported on first use."""
+    from .registry import LazyPlugin
+
+    def load() -> Any:
+        plugin, _validated, _mods = _load_directory_plugin(plugin_dir, expected_id=plugin_id)
+        return plugin
+
+    return LazyPlugin(_json_manifest(validated, "directory"), load)  # type: ignore[return-value]
 
 
 def _directory_plugins(data_root: pathlib.Path | None = None) -> tuple[list[BoardPlugin], dict[str, str]]:
@@ -1139,8 +1171,8 @@ def _directory_plugins(data_root: pathlib.Path | None = None) -> tuple[list[Boar
                 continue
             if not valid_plugin_id(name):
                 raise ValueError(f"invalid plugin directory name: {name!r}")
-            plugin, _validated, _mods = _load_directory_plugin(entry_dir, expected_id=name)
-            found.append(plugin)
+            validated = _read_directory_manifest(entry_dir, expected_id=name)
+            found.append(_lazy_directory_plugin(entry_dir, name, validated))
         except BaseException as exc:
             if isinstance(exc, KeyboardInterrupt):
                 raise
@@ -1221,7 +1253,7 @@ def discover_external(registry: PluginRegistry | None = None) -> dict[str, Any]:
             for plugin in plugins_found:
                 pid = plugin.manifest.id
                 try:
-                    if target.get(pid) is not None:
+                    if pid in target.list_ids():          # not get(): that would load a lazy plugin
                         raise ValueError(f"plugin id already registered: {pid}")
                     target.register(plugin)
                     with target._lock:
