@@ -2302,7 +2302,8 @@ class AdditiveUiSurfacesAndDefectFixes(unittest.TestCase):
             f"spec = importlib.util.spec_from_file_location('probe_additive', {str(ROOT / 'tests' / 'browser' / 'test_additive_ui_surfaces.py')!r}); "
             "mod = importlib.util.module_from_spec(spec); "
             "spec.loader.exec_module(mod); "
-            "assert 'board.store' not in sys.modules, 'board.store imported at collection time'"
+            "eager = {'board.store', 'board.plugins.host'} & sys.modules.keys(); "
+            "assert not eager, f'imported at collection time: {eager}'"
         )
         res = subprocess.run([sys.executable, "-c", probe], capture_output=True, text=True, timeout=30)
         self.assertEqual(res.returncode, 0, res.stderr or res.stdout)
