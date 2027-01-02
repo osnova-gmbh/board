@@ -430,8 +430,8 @@ class DirectHttpsTransport:
             raise TransportError(f"metrics response receipt invalid: {sig_err}", http_status=status, retryable=False)
         # a signed answer carries no request nonce: an older (replayed) answer of another period must not be aggregated
         try:
-            window = (int(float(data.get("from"))), int(float(data.get("to"))))
-        except (TypeError, ValueError):
+            window = (int(float(data["from"])), int(float(data["to"])))
+        except (KeyError, TypeError, ValueError):
             window = None
         if window != (int(lo), int(hi)):
             raise TransportError("metrics response window mismatch", http_status=status, retryable=False)
