@@ -187,7 +187,7 @@ class EngineAvailability(unittest.TestCase):
         code, out, _ = _post.request("/api/engines")
         self.assertEqual((code, out), (200, {"default": "claude", "engines": [
             {"name": "claude", "missing": ""}, {"name": "codex", "missing": "gone"}, {"name": "pi", "missing": ""},
-            {"name": "antigravity", "missing": ""}]}))
+            {"name": "antigravity", "missing": ""}, {"name": "fatt", "missing": ""}]}))
         catalog[:] = ["gpt-6-luna", "gpt-5.6-luna"]
         code, out, _ = _post.request("/api/engines")
         self.assertEqual(out["engines"][1], {"name": "codex", "missing": "gone", "models": ["gpt-6-luna", "gpt-5.6-luna"]})
