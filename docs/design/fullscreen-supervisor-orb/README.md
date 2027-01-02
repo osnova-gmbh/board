@@ -16,4 +16,10 @@ C keeps the latest question and answer near the composer. Earlier messages take 
 
 The Bridge opens a sample canvas alongside Super on desktop and replaces the conversation on phones. Return restores focus mode. Screen shows the latest card. Delete clears the simulated exchange after confirmation. Try the green ORB to submit a message or the sample prompt, then the red square to stop.
 
-Owner selection and revisions pending.
+## Decision 423ei43h
+
+**Selected: Option C (Latest exchange).** Keeping the latest question and answer beside the centered composer helps the owner focus on the current exchange. Option A’s shaded owner messages are an optional styling detail.
+
+**Delete** asks for confirmation. Confirming clears the conversation. Canceling keeps all messages.
+
+No design revisions are needed. Production implementation belongs to a separate thread.
