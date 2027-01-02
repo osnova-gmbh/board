@@ -38,6 +38,15 @@ WINDOW = 7 * 86400
 SIZE_SCORE = {"tiny": 1, "small": 1, "medium": 2, "large": 3, "hierarchical": 4}
 # what the owner carried (the only things "Decisions reaching you" counts): a decision they took, or one still waiting on them
 REASONS = ("owner", "escalation")
+# what the supervisor put in front of the owner: every such item is an escalation, whoever raised it
+SUPER_SURFACED = ("super-escalation", "super-inbox")
+
+
+def super_surfaced(d: dict[str, Any]) -> bool:
+    """A decision line that put an item in front of the owner through Super: an escalation Super recorded, or an
+    orchestrator report Super raised to the owner's feed (a routine report it only counted stays out)."""
+    k = d.get("decision")
+    return k == "super-escalation" or (k == "super-inbox" and d.get("escalated") is True)
 # what the board settled without the owner (completions, engine parks and pauses, failed runs, orchestrator handling):
 # shown as automated events, never mixed into the owner's decisions
 AUTOMATED = ("done", "engine", "orchestrator", "failed", "card")
@@ -97,7 +106,7 @@ def _decision_log() -> list[dict[str, Any]]:
         with open(p, encoding="utf-8", errors="replace") as f:
             for line in f:
                 if ('"ask-user"' in line or '"pause"' in line or '"park"' in line or '"complete"' in line
-                        or '"failover"' in line or '"not-repeated"' in line
+                        or '"failover"' in line or '"not-repeated"' in line or '"super-' in line
                         or '"cloud-merge"' in line or '"trunk-pr-merged"' in line):
                     try:
                         d = json.loads(line)
@@ -221,6 +230,9 @@ def gather(state: dict[str, Any] | None = None, runs: dict[str, dict[str, Any]] 
                               "kind": str(d.get("kind") or "")})
         if k == "not-repeated":
             restated.append(at)
+        if super_surfaced(d):       # the owner saw it: it counts like a question, answered or still open
+            asks.append({"at": at, "thread": tid, "kind": "super"})
+            continue
         if k not in ("ask-user", "pause", "park", "complete"):
             continue
         if k == "park" and d.get("park_on") in PARK_NOBODY:
@@ -236,7 +248,7 @@ def gather(state: dict[str, Any] | None = None, runs: dict[str, dict[str, Any]] 
         else:
             automated.append({"at": at, "thread": tid, "why": "done" if k == "complete" else "engine"})
     restated.sort()
-    escalations = [{"at": a["at"], "thread": a["thread"], "kind": "ask", "answered": False} for a in asks]
+    escalations = [{"at": a["at"], "thread": a["thread"], "kind": a.get("kind", "ask"), "answered": False} for a in asks]
     for p in state.get("permissions") or []:
         if not p.get("auto") or p.get("by") == "no answer":            # the user answered it, or it waited for them
             at = store.ts(p.get("at"))
@@ -300,16 +312,30 @@ def gather(state: dict[str, Any] | None = None, runs: dict[str, dict[str, Any]] 
         end = store.ts(p.get("decidedAt")) or store.ts(p.get("endedAt"))
         cards.append({"at": at, "thread": str(p["thread"]), "end": end, "waiting": p.get("state") in ("waiting", "deciding")})
         if not p.get("auto") and store.ts(p.get("decidedAt")):
-            owner_actions.append({"at": store.ts(p["decidedAt"]), "thread": str(p["thread"])})
+            owner_actions.append({"at": store.ts(p["decidedAt"]), "thread": str(p["thread"]), "source": "permission"})
     owner_actions.sort(key=lambda a: a["at"])
-    by_thread: dict[str, list[float]] = {}
-    for a in owner_actions:
-        by_thread.setdefault(a["thread"], []).append(a["at"])
-    for e in escalations:       # an ask the owner answered afterwards is that answer, not a second decision
-        if e["kind"] == "ask":
-            e["answered"] = any(t >= e["at"] for t in by_thread.get(e["thread"], ()))
-    events.extend({"at": a["at"], "thread": a["thread"], "why": "owner"} for a in owner_actions)
-    events.extend({"at": e["at"], "thread": e["thread"], "why": "escalation"} for e in escalations if not e["answered"])
+    # Match each reply to one question. Permission clicks settle only their own card.
+    pending: dict[str, list[dict[str, Any]]] = {}
+    for e in escalations:
+        tid = e["thread"]
+        e["source"] = "permission" if e["kind"] == "card" else "super" if e["kind"] == "super" or tid == "ORCH" else "thread"
+        if e["kind"] in ("ask", "super"):
+            pending.setdefault(tid, []).append(e)
+    for queue in pending.values():
+        queue.sort(key=lambda question: question["at"], reverse=True)
+    for action in owner_actions:
+        tid = action["thread"]
+        questions = pending.get(tid)
+        source = action.get("source", "owner")
+        if source == "owner" and questions and questions[-1]["at"] <= action["at"]:
+            question = questions.pop()
+            question["answered"] = True
+            continue
+        if source == "owner":
+            events.append({**action, "why": "owner", "source": source})
+    for e in escalations:
+        events.append({"at": e["at"], "thread": e["thread"], "source": e["source"],
+                       "why": "owner" if e["answered"] else "escalation"})
     events.sort(key=lambda e: e["at"])
     return {"runs": run_list, "events": events, "automatedEvents": automated, "escalations": escalations, "prs": list(prs.values()), "canonicalMerges": list(canonical_merges.values()),
             "supervisorMessages": supervisor_msgs, "cards": cards,
@@ -365,6 +391,18 @@ def pr_mentions(text: str, repo: str = "") -> list[tuple[str, bool]]:
 
 def _match(r: dict[str, Any], flt: dict[str, set[str]]) -> bool:
     return all(usage._value(r, d) in vals for d, vals in flt.items())
+
+
+def decision_sources(events: list[dict[str, Any]], days: float, n: int) -> dict[str, Any]:
+    """Use the same window and active thread denominator as the headline rates."""
+    result = {}
+    for source in ("permission", "thread", "super", "owner"):
+        count = sum(e.get("source", "owner") == source for e in events)
+        result[source] = {
+            "count": count, "perHour": round(count / days / 24, 3),
+            "perDay": round(count / days, 2), "perThread": round(count / n, 2) if n else None,
+        }
+    return result
 
 
 def window(data: dict[str, Any], lo: float, hi: float, flt: dict[str, set[str]]) -> dict[str, Any]:
@@ -423,6 +461,7 @@ def window(data: dict[str, Any], lo: float, hi: float, flt: dict[str, set[str]])
         "tokensPerThread": round(sum(toks) / len(tok_threads)) if tok_threads else None,
         "complexity": rnd(sum(SIZE_SCORE[s] for s, _ in sizes) / n) if n else None,
         "complexityEstimated": sum(1 for _, est in sizes if est),
+        "decisionsBySource": decision_sources(ev, days, n),
         "decisions": len(ev), "decisionsBy": why,
         "observedOwnerActions": why["owner"], "ownerActions": why["owner"],
         "escalationsToOwner": len(esc), "openEscalations": why["escalation"],
@@ -430,8 +469,8 @@ def window(data: dict[str, Any], lo: float, hi: float, flt: dict[str, set[str]])
         "decisionBasis": "owner actions + open escalations; automated events excluded",
         "decisionsScope": {"work": len(ev_work), "orch": len(ev_orch), "stale": len(ev_stale)},
         "decisionsPerDay": rnd(len(ev) / days), "decisionsPerHour": rnd(len(ev) / days / 24, 3),
-        "decisionsPerThread": rnd(len(ev_work) / n) if n else None,     # as the scorecard: work threads' decisions over work threads
-        "decisionsPerActiveThread": rnd(len(ev_work) / n) if n else None,
+        "decisionsPerThread": rnd(len(ev) / n) if n else None,
+        "decisionsPerActiveThread": rnd(len(ev) / n) if n else None,
         "decisionsPerWorkHour": rnd(len(ev) / hours) if hours > 0.01 else None,
         "powerOfSwarm": rnd(swarm_pts / days) if (n or swarm_pts) else None,
         "swarmPoints": swarm_pts,

@@ -292,17 +292,27 @@ def load_config(
 
     lease = MasterLease(str(cfg["lease_db"])) if cfg.get("lease_db") else None
     candidate = str(cfg.get("candidate_id") or board_id)
+    if lease and role in ("master", "hybrid") and not cfg.get("candidate_id"):
+        # Generated signing IDs include a suffix, so a board name alone cannot fence commands.
+        key_ids = {peer.key_id for peer in peers_map.values()}
+        if len(key_ids) != 1 or "" in key_ids:
+            raise ValueError("HA master requires one shared outbound key_id across peers")
+        candidate = key_ids.pop()
     urls = cfg.get("master_urls", [])
     if urls:
         if not lease or not isinstance(urls, list):
             raise ValueError("master_urls requires a list and lease_db")
-        routes = tuple((entry["id"], entry["url"]) for entry in urls)
-        if len(dict(routes)) != len(routes) or any(not name or not url for name, url in routes):
+        if any(not isinstance(entry, dict) or
+               any(not isinstance(entry.get(k), str) or not entry[k].strip() for k in ("id", "url"))
+               for entry in urls):
             raise ValueError("invalid master routes")
-        if "master" not in peers_map:
-            raise ValueError("master_urls requires a master peer")
-        else:
-            peers_map["master"] = replace(peers_map["master"], master_urls=routes, lease=lease)
+        routes = tuple((entry["id"].strip(), entry["url"].strip()) for entry in urls)
+        if len(dict(routes)) != len(routes):
+            raise ValueError("duplicate master route")
+        master_id = str(cfg.get("master_peer_id", "master")).strip().lower()
+        if master_id not in peers_map:
+            raise ValueError("master_urls requires a configured master peer")
+        peers_map[master_id] = replace(peers_map[master_id], master_urls=routes, lease=lease)
     if lease:
         for pid, peer in peers_map.items():
             if peer.carrier != "direct":
@@ -1548,18 +1558,21 @@ def queue_remote(op: str, request_id: str, node: str, tid: str, payload: dict[st
     with _dispatch_lock:
         peers = {k: v for k, v in rt.cfg.peers.items() if _signed_direct(v)}
         previous = rt.repository.federation_target(rid)
+        needs_claude = op == "thread.dispatch" and _needs_claude({**payload, "cloud": True})
         if node in ("", "auto") and op == "thread.dispatch":
             node = previous
             if not node:
                 load = rt.repository.federation_load()
                 eligible = {k: v for k, v in peers.items() if load.get(k, 0) < v.max_inflight_threads
                             and rt.mirror.peer_health(k).get("last_ok_at")}
-                decision = rt.quota.select_dispatch_target(eligible, mirror=rt.mirror)
+                decision = rt.quota.select_dispatch_target(eligible, cloud_claude=needs_claude, mirror=rt.mirror)
                 candidates = [c for c in decision["candidates"] if c["eligible"]]
                 if not candidates:
                     raise PlacementError("no healthy peer with capacity")
                 node = min(candidates, key=lambda c: (c["throttle_state"] != "green", c["quota_pressure"],
                            max(c["active_runs"], load.get(c["board_id"], 0)), c["board_id"]))["board_id"]
+        elif needs_claude and not previous and _probe_failed(rt.quota.fleet_quota_digests().get(node, {})):
+            raise PlacementError("Cloud Claude unavailable: check fleet health and refresh OAuth or update the CLI")
         if node not in peers:
             raise PlacementError("a configured signed direct tailnet peer is required")
         try:

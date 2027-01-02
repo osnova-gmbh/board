@@ -2,6 +2,7 @@
 import json
 import re
 import os
+import shutil
 from pathlib import Path
 import subprocess
 import sys
@@ -260,6 +261,54 @@ def test_setup_installs_a_pinned_commit_and_no_provider_token_helper():
     assert helper not in docs
     assert "BOARD_COMMIT='$revision'" in docs
     assert "--no-public-ssh" in docs and "render_cloud_init.py" in docs
+
+
+def _unattended_upgrades_fragment():
+    """The apt.conf fragment setup-server.sh writes, cut from the script's own heredoc."""
+    setup = (LINUX / "setup-server.sh").read_text()
+    found = re.findall(r"^cat > /etc/apt/apt\.conf\.d/(\S+) <<'EOF'\n(.*?)^EOF$", setup, re.M | re.S)
+    assert len(found) == 1, "setup-server.sh writes exactly one apt.conf fragment"
+    return found[0]
+
+
+@pytest.mark.parametrize("reinstall", [False, True], ids=["standalone", "reinstall"])
+def test_unattended_upgrades_never_reboot_the_server_mid_flight(tmp_path, reinstall):
+    """apt itself parses the fragment: security updates must not reboot a server that is running agents."""
+    name, body = _unattended_upgrades_fragment()
+    parts = tmp_path / "apt.conf.d"
+    parts.mkdir()
+    if reinstall:
+        # Reinstall must replace the old file, even when the package defaults allow reboots.
+        (parts / "50unattended-upgrades").write_text(
+            'Unattended-Upgrade::Automatic-Reboot "true";\n'
+            'Unattended-Upgrade::Automatic-Reboot-WithUsers "true";\n'
+        )
+        (parts / "52board-unattended").write_text(
+            'Unattended-Upgrade::Automatic-Reboot "true";\n'
+            'Unattended-Upgrade::Automatic-Reboot-Time "04:00";\n'
+        )
+    (parts / name).write_text(body)
+    # Let apt load the fragments in order without inheriting the test host's settings.
+    config = tmp_path / "apt.conf"
+    config.write_text(f'Dir::Etc::Parts "{parts}";\nDir::Etc::main "/dev/null";\n')
+    apt_config = shutil.which("apt-config")
+    if apt_config is None:
+        pytest.skip("apt-config is not installed")
+
+    def read_apt(*args):
+        return subprocess.run([apt_config, *args], env=dict(os.environ, APT_CONFIG=str(config)),
+                              text=True, capture_output=True, timeout=30, check=True).stdout
+
+    dump = read_apt("dump", "Unattended-Upgrade")
+    settings = dict(re.findall(r'^(\S+) "(.*)";$', dump, re.M))
+    assert settings.get("Unattended-Upgrade::Automatic-Reboot") == "false"
+    assert settings.get("Unattended-Upgrade::Automatic-Reboot-WithUsers") == "false"
+    assert "Unattended-Upgrade::Automatic-Reboot-Time" not in settings
+    for flag in ("Automatic-Reboot", "Automatic-Reboot-WithUsers"):
+        check = read_apt("shell", "V", f"Unattended-Upgrade::{flag}/b")
+        assert check.strip() == "V='false'", (flag, check)
+    docs = (ROOT / "docs/vps.md").read_text()
+    assert "reboot the server at 04:00" not in docs and "/var/run/reboot-required" in docs
 
 
 @pytest.mark.parametrize("commit", ["main", "0123456", COMMIT.upper(), COMMIT + "0", "abc; rm -rf /"])

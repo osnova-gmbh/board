@@ -1,0 +1,133 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'">
+<title>Why Board Works</title>
+<style>
+*{box-sizing:border-box}
+body{--paper:#faf7ed;--ink:#112f31;--accent:#ac3913;background:var(--paper);color:var(--ink);margin:auto;width:min(90%,150vh);font:clamp(18px,1.8vw,32px)/1.4 Arial,sans-serif}
+@media(prefers-color-scheme:dark){
+ body{--paper:#092326;--ink:#fff8e6;--accent:#ff9968}
+}
+section{min-height:89dvh;display:flex;flex-direction:column;justify-content:center;gap:3vh}
+[hidden]{display:none}
+small,footer,button{font: bold clamp(13px,1vw,18px) monospace}
+small{color:var(--accent);letter-spacing:.1em;text-transform:uppercase}
+h1{font:normal min(7vw,10vh)/1 Georgia,serif;letter-spacing:-.045em;margin:0}
+p{margin:0;max-width:62ch}
+svg{width:100%;max-height:30vh;fill:currentColor;font:bold 17px Arial}
+path{fill:none;stroke:currentColor;stroke-width:2}
+circle{fill:var(--accent)}
+footer{display:flex;align-items:center;gap:8px;border-top:1px solid;padding:1vh 0}
+output{margin-right:auto}
+button{color:inherit;background:none;border:1px solid;border-radius:30px;padding:12px;cursor:pointer}
+button:hover{background:var(--ink);color:var(--paper)}
+aside{padding:1em;border-left:4px solid var(--accent)}
+@media(max-width:700px){
+ h1{font-size:12vw}
+ svg{max-height:35vh}
+ section{gap:2vh}
+}
+@media print{
+ @page{size:landscape;margin:0}
+ body{width:90%;color:black;background:white;font-size:18pt}
+ section[hidden],section{display:flex;height:100vh;break-after:page}
+ footer,aside{display:none}
+}
+</style>
+<main></main>
+<footer>
+<output></output>
+<button id="notes">Notes (N)</button>
+<button id="prev" aria-label="Previous">←</button>
+<button id="next" aria-label="Next">→</button>
+</footer>
+<script>
+const slides = [
+ ['Board / Owner briefing','Why Board Works',
+  'A failed run can trigger a retry. A change in product scope needs the owner. Board keeps those two decisions on different paths.',
+  ['Owner intent','Parallel work','Exceptions'],
+  'Start with a stalled thread. Ask who should decide whether to retry and who can change the goal.'],
+ ['Decision boundaries','Who gets the call?',
+  'After each run, the Decision Engine can ask Jev for a judgment. Board checks the action against hard rules. The Orchestrator coordinates follow-up work. Super brings unresolved authority questions to the owner.',
+  ['Jev proposal','Rule check','Orchestrator','Super'],
+  'board/decision_models.py, board/decisions.py and board/super_agent.py. Jev is one model option. A recommendation carries no extra authority.'],
+ ['Split-brain / Subscription cycling','One thread, several engines',
+  'When one subscription hits a limit, Board can move eligible cloud work to another available engine. Reset windows let capacity return overnight. The aim is to use every available allowance.',
+  ['Claude','Codex','Antigravity'],
+  'board/continuity.py, board/reset_schedule.py and board/engines/. The cogit-agent-engines adapter concept maps to these in-tree adapters. Zero idle quota is a goal. If every route is capped, work waits.'],
+ ['Super / Supervisor layer','One brief, parallel work',
+  'The owner sets the goal. Orchestrators divide it into scoped threads and check results before acceptance. A failed check can send a thread back for repair while independent work continues.',
+  ['Super','Batch A','Batch B','Batch C'],
+  'prompts/orchestrator-prompt.md and board/super_agent.py. Super receives compact telemetry and open result cards, filters routine chatter and relays escalations.'],
+ ['Federation / Virtualization','The laptop directs the fleet',
+  'A Master Board can show work across VPS nodes while cloud VMs run agents. A durable queue carries updates between boards. Hundreds to 1,000 concurrent agents is a sizing target that needs a load test.',
+  ['Master Board','VPS A','VPS B','VPS C'],
+  'board/federation.py and board/fleet_lifecycle.py. Federation is opt-in. The deployment provider is configurable. The fleet view alone gives no concurrency benchmark.'],
+ ['North star / Owner attention','Count the interruptions',
+  'Track owner decisions per thread alongside totals per day and hour. If 20 threads need 10 owner calls, that’s 0.5 each. At 60 threads the same rate means 30 calls. Would the owner still have time?',
+  ['10 calls','20 threads','0.5 per thread'],
+  'Illustrative arithmetic. board/morning_report.py tracks owner decisions per thread. Group owner calls by day and hour to see bursts. Check threads per day and first-pass quality before claiming improvement. The hourly orchestrator cap in board/policy.py measures a different activity.']
+]
+const next = document.getElementById('next')
+const prev = document.getElementById('prev')
+const notes = document.getElementById('notes')
+const main = document.querySelector('main')
+const mobile = matchMedia('(max-width:700px)')
+function diagram(labels, fan) {
+  const vertical = mobile.matches
+  const point = i => vertical ? [30,30+i*65] : [110+i*240,65]
+  const size = vertical ? '300 '+labels.length*65 : labels.length*240+' 130'
+  let drawing = ''
+  labels.forEach((label,i)=>{
+    const [x,y] = point(i)
+    if(i){
+      const [a,b] = point(fan ? 0 : i-1)
+      const route = vertical ? (fan ? 'Q'+(30-i*15)+' '+(b+y)/2+' '+x+' '+y : 'V'+y) : fan ? 'Q'+(a+x)/2+' '+(65-i*34)+' '+x+' '+y : 'H'+x
+      drawing += '<path d="M'+a+' '+b+route+'"/>'
+    }
+    drawing += '<circle cx="'+x+'" cy="'+y+'" r="10"/><text x="'+(vertical?58:x)+'" y="'+(vertical?y+6:110)+'" text-anchor="'+(vertical?'start':'middle')+'">'+label+'</text>'
+  })
+  return '<svg role="img" aria-label="'+labels.join(fan?' branches to ':' then ')+'" viewBox="0 0 '+size+'">'+drawing+'</svg>'
+}
+let current = 0
+function render(){
+  main.innerHTML = slides.map(([topic,title,body,labels,note],i)=>
+    '<section hidden><small>'+topic+'</small><h1>'+title+'</h1><p>'+body+'</p>'+
+    diagram(labels,i===3 || i===4)+'<aside hidden>'+note+'</aside></section>'
+  ).join('')
+  show(current)
+}
+function show(index){
+  current = Math.max(0,Math.min(index,slides.length-1))
+  Array.from(main.children).forEach((slide,i)=>slide.hidden=i!==current)
+  document.querySelector('output').value = (current+1)+' / '+slides.length
+  scrollTo(0,0)
+}
+render()
+mobile.onchange = render
+next.onclick = ()=>show(current+1)
+prev.onclick = ()=>show(current-1)
+notes.onclick = ()=>{
+  const note = main.children[current].querySelector('aside')
+  note.hidden = !note.hidden
+  if(!note.hidden) note.scrollIntoView()
+  else scrollTo(0,0)
+}
+document.onkeydown = event=>{
+  const action = {ArrowRight:next.onclick,ArrowLeft:prev.onclick,Home:()=>show(0),
+    End:()=>show(slides.length-1),n:notes.onclick,' ':next.onclick}[event.key]
+  if(action && !(event.key===' ' && event.target instanceof HTMLButtonElement)){
+    event.preventDefault()
+    action()
+  }
+}
+let start
+main.ontouchstart = event=>start=event.touches[0].clientX
+main.ontouchend = event=>{
+  const distance = start-event.changedTouches[0].clientX
+  if(Math.abs(distance)>50) show(current+Math.sign(distance))
+}
+</script>
+</html>

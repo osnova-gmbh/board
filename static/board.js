@@ -967,23 +967,14 @@
   const OPT_KEYS=["A","S","D","Y/Z","X","C"];
   const optKeyIndex=key=>{ const k=String(key||"").toLowerCase(); return k==="a"?0:k==="s"?1:k==="d"?2:(k==="y"||k==="z")?3:k==="x"?4:k==="c"?5:-1; };
   const isTypingTarget=el=>!!el&&(el.isContentEditable===true||!!(el.closest&&el.closest('textarea,input,select,[contenteditable],dialog,[role="menu"]')));
-  let keyWant=null;   // the run state a click on the play/stop key asked for, until the board reports it
+
   function renderPanel(){
     const t=S.threads[sel];
     renderRchat();
     const ta=$("msg"), orb=$("orb");
-    const key=$("runkey");
-    let running=!!(t&&t.run==="running");
-    // a click on play or stop shows its result at once and keeps it until the board reports it (at most 15 s)
-    if(keyWant&&t&&keyWant.tid===t.id&&keyWant.running!==running&&Date.now()-keyWant.at<15000) running=keyWant.running; else keyWant=null;
-    key.dataset.mode = running ? "stop" : "play";
-    $("runkey-icon").setAttribute("d", running ? "M6 6h12v12H6z" : "M7 5l12 7-12 7z");
-    key.title = running ? "stop this run" : cloudAsks(t) ? "its cloud task waits for your written answer: write it below" : "run: continue where it left off";
-    key.setAttribute("aria-label", key.title);
-    // "continue where it left off" needs a conversation to continue: a fresh thread (a fresh orchestrator) has none yet
-    const hasConv=!!(t&&(t.engine==="codex"?t.codex_sid:t.engine==="pi"?t.pi_sid:t.engine==="antigravity"?t.agy_sid:t.ccid));
-    // a cloud task's question takes only the user's written answer: the server refuses "continue" there
-    key.disabled = !connected || !t || t.driver!=="board" || (!running && (!hasConv || cloudAsks(t)));
+    const running=t?.run==="running";
+    orb.dataset.mode=running?"stop":"play";
+    orb.setAttribute("aria-label", running?"Stop run":"Send message");
     const meta=$("panel-meta"), pth=$("panel-thread");
     if(!t){ if(meta) meta.hidden=true; if(typeof syncPanelExtras==="function") syncPanelExtras(null); $("p-sub").textContent="pick a thread on the right."; $("conv").innerHTML=""; convDrawn=""; convSel=null; ta.disabled=true; orb.disabled=true; return; }
     // a different thread: start again at its last PAGE messages and open at its latest answer
@@ -1005,7 +996,8 @@
     showNote(perms.length ? "it's waiting for your permission." : running&&checking(t.id) ? "the orchestrator is checking a step." : "");   // what status() says shows here first, for a few seconds
     const onBoard=t.driver==="board";
     ta.disabled=!onBoard; orb.disabled=!onBoard||sending;
-    const ck=$("cleankey"); if(ck) ck.disabled=!connected||!onBoard||t.run==="running"||(!hasConv&&!all.length&&!olderN);const cmk=$("compactkey"); if(cmk) cmk.disabled=!connected||!onBoard; ta.placeholder= onBoard ? "write to "+t.id+"'s agent" : "not run from the board yet";
+    const hasConv=!!(t&&(t.engine==="codex"?t.codex_sid:t.engine==="pi"?t.pi_sid:t.engine==="antigravity"?t.agy_sid:t.ccid));
+    const ck=$("cleankey"); if(ck) ck.disabled=!connected||!onBoard||t.run==="running"||(!hasConv&&!all.length&&!olderN); ta.placeholder= onBoard ? "write to "+t.id+"'s agent" : "not run from the board yet";
     if(meta&&pth){
       const orchRow=isOrch(t);
       meta.hidden=false;
@@ -1597,18 +1589,20 @@
   async function fetchWithin(url, opts, wait){
     const ac=new AbortController(), timer=setTimeout(()=>ac.abort(),wait);
     try{ return await fetch(url,{...opts,signal:ac.signal}); }
-    catch(e){ if(ac.signal.aborted) throw Object.assign(new Error("no answer in time"),{timeout:true}); throw e; }
+    catch(e){
+      if(ac.signal.aborted) throw Object.assign(new Error("no answer in time"),{timeout:true}); throw e; }
     finally{ clearTimeout(timer); }
   }
-  async function post(path, body, wait=POST_WAIT){
+  async function post(path, body, wait=POST_WAIT, ac=new AbortController()){
     const uid=body?.thread&&S.threads?.[body.thread]?.uuid;
     if(uid) body={...body,thread:uid};
-    const ac=new AbortController(), timer=setTimeout(()=>ac.abort(),wait);
+    const timer=setTimeout(()=>ac.abort(),wait);
     let r, j;
     try{
       r=await fetch(path,{method:"POST",headers:{"Content-Type":"application/json","X-Board-Token":BOARD_TOKEN},body:JSON.stringify(body),signal:ac.signal});
       j=await r.json().catch(()=>({}));
     }catch(e){
+      if(ac.signal.reason==="stopped") throw new Error("Stopped waiting. Super may finish the current action.");
       if(ac.signal.aborted) throw Object.assign(new Error(wait===POST_WAIT?NO_ANSWER:"the board didn't answer in time. it may still have done it: look before trying again."),{timeout:true});
       throw e;
     }finally{ clearTimeout(timer); }
@@ -2252,7 +2246,8 @@
     const ac=new AbortController(), timer=setTimeout(()=>ac.abort(),15000);
     let r;
     try{ r=await fetch("/api/policy",{cache:"no-store",signal:ac.signal}); }
-    catch(e){ if(ac.signal.aborted) throw Object.assign(new Error("no answer in time"),{timeout:true}); throw new Error("no board connection."); }
+    catch(e){
+      if(ac.signal.aborted) throw Object.assign(new Error("no answer in time"),{timeout:true}); throw new Error("no board connection."); }
     finally{ clearTimeout(timer); }
     if(r.status===401) throw new Error(SIGNED_OUT);
     const j=r.ok ? await r.json().catch(()=>null) : null;
@@ -2867,19 +2862,18 @@
     const pb=e.target.closest("[data-perm]"); if(pb){ pb.disabled=true; try{ await post("/api/permission",{id:pb.dataset.perm,allow:pb.dataset.allow==="1",always:pb.dataset.always==="1",...(pb.dataset.scope?{scope:pb.dataset.scope}:{})}); status(pb.dataset.allow==="1"?"allowed.":"denied."); }catch(err){ pb.disabled=false; status(err.message,true); } return; }
     // in the screens the keys act on the card in view, also right after a swipe that has not settled yet; the last
     // card names no thread, so there they do nothing
-    if(view==="screens"&&e.target.closest("#cleankey,#compactkey,#runkey")){ const i=scrIndex(); if(!scrList[i]) return; scrFollow(i); }
+    if(view==="screens"&&e.target.closest("#cleankey")){ const i=scrIndex(); if(!scrList[i]) return; scrFollow(i); }
     const cb=e.target.closest("#cleankey"); if(cb){ const t=S.threads[sel]; if(!t) return;
       if(!confirm("Clean "+t.id+"'s history?\n\nIts board messages are archived and its next message starts a fresh conversation. The old conversation stays saved on disk.")) return;
       cb.disabled=true; try{ await clearHistory(t.id); }catch(err){ status(err.message,true); } finally{ renderPanel(); } return; }
-    const cmb=e.target.closest("#compactkey"); if(cmb){ const t=S.threads[sel]; if(!t) return; cmb.disabled=true;
-      try{ const j=await post("/api/compact",{thread:t.id},SLOW_WAIT); status(j.already?"a compact is already queued.":j.queued?"compact queued: it runs when the current run ends.":t.id==="ORCH"?"compacting the orchestrator's conversation hard…":"compacting "+t.id+"'s conversation…"); }catch(err){ status(err.message,true); } finally{ renderPanel(); } return; }
-    const k=e.target.closest("#runkey"); if(k){ const t=S.threads[sel]; if(!t) return; k.disabled=true;
-      const stopping=k.dataset.mode==="stop";
-      // the key shows what it does next at once: play becomes stop, stop becomes play
-      keyWant={tid:sel, running:!stopping, at:Date.now()}; renderPanel(); k.disabled=true;
-      try{ if(stopping){ await post("/api/stop",{thread:sel},SLOW_WAIT); status("stopped."); } else { await post("/api/continue",{thread:sel}); status("running."); } }
-      catch(err){ keyWant=null; status(err.message,true); } finally{ renderPanel(); } return; }
-    if(e.target.closest("#orb")) send($("msg").value,true);
+    if(e.target.closest("#orb")){
+      const tid=sel;
+      if(S.threads[tid]?.run!=="running") return send($("msg").value,true);
+      $("orb").disabled=true;
+      try{ await post("/api/stop",{thread:tid},SLOW_WAIT); status("stopped."); }
+      catch(err){ status(err.message,true); }
+      finally{ renderPanel(); }
+    }
   });
   // "/" skill picker: type /name (or $name) in the text box to link one of the agent's skills
   const skillCache={}; let pick={open:false,items:[],i:0,start:0};
@@ -2950,6 +2944,31 @@
   // ---- the primary Super channel. In ORCH's row the pill switches the left rail between ORCH's conversation and the
   // user's own conversation with Super (GET/POST /api/super/chat): a calm header (mode, real escalations in Needs You,
   // orchestrator updates kept out of sight), critical Tier 2 alerts, then the direct chat. var: read before this runs
+  let fullSuperLoaded=false;
+  let saveFullSuper=Promise.resolve();
+  function setFullSuper(on,persist=true){
+    if(persist){
+      fullSuperLoaded=true;
+      saveFullSuper=saveFullSuper.then(()=>post("/api/super/full-screen",{enabled:on}))
+        .catch(err=>status(err.message,true));
+    }
+    document.body.classList.toggle("full-super",on);
+    $("full-super").setAttribute("aria-pressed",String(on));
+    try{ localStorage.setItem("board.fullSuper",String(on)); }catch{}
+    if(on) $("super-msg").focus();
+  }
+  try{ if(localStorage.getItem("board.fullSuper")==="true") setFullSuper(true,false); }catch{}
+  document.addEventListener("click",e=>{
+    if(e.target.closest("#full-super")) setFullSuper(!document.body.classList.contains("full-super"));
+    if(e.target.closest("#bridge [data-view-go]")) setFullSuper(false);
+  });
+  document.addEventListener("keydown",e=>{
+    if(e.altKey&&e.shiftKey&&e.code==="KeyF"&&!e.repeat){
+      e.preventDefault();
+      $("full-super").click();
+    }
+  });
+  let superRequest;
   var superChat=null, superChatAt=0, superChatBusy=false, superSending=false;
   // the left panel always talks to Super: no thread's chat takes its place (the thread chats open in the right canvas)
   function superChannelOn(){ return false; }
@@ -2959,7 +2978,12 @@
     try{
       const r=await fetchWithin("/api/super/chat?limit=60",{cache:"no-store"},10000);
       if(r.status===404){ superAvailable=false; }
-      else{ const j=await r.json().catch(()=>null); if(r.ok&&j){ superChat=j; if(j.mode==="shadow"||j.mode==="active"){ superMode=j.mode; updateSuperPill(); } } }
+      else{ const j=await r.json().catch(()=>null); if(r.ok&&j){ superChat=j;
+        if(!fullSuperLoaded&&typeof j.fullScreen==="boolean"){
+          fullSuperLoaded=true;
+          setFullSuper(j.fullScreen,false);
+        }
+        if(j.mode==="shadow"||j.mode==="active"){ superMode=j.mode; updateSuperPill(); } } }
     }catch(_){}
     finally{ superChatAt=Date.now(); superChatBusy=false; renderSuperChannel(); }
   }
@@ -2996,11 +3020,15 @@
     if(fromBox&&box&&box.value.trim()===text){ box.value=""; delete drafts.SUPER; saveDrafts(); }
     if(superSending){ superQueue.push(text); status("queued ("+superQueue.length+"): Super answers in order."); return; }
     superSending=true;
+    orb.dataset.mode="stop";
+    orb.title="Stop waiting and clear queued messages. Actions already accepted by Super can still finish.";
+    orb.setAttribute("aria-label",orb.title);
     try{
       for(let next=text; next!==undefined; next=superQueue.shift()){
         orb.dataset.state="sending"; status("sending to Super…"+(superQueue.length?" ("+superQueue.length+" queued)":""));
         try{
-          const j=await post("/api/super/chat",{text:next},20000);
+          superRequest=new AbortController();
+          const j=await post("/api/super/chat",{text:next},20000,superRequest);
           if(j&&j.chat){ superChat=j.chat; superChatAt=Date.now(); if(j.chat.mode==="shadow"||j.chat.mode==="active"){ superMode=j.chat.mode; updateSuperPill(); } }
           renderSuperChannel(true);
         }catch(e){ status(e.message||String(e),true); superQueue.length=0; orb.dataset.state="idle"; return; }
@@ -3008,10 +3036,20 @@
       const dot=orb.querySelector(".orb-dot"); orb.dataset.state="sent"; if(dot) dot.textContent="✓"; status("Super answered.");
       setTimeout(()=>{ orb.dataset.state="idle"; if(dot) dot.textContent=""; },1500);
     }
-    finally{ superSending=false; renderSuperChannel(true); }
+    finally{
+      orb.dataset.mode="play";
+      orb.title="Send to Super";
+      orb.setAttribute("aria-label",orb.title);
+      superSending=false; renderSuperChannel(true); }
   }
   document.addEventListener("keydown",e=>{ if(e.target&&e.target.id==="super-msg"&&e.key==="Enter"&&!e.shiftKey&&!e.isComposing){ e.preventDefault(); sendSuper(e.target.value,true); } });
-  document.addEventListener("click",e=>{ if(e.target.closest("#super-orb")) sendSuper(($("super-msg")||{}).value,true); });
+  document.addEventListener("click",e=>{ if(!e.target.closest("#super-orb")) return;
+    if(superSending){
+      superQueue.length=0;
+      superRequest.abort("stopped");
+      return;
+    }
+    sendSuper(($("super-msg")||{}).value,true); });
   // Super's chat stays current while the page is open
   setInterval(()=>{ if(!document.hidden&&superAvailable!==false&&!superSending&&Date.now()-superChatAt>20000) loadSuperChat(); },5000);
   setTimeout(()=>{ renderSuperChannel(true); updateSuperPill(); },0);
@@ -3614,7 +3652,7 @@
     o+=`<polyline class="dash-thr" points="${pts}"/>`+bs.map((b,i)=>`<circle class="dash-thr-dot" cx="${(L+i*bw+bw/2).toFixed(1)}" cy="${y(thr[i]).toFixed(1)}" r="2.6"><title>${esc(b.label)}: ${thr[i]} thread${thr[i]===1?"":"s"}</title></circle>`).join("");
     return o+"</svg>"; }
   // the stats' metrics (board/stats.py): each a 7-day moving average, with its value 7 days before and its series
-  const STAT_WHY=[["engine","decision engine asked"],["orchestrator","orchestrator asked"],["card","permission card"],["failed","failed run"],["done","accept as done"]];
+  const STAT_WHY=[["permission","Permission cards"],["thread","Thread questions"],["super","Super questions"],["owner","Other owner actions"]];
   function statFmt(v,k){ if(v==null) return "–"; if(k==="tokensPerThread") return v>=1e6?(v/1e6).toFixed(1)+"M":v>=1e3?Math.round(v/1e3)+"k":String(v);
     if(k==="complexity") return v.toFixed(1); return String(+(+v).toFixed(v<1?2:1)); }
   function statTrend(now,before,goodUp){ if(now==null||before==null) return `<span class="st-trend">no week before to compare</span>`;
@@ -3631,8 +3669,8 @@
   function statsHtml(m){ if(!m||!m.now) return ""; const n=m.now, f=(v,k)=>statFmt(v,k);
     const size=n.complexity==null?"":n.complexity<1.5?"mostly small":n.complexity<2.5?"mostly medium":n.complexity<3.5?"mostly large":"mostly hierarchical";
     const kinds=Object.entries(n.reviewsBy||{}).map(([k,v])=>`${v} ${esc(k)}`).join(" · ");
-    const why=STAT_WHY.map(([k,l])=>{ const c=(n.decisionsBy||{})[k]||0, w=n.decisions?100*c/n.decisions:0;
-      return `<div class="st-why"><span class="st-why-l">${l}</span><span class="st-why-b"><i style="width:${w.toFixed(1)}%"></i></span><span class="st-why-n">${c}</span></div>`; }).join("");
+    const why=STAT_WHY.map(([k,l])=>{ const row=n.decisionsBySource?.[k], c=row?.count||0, w=n.decisions?100*c/n.decisions:0;
+      return `<div class="st-why"><span class="st-why-l">${l}<br>${f(row?.perHour)} / hour · ${f(row?.perDay)} / day · ${f(row?.perThread)} / thread</span><span class="st-why-b"><i style="width:${w.toFixed(1)}%"></i></span><span class="st-why-n">${c}</span></div>`; }).join("");
     return `<div class="st-top">
 ${statCard(m,"threadsPerDay","threads per day",true,`${f(n.threadsPerHour)} per hour · ${n.threads} threads worked on in the last 7 days`,true)}
 ${statCard(m,"decisionsPerThread","your decisions per thread",false,`${f(n.decisionsPerHour)} per hour · ${f(n.decisionsPerWorkHour)} per hour of agent work · ${n.decisions} in the last 7 days`,true)}
@@ -4082,6 +4120,7 @@ ${note}${d.scorecard?"</details>":""}
   function statsRoute(){
     const hash=location.hash;
     if(hash.startsWith("#app/stats")){ const tab=(deepLinkTarget(hash)||{}).tab||"overview"; return DASH_TABS.includes(tab)?tab:"overview"; }   // the app link names the same tabs
+    if(hash==="#plugin/stats") return "overview";
     if(!hash.startsWith(statsPrefix)) return "";
     const slug=hash.slice(statsPrefix.length);
     if(slug==="morning-report") return "morning";

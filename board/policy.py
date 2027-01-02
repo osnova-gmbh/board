@@ -5025,6 +5025,27 @@ def _command_verdict(command: str, cwd: str, granted: dict[str, str] | None) -> 
     why_trunk = _trunk_refusal(command, cwd)
     if why_trunk:
         return Verdict("refuse", ["merge-pr"], why_trunk, True)
+    # Check location before script inspection, even for an old or dangling launcher.
+    if cwd and "start-agent.sh" in command:
+        changed_folder = False
+        for piece in pieces(command, "sh"):
+            if CD_TO.match(piece):
+                changed_folder = True
+                continue
+            match = SCRIPT_RUN.match(SCRIPT_FRONT.sub("", piece, count=1).strip())
+            if not match:
+                continue
+            raw = _unquote(match.group("path"))
+            if pathlib.PurePath(raw).name != "start-agent.sh":
+                continue
+            try:
+                root = pathlib.Path(cwd).resolve(strict=True)
+                launcher = root / raw
+                if (changed_folder or ".." in launcher.parts or launcher.resolve(strict=True) != launcher
+                        or not launcher.is_relative_to(root) or not launcher.is_file()):
+                    return Verdict("user", ["flagged-step"], "the launcher must be a regular file in the thread folder")
+            except (OSError, RuntimeError, ValueError):
+                return Verdict("user", ["flagged-step"], "cannot verify the project launcher")
     hits = classify_command(command, cwd, pol)
     # what the rules can't read is unknown, not harmless: a step of the agent's own safety check, decided every time
     # (no go-ahead for the kind covers it: the next command made up at run time says something else)
@@ -5193,6 +5214,19 @@ def file_verdict(tool: str, inp: Any, cwd: str, data_folder: str = "") -> Verdic
         if target != base and not target.startswith(base.rstrip("/") + "/"):
             return Verdict("user", ["flagged-step"], "the file is outside the thread's folder")
         relative_forms.append(posixpath.relpath(target, base))
+    # A new synthetic fixture cannot expose an existing credential. Keep reads,
+    # edits, links and protected parent directories under the ordinary rules.
+    if (tool == "Write" and ".." not in path.replace("\\", "/").split("/") and relative_forms[0] == relative_forms[1]
+            and re.fullmatch(r"tests/(?:[a-zA-Z0-9_-]+/)*[a-zA-Z0-9_-]+[.]key", relative_forms[0])):
+        fixture = pathlib.Path(cwd) / path
+        try:
+            if (fixture.parent.is_dir() and fixture.absolute() == fixture.resolve()
+                    and not fixture.is_symlink() and not fixture.exists()
+                    and not set(part.lower() for part in fixture.resolve().parts)
+                    & (KEY_DIRS | {".claude", ".codex", ".config", ".env"})):
+                return Verdict("allow", ["local-work"], "new local test fixture", True)
+        except (OSError, RuntimeError):
+            pass
     if any(_dotfile(f) or file_names_keys(f) for f in relative_forms):
         return Verdict("user", ["flagged-step"], "the file is a protected dotfile or credential file")
     return Verdict("allow", ["local-work"], "work in the thread's own folder", True)

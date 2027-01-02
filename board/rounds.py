@@ -203,7 +203,7 @@ def failed_winverify(tid: str, t: dict[str, Any]) -> str:
 
 def idle_working(tid: str, t: dict[str, Any], now_s: float) -> bool:
     """The row says "working" and nothing is going in it, for IDLE_WORKING_MIN or longer. Under the lock."""
-    if (tid == "ORCH" or t.get("kind") in ("review", "probe") or tid in store.procs or t.get("run") == "running"
+    if (tid == "ORCH" or t.get("kind") in ("review", "probe", *ROUTE_KINDS) or tid in store.procs or t.get("run") == "running"
             or t.get("deciding") or t.get("needAfterSummary") or t.get("waitingProbe") or review_going(t, now_s)
             or winverify_going(t, now_s)
             or t.get("limit") or t.get("handoff") or t.get("waitFor") or holds.hold_of(t) or t.get("startWhen")
@@ -222,11 +222,16 @@ def user_only(t: dict[str, Any]) -> str:
     return ""
 
 
+ROUTE_KINDS = ("route", "process")   # a scheduled route's one thread ("process": its older name), board/routes.py
+
+
 def thread_items(tid: str, t: dict[str, Any], now_s: float, user: list[str] | None = None) -> list[tuple[str, str]] | None:
     """(kind, what is wrong) for one thread; [] when it needs no attention that ORCH can move; None when the round leaves
     it alone (closed, on hold, working, snoozed, a review or probe thread). kind is what the unchanged check compares (no
     minute counts in it). A thread that only the user can move (user_only) is not an item: its id goes to `user`.
     Under the lock."""
+    if t.get("kind") in ROUTE_KINDS:
+        return None            # a route's thread settles only by its own ack (board/routes.py): not ORCH's to move
     if t.get("status") == "working" and idle_working(tid, t, now_s):
         # "working" with nothing going in it: no run, no decision, no summary, probe or open review it waits for (13 Dec:
         # rows said "working" while nothing ran; a review thread that is gone would leave such a row unseen for good)
@@ -454,7 +459,7 @@ def _orphan_untouchable(tid: str, t: Any, now_s: float, busy: set[str]) -> bool:
     from . import runs
     if tid == "ORCH" or not isinstance(t, dict) or not t.get("handoff") or t.get("complete"):
         return True
-    if t.get("status") == "done" or t.get("kind") in ("review", "probe"):
+    if t.get("status") == "done" or t.get("kind") in ("review", "probe", *ROUTE_KINDS):
         return True
     if tid in busy or tid in runs._starting or _going(tid, t) or status.deciding(t):
         return True
@@ -464,11 +469,22 @@ def _orphan_untouchable(tid: str, t: Any, now_s: float, busy: set[str]) -> bool:
         return True
     if any(t.get(k) for k in ("waitFor", "startWhen", "waitingProbe", "waitingWinVerify")):
         return True
+    if restart_owned(t):
+        return True
     tq = t.get("trunkQueue")
     if isinstance(tq, dict) and str(tq.get("state") or "").lower() in _MOVING_TRUNK:
         return True
     updated = store.ts(t.get("updated"))
     return bool(updated) and now_s - updated < orphan_stale_s()
+
+
+def restart_owned(t: dict[str, Any]) -> bool:
+    """The restart recovery still brings this thread back: its run was cut off by a board restart (cutOff: continued by
+    app.continue_cut_off, a cloud thread reattached to its saved session by its runner) or the cloud observer watches
+    its interrupted cloud turn. A handoff left beside it is not orphaned: after a reboot longer than HANDOFF_STALE_S
+    the scan would otherwise move it to "needs you" as a stale handoff, or start a new message that drops the
+    reattach. Under the lock."""
+    return bool(t.get("cutOff") or t.get("observingCloud") or t.get("cloudObservedPending"))
 
 
 def orphan_stale_s() -> float:
@@ -574,6 +590,8 @@ def reconcile_handoffs(now_s: float, available_cloud: frozenset[str] | None = No
             continue
         if m and m.get("state") in ("queued", "running", "steering", "steered", "pending", "intake"):
             continue
+        if restart_owned(t):
+            continue                                 # the restart recovery brings it back: no round missed it
         # Missing/deleted messages do not prove ORCH had an opportunity to handle it.
         misses = int(entry.get("misses", 0)) if isinstance(entry, dict) else 0
         if m and m.get("state") != "deleted":

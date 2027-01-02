@@ -115,6 +115,11 @@ TIMEZONES = ("utc", "local")
 _lock = threading.RLock()          # routes.json and every run: one at a time (never held with store.lock awaited)
 
 
+class RoutesFileError(RuntimeError):
+    """routes.json exists but could not be read or parsed. Nothing is seeded or written over it: the file is kept as it
+    is (its routes, runs and thread ids) until it reads again or the owner repairs it."""
+
+
 class RouteError(ValueError):
     """A bad definition or request: its text is the reason shown to the caller."""
 
@@ -125,21 +130,22 @@ def _field(spec: str, lo: int, hi: int) -> frozenset[int]:
     out: set[int] = set()
     for part in spec.split(","):
         step = 1
-        if "/" in part:
+        stepped = "/" in part
+        if stepped:
             part, s = part.split("/", 1)
-            if not s.isdigit() or int(s) < 1:
+            if not s.isdecimal() or int(s) < 1:
                 raise RouteError(f"bad cron step: {s!r}")
             step = int(s)
         if part == "*":
             a, b = lo, hi
         elif "-" in part:
             x, y = part.split("-", 1)
-            if not (x.isdigit() and y.isdigit()):
+            if not (x.isdecimal() and y.isdecimal()):
                 raise RouteError(f"bad cron range: {part!r}")
             a, b = int(x), int(y)
-        elif part.isdigit():
+        elif part.isdecimal():
             a = b = int(part)
-            if step > 1:
+            if stepped:
                 b = hi
         else:
             raise RouteError(f"bad cron field: {part!r}")
@@ -154,16 +160,22 @@ def parse_cron(expr: str) -> tuple[frozenset[int], ...]:
     parts = str(expr or "").split()
     if len(parts) != 5:
         raise RouteError("a cron expression has five fields: minute hour day month weekday")
-    minute, hour, dom, month, dow = (_field(p, lo, hi) for p, (lo, hi) in
-                                     zip(parts, ((0, 59), (0, 23), (1, 31), (1, 12), (0, 7)), strict=True))
+    bounds = ((0, 59), (0, 23), (1, 31), (1, 12), (0, 7))
+    try:
+        minute, hour, dom, month, dow = (_field(p, lo, hi) for p, (lo, hi) in zip(parts, bounds, strict=True))
+    except RouteError:
+        raise
+    except ValueError as exc:
+        raise RouteError("cron number too long") from exc
     return minute, hour, dom, month, frozenset(d % 7 for d in dow)
 
 
 def _cron_next(expr: str, after: datetime.datetime) -> datetime.datetime:
     minute, hour, dom, month, dow = parse_cron(expr)
-    dom_any, dow_any = expr.split()[2] == "*", expr.split()[4] == "*"
+    dom_any, dow_any = expr.split()[2].startswith("*"), expr.split()[4].startswith("*")
     t = after.replace(second=0, microsecond=0) + datetime.timedelta(minutes=1)
-    limit = t + datetime.timedelta(days=366 * 5)
+    limit = t + datetime.timedelta(days=366 * 8)  # leap days can be eight years apart (e.g. 2100 is not a leap year)
+    after_s = after.timestamp()
     while t < limit:
         wd = (t.weekday() + 1) % 7           # cron: Sunday 0
         day_ok = (t.day in dom and wd in dow) if (dom_any or dow_any) else (t.day in dom or wd in dow)
@@ -176,6 +188,13 @@ def _cron_next(expr: str, after: datetime.datetime) -> datetime.datetime:
         if t.minute not in minute:
             t += datetime.timedelta(minutes=1)
             continue
+        if t.tzinfo is None:
+            # Naive arithmetic selects the first occurrence of a repeated minute. Reject
+            # elapsed slots in the second fold and nonexistent times normalized by timestamp().
+            slot = t.timestamp()
+            if slot <= after_s or datetime.datetime.fromtimestamp(slot) != t:
+                t += datetime.timedelta(minutes=1)
+                continue
         return t
     raise RouteError(f"the cron expression {expr!r} never fires")
 
@@ -191,7 +210,7 @@ def check_schedule(schedule: Any) -> dict[str, Any]:
     if bool(daily) == bool(cron):
         raise RouteError("a schedule has exactly one of daily or cron")
     if daily:
-        if not isinstance(daily, str) or not DAILY.match(daily):
+        if not isinstance(daily, str) or not DAILY.fullmatch(daily):
             raise RouteError("daily is a time HH:MM (24h)")
         return {"daily": daily, "tz": tz}
     if not isinstance(cron, str):
@@ -202,19 +221,12 @@ def check_schedule(schedule: Any) -> dict[str, Any]:
 
 
 def next_run(schedule: dict[str, Any], after_s: float) -> float:
-    """The first slot strictly after after_s (epoch seconds). Local time is reckoned on the wall clock of the slot's own
-    date (naive local datetimes: their timestamp() applies that date's offset), so 08:00 stays 08:00 across a daylight
-    saving change; UTC is aware UTC."""
-    if schedule.get("tz") == "local":
-        after = datetime.datetime.fromtimestamp(after_s)              # naive local wall clock
-    else:
-        after = datetime.datetime.fromtimestamp(after_s, datetime.UTC)
+    """First slot strictly after after_s. Skip missing local minutes and run repeated wall minutes only once."""
+    tz = None if schedule.get("tz") == "local" else datetime.UTC
+    after = datetime.datetime.fromtimestamp(after_s, tz)
     if schedule.get("daily"):
-        hh, mm = (int(x) for x in schedule["daily"].split(":"))
-        at = after.replace(hour=hh, minute=mm, second=0, microsecond=0)
-        if at <= after:
-            at = (at + datetime.timedelta(days=1)).replace(hour=hh, minute=mm)
-        return at.timestamp()
+        hh, mm = schedule["daily"].split(":")
+        return _cron_next(f"{mm} {hh} * * *", after).timestamp()
     return _cron_next(schedule["cron"], after).timestamp()
 
 
@@ -251,18 +263,20 @@ def _read(now_s: float | None = None) -> dict[str, Any]:
     f = _file()
     if not f.exists() and (config.DATA / LEGACY_FILE).exists():
         f = config.DATA / LEGACY_FILE            # read as before; the next write keeps it under routes.json
-    try:
-        data = json.loads(f.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        data = {}
-    if not isinstance(data, dict):
-        data = {}
+    data: Any = {}
+    if f.exists():
+        # a file that is there but can't be read (locked, truncated, hand-edited) is never replaced by a fresh seed: that
+        # would drop every route, its runs and its thread id (and orphan the thread). Say so and keep it as it is
+        try:
+            data = json.loads(f.read_text(encoding="utf-8"))
+        except (OSError, ValueError) as e:
+            raise RoutesFileError(f"{f.name} could not be read ({type(e).__name__}: {e}); it is kept as it is") from e
+        if not isinstance(data, dict) or not isinstance(data.get("routes", data.get("processes", {})), dict):
+            raise RoutesFileError(f"{f.name} is not a routes file (no routes object); it is kept as it is")
     if "routes" not in data and isinstance(data.get("processes"), dict):
         data["routes"] = data.pop("processes")   # its key before routes were called routes
     data.setdefault("routes", {})
     data.setdefault("snapshots", {})
-    if not isinstance(data["routes"], dict):
-        data["routes"] = {}
     changed = f != _file()
     if MORNING not in data["routes"]:
         data["routes"][MORNING] = _builtin_morning(time.time() if now_s is None else now_s)
@@ -275,9 +289,26 @@ def _read(now_s: float | None = None) -> dict[str, Any]:
         if str(p.get("deepLink") or "").startswith(LEGACY_STATS_LINK):   # only the stats moved under #plugin/
             p["deepLink"] = "#plugin/stats/" + p["deepLink"][len(LEGACY_STATS_LINK):]
             changed = True
+    changed = _follow_report_hour(data["routes"][MORNING], time.time() if now_s is None else now_s) or changed
     if changed:
         _write(data)
     return data
+
+
+def _follow_report_hour(p: dict[str, Any], now_s: float) -> bool:
+    """The built-in morning report route keeps to the report's hour setting (morning_report_hour, or the plugin's own
+    hour) when that changes, unless its schedule was set by hand (PATCH). True when it moved."""
+    if not p.get("builtin") or p.get("scheduleManual"):
+        return False
+    from . import morning_report
+    want = {"daily": f"{morning_report.report_hour():02d}:00", "tz": "local"}
+    if p.get("schedule") == want:
+        return False
+    was = plain_schedule(p.get("schedule") or want)
+    p["schedule"] = want
+    p["nextRunAt"] = _stamp(next_run(want, now_s))
+    _adapt(p, "schedule-follows-setting", f"the report hour setting changed: {was} -> {plain_schedule(want)}")
+    return True
 
 
 def route_id(pid: str) -> str:
@@ -365,7 +396,7 @@ def check_deep_link(link: Any) -> str:
     link is taken as the stats plugin's own ("#app/stats/x" is "#plugin/stats/x"); any other app link is kept as it is."""
     if isinstance(link, str) and link.startswith(LEGACY_STATS_LINK):
         link = "#plugin/stats/" + link[len(LEGACY_STATS_LINK):]
-    if not isinstance(link, str) or not DEEP_LINK.match(link):
+    if not isinstance(link, str) or not DEEP_LINK.fullmatch(link):
         raise RouteError("deep_link is #plugin/<plugin>/<tab> or #app/<app>/<tab> (lowercase letters, digits and dashes)")
     return link
 
@@ -422,6 +453,7 @@ def update_route(pid: str, body: dict[str, Any]) -> dict[str, Any]:
             p["deepLink"] = check_deep_link(body["deep_link"]) if body["deep_link"] else ""
         if "schedule" in body:
             p["schedule"] = check_schedule(body["schedule"])
+            p["scheduleManual"] = True       # set by hand: the built-in no longer follows the report hour setting
         if "schedule" in body or ("enabled" in body and p["enabled"]):
             p["nextRunAt"] = _stamp(next_run(p["schedule"], now_s))
         _write(data)
@@ -627,9 +659,18 @@ def tick(now_s: float | None = None, *, background: bool = True) -> list[str]:
     """The watch (orch.WATCHES, every round of the events loop): every enabled route whose next slot (or retry) is
     due runs once for it, on its own thread so the events loop never waits on a report. Returns the routes started."""
     now_s = time.time() if now_s is None else now_s
+    global _file_error
     with _lock:
+        try:
+            routes = _read(now_s)["routes"]
+        except RoutesFileError as e:
+            if str(e) != _file_error:        # said once per distinct problem, not every round
+                _file_error = str(e)
+                print(f"routes: {e}", flush=True)
+            return []
+        _file_error = ""
         due = [(pid, p["nextRunAt"], "retry" if p.get("retries") else "schedule")
-               for pid, p in _read(now_s)["routes"].items()
+               for pid, p in routes.items()
                if p.get("enabled") and p.get("nextRunAt") and store.ts(p["nextRunAt"]) <= now_s
                and (pid, p["nextRunAt"]) not in _running and p.get("lastSlot") != p["nextRunAt"]]
     for pid, slot, trigger in due:
@@ -639,6 +680,9 @@ def tick(now_s: float | None = None, *, background: bool = True) -> list[str]:
         else:
             _scheduled(pid, slot, now_s, trigger)
     return [pid for pid, _, _ in due]
+
+
+_file_error = ""
 
 
 def _scheduled(pid: str, slot: str, now_s: float, trigger: str = "schedule") -> None:

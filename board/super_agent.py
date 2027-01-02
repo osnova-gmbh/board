@@ -49,6 +49,10 @@ ORCH_NOISE_DECISIONS = frozenset({
     "restart-note-dropped",
 })
 
+# The queued ORCH events that are chatter. Every other kind queued for an orchestrator (ask-user, pause, complete,
+# park) is a delegated decision it still has to act on, never noise, in ORCH's queue and in a scoped one alike.
+ORCH_NOISE_EVENTS = frozenset({"rest", "handoff", "waits"})
+
 _last_periodic_mono = 0.0
 
 
@@ -197,10 +201,11 @@ def _orch_noise_keys() -> set[str]:
     with store.lock:
         pending = (store.state.get("orchEvents") or {}).get("pending") or []
         keys.update(_ev_key("ev", e) for e in pending
-                    if isinstance(e, dict) and str(e.get("decision") or "") in ("rest", "handoff", "waits"))
+                    if isinstance(e, dict) and str(e.get("decision") or "") in ORCH_NOISE_EVENTS)
         for oid, rec in (store.state.get("orchestrators") or {}).items():
             if oid != multi_orch.BASE_ID and isinstance(rec, dict):
-                keys.update(_ev_key("ev", e) for e in rec.get("pending_events") or [] if isinstance(e, dict))
+                keys.update(_ev_key("ev", e) for e in rec.get("pending_events") or []
+                            if isinstance(e, dict) and str(e.get("decision") or "") in ORCH_NOISE_EVENTS)
     try:
         recent = store.recent_decisions("ORCH", 50)
         keys.update(_ev_key("dec", d) for d in recent if isinstance(d, dict) and str(d.get("decision") or "") in ORCH_NOISE_DECISIONS)
@@ -1079,7 +1084,9 @@ def orchestrators_summary() -> dict[str, Any]:
 
 MAX_FORKS = 20
 CHAT_VIEW_TURNS = 60      # the turns the page shows (GET /api/super/chat?limit=60): a reply returns the same window
-FORK_ACTS = frozenset({"route", "steer", "spawn", "mode", "settle", "cleanup", "tick"})
+# the intents that change the board; in a fork Super only names them. "delegate" (heavy work, or a UI change whose sketch
+# is picked) hands the message to ORCH exactly like "route" does.
+FORK_ACTS = frozenset({"route", "steer", "delegate", "spawn", "mode", "settle", "cleanup", "tick"})
 
 _queue_cond = threading.Condition()
 _queue_next = 0          # the next ticket handed out
@@ -1120,6 +1127,12 @@ def _fork_summary(rec: dict[str, Any]) -> dict[str, Any]:
             "turns": len(rec.get("chat") or [])}
 
 
+def set_full_screen(enabled: bool) -> None:
+    with store.lock:
+        _box_locked()["fullScreen"] = enabled
+    store.save_and_push()
+
+
 def get_chat(*, limit: int = 50, fork: str = "") -> dict[str, Any]:
     """The user's conversation with Super (or one fork of it): direct turns and the critical Tier 2 alerts only;
     orchestrator chatter is a count (noise_filtered), never a message."""
@@ -1132,6 +1145,7 @@ def get_chat(*, limit: int = 50, fork: str = "") -> dict[str, Any]:
         alerts = [copy.deepcopy(i) for i in reversed(box["feed"]) if isinstance(i, dict) and _is_critical_item(i)][:5]
         out: dict[str, Any] = {
             "mode": str(box["mode"]),
+            "fullScreen": box.get("fullScreen", False) is True,
             "fork": fork,
             "messages": messages[-bound:],
             "critical_alerts": alerts,

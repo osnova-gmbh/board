@@ -2395,6 +2395,13 @@ class H(BaseHTTPRequestHandler):
         /api/routes/<id>/report (the latest snapshot alone) and /api/routes/<id>/runs (every run kept, each with
         its stations, and the route's adaptations and KPIs)."""
         from . import routes
+        try:
+            return self._scheduled_routes_read(path)
+        except routes.RoutesFileError as e:
+            return self._json(503, {"error": str(e)})
+
+    def _scheduled_routes_read(self, path: str):
+        from . import routes
         if path == "/api/routes":
             return self._json(200, {"routes": routes.list_routes()})
         m = _ROUTE_RE.match(path)
@@ -2440,6 +2447,8 @@ class H(BaseHTTPRequestHandler):
             return self._json(404, {"error": "unknown route"})
         except FileExistsError as e:
             return self._json(409, {"error": f"a route {e} already exists"})
+        except routes.RoutesFileError as e:
+            return self._json(503, {"error": str(e)})
         except routes.RouteError as e:
             return self._json(400, {"error": str(e)})
 
@@ -3214,6 +3223,14 @@ class H(BaseHTTPRequestHandler):
                 code, result = self._command_result(body, thread_id, message_text, request_id, repository, admission)
             except threads.Draining as exc:      # the fleet tool drained this board: no new thread (docs/fleet.md)
                 code, result = 409, {"error": str(exc)}
+            except BaseException:
+                # An unhandled error must still release the reservation, or the sender's SENDER_LIMIT slot stays
+                # held for good and every later request from it is refused with 429 backend_overloaded.
+                try:
+                    repository.finish(admission, None)
+                except OSError:
+                    pass
+                raise
             repository.finish(admission, result if code == 200 else None)
         except OSError:
             return self._json(503, {"error": "capacity_unavailable"})
@@ -4487,6 +4504,14 @@ class H(BaseHTTPRequestHandler):
             return self._json(200, {"ok": True, "orchestrator": retired})
         if self.path == "/api/super/inbox":
             return self._super_inbox(body)
+        if self.path == "/api/super/full-screen":
+            if not self._page_or_supervisor():
+                return self._json(403, {"error": "board page required"})
+            enabled = body.get("enabled")
+            if not isinstance(enabled, bool):
+                return self._json(400, {"error": "enabled must be a boolean"})
+            super_agent.set_full_screen(enabled)
+            return self._json(200, {"fullScreen": enabled})
         if self.path == "/api/super/chat":
             if not self._page_or_supervisor():
                 return self._json(403, {"error": "only the board page or a signed supervisor writes to Super"})

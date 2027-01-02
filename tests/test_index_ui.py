@@ -1800,8 +1800,8 @@ class Screens(unittest.TestCase):
         self.assertIn('feed.addEventListener("wheel"', PAGE)            # the wheel in the panel moves one card
         self.assertIn("body.in-screens #p-sub:not(.error){display:none}", CSS)
         # the keys act on the card in view, even before a swipe settles; on the last card (no thread) they rest
-        self.assertIn('if(view==="screens"&&e.target.closest("#cleankey,#compactkey,#runkey")){ const i=scrIndex(); if(!scrList[i]) return; scrFollow(i); }', PAGE)
-        self.assertLess(PAGE.index('closest("#cleankey,#compactkey,#runkey")'), PAGE.index('const cb=e.target.closest("#cleankey")'))
+        self.assertIn('if(view==="screens"&&e.target.closest("#cleankey")){ const i=scrIndex(); if(!scrList[i]) return; scrFollow(i); }', PAGE)
+        self.assertLess(PAGE.index('closest("#cleankey")'), PAGE.index('const cb=e.target.closest("#cleankey")'))
         self.assertNotIn("in-screens .brand .key", CSS)                  # delete, compact and run stay while the cards show
         self.assertNotRegex(CSS, r"#(cleankey|compactkey|runkey|panel-view)\{[^}]*margin-right")   # the keys stand evenly apart
         self.assertLess(HTML.index('id="panel-view"'), HTML.index('id="cleankey"'))   # the switch starts the row
@@ -2045,7 +2045,7 @@ class Dashboard(unittest.TestCase):
         self.assertIn("9 opened", row)
         self.assertIn("3 quality · 1 &lt;sec&gt; · 2 found must-fix", row)
         whys = h[h.index('class="st-whys"'):]
-        for label in ("decision engine asked", "orchestrator asked", "permission card", "failed run", "accept as done"):
+        for label in ("Permission cards", "Thread questions", "Super questions", "Other owner actions"):
             self.assertIn(label, whys)
 
     def test_the_stats_leave_room_for_the_comparison(self):

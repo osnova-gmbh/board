@@ -58,10 +58,12 @@ apt-get update -q
 apt-get install -y -q gh nodejs tailscale azure-cli
 systemctl enable --now tailscaled
 # a fleet machine never holds the provider's API token: no provider CLI or token helper is installed here
-# security updates install themselves; the server reboots for them at 04:00 when one needs it (the board comes back)
+# security updates install themselves, but the server never reboots by itself: a reboot would cut agent runs off
+# mid-flight. When one is needed (/var/run/reboot-required), the owner reboots it between runs (docs/vps.md).
+# Written on every run, so a repeat install also replaces an older file that turned automatic reboots on.
 cat > /etc/apt/apt.conf.d/52board-unattended <<'EOF'
-Unattended-Upgrade::Automatic-Reboot "true";
-Unattended-Upgrade::Automatic-Reboot-Time "04:00";
+Unattended-Upgrade::Automatic-Reboot "false";
+Unattended-Upgrade::Automatic-Reboot-WithUsers "false";
 EOF
 
 step "SSH: keys only"

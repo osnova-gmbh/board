@@ -159,7 +159,8 @@ def order(kind: str = "work") -> list[str]:
     and `"probe"` failovers ahead of any stale `"continuity.order"` list so `"continuity.order"`
     never silently overrides `"agents"`.
     """
-    o = (settings().get("order") or {}).get(kind) or []
+    by_kind = settings().get("order")
+    o = (by_kind.get(kind) if isinstance(by_kind, dict) else None) or []
     # the fixture engine (zero cost, scratch boards) counts only while it is explicitly enabled
     known = set(agents.ENGINES) | ({engines.FIXTURE} if agents.fixture_enabled() else set())
     result = [e for e in o if isinstance(e, str) and e in known] if isinstance(o, list) else []
