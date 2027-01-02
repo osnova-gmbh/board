@@ -107,6 +107,8 @@ resource "azurerm_container_app" "board" {
   }
 
   template {
+    termination_grace_period_seconds = 30
+
     # One writer: the board locks its data folder, so a second replica would refuse to start.
     min_replicas = 1
     max_replicas = 1
@@ -126,6 +128,10 @@ resource "azurerm_container_app" "board" {
       env {
         name  = "BOARD_DATA"
         value = "/data"
+      }
+      env {
+        name  = "BOARD_STOP_DRAIN_S"
+        value = "25"
       }
       env {
         name  = "BOARD_PORT"

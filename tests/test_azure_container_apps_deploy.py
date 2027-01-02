@@ -57,6 +57,8 @@ def test_ingress_modes_and_probes():
     assert ALL.count("port                    = 8081") == 3
     assert 'default     = "/healthz"' in ALL
     assert 'file("${path.module}/healthz.py")' in ALL
+    assert "termination_grace_period_seconds = 30" in ALL
+    assert re.search(r'name\s*=\s*"BOARD_STOP_DRAIN_S"\s+value\s*=\s*"25"', ALL)
     assert "min_replicas = 1" in ALL and "max_replicas = 1" in ALL
 
 

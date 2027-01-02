@@ -21,6 +21,37 @@ class Server(ThreadingHTTPServer):
     daemon_threads = True
     allow_reuse_address = sys.platform != "win32"
 
+    def __init__(self, server_address: tuple[str, int], handler: type[web.H], bind_and_activate: bool = True):
+        self._pending: set[socket.socket] = set()
+        self._drained = threading.Condition()
+        self._stopping = False
+        super().__init__(server_address, handler, bind_and_activate)
+
+    def track_request(self, request: socket.socket) -> bool:
+        with self._drained:
+            if self._stopping:
+                return False
+            self._pending.add(request)
+            return True
+
+    def shutdown_request(self, request: Any) -> None:
+        try:
+            super().shutdown_request(request)
+        finally:
+            self.release_request(request)
+
+    def release_request(self, request: socket.socket) -> None:
+        with self._drained:
+            self._pending.discard(request)
+            if not self._pending:
+                self._drained.notify_all()
+
+    def drain(self, timeout: float) -> None:
+        self.server_close()
+        with self._drained:
+            self._stopping = True
+            self._drained.wait_for(lambda: not self._pending, timeout)
+
     def server_bind(self) -> None:
         if sys.platform == "win32":
             self.socket.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
@@ -289,9 +320,21 @@ def sync_watchdog_runs() -> bool:
 _active_claim: list[tuple[Server, IO[str]]] = []
 
 
+def _stop_drain_seconds() -> float:
+    # Reserve time for plugins and the exit flush even with the default ten-second stop window.
+    try:
+        seconds = float(os.environ.get("BOARD_STOP_DRAIN_S", "7"))
+    except ValueError:
+        return 7.0
+    return seconds if 0 <= seconds <= threading.TIMEOUT_MAX else 7.0
+
+
 def _terminate(_signum, _frame) -> None:
     """SIGTERM (update-board.sh, a service stop, kill): leave through the normal exit, so the state is written once more
     (store._shutdown_flush runs at exit) instead of the process vanishing mid-write."""
+    signal.signal(signal.SIGTERM, signal.SIG_IGN)
+    if _active_claim:
+        _active_claim[0][0].drain(_stop_drain_seconds())
     try:
         plugins.stop_all()
     except Exception as ex:      # a plugin that fails to stop must not keep the board from leaving

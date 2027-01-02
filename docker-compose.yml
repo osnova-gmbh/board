@@ -4,23 +4,24 @@ services:
   board:
     build: .
     image: board:local
-    init: true
     restart: unless-stopped
     ports:
       - "${BOARD_PUBLISH:-127.0.0.1:7820}:7820"
     environment:
+      BOARD_STOP_DRAIN_S: "25"
       BOARD_MOBILE_BEARER_TOKEN: ${BOARD_MOBILE_BEARER_TOKEN:?set BOARD_MOBILE_BEARER_TOKEN}
     volumes:
       - board-data:/data
     stop_grace_period: 30s
-    cap_drop: [ALL]
-    security_opt:
-      - no-new-privileges:true
+    # OCI builds can discard the image health check.
     healthcheck:
-      test: ["CMD", "python", "-I", "-c", "import urllib.request as u; u.urlopen('http://127.0.0.1:7820/healthz', timeout=4)"]
+      test: ["CMD", "python", "-I", "-c", "import http.client,os,sys; c=http.client.HTTPConnection('127.0.0.1', int(os.environ.get('BOARD_PORT', '7820')), timeout=4); c.request('GET', '/healthz'); sys.exit(0 if c.getresponse().status == 200 else 1)"]
       interval: 30s
       timeout: 5s
       start_period: 40s
       retries: 3
+    cap_drop: [ALL]
+    security_opt:
+      - no-new-privileges:true
 volumes:
   board-data:

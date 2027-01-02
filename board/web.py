@@ -478,6 +478,15 @@ class H(BaseHTTPRequestHandler):
         self._cpu0 = time.thread_time()
         super().handle_one_request()
 
+    def parse_request(self):
+        # The request line has arrived. Idle connections must not consume the stop grace period.
+        if hasattr(self.server, "track_request") and not self.server.track_request(self.connection):
+            # Headers are not parsed yet. Reply without blocking on a partial header or body.
+            self.close_connection = True
+            self.wfile.write(b"HTTP/1.1 503 Service Unavailable\r\nConnection: close\r\nContent-Length: 0\r\n\r\n")
+            return False
+        return super().parse_request()
+
     def end_headers(self):
         # the request's own work so far: CPU time of the thread that answers it (no wait for a lock, a process or a
         # busy machine), as a standard Server-Timing entry for probes and the request-path benchmark
@@ -1583,6 +1592,9 @@ class H(BaseHTTPRequestHandler):
             self._json(200, {"thread_id": tid, "cards": cards})
         elif self.path == "/api/events":
             self.request.settimeout(30)
+            # Long-lived subscriptions must not hold up a service stop.
+            if hasattr(self.server, "release_request"):
+                self.server.release_request(self.connection)
             # the page's live updates: the whole page state once, then only what changed (board/payload.py). An
             # "event: ping" every 15 s lets the page see a connection that died without closing (sleep, a dead server).
             # The first frame is made before the headers go, so their Server-Timing counts the work of the first paint.

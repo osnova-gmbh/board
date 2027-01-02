@@ -2,6 +2,9 @@
 data folder, settings and authority inside the volume), its /healthz probe, and SIGTERM. The Dockerfile and compose file
 are checked for the same settings, so the two cannot drift."""
 import os
+import json
+from http.server import BaseHTTPRequestHandler, HTTPServer
+import threading
 from contextlib import closing
 import re
 import socket
@@ -14,6 +17,8 @@ import unittest
 import urllib.error
 import urllib.request
 from pathlib import Path
+
+import yaml
 
 ROOT = Path(__file__).resolve().parents[1]
 POSIX = sys.platform != "win32"
@@ -43,6 +48,31 @@ class ContainerFiles(unittest.TestCase):
         self.assertIn("/healthz", text)
         self.assertRegex(text, r'ENTRYPOINT \["tini", "--", "python", "-I", "server.py"\]')   # exec form: SIGTERM reaches the board
 
+    def test_image_probe_accepts_only_a_direct_200(self):
+        text = (ROOT / "Dockerfile").read_text(encoding="utf-8")
+        command = json.loads(text.split("HEALTHCHECK ", 1)[1].split("CMD ", 1)[1].splitlines()[0])
+        paths = []
+
+        class Probe(BaseHTTPRequestHandler):
+            def do_GET(self):
+                paths.append(self.path)
+                self.send_response(status if self.path == "/healthz" else 200)
+                self.send_header("Location", "/other")
+                self.end_headers()
+
+        with HTTPServer(("127.0.0.1", 0), Probe) as server:
+            worker = threading.Thread(target=server.serve_forever, daemon=True)
+            worker.start()
+            try:
+                env = dict(os.environ, BOARD_PORT=str(server.server_port))
+                for status in (200, 204, 302, 503):
+                    result = subprocess.run([sys.executable, *command[1:]], env=env, timeout=8)
+                    self.assertEqual(result.returncode, int(status != 200))
+                self.assertEqual(paths, ["/healthz"] * 4)
+            finally:
+                server.shutdown()
+                worker.join(timeout=5)
+
     def test_image_environment_points_every_writable_path_into_the_volume(self):
         env = dockerfile_env()
         self.assertEqual(env["BOARD_DATA_DIR"], "/data")
@@ -59,6 +89,14 @@ class ContainerFiles(unittest.TestCase):
         self.assertIn("BOARD_MOBILE_BEARER_TOKEN: ${BOARD_MOBILE_BEARER_TOKEN:?", text)
         self.assertIn("127.0.0.1:7820", text)          # published on loopback unless the owner widens it
         self.assertIn("no-new-privileges", text)
+        service = yaml.safe_load(text)["services"]["board"]
+        self.assertNotIn("init", service)
+        self.assertEqual(service["stop_grace_period"], "30s")
+        self.assertEqual(service["environment"]["BOARD_STOP_DRAIN_S"], "25")
+        image = (ROOT / "Dockerfile").read_text(encoding="utf-8")
+        self.assertIn("docker run --stop-timeout 30", image)
+        command = json.loads(image.split("HEALTHCHECK ", 1)[1].split("CMD ", 1)[1].splitlines()[0])
+        self.assertEqual(service["healthcheck"]["test"], ["CMD", *command])
 
     def test_dockerignore_keeps_secrets_state_and_git_out_of_the_build_context(self):
         lines = (ROOT / ".dockerignore").read_text(encoding="utf-8").split()
@@ -68,7 +106,7 @@ class ContainerFiles(unittest.TestCase):
 
 @unittest.skipUnless(POSIX, "the container is linux; SIGTERM has no Windows equivalent")
 class ContainerStartup(unittest.TestCase):
-    def start(self, data=None, **extra):
+    def start(self, data=None, *, entry=None, **extra):
         if data is None:
             data = Path(tempfile.mkdtemp(prefix="board-container-"))
             self.addCleanup(lambda: __import__("shutil").rmtree(data, ignore_errors=True))
@@ -77,8 +115,9 @@ class ContainerStartup(unittest.TestCase):
         env.update(BOARD_PORT=str(port), BOARD_NO_BROWSER="1",
                    BOARD_SELF_UPDATE="0", BOARD_DOTENV="0", BOARD_CLEANUP="0", BOARD_BIND_HOST="0.0.0.0",  # noqa: S104
                    BOARD_MOBILE_BEARER_TOKEN="t" * 32)
-        env.update(extra or {"BOARD_DATA_DIR": str(data)})
-        proc = subprocess.Popen([sys.executable, "-I", "server.py"], cwd=ROOT, env=env, stdin=subprocess.DEVNULL,
+        env["BOARD_DATA_DIR"] = str(data)
+        env.update(extra)
+        proc = subprocess.Popen([sys.executable, "-I", *(entry or ["server.py"])], cwd=ROOT, env=env, stdin=subprocess.DEVNULL,
                                 stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
         self.addCleanup(lambda: proc.poll() is None and proc.kill())
         deadline = time.time() + 90
@@ -107,6 +146,92 @@ class ContainerStartup(unittest.TestCase):
     def threads(self, data):
         with closing(sqlite3.connect(data / "board.db")) as db:
             return sorted(r[0] for r in db.execute("SELECT id FROM threads"))
+
+    def test_sigterm_skips_a_live_event_stream(self):
+        proc, port, _, _ = self.start()
+        request = urllib.request.Request(f"http://127.0.0.1:{port}/api/events", headers={"Authorization": "Bearer " + "t" * 32})
+        with OPEN(request, timeout=10) as stream:
+            self.assertEqual(stream.status, 200)
+            self.assertEqual(stream.headers.get_content_type(), "text/event-stream")
+            self.assertTrue(stream.readline().startswith(b"data:"))
+            proc.terminate()
+            # Keep the subscriber connected through exit. A counted stream would wait 25 seconds.
+            self.assertEqual(proc.wait(timeout=10), 0)
+
+    def test_sigterm_skips_an_idle_connection(self):
+        proc, port, _, _ = self.start()
+        with socket.create_connection(("127.0.0.1", port), timeout=5):
+            # A later request proves the listener has accepted the idle socket.
+            with OPEN(f"http://127.0.0.1:{port}/healthz", timeout=5) as response:
+                self.assertEqual(response.status, 200)
+            proc.terminate()
+            self.assertEqual(proc.wait(timeout=5), 0)
+
+    def test_sigterm_bounds_a_stalled_request_and_flushes_state(self):
+        # Seed an unscheduled change only after main unwinds, so only the exit flush can persist it.
+        entry = """
+import sys
+sys.path.insert(0, ".")
+from board import app, store
+try:
+    app.main()
+finally:
+    with store.lock:
+        next(iter(store.state["threads"].values()))["title"] = "exit flush marker"
+"""
+        proc, port, data, _ = self.start(entry=["-c", entry], BOARD_STOP_DRAIN_S="1")
+        with socket.create_connection(("127.0.0.1", port), timeout=5) as stuck:
+            stuck.sendall(b"POST /webhooks/trunk HTTP/1.0\r\nContent-Length: 2\r\n\r\n{")
+            with OPEN(f"http://127.0.0.1:{port}/healthz", timeout=5) as response:
+                self.assertEqual(response.status, 200)
+            started = time.monotonic()
+            proc.terminate()
+            self.assertEqual(proc.wait(timeout=4), 0)
+            self.assertGreaterEqual(time.monotonic() - started, 0.9)
+        with closing(sqlite3.connect(data / "board.db")) as db:
+            titles = [json.loads(row[0]).get("title") for row in db.execute("SELECT body_json FROM threads")]
+        self.assertIn("exit flush marker", titles)
+
+    def test_sigterm_refuses_a_late_request_on_an_already_connected_socket(self):
+        proc, port, _, _ = self.start()
+        with socket.create_connection(("127.0.0.1", port), timeout=5) as active, \
+                socket.create_connection(("127.0.0.1", port), timeout=5) as late:
+            active.sendall(b"POST /webhooks/trunk HTTP/1.0\r\nContent-Length: 2\r\n\r\n{")
+            with OPEN(f"http://127.0.0.1:{port}/healthz", timeout=5) as response:
+                self.assertEqual(response.status, 200)
+            proc.terminate()
+            deadline = time.monotonic() + 3
+            while time.monotonic() < deadline:
+                try:
+                    with socket.create_connection(("127.0.0.1", port), timeout=1):
+                        time.sleep(0.02)
+                except (ConnectionRefusedError, ConnectionResetError):
+                    break
+            else:
+                self.fail("listener stayed open")
+            late.sendall(b"GET /healthz HTTP/1.0\r\n\r\n")
+            with late.makefile("rb") as stream:
+                self.assertIn(b" 503 ", stream.readline())
+                self.assertIn(b"Connection: close\r\n", stream.read())
+            active.sendall(b"}")
+            self.assertIn(b" 401 ", active.recv(1024))
+        self.assertEqual(proc.wait(timeout=5), 0)
+
+    def test_sigterm_finishes_an_accepted_request_before_exit(self):
+        proc, port, _, _ = self.start()
+        with socket.create_connection(("127.0.0.1", port), timeout=5) as client:
+            client.sendall(b"POST /webhooks/trunk HTTP/1.0\r\nContent-Length: 2\r\n\r\n{")
+            # A second response confirms the accept loop has dispatched the first connection.
+            with OPEN(f"http://127.0.0.1:{port}/healthz", timeout=5) as response:
+                self.assertEqual(response.status, 200)
+            proc.terminate()
+            time.sleep(0.3)
+            self.assertIsNone(proc.poll())
+            client.sendall(b"}")
+            with client.makefile("rb") as stream:
+                self.assertIn(b" 401 ", stream.readline())
+                self.assertIn(b'"ok":false', stream.read())
+        self.assertEqual(proc.wait(timeout=10), 0)
 
     def test_a_custom_mount_holds_everything_and_the_saved_state_survives_a_sigterm_restart(self):
         mount = Path(tempfile.mkdtemp(prefix="board-mount-")) / "volume"      # not /data: only BOARD_DATA_DIR says where
