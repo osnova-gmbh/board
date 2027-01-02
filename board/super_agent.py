@@ -1182,7 +1182,9 @@ def orchestrators_summary() -> dict[str, Any]:
 
 MAX_FORKS = 20
 CHAT_VIEW_TURNS = 60      # the turns the page shows (GET /api/super/chat?limit=60): a reply returns the same window
-FORK_ACTS = frozenset({"route", "steer", "spawn", "mode", "settle", "cleanup", "tick"})
+# the intents that change the board; in a fork Super only names them. "delegate" (heavy work, or a UI change whose sketch
+# is picked) hands the message to ORCH exactly like "route" does.
+FORK_ACTS = frozenset({"route", "steer", "delegate", "spawn", "mode", "settle", "cleanup", "tick"})
 
 _queue_cond = threading.Condition()
 _queue_next = 0          # the next ticket handed out

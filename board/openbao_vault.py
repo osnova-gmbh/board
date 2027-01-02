@@ -196,10 +196,10 @@ class OpenBaoVaultSource:
                 data = reader(addr=f"{self._u.scheme}://{self._u.netloc}", mount=self.mount, path=path,
                               token=self._auth_token(), namespace=self._ns, ca_file=self._ca,
                               client_cert=self._cert)
-            except (FleetSecretsError, SecretNotFound):
+            except SecretNotFound:
                 raise
-            except Exception as e:
-                raise FleetSecretsError(f"{self.name} read failed ({type(e).__name__})") from None
+            except Exception:
+                raise FleetSecretsError("OpenBao reader failed") from None
         else:
             url = f"/v1/{quote(self.mount)}/data/{'/'.join(quote(p) for p in path.split('/'))}"
             out = self._request("GET", url, token=self._auth_token())

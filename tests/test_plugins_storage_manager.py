@@ -448,6 +448,17 @@ class StorageManagerPluginTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             plugin.handle_action(ctx, "unknown_action", {})
 
+    def test_empty_category_filters_never_expand_to_unrestricted_cleanup(self) -> None:
+        backend = _FakeStorageBackend([90.0])
+        plugin = StorageManagerPlugin(backend=backend)
+        ctx = plugins.PluginContext(plugin.manifest.id, data_root=self.data_dir)
+        for categories in (None, [], [" "], ["artifacts", ""]):
+            with self.subTest(categories=categories), self.assertRaisesRegex(ValueError, "categories"):
+                plugin.handle_action(ctx, "cleanup", {"dry_run": False, "categories": categories})
+        self.assertEqual(backend.prune_calls, [])
+        plugin.handle_action(ctx, "cleanup", {})
+        self.assertIsNone(backend.prune_calls[-1]["categories"])
+
     def test_cogit_storage_optional_backend_resolution(self) -> None:
         # Default when cogit_storage is absent -> BoardStorageBackend
         with mock.patch("importlib.util.find_spec", return_value=None):
