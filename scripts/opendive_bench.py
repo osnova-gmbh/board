@@ -1,3 +1,4 @@
+from itertools import pairwise
 import json
 import os
 import socket
@@ -27,6 +28,7 @@ def run(url):
         driver = subprocess.Popen(
             ["node", str(Path(__file__).with_suffix(".cjs"))], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True
         )
+        assert driver.stdin is not None and driver.stdout is not None
         try:
             for i in range(12):
                 for method in ["dive", "pw"] if i % 2 == 0 else ["pw", "dive"]:
@@ -43,7 +45,7 @@ def run(url):
                             raise RuntimeError("Driver failed")
                     captured = time.perf_counter_ns()
                     box = page.locator("#menu-btn").bounding_box()
-                    x, y = [round(box[k] + box[d] / 2) for k, d in zip("xy", ("width", "height"))]
+                    x, y = [round(box[k] + box[d] / 2) for k, d in zip("xy", ("width", "height"), strict=True)]
                     offset = page.evaluate("[outerWidth-innerWidth,outerHeight-innerHeight,screenX,screenY]")
                     if method == "dive":
                         x, y = desktop_point(x, y, offset)
@@ -61,7 +63,7 @@ def run(url):
                         stamps = [start, captured, decided, sent, end]
                         print(
                             method,
-                            *(round((b - a) / 1e6, 2) for a, b in zip(stamps, stamps[1:])),
+                            *(round((b - a) / 1e6, 2) for a, b in pairwise(stamps)),
                             round((end - start) / 1e6, 2),
                             flush=True,
                         )
