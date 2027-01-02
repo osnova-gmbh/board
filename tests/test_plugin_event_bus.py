@@ -78,6 +78,8 @@ class TypedTopicsAndRouting(BusCase):
         self.bus.subscribe("seq", lambda e: seen.append(e.payload), max_queue=5000)
         for i in range(5000):
             self.bus.publish("seq", i)
+            if i % 500 == 499:
+                self.assertTrue(self.bus.flush())     # the subscriber queue is bounded (drop-oldest, 1024): stay under it on a loaded host
         self.assertTrue(self.bus.flush())
         self.assertEqual(seen, list(range(5000)))
 

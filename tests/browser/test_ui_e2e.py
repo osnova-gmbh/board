@@ -783,7 +783,7 @@ def test_settings_four_tabs_persist(tmp_path, viewport_width):
         expect(page.locator("#settings-local-count")).to_have_text("0 active local runs on this PC")
         expect(page.locator("#settings-runs-note")).to_contain_text("subscription cloud")
         page.get_by_label("Primary engine", exact=True).select_option("antigravity")
-        expect(page.get_by_label("Work failover order", exact=True)).to_have_value("antigravity → codex → claude → pi")
+        expect(page.get_by_label("Work failover order", exact=True)).to_have_value("antigravity → codex → claude → pi → fatt")
         page.get_by_label("Local concurrency cap", exact=True).fill("7")
         page.get_by_label("Antigravity cloud project", exact=True).fill("board-t669")
         expect(page.get_by_label("Trunk reconcile interval (minutes; 0 = off)", exact=True)).to_have_value("15")
