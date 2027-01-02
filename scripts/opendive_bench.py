@@ -46,7 +46,10 @@ def run(url):
                             raise RuntimeError("Driver failed")
                     captured = time.perf_counter_ns()
                     box = page.locator("#menu-btn").bounding_box()
-                    x, y = [round(box[k] + box[d] / 2) for k, d in zip("xy", ("width", "height"), strict=True)]
+                    if box is None:
+                        raise RuntimeError("Settings button disappeared")
+                    x = round(box["x"] + box["width"] / 2)
+                    y = round(box["y"] + box["height"] / 2)
                     offset = page.evaluate("[outerWidth-innerWidth,outerHeight-innerHeight,screenX,screenY]")
                     if method == "dive":
                         x, y = desktop_point(x, y, offset)
