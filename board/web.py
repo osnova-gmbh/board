@@ -2434,9 +2434,9 @@ class H(BaseHTTPRequestHandler):
             except Exception as e:
                 return self._json(500, {"error": f"storage cleanup failed: {type(e).__name__}"})
             return self._json(200, report)
-        mounted = plugin_routes.match_lazy("POST", self.path)
+        mounted = plugin_routes.match_lazy("POST", path_only)
         if mounted is not None:                     # /api/plugins/toggle|reload|install|action, /api/plugin/<id>/*
-            return self._mounted_route(mounted, self.path, "", body)
+            return self._mounted_route(mounted, path_only, self.path.partition("?")[2], body)
         if self.path == "/api/session-attach/steer":
             if not self._authed:
                 return self._json(403, {"error": "only the board page may do this"})
