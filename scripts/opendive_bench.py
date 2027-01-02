@@ -74,29 +74,30 @@ def run(url):
             browser.close()
 
 
-with tempfile.TemporaryDirectory() as data:
-    with socket.socket() as sock:
-        sock.bind(("127.0.0.1", 0))
-        port = sock.getsockname()[1]
-    env = dict(
-        os.environ,
-        BOARD_PORT=str(port),
-        BOARD_DATA=data,
-        BOARD_SETTINGS=data + "/settings.json",
-        BOARD_SELF_UPDATE="0",
-        BOARD_CLEANUP="0",
-        BOARD_NO_BROWSER="1",
-    )
-    server = subprocess.Popen([".venv/bin/python", "-I", "server.py"], env=env, stdout=subprocess.DEVNULL)
-    try:
-        url = f"http://127.0.0.1:{port}/"
-        for _ in range(100):
-            try:
-                with urlopen(url, timeout=1):
-                    break
-            except OSError:
-                time.sleep(0.1)
-        run(url)
-    finally:
-        server.terminate()
-        server.wait(timeout=10)
+if __name__ == "__main__":
+    with tempfile.TemporaryDirectory() as data:
+        with socket.socket() as sock:
+            sock.bind(("127.0.0.1", 0))
+            port = sock.getsockname()[1]
+        env = dict(
+            os.environ,
+            BOARD_PORT=str(port),
+            BOARD_DATA=data,
+            BOARD_SETTINGS=data + "/settings.json",
+            BOARD_SELF_UPDATE="0",
+            BOARD_CLEANUP="0",
+            BOARD_NO_BROWSER="1",
+        )
+        server = subprocess.Popen([".venv/bin/python", "-I", "server.py"], env=env, stdout=subprocess.DEVNULL)
+        try:
+            url = f"http://127.0.0.1:{port}/"
+            for _ in range(100):
+                try:
+                    with urlopen(url, timeout=1):
+                        break
+                except OSError:
+                    time.sleep(0.1)
+            run(url)
+        finally:
+            server.terminate()
+            server.wait(timeout=10)
