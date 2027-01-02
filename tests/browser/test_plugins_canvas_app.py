@@ -171,10 +171,16 @@ def test_plugins_cold_start(tmp_path, width, height):
             assert marker.read_text(encoding="utf-8") == "I"
             row = page.locator('#plugins-view .cv-row[data-plugin-id="my-plugin"]')
             expect(row).to_be_visible()
-            row.scroll_into_view_if_needed()
-            expect(row.locator(".cv-title strong")).to_be_in_viewport()
+            if not phone:
+                page.mouse.move(0, 0)  # Keep the hover tooltip off the first plugin title.
+            expect(page.locator("#cvp-reload")).to_be_in_viewport()
             assert _overflow(page) == 0
             capture(page, shots, f"{prefix}-installed.png", "plugins first use")
+            row.scroll_into_view_if_needed()
+            expect(row.locator(".cv-title strong")).to_be_in_viewport(ratio=1)
+            expect(row.locator("[data-cvp-toggle]")).to_be_in_viewport(ratio=1)
+            if phone:
+                capture(page, shots, f"{prefix}-drop-in.png", "plugins scrolled to drop-in")
 
             again = page.request.get("/api/plugins?id=my-plugin")
             assert again.ok and again.json()["plugin"]["status"]["ok"]
