@@ -1583,6 +1583,9 @@ class H(BaseHTTPRequestHandler):
             self._json(200, {"thread_id": tid, "cards": cards})
         elif self.path == "/api/events":
             self.request.settimeout(30)
+            # Long-lived subscriptions must not hold up a service stop.
+            if hasattr(self.server, "release_request"):
+                self.server.release_request(self.connection)
             # the page's live updates: the whole page state once, then only what changed (board/payload.py). An
             # "event: ping" every 15 s lets the page see a connection that died without closing (sleep, a dead server).
             # The first frame is made before the headers go, so their Server-Timing counts the work of the first paint.

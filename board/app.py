@@ -21,6 +21,34 @@ class Server(ThreadingHTTPServer):
     daemon_threads = True
     allow_reuse_address = sys.platform != "win32"
 
+    def __init__(self, server_address: tuple[str, int], handler: type[web.H], bind_and_activate: bool = True):
+        self._pending: set[socket.socket] = set()
+        self._drained = threading.Condition()
+        super().__init__(server_address, handler, bind_and_activate)
+
+    def process_request(self, request: Any, client_address: Any) -> None:
+        # Count before dispatch so a newly started worker cannot miss the drain.
+        with self._drained:
+            self._pending.add(request)
+        super().process_request(request, client_address)
+
+    def shutdown_request(self, request: Any) -> None:
+        try:
+            super().shutdown_request(request)
+        finally:
+            self.release_request(request)
+
+    def release_request(self, request: socket.socket) -> None:
+        with self._drained:
+            self._pending.discard(request)
+            if not self._pending:
+                self._drained.notify_all()
+
+    def drain(self, timeout: float) -> None:
+        self.server_close()
+        with self._drained:
+            self._drained.wait_for(lambda: not self._pending, timeout)
+
     def server_bind(self) -> None:
         if sys.platform == "win32":
             self.socket.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
@@ -289,6 +317,10 @@ _active_claim: list[tuple[Server, IO[str]]] = []
 def _terminate(_signum, _frame) -> None:
     """SIGTERM (update-board.sh, a service stop, kill): leave through the normal exit, so the state is written once more
     (store._shutdown_flush runs at exit) instead of the process vanishing mid-write."""
+    # Leave five seconds of the container stop window for plugins and the exit flush.
+    signal.signal(signal.SIGTERM, signal.SIG_IGN)
+    if _active_claim:
+        _active_claim[0][0].drain(25)
     try:
         plugins.stop_all()
     except Exception as ex:      # a plugin that fails to stop must not keep the board from leaving

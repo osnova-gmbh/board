@@ -2,6 +2,9 @@
 data folder, settings and authority inside the volume), its /healthz probe, and SIGTERM. The Dockerfile and compose file
 are checked for the same settings, so the two cannot drift."""
 import os
+import json
+from http.server import BaseHTTPRequestHandler, HTTPServer
+import threading
 from contextlib import closing
 import re
 import socket
@@ -42,6 +45,31 @@ class ContainerFiles(unittest.TestCase):
         self.assertRegex(text, r"(?m)^FROM python:3\.12-slim AS build$")
         self.assertIn("/healthz", text)
         self.assertRegex(text, r'ENTRYPOINT \["tini", "--", "python", "-I", "server.py"\]')   # exec form: SIGTERM reaches the board
+
+    def test_image_probe_accepts_only_a_direct_200(self):
+        text = (ROOT / "Dockerfile").read_text(encoding="utf-8")
+        command = json.loads(text.split("HEALTHCHECK ", 1)[1].split("CMD ", 1)[1].splitlines()[0])
+        paths = []
+
+        class Probe(BaseHTTPRequestHandler):
+            def do_GET(self):
+                paths.append(self.path)
+                self.send_response(status if self.path == "/healthz" else 200)
+                self.send_header("Location", "/other")
+                self.end_headers()
+
+        with HTTPServer(("127.0.0.1", 0), Probe) as server:
+            worker = threading.Thread(target=server.serve_forever, daemon=True)
+            worker.start()
+            try:
+                env = dict(os.environ, BOARD_PORT=str(server.server_port))
+                for status in (200, 204, 302, 503):
+                    result = subprocess.run([sys.executable, *command[1:]], env=env, timeout=8)
+                    self.assertEqual(result.returncode, int(status != 200))
+                self.assertEqual(paths, ["/healthz"] * 4)
+            finally:
+                server.shutdown()
+                worker.join(timeout=5)
 
     def test_image_environment_points_every_writable_path_into_the_volume(self):
         env = dockerfile_env()
@@ -109,6 +137,22 @@ class ContainerStartup(unittest.TestCase):
     def threads(self, data):
         with closing(sqlite3.connect(data / "board.db")) as db:
             return sorted(r[0] for r in db.execute("SELECT id FROM threads"))
+
+    def test_sigterm_finishes_an_accepted_request_before_exit(self):
+        proc, port, _, _ = self.start()
+        with socket.create_connection(("127.0.0.1", port), timeout=5) as client:
+            client.sendall(b"POST /webhooks/trunk HTTP/1.0\r\nContent-Length: 2\r\n\r\n{")
+            # A second response confirms the accept loop has dispatched the first connection.
+            with OPEN(f"http://127.0.0.1:{port}/healthz", timeout=5) as response:
+                self.assertEqual(response.status, 200)
+            proc.terminate()
+            time.sleep(0.3)
+            self.assertIsNone(proc.poll())
+            client.sendall(b"}")
+            with client.makefile("rb") as stream:
+                self.assertIn(b" 401 ", stream.readline())
+                self.assertIn(b'"ok":false', stream.read())
+        self.assertEqual(proc.wait(timeout=10), 0)
 
     def test_a_custom_mount_holds_everything_and_the_saved_state_survives_a_sigterm_restart(self):
         mount = Path(tempfile.mkdtemp(prefix="board-mount-")) / "volume"      # not /data: only BOARD_DATA_DIR says where

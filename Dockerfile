@@ -30,6 +30,7 @@ COPY --chown=root:root static ./static
 COPY --chown=root:root plugins ./plugins
 COPY --chown=root:root patches ./patches
 COPY --chown=root:root deploy/vps ./deploy/vps
+RUN chmod -R a+rX /app
 ENV PATH=/opt/venv/bin:$PATH \
     PYTHONUNBUFFERED=1 \
     PYTHONDONTWRITEBYTECODE=1 \
@@ -44,6 +45,6 @@ USER board
 VOLUME /data
 EXPOSE 7820
 HEALTHCHECK --interval=30s --timeout=5s --start-period=40s --retries=3 \
-    CMD ["python", "-I", "-c", "import os,sys,urllib.request as u; sys.exit(0 if u.urlopen('http://127.0.0.1:%s/healthz' % os.environ.get('BOARD_PORT', '7820'), timeout=4).status == 200 else 1)"]
+    CMD ["python", "-I", "-c", "import http.client,os,sys; c=http.client.HTTPConnection('127.0.0.1', int(os.environ.get('BOARD_PORT', '7820')), timeout=4); c.request('GET', '/healthz'); sys.exit(0 if c.getresponse().status == 200 else 1)"]
 # exec form, so SIGTERM reaches the board's handler (board/app.py), which writes the state once more before it exits
 ENTRYPOINT ["tini", "--", "python", "-I", "server.py"]
