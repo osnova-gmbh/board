@@ -24,7 +24,7 @@ from typing import Any
 from urllib.parse import urlsplit
 import uuid
 
-from . import config, drivers, federation_guard, store, tailnet
+from . import config, drivers, engines, federation_guard, store, tailnet
 from .db import IdempotencyConflict, SqliteBoardStore, parse_strict_utc, utc_stamp
 from .federation_crypto import BOARD_ID_RE, DEFAULT_ROLE, FederationKeyStore
 from .federation_transport import CompositeTransport, MasterLease, PeerTarget, RemoteTransport, TransportError
@@ -837,7 +837,7 @@ class FleetMirror:
 # ---- Opt-In 1-Minute Fleet Quota Digests & Dispatch Throttling / Rebalancing --------------------------------------
 
 def _needs_claude(payload: dict[str, Any]) -> bool:
-    return bool(payload.get("cloud")) and (payload.get("cloudProvider") or payload.get("engine") or "claude") == "claude"
+    return bool(payload.get("cloud")) and (payload.get("cloudProvider") or payload.get("engine") or engines.CLAUDE) == engines.CLAUDE
 
 
 def _probe_failed(digest: dict[str, Any]) -> bool:
@@ -882,7 +882,7 @@ class QuotaDigestManager:
         for t in threads_map.values():
             if not isinstance(t, dict):
                 continue
-            eng = str(t.get("engine") or "claude")
+            eng = str(t.get("engine") or engines.CLAUDE)
             e_stats = engines_load.setdefault(eng, {"active": 0, "limited": 0})
             if t.get("run") == "running":
                 active_runs += 1
@@ -1514,7 +1514,7 @@ def place_on_node(node: str, title: str, text: str, *, engine: str = "") -> dict
             "mirrored": mirrored}
 
 
-def _signed_direct(peer: PeerTarget) -> bool:
+def _signed_direct(peer: PeerTarget, *, local_only: bool = False) -> bool:
     if peer.carrier != "direct" or not (peer.key_id and peer.private_key_b64 and peer.peer_public_key_b64):
         return False
     try:
@@ -1522,6 +1522,9 @@ def _signed_direct(peer: PeerTarget) -> bool:
         host = url.hostname or ""
         if url.scheme not in ("http", "https") or url.username is not None:
             return False
+        if local_only:
+            # The signed direct carrier has no hybrid end-to-end encryption.
+            return host in ("127.0.0.1", "::1")
         if host.endswith(".ts.net") or host == "localhost":
             return True
         ip = ipaddress.ip_address(host)
@@ -1533,7 +1536,8 @@ def _signed_direct(peer: PeerTarget) -> bool:
 _dispatch_lock = threading.Lock()
 
 
-def queue_remote(op: str, request_id: str, node: str, tid: str, payload: dict[str, Any]) -> dict[str, Any]:
+def queue_remote(op: str, request_id: str, node: str, tid: str, payload: dict[str, Any],
+                 *, local_only: bool = False) -> dict[str, Any]:
     """Only local database work here. The runtime delivers in peer order and polls changes independently."""
     rt = active_runtime()
     if not rt or not rt.cfg.runs_master:
@@ -1546,7 +1550,7 @@ def queue_remote(op: str, request_id: str, node: str, tid: str, payload: dict[st
     elif not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.:-]{0,63}", tid) or tid == "ORCH":
         raise ValueError("invalid remote thread")
     with _dispatch_lock:
-        peers = {k: v for k, v in rt.cfg.peers.items() if _signed_direct(v)}
+        peers = {k: v for k, v in rt.cfg.peers.items() if _signed_direct(v, local_only=local_only)}
         previous = rt.repository.federation_target(rid)
         needs_claude = op == "thread.dispatch" and _needs_claude({**payload, "cloud": True})
         if node in ("", "auto") and op == "thread.dispatch":

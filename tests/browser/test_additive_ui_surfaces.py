@@ -44,6 +44,7 @@ def _seed_board(data: Path) -> None:
     work.mkdir(parents=True, exist_ok=True)
     db = SqliteBoardStore(data / "board.db")
     db.write_state({
+        "superAgent": {"mode": "shadow"},
         "threads": {
             "ORCH": {
                 "id": "ORCH",
