@@ -1,11 +1,25 @@
 """Run with uv run python -I scripts/verify_board_opendive_e2e.py OUTPUT.
 
-For a dedicated desktop set BOARD_OPENDIVE to a computer-use adapter executable.
-It receives a JSON action on stdin (screenshot -> PNG stdout, left_click
-with coordinate -> exit zero). Use a 1440x900 display at scale 1.
-Send and think are modeled using the shared benchmark defaults.
+Leave BOARD_OPENDIVE unset for headless Chromium (also under Xvfb).
+On a dedicated, single 1440x900 desktop at scale 1, set it to the path of
+OpenDive's Cua Driver 0.87 executable. This starts a separate MCP session
+with desktop input. Keep Chromium focused and the viewport at screen origin.
+
+Protocol sources: https://github.com/elreco/opendive/blob/main/app/cua.js
+and app/cua-actions.js (legacy named tools). The local latency report only
+benchmarks Playwright. No cogit-tool-computer-use package or transport schema
+was present in the checkout or environment. This targets the underlying driver
+directly. The app's own desktop function is internal and requires its approval
+and observation context. Send and think are modeled by the shared benchmark.
 """
+import base64
 import json
+from contextlib import contextmanager, nullcontext
+from io import BytesIO
+from queue import Empty, Queue
+from threading import Thread
+from typing import Iterator
+
 import os
 import subprocess
 import sys
@@ -13,6 +27,7 @@ import time
 import tempfile
 from pathlib import Path
 
+from PIL import Image
 from playwright.sync_api import Page, sync_playwright
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -30,13 +45,81 @@ STEPS = (
 )
 
 
-def verify(page: Page, output: Path, adapter: str | None) -> None:
-    def computer(**event: object) -> bytes:
-        return subprocess.run([adapter or ""], input=json.dumps(event).encode(),
-                              stdout=subprocess.PIPE, timeout=5, check=True).stdout
+class Driver:
+    def __init__(self, process: subprocess.Popen[bytes]):
+        self.process = process
+        self.responses: Queue[bytes] = Queue()
+        self.sequence = 0
 
-    def capture() -> bytes:
-        return computer(action="screenshot") if adapter else page.screenshot()
+    def read(self) -> None:
+        assert self.process.stdout
+        for line in self.process.stdout:
+            self.responses.put(line)
+        self.responses.put(b"")
+
+    def send(self, **fields: object) -> None:
+        assert self.process.stdin
+        self.process.stdin.write(json.dumps({"jsonrpc": "2.0", **fields}).encode() + b"\n")
+        self.process.stdin.flush()
+
+    def request(self, method: str, **params: object) -> dict:
+        self.sequence += 1
+        self.send(id=self.sequence, method=method, params=params)
+        deadline = time.monotonic() + 10
+        while True:
+            try:
+                line = self.responses.get(timeout=max(0, deadline - time.monotonic()))
+            except Empty:
+                raise TimeoutError(method) from None
+            if not line:
+                raise RuntimeError("Cua Driver disconnected")
+            reply = json.loads(line)
+            if "method" in reply and "id" not in reply:
+                continue
+            if reply.get("id") != self.sequence or "error" in reply:
+                raise RuntimeError(f"Invalid Cua response to {method}")
+            result = reply["result"]
+            if result.get("isError"):
+                raise RuntimeError(f"Cua rejected {params.get('name')}")
+            return result
+
+    def click(self, x: int, y: int) -> None:
+        self.request("tools/call", name="click", arguments=dict(scope="desktop", x=x, y=y))
+
+    def capture(self) -> bytes:
+        result = self.request("tools/call", name="get_desktop_state", arguments={"max_image_dimension": 0})
+        images = [item for item in result["content"] if item["type"] == "image"]
+        if len(images) != 1:
+            raise ValueError("Expected one desktop image")
+        with Image.open(BytesIO(base64.b64decode(images[0]["data"], validate=True))) as image:
+            if image.size != (1440, 900):
+                raise ValueError("Expected a 1440x900 desktop")
+            png = BytesIO()
+            image.save(png, "PNG")
+            return png.getvalue()
+
+
+@contextmanager
+def connect(*command: str) -> Iterator[Driver]:
+    with subprocess.Popen([*command, "mcp", "--direct", "--legacy-mcp"],
+                          stdin=subprocess.PIPE, stdout=subprocess.PIPE) as process:
+        driver = Driver(process)
+        reader = Thread(target=driver.read, daemon=True)
+        reader.start()
+        try:
+            result = driver.request("initialize", protocolVersion="2025-06-18", capabilities={},
+                                    clientInfo={"name": "board", "version": "1"})
+            if result["protocolVersion"] != "2025-06-18":
+                raise ValueError("Unsupported MCP version")
+            driver.send(method="notifications/initialized")
+            yield driver
+        finally:
+            process.kill()
+            reader.join(timeout=2)
+
+
+def verify(page: Page, output: Path, adapter: Driver | None) -> None:
+    capture = adapter.capture if adapter else page.screenshot
 
     page.evaluate(bench.PROBE)
     metrics = {}
@@ -61,7 +144,7 @@ def verify(page: Page, output: Path, adapter: str | None) -> None:
         see = (time.perf_counter() - start) * 1000
         start = time.perf_counter()
         if adapter:
-            computer(action="left_click", coordinate=[x, y])
+            adapter.click(x, y)
         else:
             page.mouse.click(x, y)
         wall = (time.perf_counter() - start) * 1000
@@ -95,7 +178,8 @@ def run(output: Path) -> None:
             page.set_default_timeout(5000)
             page.goto(f"http://127.0.0.1:{board.port}/")
             page.locator("#rows tr[data-t]").first.wait_for()
-            verify(page, output, adapter)
+            with connect(adapter) if adapter else nullcontext() as driver:
+                verify(page, output, driver)
             browser.close()
         finally:
             board.stop()
