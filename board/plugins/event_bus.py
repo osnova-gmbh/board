@@ -17,8 +17,7 @@ Design (all stdlib, importable at no cost: no thread starts until the first subs
   events are delivered in publish order and never concurrently (its callback needs no lock of its own); different
   subscriptions run in parallel. ``async def`` callbacks run on one private asyncio loop thread; the worker waits
   for each one, so they keep the same per-subscriber order, bound and flush guarantees as sync callbacks. A callback that
-  raises (``SystemExit`` included) is counted and logged once per subscription; it never reaches the publisher, the
-  dispatch workers, the async loop or other subscribers. Slow
+  raises is counted and logged once per subscription; it never reaches the publisher or other subscribers. Slow
   callbacks (over ``slow_callback_s``) are counted, so a plugin hogging a worker is visible in :meth:`EventBus.stats`.
 - **Measured.** Every delivery records its dispatch latency (publish to callback start, ``perf_counter_ns``) in a
   bounded ring; :meth:`EventBus.stats` reports p50/p99/max and throughput counters.
@@ -70,7 +69,7 @@ class Topic(Generic[T]):
     description: str = ""
 
     def __post_init__(self) -> None:
-        if not isinstance(self.name, str) or not TOPIC_RE.match(self.name):
+        if not isinstance(self.name, str) or not TOPIC_RE.fullmatch(self.name):
             raise ValueError(f"invalid topic name: {self.name!r}")
 
 
@@ -95,7 +94,7 @@ class Subscription:
         self.pattern = pattern
         self.callback = callback
         self.name = name
-        self.is_async = inspect.iscoroutinefunction(callback)
+        self.is_async = inspect.iscoroutinefunction(callback) or inspect.iscoroutinefunction(type(callback).__call__)
         self.max_queue = max_queue
         self.policy = policy
         self.active = True
@@ -178,25 +177,6 @@ class Subscription:
 _STOP = object()
 
 
-class _Escaped(Exception):
-    """Carries a SystemExit/KeyboardInterrupt out of an async callback as an ordinary exception."""
-
-    def __init__(self, original: BaseException) -> None:
-        super().__init__(str(original))
-        self.original = original
-
-
-async def _contained(coro: Any) -> Any:
-    """Await one async callback so that SystemExit or KeyboardInterrupt cannot escape into the shared loop.
-
-    asyncio re-raises those two out of ``run_forever``: without this, one plugin coroutine calling ``sys.exit()`` stops
-    the bus loop thread, and the worker waiting on its future (and every async subscriber after it) hangs for good."""
-    try:
-        return await coro
-    except (SystemExit, KeyboardInterrupt) as exc:
-        raise _Escaped(exc) from None
-
-
 class EventBus:
     """Thread-safe, non-blocking pub/sub with bounded per-subscriber queues (see the module docstring)."""
 
@@ -228,7 +208,7 @@ class EventBus:
                   policy: OverflowPolicy | str = OverflowPolicy.DROP_OLDEST, name: str = "") -> Subscription:
         """Subscribe ``callback`` to a topic, a ``prefix.*`` pattern or ``*``. Starts the workers on first use."""
         pattern = topic.name if isinstance(topic, Topic) else str(topic)
-        if not PATTERN_RE.match(pattern):
+        if not PATTERN_RE.fullmatch(pattern):
             raise ValueError(f"invalid topic pattern: {pattern!r}")
         if not callable(callback):
             raise TypeError("callback must be callable")
@@ -278,7 +258,7 @@ class EventBus:
             name = topic.name
         else:
             name = topic
-            if not TOPIC_RE.match(name):
+            if not TOPIC_RE.fullmatch(name):
                 raise ValueError(f"invalid topic name: {name!r}")
         return Event(name, payload, next(self._seq), time.perf_counter_ns())
 
@@ -343,49 +323,52 @@ class EventBus:
                     break
                 start = time.perf_counter_ns()
                 lat.append(start - ev.published_ns)
-                if sub.is_async:
-                    self._run_async(sub, ev)
-                    if time.perf_counter_ns() - start > slow_ns:
-                        sub.slow += 1
-                    continue
                 try:
-                    sub.callback(ev)
+                    if sub.is_async:
+                        self._run_async(sub, ev)
+                    else:
+                        sub.callback(ev)
                     sub.delivered += 1
-                except BaseException as exc:            # even SystemExit: a plugin must not kill a shared worker
+                except BaseException as exc:
+                    # Plugin cancellation and exit must not strand the batch or retire this worker.
                     self._callback_failed(sub, exc)
                 if time.perf_counter_ns() - start > slow_ns:
                     sub.slow += 1
             if sub._finish_batch():
-                ready.put(sub)                          # more waiting: back of the line, so others get a turn
+                ready.put(sub)
 
     def _run_async(self, sub: Subscription, ev: Event[Any]) -> None:
-        """Run one ``async def`` callback on the bus loop and wait for it on this worker.
-
-        Waiting keeps async subscribers under the same rules as sync ones: one event at a time per subscriber, in
-        order, bounded by its queue (a blocked coroutine holds back its own queue, which then drops or pushes back,
-        instead of piling up unbounded tasks on the loop), and ``flush``/``close`` return only after it finished."""
         loop = self._loop
         if loop is None:
-            return
+            raise BusClosed(self.name)
+
+        async def invoke() -> BaseException | None:
+            try:
+                await sub.callback(ev)
+                return None
+            except BaseException as exc:
+                # asyncio re-raises SystemExit and KeyboardInterrupt out of the loop unless caught inside the task.
+                return exc
+
+        coro = invoke()
         try:
-            fut = asyncio.run_coroutine_threadsafe(_contained(sub.callback(ev)), loop)
-        except BaseException as exc:                    # loop closed during shutdown, or the call itself raised
-            self._callback_failed(sub, exc)
-            return
-        try:
-            fut.result()
-            sub.delivered += 1
-        except _Escaped as exc:
-            self._callback_failed(sub, exc.original)
-        except BaseException as exc:
-            self._callback_failed(sub, exc)
+            future = asyncio.run_coroutine_threadsafe(coro, loop)
+        except RuntimeError:
+            coro.close()
+            raise
+        failure = future.result()
+        if failure is not None:
+            raise failure
 
     def _callback_failed(self, sub: Subscription, exc: BaseException) -> None:
         sub.errors += 1
-        first = not sub.last_error
-        sub.last_error = f"{type(exc).__name__}: {exc}"[:300]
-        if first:
-            print(f"event bus: subscriber {sub.name} failed: {sub.last_error}", file=sys.stderr, flush=True)
+        # Both /api/plugins/bus and stderr are observable. Never format plugin exception values.
+        sub.last_error = type(exc).__name__[:100]
+        if sub.errors == 1:
+            try:
+                print(f"event bus: subscriber {sub.id} failed: {sub.last_error}", file=sys.stderr, flush=True)
+            except Exception:
+                return  # A closed diagnostic stream must not stop delivery.
 
     # ---- introspection & lifecycle ------------------------------------------------------------------------------------
     def flush(self, timeout: float = 5.0) -> bool:
