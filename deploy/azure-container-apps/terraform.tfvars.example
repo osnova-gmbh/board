@@ -4,3 +4,7 @@ key_vault_name              = "<vault-name>"
 tailscale_authkey_secret_id = "https://<vault-name>.vault.azure.net/secrets/<secret-name>"
 tailnet_host                = "<board>.<tailnet>.ts.net"
 tailnet_users               = "<login@example.com>"
+# external mode only: the Key Vault secret holding BOARD_MOBILE_BEARER_TOKEN
+# mobile_bearer_secret_id   = "https://<vault-name>.vault.azure.net/secrets/<secret-name>"
+# tailscale mode only: serve the signed federation listener to a Master on the tailnet (https://<tailnet_host>:8443)
+# federation_node           = true
