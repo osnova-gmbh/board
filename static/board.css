@@ -189,7 +189,8 @@ td:nth-child(4) .number{white-space:normal}
   .table-container .col-grip{display:none}
   /* narrow: the panel comes first and fills the screen; the thread list is secondary, below it */
   .frame{display:flex;flex-direction:column;gap:20px;padding-block:12px}
-  .panel{position:static;height:calc(100dvh - 24px - var(--foot-h,150px));min-height:160px}
+  /* Reserve the 44px bridge and its 14px gap above the fixed composer. */
+  .panel{position:static;height:calc(100dvh - 24px - var(--foot-h,150px) - 58px);min-height:160px}
   /* the thread list's third column; the stats token tables keep theirs (Input) */
   :not(.sc-engines *):is(th,td):nth-child(3){display:none}
   /* the text box and what belongs to it stay at the bottom of the window, wherever the page is scrolled, so you can
@@ -1319,6 +1320,7 @@ body:not([data-main-view="plugins"]) .canvas-app{display:none!important}
 .cv-row-h{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px;min-width:0}
 .cv-title{display:flex;flex-wrap:wrap;align-items:center;gap:6px;min-width:0;overflow-wrap:anywhere}
 .cv-id{font:400 11px var(--mono);color:var(--muted)}
+.canvas-tabs .tab[aria-selected="true"] .cv-id{color:inherit}
 .cv-acts{display:flex;flex-wrap:wrap;gap:6px}
 .cv-desc{margin:0;font-size:12px;color:var(--muted);overflow-wrap:anywhere}
 .cv-dl{display:grid;grid-template-columns:max-content minmax(0,1fr);gap:4px 12px;margin:0;font-size:12px}

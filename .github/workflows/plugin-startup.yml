@@ -3,6 +3,10 @@ on:
   pull_request:
     branches: [dev/plugin-host-v2]
     paths:
+      - board/plugins/**
+      - plugins/template/**
+      - static/**
+      - tests/browser/test_ui_e2e.py
       - tests/browser/test_plugins_canvas_app.py
       - .github/workflows/plugin-startup.yml
 permissions:
