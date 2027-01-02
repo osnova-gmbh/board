@@ -309,10 +309,11 @@ class Button(Base):
 
 
 class Page(unittest.TestCase):
-    def test_page_keeps_the_queued_chip_and_slash_command(self):
+    def test_page_keeps_queue_chip_and_compact_command_without_panel_button(self):
         js = (HERE / "static" / "board.js").read_text(encoding="utf-8")
         self.assertIn('class="q-chip"', js)
-        self.assertNotIn('id="compactkey"', (HERE / "static" / "index.html").read_text(encoding="utf-8"))
+        html = (HERE / "static" / "index.html").read_text(encoding="utf-8")
+        self.assertNotIn('id="compactkey"', html)
         self.assertIn('name:"compact"', js)                     # "/compact" in the "/" picker
 
 
