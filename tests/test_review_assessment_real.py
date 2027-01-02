@@ -11,7 +11,7 @@ DONE = 'Wired it in, all 12 tests pass.\nDONE: parser fixed\nLEFT: nothing\nNEED
 class AssessmentBoard(StateCase):
     def setUp(self):
         super().setUp()
-        self.reviewgate = importlib.import_module('board.reviewgate')
+        self.reviewgate = importlib.import_module('board.plugins.core.orchestration.reviewgate')
         self.own = importlib.import_module('board.ownbranches')
         self.repo = self.data / 'repo'
         self.repo.mkdir()

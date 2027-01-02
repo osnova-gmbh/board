@@ -29,7 +29,7 @@ import re
 import time
 from typing import Any
 
-from . import config, holds, orders, permissions, policy, status, store, textrules
+from .... import config, holds, orders, permissions, policy, status, store, textrules
 
 DECIDER = "decision engine"
 ORCHESTRATOR = "orchestrator"
@@ -179,7 +179,7 @@ def own_pushes(t: dict[str, Any], command: str) -> bool:
     pushed = policy.branches_pushed(command)
     if not pushed:
         return "push" not in command.lower() or "git" not in command.lower()
-    from . import ownbranches
+    from .... import ownbranches
     tid = str(t.get("id") or "")
     mine = set(ownbranches.of(tid)) | {str(t.get("branch") or "")} - {""}
     return all(b in mine and b.lower() not in SHARED_BRANCHES
@@ -316,7 +316,7 @@ def _send(tid: str, cls: str, text: str, by: str, did: str, *, revalidate: bool 
     """One instruction to the thread in the decider's name (threads.enqueue keeps its user-only backstops).
     revalidate: the thread must still be this class (nothing answered it meanwhile) before anything changes. When the
     message is not sent, the thread gets back what it had (before: the caller's snapshot from before its own change)."""
-    from . import threads
+    from .... import threads
     now = store.now()
     with store.lock:
         t = store.state["threads"].get(tid)
@@ -404,7 +404,8 @@ def settle_card(tid: str, card_id: str) -> str:
 def settle_accept(tid: str) -> str:
     """Accept as done in the decision engine's name when the goal is verifiably reached; otherwise one verify
     instruction goes back to the thread. Returns what was done ('' when nothing)."""
-    from . import cycle, decisions, grants
+    from .... import cycle, grants
+    from . import decisions
     with store.lock:
         t = store.state["threads"].get(tid)
         if not t or not t.get("complete") or t.get("status") != "need":
@@ -421,7 +422,7 @@ def settle_accept(tid: str) -> str:
     if code:
         if code == "user_pending":
             return ""
-        from . import assessments
+        from .... import assessments
         return "verify" if _send(tid, "accept-done", decisions.auto_accept_bounce_message(why, report=assessments.report_only(snap)), DECIDER,
                                  f"sent back to verify: {why}") else ""
     reason = f"PR {merged} merged" if merged else "tests green and reported, nothing left"
@@ -449,7 +450,7 @@ def settle_accept(tid: str) -> str:
 def settle_engine(tid: str, cls: str) -> str:
     """Every engine of the order failed, or a hand-over was left: the next engine of the order takes it (same engine
     when none other can), after CHAIN_COOLDOWN_S, and it continues."""
-    from . import agents, continuity, threads
+    from .... import agents, continuity, threads
     with store.lock:
         t = store.state["threads"].get(tid)
         if not t:
@@ -560,7 +561,7 @@ def due(t: dict[str, Any], cls: str, now_s: float) -> bool:
 
 
 def sweep(now_s: float | None = None, *, limit: int = 16) -> list[str]:
-    """The watch: every routine needs-you thread is settled by its decider. Returns 'tid: did' lines."""
+    """The watch: every routine needs-you thread is settled by its decision_engine. Returns 'tid: did' lines."""
     if not enabled():
         return []
     now_s = time.time() if now_s is None else now_s

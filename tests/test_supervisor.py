@@ -1,4 +1,4 @@
-"""Unit and real-HTTP API tests for Native `Super` Executive Supervisor Agent v1 (board/super_agent.py)."""
+"""Unit and real-HTTP API tests for Supervisor (board/plugins/core/orchestration/supervisor.py)."""
 import os
 import pathlib
 import sqlite3
@@ -7,14 +7,15 @@ import tempfile
 import threading
 import unittest
 
-TMP = pathlib.Path(tempfile.mkdtemp(prefix="board-super-agent-"))
+TMP = pathlib.Path(tempfile.mkdtemp(prefix="board-supervisor-"))
 os.environ["BOARD_DATA"] = str(TMP)
 HERE = pathlib.Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(HERE))
 for _name in [n for n in sys.modules if n == "board" or n.startswith("board.")]:
     del sys.modules[_name]
 
-from board import config, db, fleet, multi_orch, result_cards, store, super_agent, super_playbook, threads, web
+from board import config, db, fleet, result_cards, store, super_playbook, threads, web
+from board.plugins.core.orchestration import multi_orch, supervisor
 
 assert config.DATA == TMP, "tests must never touch the real data folder"
 
@@ -24,13 +25,13 @@ import real_post
 _post = real_post.poster(web)
 
 
-class TestSuperAgent(unittest.TestCase):
+class TestSupervisor(unittest.TestCase):
     def setUp(self):
         with store.lock:
             store.state["messages"], store.state["threads"], store.state["permissions"] = [], {}, []
             store.state["orchestrators"] = {}
             store.state["orchEvents"] = {"pending": [], "sent": []}
-            store.state["superAgent"] = {}
+            store.state["supervisor"] = {}
             store.state["quota"] = {}
             store.procs.clear()
         threads.ensure_orch()
@@ -53,8 +54,19 @@ class TestSuperAgent(unittest.TestCase):
                 "needs": "Approve production deploy?", "options": [{"label": "Approve", "text": "Approve"}],
             }
 
+    def test_previous_inbox_and_mode_survive_upgrade(self):
+        old_key = "super" + "Agent"
+        inbox = [{"text": "still pending"}]
+        with store.lock:
+            del store.state["supervisor"]
+            store.state[old_key] = {"mode": "active", "orchInbox": inbox}
+        self.assertEqual(supervisor.get_mode(), "active")
+        with store.lock:
+            self.assertNotIn(old_key, store.state)
+            self.assertEqual(store.state["supervisor"]["orchInbox"], inbox)
+
     def test_shadow_mode_default_logs_counterfactuals_filters_noise_and_does_not_mutate(self):
-        self.assertEqual(super_agent.get_mode(), "shadow")
+        self.assertEqual(supervisor.get_mode(), "shadow")
 
         # 1. Spawn a scoped orchestrator whose threads (T01, T02) are already done -> Tier 0 retire candidate.
         scoped = multi_orch.spawn_scoped(["T01", "T02"], summary="Finished batch")
@@ -179,25 +191,25 @@ class TestSuperAgent(unittest.TestCase):
             store.state["orchEvents"]["pending"] = [
                 {"thread": "T03", "decision": "rest", "line": "T03 rests", "at": 1.0, "level": "normal"}]
         def total():
-            return store.state["superAgent"]["noiseFilteredTotal"]
-        super_agent.tick()
+            return store.state["supervisor"]["noiseFilteredTotal"]
+        supervisor.tick()
         first = total()
         self.assertGreaterEqual(first, 1)
-        super_agent.tick()
-        super_agent.tick()
+        supervisor.tick()
+        supervisor.tick()
         self.assertEqual(total(), first, "the same queued item is not counted again on every tick")
         with store.lock:
             store.state["orchEvents"]["pending"].append(
                 {"thread": "T03", "decision": "waits", "line": "T03 waits", "at": 2.0, "level": "normal"})
-        super_agent.tick()
+        supervisor.tick()
         self.assertEqual(total(), first + 1)
-        super_agent.tick()
+        supervisor.tick()
         self.assertEqual(total(), first + 1)
 
     def test_concurrent_ticks_run_one_at_a_time(self):
         import threading
         inside, overlap = [0], []
-        real = super_agent._tick
+        real = supervisor._tick
 
         def slow(**kw):
             inside[0] += 1
@@ -207,36 +219,36 @@ class TestSuperAgent(unittest.TestCase):
                 return real(**kw)
             finally:
                 inside[0] -= 1
-        super_agent._tick, original = slow, super_agent._tick
+        supervisor._tick, original = slow, supervisor._tick
         try:
-            ts = [threading.Thread(target=super_agent.tick) for _ in range(4)]
+            ts = [threading.Thread(target=supervisor.tick) for _ in range(4)]
             [t.start() for t in ts]
             [t.join(10) for t in ts]
         finally:
-            super_agent._tick = original
+            supervisor._tick = original
         self.assertEqual(max(overlap), 1)
         self.assertEqual(len(overlap), 4)
 
     def test_active_tick_skips_a_retire_that_is_no_longer_due(self):
         scoped = multi_orch.spawn_scoped(["T01", "T02"], summary="Finished batch")
         oid = scoped["orch_id"]
-        super_agent.set_mode("active")
-        stale = super_agent.evaluate_candidates(super_agent.aggregate_state())
+        supervisor.set_mode("active")
+        stale = supervisor.evaluate_candidates(supervisor.aggregate_state())
         self.assertTrue(any(c["action"] == "retire_orchestrator" for c in stale))
         with store.lock:                           # the board moves on: a scoped thread is working again
             store.state["threads"]["T02"].update(status="working", run="running")
-        self.assertFalse(super_agent._still_due(next(c for c in stale if c["action"] == "retire_orchestrator")))
-        super_agent.tick()
+        self.assertFalse(supervisor._still_due(next(c for c in stale if c["action"] == "retire_orchestrator")))
+        supervisor.tick()
         self.assertEqual(multi_orch.get_orchestrator(oid)["status"], "active")
 
     def test_shadow_mode_stops_the_boards_own_auto_retire_and_active_mode_does_it(self):
         scoped = multi_orch.spawn_scoped(["T01", "T02"], summary="Finished batch")
         oid = scoped["orch_id"]
-        self.assertEqual(super_agent.get_mode(), "shadow")
-        self.assertEqual(super_agent.retire_watch(), [])
+        self.assertEqual(supervisor.get_mode(), "shadow")
+        self.assertEqual(supervisor.retire_watch(), [])
         self.assertEqual(multi_orch.get_orchestrator(oid)["status"], "active")
-        super_agent.set_mode("active")
-        self.assertEqual(super_agent.retire_watch(), [oid])
+        supervisor.set_mode("active")
+        self.assertEqual(supervisor.retire_watch(), [oid])
         self.assertEqual(multi_orch.get_orchestrator(oid)["status"], "retired")
 
     def test_old_retired_orchestrators_are_pruned_to_a_cap(self):
@@ -261,14 +273,14 @@ class TestSuperAgent(unittest.TestCase):
         esc = result_cards.record_turn_card(
             "T03", store.state["threads"]["T03"], {"id": "m_e", "thread": "T03", "state": "answered", "answer": "decide"})
         assert esc is not None and esc["kind"] == "escalation"
-        for i in range(super_agent.OPEN_CARD_LIMIT + 20):      # newer cards of other kinds, one thread each
+        for i in range(supervisor.OPEN_CARD_LIMIT + 20):      # newer cards of other kinds, one thread each
             tid = f"X{i:03d}"
             with store.lock:
                 store.state["threads"][tid] = {"id": tid, "title": "x", "status": "need", "run": "idle", "needs": "", "options": []}
             result_cards.record_turn_card(tid, store.state["threads"][tid],
                                           {"id": f"m{i}", "thread": tid, "state": "answered", "answer": "ok"})
-        cards = super_agent._safe_open_cards()
-        self.assertEqual(len(cards), super_agent.OPEN_CARD_LIMIT)
+        cards = supervisor._safe_open_cards()
+        self.assertEqual(len(cards), supervisor.OPEN_CARD_LIMIT)
         self.assertEqual(cards[0]["card_id"], esc["card_id"])
 
     def test_super_api_validation_and_agent_auth_guards(self):
@@ -302,7 +314,7 @@ class TestSuperFederatedRollup(unittest.TestCase):
         real = federation.fleet_view
         federation.fleet_view = lambda **_: view
         try:
-            roll = super_agent._safe_fleet_rollup()
+            roll = supervisor._safe_fleet_rollup()
         finally:
             federation.fleet_view = real
         self.assertEqual(roll["unhealthy"], ["peer-a"], "a federated peer overrides its registry row by name")
@@ -313,7 +325,7 @@ class TestSuperFederatedRollup(unittest.TestCase):
         self.assertEqual(roll["federated_summary"], {"boards_total": 3})
 
     def test_a_board_without_federation_keeps_the_registry_only_rollup(self):
-        roll = super_agent._safe_fleet_rollup()
+        roll = supervisor._safe_fleet_rollup()
         self.assertNotIn("federated_role", roll)
         self.assertEqual(set(roll) & {"total", "healthy", "unhealthy"}, {"total", "healthy", "unhealthy"})
 
@@ -323,13 +335,13 @@ class TestSuperPrimaryChannel(unittest.TestCase):
     user <-> Super chat, over real HTTP and the real SQLite store."""
 
     def setUp(self):
-        TestSuperAgent.setUp(self)
+        TestSupervisor.setUp(self)
 
     # -- 1. orchestrator-only inbox
     def test_inbox_takes_orchestrators_and_refuses_worker_threads(self):
         scoped = multi_orch.spawn_scoped([], summary="pool", allow_empty_scope=True)
         oid = scoped["orch_id"]
-        before = store.state["superAgent"].get("noiseFilteredTotal", 0)
+        before = store.state["supervisor"].get("noiseFilteredTotal", 0)
 
         code, out = _post("/api/super/inbox", {"message": "batch 3 of 5 green", "kind": "progress"}, agent="ORCH", cookie=False)
         self.assertEqual(code, 200, out)
@@ -349,9 +361,9 @@ class TestSuperPrimaryChannel(unittest.TestCase):
         code, _ = _post("/api/super/inbox", {"sender": "T42", "message": "from the page"})
         self.assertEqual(code, 403)
         with self.assertRaises(PermissionError):
-            super_agent.ingest_orchestrator_message("T01", "direct")
+            supervisor.ingest_orchestrator_message("T01", "direct")
 
-        box = store.state["superAgent"]
+        box = store.state["supervisor"]
         self.assertEqual(box["noiseFilteredTotal"], before + 2, "routine reports only count as noise")
         self.assertEqual([i["sender"] for i in box["orchInbox"]], ["ORCH", oid])
         self.assertFalse(any(i.get("kind") == "escalation" for i in box["feed"]), "routine reports never reach the user")
@@ -360,7 +372,7 @@ class TestSuperPrimaryChannel(unittest.TestCase):
                                                "kind": "deploy_failed", "severity": "critical", "refs": {"thread_id": "T03"}})
         self.assertEqual(code, 200, out)
         self.assertTrue(out["escalated"])
-        esc = [i for i in store.state["superAgent"]["feed"] if i["kind"] == "escalation"]
+        esc = [i for i in store.state["supervisor"]["feed"] if i["kind"] == "escalation"]
         self.assertEqual(len(esc), 1)
         self.assertEqual(esc[0]["tier"], 2)
         self.assertIn("production deploy failed twice", esc[0]["message"])
@@ -368,13 +380,13 @@ class TestSuperPrimaryChannel(unittest.TestCase):
         # the inbox is kept in board.db
         store.save_and_push()
         reloaded = store.board_store().read_state()
-        self.assertEqual(len(reloaded["superAgent"]["orchInbox"]), 3)
+        self.assertEqual(len(reloaded["supervisor"]["orchInbox"]), 3)
 
     # -- 2. critical-only feed
     def test_feed_critical_only_returns_only_tier2_escalations(self):
-        super_agent.tick(force_digest=True)
-        super_agent.ingest_orchestrator_message("ORCH", "quota exhausted on every engine", severity="critical")
-        super_agent.ingest_orchestrator_message("ORCH", "routine progress", severity="info")
+        supervisor.tick(force_digest=True)
+        supervisor.ingest_orchestrator_message("ORCH", "quota exhausted on every engine", severity="critical")
+        supervisor.ingest_orchestrator_message("ORCH", "routine progress", severity="info")
         code, full, _ = _post.request("/api/super/feed?limit=50")
         self.assertEqual(code, 200)
         self.assertTrue(any(i["kind"] == "digest" for i in full["feed"]))
@@ -450,20 +462,20 @@ class TestSuperPrimaryChannel(unittest.TestCase):
 
     def test_routine_needs_you_is_a_counterfactual_in_shadow_and_settled_in_active(self):
         card = self._needs_you_board()
-        tri = super_agent.aggregate_state()["needs_you_triage"]
+        tri = supervisor.aggregate_state()["needs_you_triage"]
         self.assertEqual(tri["routine_ids"], ["T10", "T14"])
         self.assertEqual(tri["total_need"], 6)                     # T03 + T10..T14
         self.assertEqual(tri["real_escalations"], 4)
 
-        res = super_agent.tick()
+        res = supervisor.tick()
         self.assertEqual(res["mode"], "shadow")
         cf = [c for c in res["counterfactuals"] if c["action"] == "settle_routine_needs_you"]
         self.assertEqual(sorted(c["target"] for c in cf), ["T10", "T14"])
         self.assertTrue(all(c["would_execute"] and c["would_suppress_from_needs_you"] for c in cf))
         self.assertEqual(store.state["threads"]["T10"]["status"], "need", "shadow mode closes nothing")
 
-        super_agent.set_mode("active")
-        res = super_agent.tick()
+        supervisor.set_mode("active")
+        res = supervisor.tick()
         settled = sorted(e["target"] for e in res["executed"] if e["action"] == "settle_routine_needs_you")
         self.assertEqual(settled, ["T10", "T14"])
         for tid in ("T10", "T14"):
@@ -475,7 +487,7 @@ class TestSuperPrimaryChannel(unittest.TestCase):
         self.assertEqual(card["kind"], "turn_result")
         self.assertEqual(result_cards.get_card(card["card_id"])["status"], "settled")
         self.assertEqual(result_cards.get_card("rc-t13")["status"], "open")
-        self.assertEqual(store.state["superAgent"]["settledNeedsYouTotal"], 2)
+        self.assertEqual(store.state["supervisor"]["settledNeedsYouTotal"], 2)
         self.assertTrue(any(d.get("decision") == "super-settle-needs-you" for d in store.recent_decisions("T10", 20)))
         code, feed, _ = _post.request("/api/super/feed")
         self.assertEqual(code, 200)
@@ -485,7 +497,7 @@ class TestSuperPrimaryChannel(unittest.TestCase):
     # -- 5. durable chat
     def test_chat_is_durable_and_hides_orchestrator_chatter(self):
         store.log_decision({"thread": "ORCH", "decision": "events", "source": "rule", "message": "Events (board, 10:00)"})
-        super_agent.ingest_orchestrator_message("ORCH", "Review round 4 started", kind="review-round")
+        supervisor.ingest_orchestrator_message("ORCH", "Review round 4 started", kind="review-round")
         code, out = _post("/api/super/chat", {"text": "status"})
         self.assertEqual(code, 200, out)
         self.assertTrue(out["ok"])
@@ -496,7 +508,7 @@ class TestSuperPrimaryChannel(unittest.TestCase):
         self.assertEqual(out["chat"]["orchestrators_summary"]["cloud"], 2)
         code, out = _post("/api/super/chat", {"text": "go active"})
         self.assertEqual(code, 200, out)
-        self.assertEqual(super_agent.get_mode(), "active")
+        self.assertEqual(supervisor.get_mode(), "active")
         code, _ = _post("/api/super/chat", {"text": "   "})
         self.assertEqual(code, 400)
         code, _ = _post("/api/super/chat", {"text": "hi"}, agent="T03", cookie=False)
@@ -506,7 +518,7 @@ class TestSuperPrimaryChannel(unittest.TestCase):
         store.save_and_push()
         reloaded = store.board_store().read_state()
         with store.lock:
-            store.state["superAgent"] = reloaded["superAgent"]
+            store.state["supervisor"] = reloaded["supervisor"]
         code, chat, _ = _post.request("/api/super/chat")
         self.assertEqual(code, 200, chat)
         texts = [m["text"] for m in chat["messages"]]
@@ -519,21 +531,21 @@ class TestSuperPrimaryChannel(unittest.TestCase):
             self.assertNotIn(chatter, joined)
         for key in ("critical_alerts", "needs_you_triage", "orchestrators_summary"):
             self.assertIn(key, chat)
-        self.assertLessEqual(len(super_agent.get_chat(limit=1000)["messages"]), super_agent.MAX_CHAT_TURNS)
+        self.assertLessEqual(len(supervisor.get_chat(limit=1000)["messages"]), supervisor.MAX_CHAT_TURNS)
 
     # -- 6. the playbook in the chat: delegation, sketch-first, waves, cleanup, receipts, crisp replies
     def test_chat_follows_the_playbook(self):
         store.procs["ORCH"] = object()                # ORCH is mid-run: routed work queues behind it, nothing starts
         try:
-            out = super_agent.post_chat("implement a retry queue for flaky cloud starts")
+            out = supervisor.post_chat("implement a retry queue for flaky cloud starts")
             self.assertEqual(out["intent"], "route")
             self.assertIn("/#ORCH", out["reply"])
-            out = super_agent.post_chat("steer: keep it behind a setting")
+            out = supervisor.post_chat("steer: keep it behind a setting")
             self.assertEqual(out["intent"], "steer")
-            out = super_agent.post_chat("restyle the Super header on mobile")
+            out = supervisor.post_chat("restyle the Super header on mobile")
             self.assertEqual(out["intent"], "sketch-gate")
             self.assertIn("three options", out["reply"])
-            out = super_agent.post_chat("restyle the Super header: go with option 2")
+            out = supervisor.post_chat("restyle the Super header: go with option 2")
             self.assertEqual(out["intent"], "route")
         finally:
             store.procs.pop("ORCH", None)
@@ -544,22 +556,22 @@ class TestSuperPrimaryChannel(unittest.TestCase):
         self.assertFalse(any("header on mobile" in t for t in orch_texts), "no UI edit before a sketch is picked")
         self.assertTrue(any("option 2" in t for t in orch_texts))
 
-        out = super_agent.post_chat("wave: T1 board/a.py board/b.py; T2 board/c.py; T3 board/a.py")
+        out = supervisor.post_chat("wave: T1 board/a.py board/b.py; T2 board/c.py; T3 board/a.py")
         self.assertEqual(out["intent"], "wave")
         self.assertIn("2 wave(s), zero file conflicts: wave 1: T1, T2 · wave 2: T3", out["reply"])
 
-        out = super_agent.post_chat("cleanup")
+        out = supervisor.post_chat("cleanup")
         self.assertEqual(out["intent"], "cleanup")
         self.assertIn("Nothing to clean up", out["reply"])
         self._needs_you_board()
-        out = super_agent.post_chat("clean up please")
+        out = supervisor.post_chat("clean up please")
         self.assertEqual(out["intent"], "cleanup")
         self.assertIn("settled 2 routine item(s)", out["reply"])
         self.assertIn("/#T10", out["reply"])
         self.assertIn("Receipt: cleanup", out["reply"])
-        out = super_agent.post_chat("rules")
+        out = supervisor.post_chat("rules")
         self.assertIn("sketch-first", out["reply"])
-        for m in super_agent.get_chat(limit=200)["messages"]:
+        for m in supervisor.get_chat(limit=200)["messages"]:
             if m["role"] == "super":
                 self.assertLessEqual(len(m["text"]), super_playbook.MAX_REPLY_CHARS)
 
@@ -572,7 +584,7 @@ class TestSuperPrimaryChannel(unittest.TestCase):
 
         def send(text):
             start.wait()
-            res = super_agent.post_chat(text)
+            res = supervisor.post_chat(text)
             with lock:
                 results.append(res)
 
@@ -582,7 +594,7 @@ class TestSuperPrimaryChannel(unittest.TestCase):
         for w in workers:
             w.join(60)
         self.assertEqual(len(results), len(texts))
-        msgs = super_agent.get_chat(limit=200)["messages"]
+        msgs = supervisor.get_chat(limit=200)["messages"]
         self.assertEqual([m["role"] for m in msgs], ["user", "super"] * len(texts))
         seqs = []
         for user, reply in zip(msgs[::2], msgs[1::2], strict=True):
@@ -613,11 +625,11 @@ class TestSuperPrimaryChannel(unittest.TestCase):
         self.assertEqual(out["chat"]["fork"], a)
         code, out = _post("/api/super/chat", {"text": "go active", "fork": b})
         self.assertEqual(out["intent"], "fork-plan")
-        self.assertEqual(super_agent.get_mode(), "shadow", "a fork never changes the board")
+        self.assertEqual(supervisor.get_mode(), "shadow", "a fork never changes the board")
 
-        main = super_agent.get_chat(limit=200)
-        fork_a = super_agent.get_chat(limit=200, fork=a)
-        fork_b = super_agent.get_chat(limit=200, fork=b)
+        main = supervisor.get_chat(limit=200)
+        fork_a = supervisor.get_chat(limit=200, fork=a)
+        fork_b = supervisor.get_chat(limit=200, fork=b)
         self.assertEqual(len(main["messages"]), 4)
         self.assertNotIn("only in fork a", " ".join(m["text"] for m in main["messages"]))
         self.assertNotIn("only in fork a", " ".join(m["text"] for m in fork_b["messages"]))
@@ -633,4 +645,4 @@ class TestSuperPrimaryChannel(unittest.TestCase):
         self.assertEqual(code, 404)
         code, out = _post("/api/super/chat/fork", {"drop": a})
         self.assertEqual(code, 200, out)
-        self.assertEqual([f["id"] for f in super_agent.get_chat()["forks"]], [b])
+        self.assertEqual([f["id"] for f in supervisor.get_chat()["forks"]], [b])

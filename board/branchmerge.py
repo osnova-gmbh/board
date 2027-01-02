@@ -25,7 +25,7 @@ def merged_pr(repo: str, branch: str) -> dict[str, Any] | None:
 def notice(repo: str, branches: dict[str, str]) -> list[str]:
     """Bind the merged pull request of each thread's own branch (branches: branch -> thread) and offer or do accept as
     done. Returns the threads that noticed a merge. Asks gh outside the lock."""
-    from . import decisions
+    from .plugins.core.orchestration import decisions
     found: list[str] = []
     looked = 0
     for branch, tid in branches.items():

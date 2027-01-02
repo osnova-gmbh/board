@@ -76,14 +76,26 @@ HISTORY = PluginManifest(
     tier="core",
 )
 
-# id -> (manifest, "module:attr" relative to board.plugins.builtin): the registry's lazy import targets.
+ORCHESTRATION = PluginManifest(
+    id="orchestration",
+    name="Orchestration",
+    version="1.0.0",
+    description="Orchestrator turns, review rounds, decision reconciliation and Supervisor channels.",
+    default_enabled=True,
+    tier="core",
+    capabilities=("turns", "reviews", "reconciliation", "supervisor"),
+)
+
+
+# id -> (manifest, "module:attr" relative to board.plugins): the registry's lazy import targets.
 BUILTIN_SPECS: dict[str, tuple[PluginManifest, str]] = {
-    AGENT_RUNTIME.id: (AGENT_RUNTIME, "agent_runtime_plugin:AgentRuntimePlugin"),
-    STORAGE_MANAGER.id: (STORAGE_MANAGER, "storage_manager:StorageManagerPlugin"),
-    MORNING_PR_REPORT.id: (MORNING_PR_REPORT, "morning_report:MorningReportPlugin"),
-    STATS.id: (STATS, "stats:StatsPlugin"),
-    FLEET.id: (FLEET, "fleet:FleetPlugin"),
-    HISTORY.id: (HISTORY, "history:HistoryPlugin"),
+    AGENT_RUNTIME.id: (AGENT_RUNTIME, "builtin.agent_runtime_plugin:AgentRuntimePlugin"),
+    STORAGE_MANAGER.id: (STORAGE_MANAGER, "builtin.storage_manager:StorageManagerPlugin"),
+    MORNING_PR_REPORT.id: (MORNING_PR_REPORT, "builtin.morning_report:MorningReportPlugin"),
+    ORCHESTRATION.id: (ORCHESTRATION, "core.orchestration.plugin:OrchestrationPlugin"),
+    STATS.id: (STATS, "builtin.stats:StatsPlugin"),
+    FLEET.id: (FLEET, "builtin.fleet:FleetPlugin"),
+    HISTORY.id: (HISTORY, "builtin.history:HistoryPlugin"),
 }
 
 
@@ -188,6 +200,11 @@ BUILTIN_DESCRIBE: dict[str, dict[str, object]] = {
     STORAGE_MANAGER.id: STORAGE_MANAGER_SPEC,
     MORNING_PR_REPORT.id: MORNING_PR_REPORT_SPEC,
     FLEET.id: FLEET_SPEC,
+    ORCHESTRATION.id: {
+        "name": ORCHESTRATION.id,
+        "summary": ORCHESTRATION.description,
+        "operations": [{"name": "status", "summary": "show orchestration watch health", "readOnly": True, "params": []}],
+    },
     STATS.id: STATS_SPEC,
     HISTORY.id: HISTORY_SPEC,
 }

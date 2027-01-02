@@ -6,7 +6,7 @@ import re
 import subprocess
 import time
 
-from . import agents, claims, cloud, cloudmerge, config, continuity, events, fence, ghcalls, mergequeue, ownbranches, policy, pr_recovery, production, reviewgate, status, store, threads, trunk_webhooks
+from . import agents, claims, cloud, cloudmerge, config, continuity, events, fence, ghcalls, mergequeue, ownbranches, policy, pr_recovery, production, status, store, threads, trunk_webhooks
 
 BOARD_REPO = "osnova-gmbh/board"
 EXCLUDED_CLIENT_REPOS = {"opera"}
@@ -68,6 +68,7 @@ def classify(p, now, tracked):
 
 def _classification(p, now, tracked):
     """Return the action, inactivity in seconds and, if no action is due, the reason to wait."""
+    from .plugins.core.orchestration import reviewgate
     checks = policy.latest_checks(p.get("statusCheckRollup"))
     ci = reviewgate.ci_of(checks)
     age = max(0, now - (store.ts(p.get("updatedAt")) or store.ts(p.get("createdAt")) or now))
@@ -151,6 +152,7 @@ def conflicts(repo, cwd, p):
 
 
 def evidence(repo, cwd, p, reason):
+    from .plugins.core.orchestration import reviewgate
     from . import ciwatch
     lines = []
     for check in policy.latest_checks(p.get("statusCheckRollup")):
@@ -404,6 +406,7 @@ def _queue_review(tid, repo, number, head, kind, level="deep"):
                    and src.get("head") == head for src in [seen, *seen.get("src", [])])
 
     def eligible():
+        from .plugins.core.orchestration import reviewgate
         nonlocal existing_verdict
         # Admission runs under store.lock. A failed launch or empty verdict can still be retried.
         t = store.state["threads"].get(tid)
@@ -432,6 +435,7 @@ def _queue_review(tid, repo, number, head, kind, level="deep"):
 
 def queue(repo, cwd, p, tid, *, default_branch="", steps=None):
     """The sweep's authority is scoped to an own repo and its configured target branch, never a branch claim."""
+    from .plugins.core.orchestration import reviewgate
     number, head = p["number"], p["headRefOid"]
     key = f"{repo}#{number}"
 
@@ -470,6 +474,7 @@ def queue(repo, cwd, p, tid, *, default_branch="", steps=None):
         return defer(f"{reason}: no repair was admitted, the sweep will retry", stuck=not tid)
 
     def review(kind, level="deep"):
+        from .plugins.core.orchestration import reviewgate
         if reviewgate.empty_exhausted(t, kind, head) or reviewgate.starts(t) >= reviewgate.MAX_REVIEWS:
             return defer(f"{kind} approval required, automatic review limit reached", stuck=True)
         if _queue_review(tid, repo, number, head, kind, level):
@@ -589,7 +594,7 @@ def queue(repo, cwd, p, tid, *, default_branch="", steps=None):
         if not res.get("queued") and steps is not None:
             _note(steps, key, tid, "merged directly")
         if not res.get("queued") and tid and tid != "ORCH":
-            from . import decisions
+            from .plugins.core.orchestration import decisions
             decisions.mark_complete_if_ready(
                 tid,
                 reason=f"PR {repo}#{number} merged",
@@ -668,7 +673,7 @@ def refresh_bindings(repo, open_numbers):
                                    merge_commit=mc_oid, merged_at=merged_at, url=pr_url, verified=True, pr_times=info)
         done += len(tids)
         if state == "MERGED":
-            from . import decisions
+            from .plugins.core.orchestration import decisions
             for tid in tids:
                 decisions.mark_complete_if_ready(tid, reason=f"PR {repo}#{number} merged", source="pr_sweep",
                                                  pr_merged=True, pr_ref=f"{repo}#{number}", pr_verified=True)

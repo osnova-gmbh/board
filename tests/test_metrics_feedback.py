@@ -21,7 +21,8 @@ sys.path.insert(0, str(HERE))
 for _name in [n for n in sys.modules if n == "board" or n.startswith("board.")]:
     del sys.modules[_name]
 
-from board import agents, app, config, db, federation_http, metrics_feedback as mf, runs, selfupdate, store, super_agent, web
+from board import agents, app, config, db, federation_http, metrics_feedback as mf, runs, selfupdate, store, web
+from board.plugins.core.orchestration import supervisor
 from board.federation_crypto import FederationKeyStore, generate_keypair
 from board.federation_transport import DirectHttpsTransport, PeerTarget
 
@@ -440,7 +441,7 @@ class ReleaseEvaluation(unittest.TestCase):
 class PostReleaseTrigger(unittest.TestCase):
     def setUp(self):
         with store.lock:
-            store.state["superAgent"] = {}
+            store.state["supervisor"] = {}
             store.state.setdefault("threads", {})
             store.state.setdefault("messages", [])
         self.root = pathlib.Path(tempfile.mkdtemp(prefix="mf-trigger-", dir=TMP))
@@ -453,14 +454,14 @@ class PostReleaseTrigger(unittest.TestCase):
         self.assertTrue(report["super_new"])
         saved = json.loads(pathlib.Path(report["path"]).read_text(encoding="utf-8"))
         self.assertEqual(saved["id"], report["id"])
-        feed = super_agent.get_feed(limit=10)["feed"]
+        feed = supervisor.get_feed(limit=10)["feed"]
         item = next(i for i in feed if i["kind"] == "metrics_feedback")
         self.assertEqual(item["refs"]["report_id"], report["id"])
         self.assertIn("decisionsPerThread", item["message"])
         self.assertTrue(any("T20" in r["threads"] for r in item["refs"]["recommendations"]))
         again = mf.trigger_post_release_eval(self.data, out_dir=self.root / "out")
         self.assertFalse(again["super_new"], "the same evaluation is surfaced once")
-        self.assertEqual(sum(1 for i in super_agent.get_feed(limit=50)["feed"] if i["kind"] == "metrics_feedback"), 1)
+        self.assertEqual(sum(1 for i in supervisor.get_feed(limit=50)["feed"] if i["kind"] == "metrics_feedback"), 1)
         logged = [json.loads(line) for line in (TMP / "decisions.jsonl").read_text(encoding="utf-8").splitlines()]
         self.assertTrue(any(d.get("decision") == "super-metrics-feedback" and d.get("report") == report["id"] for d in logged))
 
@@ -507,7 +508,7 @@ class Routes(unittest.TestCase):
 
     def setUp(self):
         with store.lock:
-            store.state["superAgent"] = {}
+            store.state["supervisor"] = {}
 
     def test_reads_are_open_to_agents_and_the_evaluation_is_the_orchestrators(self):
         code, got, _ = _post.request("/api/metrics/feedback/boundaries", cookie=False)

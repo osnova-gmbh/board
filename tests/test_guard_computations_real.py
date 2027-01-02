@@ -10,7 +10,7 @@ class GuardComputations(StateCase):
     def setUp(self):
         super().setUp()
         for name in ('useronly', 'permissions', 'decider', 'web'):
-            setattr(self, name, importlib.import_module('board.' + name))
+            setattr(self, name, importlib.import_module('board.plugins.core.orchestration.engine' if name == 'decider' else 'board.' + name))
 
     def test_full_reply(self):
         d = self.textrules.parse_decision("DECISION: ask-user\nREASON: rule: push is the user's\nASK USER: Push now?\n"

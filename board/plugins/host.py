@@ -35,14 +35,14 @@ from collections.abc import Mapping
 from dataclasses import dataclass, field
 from typing import Any, Protocol, runtime_checkable
 
-from .. import config, events, fsguard, store
+from .. import config, fsguard
 from . import event_bus
 
 PLUGIN_ID_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,63}$")
 ENTRY_POINT_GROUP = "board.plugins"
 LOCAL_DIR_SETTING = "discover_local_dir"          # settings "plugins": {"discover_local_dir": true} turns folder discovery on
 RESERVED_IDS = frozenset({LOCAL_DIR_SETTING, "ext"})  # keys/subfolders under plugins that are not plugin ids
-BUILTIN_PLUGIN_IDS = frozenset({"agent_runtime", "storage-manager", "morning-pr-report", "fleet", "history", "stats"})
+BUILTIN_PLUGIN_IDS = frozenset({"agent_runtime", "storage-manager", "morning-pr-report", "fleet", "history", "orchestration", "stats"})
 LOCAL_FILE_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,63}\.py$")
 PLUGIN_MANIFEST_FILENAME = "plugin.json"
 SEMVER_RE = re.compile(
@@ -356,6 +356,7 @@ class PluginContext:
     def emit_event(self, kind: str, text: str, *, level: str = "soon", now_s: float | None = None,
                    detail: str = "") -> bool:
         """Record a Board/ORCH event scoped to this plugin (``detail``: longer lines sent below the event line)."""
+        from .. import events
         name = f"plugin:{self.plugin_id}:{kind}"
         if detail:                                # passed only when given, so older record_event stand-ins still fit
             return events.record_event("BOARD", name, text, level=level, now_s=now_s, detail=detail)
@@ -364,6 +365,7 @@ class PluginContext:
     def log_decision(self, decision: str, message: str, **extra: Any) -> None:
         """Write an entry to Board's decision log without crashing the plugin on I/O errors."""
         try:
+            from .. import store
             store.log_decision({
                 "thread": "BOARD",
                 "decision": decision,
@@ -551,6 +553,8 @@ class PluginRegistry:
             rec = self._records.get(plugin_id)
             if rec is None:
                 raise KeyError(plugin_id)
+            if plugin_id == "orchestration":
+                return True
             default_enabled = rec.plugin.manifest.default_enabled
         cfg = self._ctx(plugin_id).settings()
         raw = cfg.get("enabled")
@@ -597,6 +601,8 @@ class PluginRegistry:
         now: float | None = None,
     ) -> dict[str, Any]:
         """Toggle a plugin on or off, persisting to ``board-settings.json`` and transitioning lifecycle immediately."""
+        if plugin_id == "orchestration" and enabled is False:
+            raise ValueError("Board requires orchestration")
         if not isinstance(enabled, bool):
             raise ValueError("enabled must be a boolean")
         ts = time.time() if now is None else now
@@ -1705,6 +1711,27 @@ _builtins_lock = threading.Lock()
 _builtins_loaded = False
 
 
+def _register_builtins(target: PluginRegistry, *, only: str | None = None) -> None:
+    from .builtin.manifests import BUILTIN_DESCRIBE, BUILTIN_SPECS
+    from .registry import LazyPlugin
+
+    have = set(target.list_ids())
+    for pid, (manifest, rel_target) in BUILTIN_SPECS.items():
+        if pid not in have and (only is None or pid == only):
+            target.register(LazyPlugin(manifest, f"{__package__}.{rel_target}", describe=BUILTIN_DESCRIBE.get(pid)))
+
+
+def start_orchestration(target: PluginRegistry) -> None:
+    """Start the core service on fleet and test boards too, without external discovery."""
+    with _builtins_lock:
+        _register_builtins(target, only="orchestration")
+    target.get("orchestration")  # resolve the lazy class outside the registry lock
+    with target._lock:
+        record = target._records["orchestration"]
+        if not target._start_record_locked(record, time.time()):
+            raise RuntimeError(record.last_error)
+
+
 def ensure_builtins_registered(registry: PluginRegistry | None = None) -> list[str]:
     """Lazily register Board's built-in plugins without starting any background work.
 
@@ -1717,14 +1744,7 @@ def ensure_builtins_registered(registry: PluginRegistry | None = None) -> list[s
     with _builtins_lock:
         if target is REGISTRY and _builtins_loaded:
             return target.list_ids()
-        from .builtin.manifests import BUILTIN_DESCRIBE, BUILTIN_SPECS
-        from .registry import LazyPlugin
-
-        have = set(target.list_ids())
-        for pid, (manifest, rel_target) in BUILTIN_SPECS.items():
-            if pid not in have:                  # a lazy stand-in: the plugin's module is imported on first use
-                target.register(LazyPlugin(manifest, f"{__package__}.builtin.{rel_target}",
-                                           describe=BUILTIN_DESCRIBE.get(pid)))
+        _register_builtins(target)
         if target is REGISTRY:
             _builtins_loaded = True
             try:
